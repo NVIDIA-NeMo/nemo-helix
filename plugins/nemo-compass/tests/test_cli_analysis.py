@@ -10,7 +10,6 @@ import json
 import pytest
 import typer
 from click.testing import Result
-from nemo_compass_plugin import cli
 from nemo_compass_plugin.testing.cli import (
     CONFIGURED_DEFAULT,
     CONFIGURED_FAST,
@@ -41,32 +40,22 @@ def test_enable_sends_the_locally_configured_models(app: typer.Typer, api: FakeC
     (request,) = api.requests
     assert request.body == {"default_model": CONFIGURED_DEFAULT, "fast_model": CONFIGURED_FAST}
     assert json.loads(result.stdout)["id"] == "config-id-1"
+    assert f"Using the configured default model for context.default_model: {CONFIGURED_DEFAULT}" in result.stderr
 
 
-def test_enable_checks_local_models_before_sending(
-    app: typer.Typer, api: FakeCompassAPI, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def missing() -> None:
-        raise ValueError("No default model is configured. Run `nemo setup` and select agent models.")
-
-    monkeypatch.setattr(cli, "configured_model_refs", missing)
-
+@pytest.mark.usefixtures("unconfigured_models")
+def test_enable_checks_local_models_before_sending(app: typer.Typer, api: FakeCompassAPI) -> None:
     result = _invoke(app, "enable", "--agent", "demo-agent")
 
     assert result.exit_code == 1
     assert "Error: No default model is configured" in result.output
-    assert "--default-model and --fast-model" in " ".join(result.output.split())
+    assert "--default-model" in result.output
     assert "Traceback" not in result.output
     assert api.requests == []
 
 
-def test_enable_uses_explicit_model_refs_without_reading_config(
-    app: typer.Typer, api: FakeCompassAPI, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def missing() -> None:
-        raise ValueError("No default model is configured. Run `nemo setup` and select agent models.")
-
-    monkeypatch.setattr(cli, "configured_model_refs", missing)
+@pytest.mark.usefixtures("configured_models")
+def test_enable_prefers_explicit_model_refs_to_the_configured_ones(app: typer.Typer, api: FakeCompassAPI) -> None:
     api.on("POST", f"{CONFIG}/enable", config_json())
 
     result = _invoke(
@@ -75,6 +64,19 @@ def test_enable_uses_explicit_model_refs_without_reading_config(
 
     assert result.exit_code == 0, result.output
     assert api.requests[0].body == {"default_model": "default/big", "fast_model": "default/small"}
+    assert "Using the configured" not in result.stderr
+
+
+@pytest.mark.usefixtures("unconfigured_models")
+def test_enable_stores_the_default_model_as_the_fast_model_when_none_is_given_or_configured(
+    app: typer.Typer, api: FakeCompassAPI
+) -> None:
+    api.on("POST", f"{CONFIG}/enable", config_json())
+
+    result = _invoke(app, "enable", "--agent", "demo-agent", "--default-model", "default/big")
+
+    assert result.exit_code == 0, result.output
+    assert api.requests[0].body == {"default_model": "default/big", "fast_model": "default/big"}
 
 
 @pytest.mark.usefixtures("configured_models")

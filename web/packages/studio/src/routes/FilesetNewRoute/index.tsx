@@ -7,7 +7,8 @@ import {
   type DatasetQualityReport,
 } from '@nemo/common/src/utils/datasetQuality';
 import { handleFormErrorsGeneric } from '@nemo/common/src/utils/forms/error';
-import { type FilesetOutput, FilesetPurpose } from '@nemo/sdk/generated/platform/schema';
+import type { FilesetOutput } from '@nemo/sdk/generated/platform/schema';
+import { FilesetPurpose } from '@nemo/sdk/generated/platform/schema/FilesetPurpose';
 import { Button, SidePanel, Stack } from '@nvidia/foundations-react-core';
 import type { NameCheckStatus } from '@studio/components/form/entityNameCheck';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
@@ -82,10 +83,16 @@ export const FilesetNewRoute: FC = () => {
 
   const selectedSecretName = watch('secretKey');
   const secretKeyLabel = useMemo(() => {
-    if (!url?.trim()) return 'Secret Key';
+    if (!url?.trim()) {
+      return 'Secret Key';
+    }
     try {
-      if (isHuggingFaceUrl(new URL(url))) return 'HuggingFace Token (optional)';
-      if (isNgcUrl(new URL(url))) return 'NGC API Key';
+      if (isHuggingFaceUrl(new URL(url))) {
+        return 'HuggingFace Token (optional)';
+      }
+      if (isNgcUrl(new URL(url))) {
+        return 'NGC API Key';
+      }
     } catch {
       // invalid URL
     }

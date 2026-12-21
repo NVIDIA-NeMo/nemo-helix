@@ -11,18 +11,15 @@
 # It is a normal Fabric image plus three things the war-game needs, each marked below.
 FROM python:3.12-slim
 
-# iproute2 and a `sandbox` user: the OpenShell sandbox needs both.  [war-game]
-RUN apt-get update \
- && apt-get install -y --no-install-recommends iproute2 \
- && rm -rf /var/lib/apt/lists/* \
- && groupadd --system sandbox \
+# A `sandbox` user: the OpenShell sandbox runs the agent as it.  [war-game]
+RUN groupadd --system sandbox \
  && useradd --system --gid sandbox --create-home --home-dir /home/sandbox --shell /bin/bash sandbox
 
 WORKDIR /workspace
 
 # The Fabric entrypoint, its DeepAgents adapter, and the MCP SDK the tool server uses.
 #
-# nemo-relay is pinned to the 0.11 line because the Fabric 0.6 adapters require >=0.11,<0.12. Keep the
+# nemo-relay is pinned to the 0.11 line because the Fabric 0.7 adapters require >=0.11,<0.12. Keep the
 # uploaded plugins.toml on a schema this Relay accepts: a rejected schema fails the whole plugin
 # initialize() — taking the guardrail component in the same file down with it.
 #

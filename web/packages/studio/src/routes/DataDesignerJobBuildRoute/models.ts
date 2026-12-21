@@ -86,9 +86,13 @@ export const fetchAutoFillCandidates = async (
 
   const seen = new Set<string>();
   const models = [...matches, ...firstPage].filter((entity) => {
-    if (!hasModelProvider(entity)) return false;
+    if (!hasModelProvider(entity)) {
+      return false;
+    }
     const urn = getURNFromNamedEntityRef(entity);
-    if (!urn || seen.has(urn)) return false;
+    if (!urn || seen.has(urn)) {
+      return false;
+    }
     seen.add(urn);
     return true;
   });
@@ -122,7 +126,9 @@ export const firstAvailableModel = (
   for (const group of modelGroups) {
     for (const entity of group.models) {
       const model = getURNFromNamedEntityRef(entity);
-      if (model) return { model, provider: entity.model_providers?.[0] ?? '' };
+      if (model) {
+        return { model, provider: entity.model_providers?.[0] ?? '' };
+      }
     }
   }
   return null;
@@ -206,14 +212,20 @@ export const builderModelFromSelection = (
 export const defaultModelAlias = (takenAliases: Set<string>): string => {
   for (let n = 1; ; n++) {
     const candidate = `model_${n}`;
-    if (!takenAliases.has(candidate)) return candidate;
+    if (!takenAliases.has(candidate)) {
+      return candidate;
+    }
   }
 };
 
 export const validateModelAlias = (alias: string, takenAliases: Set<string>): string | null => {
   const trimmed = alias.trim();
-  if (!trimmed) return 'Alias is required.';
-  if (takenAliases.has(trimmed)) return 'A model with this alias already exists.';
+  if (!trimmed) {
+    return 'Alias is required.';
+  }
+  if (takenAliases.has(trimmed)) {
+    return 'A model with this alias already exists.';
+  }
   return null;
 };
 
@@ -225,8 +237,12 @@ export const validateModels = (models: BuilderModel[]): string[] => {
       models.filter((other) => other.id !== model.id).map((other) => other.alias.trim())
     );
     const aliasError = validateModelAlias(model.alias, takenAliases);
-    if (aliasError) errors.push(`${label}: ${aliasError}`);
-    if (!model.model.trim()) errors.push(`${label}: A model must be selected.`);
+    if (aliasError) {
+      errors.push(`${label}: ${aliasError}`);
+    }
+    if (!model.model.trim()) {
+      errors.push(`${label}: A model must be selected.`);
+    }
   }
   return errors;
 };
@@ -250,7 +266,9 @@ const toInferenceParameters = (
     if (extra_body && typeof extra_body === 'object') {
       inference.extra_body = extra_body as EmbeddingInferenceParamsExtraBody;
     }
-    if (typeof dimensions === 'number') inference.dimensions = dimensions;
+    if (typeof dimensions === 'number') {
+      inference.dimensions = dimensions;
+    }
     if (typeof params.max_parallel_requests === 'number') {
       inference.max_parallel_requests = params.max_parallel_requests;
     }
@@ -262,8 +280,12 @@ const toInferenceParameters = (
     generation_type: 'chat-completion',
     max_tokens: max_tokens ?? MAX_COMPLETION_TOKENS_DEFAULT,
   };
-  if (temperature !== undefined) inference.temperature = temperature;
-  if (top_p !== undefined) inference.top_p = top_p;
+  if (temperature !== undefined) {
+    inference.temperature = temperature;
+  }
+  if (top_p !== undefined) {
+    inference.top_p = top_p;
+  }
   if (typeof max_parallel_requests === 'number') {
     inference.max_parallel_requests = max_parallel_requests;
   }
@@ -279,7 +301,9 @@ const toModelConfig = (model: BuilderModel, servedModelNames: Map<string, string
     model: modelIdForModel(servedModelNames, model.model.trim()),
     provider: model.provider.trim(),
   };
-  if (model.provider.trim()) config.provider = model.provider.trim();
+  if (model.provider.trim()) {
+    config.provider = model.provider.trim();
+  }
   config.inference_parameters = toInferenceParameters(model.inferenceParams);
   return config;
 };
@@ -299,12 +323,20 @@ export const buildModelConfigs = (
 const inferenceParamsFromConfig = (
   params: ModelConfig['inference_parameters']
 ): Partial<InferenceParams> => {
-  if (!params) return {};
+  if (!params) {
+    return {};
+  }
   if (params.generation_type === 'embedding') {
     const inference: Partial<InferenceParams> = { generation_type: 'embedding' };
-    if (params.encoding_format) inference.encoding_format = params.encoding_format;
-    if (params.extra_body) inference.extra_body = params.extra_body;
-    if (typeof params.dimensions === 'number') inference.dimensions = params.dimensions;
+    if (params.encoding_format) {
+      inference.encoding_format = params.encoding_format;
+    }
+    if (params.extra_body) {
+      inference.extra_body = params.extra_body;
+    }
+    if (typeof params.dimensions === 'number') {
+      inference.dimensions = params.dimensions;
+    }
     if (typeof params.max_parallel_requests === 'number') {
       inference.max_parallel_requests = params.max_parallel_requests;
     }
@@ -313,13 +345,21 @@ const inferenceParamsFromConfig = (
 
   const chat = params as ChatCompletionInferenceParams;
   const inference: Partial<InferenceParams> = { generation_type: 'chat-completion' };
-  if (typeof chat.temperature === 'number') inference.temperature = chat.temperature;
-  if (typeof chat.top_p === 'number') inference.top_p = chat.top_p;
-  if (typeof chat.max_tokens === 'number') inference.max_tokens = chat.max_tokens;
+  if (typeof chat.temperature === 'number') {
+    inference.temperature = chat.temperature;
+  }
+  if (typeof chat.top_p === 'number') {
+    inference.top_p = chat.top_p;
+  }
+  if (typeof chat.max_tokens === 'number') {
+    inference.max_tokens = chat.max_tokens;
+  }
   if (typeof chat.max_parallel_requests === 'number') {
     inference.max_parallel_requests = chat.max_parallel_requests;
   }
-  if (chat.extra_body) inference.extra_body = chat.extra_body;
+  if (chat.extra_body) {
+    inference.extra_body = chat.extra_body;
+  }
   return inference;
 };
 

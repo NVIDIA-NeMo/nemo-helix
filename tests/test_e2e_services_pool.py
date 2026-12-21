@@ -1,16 +1,43 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import subprocess
+from collections.abc import Callable, Iterator
+from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 
 import httpx
 import pytest
 import yaml
+from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.jobs.execution_profiles import DockerJobExecutionProfile
 
 import e2e.services_pool as services_pool
 import e2e.services_pool_fixtures as services_pool_fixtures
+
+
+def test_services_pool_client_uses_the_configured_gateway_ca(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    bundle = tmp_path / "gateway-ca.pem"
+    monkeypatch.setenv("NHX_CLIENT_SSL_CERT_FILE", str(bundle))
+    monkeypatch.delenv("NHX_ACCESS_TOKEN", raising=False)
+    monkeypatch.delenv("NHX_CONTEXT_NAME", raising=False)
+    observed: list[str | None] = []
+
+    def make_transport(*, verify: str | None = None, **kwargs: Any) -> httpx.Client:
+        observed.append(verify)
+        return httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200)), **kwargs)
+
+    monkeypatch.setattr(services_pool_fixtures, "httpx", SimpleNamespace(Client=make_transport))
+    fixture_fn = cast(
+        Callable[[str, services_pool.RunningServices], Iterator[NemoClient]],
+        cast(Any, services_pool_fixtures.services_pool_client).__wrapped__,
+    )
+    instance = services_pool.RunningServices("https://gateway.test", log_path=None, proc=None, config_path=None)
+    for client in fixture_fn(instance.url, instance):
+        assert client.base_url == instance.url
+
+    assert observed == [str(bundle)]
 
 
 def test_docker_quickstart_runs_cpu_jobs_in_task_containers() -> None:
@@ -35,8 +62,8 @@ def test_services_readiness_allows_slow_plugin_startup(monkeypatch) -> None:
         return httpx.Response(200)
 
     monkeypatch.setattr(services_pool, "time", SimpleNamespace(monotonic=lambda: elapsed, sleep=lambda _: None))
-    monkeypatch.setattr(services_pool.httpx, "get", get_status)
-    proc = SimpleNamespace(poll=lambda: None)
+    monkeypatch.setattr(services_pool, "httpx", SimpleNamespace(get=get_status, RequestError=httpx.RequestError))
+    proc = cast(subprocess.Popen[Any], SimpleNamespace(poll=lambda: None))
 
     assert services_pool._wait_for_healthy("http://localhost:8080", proc)
 
@@ -48,8 +75,12 @@ def test_render_e2e_config_for_docker_preserves_container_paths(tmp_path) -> Non
                 {
                     "provider": "subprocess",
                     "config": {"working_directory": "/data/subprocess-jobs"},
-                }
-            ]
+                },
+                {"provider": "gpu", "backend": "docker", "config": {"launcher_tool_path": "./checkout/jobs-launcher"}},
+            ],
+            "executor_defaults": {
+                "docker": {"launcher_tool_path": "./checkout/jobs-launcher", "ttl_seconds_active": 1}
+            },
         },
         "files": {"default_storage_config": {"type": "local", "path": "/data/files"}},
     }
@@ -58,6 +89,10 @@ def test_render_e2e_config_for_docker_preserves_container_paths(tmp_path) -> Non
 
     assert rendered["jobs"]["executors"][0]["config"]["working_directory"] == "/data/subprocess-jobs"
     assert rendered["files"]["default_storage_config"]["path"] == "/data/files"
+    # The API image ships the jobs launcher at the default path, not where a checkout builds it.
+    assert rendered["jobs"]["executors"][1]["config"] == {}
+    assert rendered["jobs"]["executor_defaults"]["docker"] == {"ttl_seconds_active": 1}
+    assert config["jobs"]["executors"][1]["config"]["launcher_tool_path"] == "./checkout/jobs-launcher"
 
 
 def test_render_e2e_config_for_subprocess_rewrites_instance_paths(tmp_path) -> None:
@@ -276,7 +311,7 @@ def test_start_services_docker_compose_resolves_dynamic_port_templates(tmp_path,
 
     monkeypatch.setattr(services_pool, "DockerComposeE2EBackend", FakeDockerComposeBackend)
     monkeypatch.setattr(services_pool, "_find_free_port", lambda: 49123)
-    monkeypatch.setattr(services_pool.uuid, "uuid4", lambda: SimpleNamespace(hex="deadbeefcafebabe"))
+    monkeypatch.setattr(services_pool, "uuid", SimpleNamespace(uuid4=lambda: SimpleNamespace(hex="deadbeefcafebabe")))
 
     services = services_pool._start_services_docker_compose(
         config_path,
@@ -576,15 +611,14 @@ def test_describe_active_module_binding_ignores_stale_active_key() -> None:
     assert pool.describe_active_module_binding(module_id) is None
 
 
-def test_read_services_log_tail_streams_last_failure_lines(tmp_path, monkeypatch) -> None:
-    log_path = tmp_path / "services.log"
+def test_read_services_log_tail_streams_last_failure_lines(tmp_path: Path) -> None:
+    class StreamingPath(Path):
+        def read_text(self, *args, **kwargs) -> str:
+            raise AssertionError("services log tail should not materialize the full log with read_text")
+
+    log_path = StreamingPath(tmp_path / "services.log")
     lines = [f"line {index}\n" for index in range(services_pool_fixtures._TAIL_LINES_ON_FAILURE + 3)]
     log_path.write_text("".join(lines), encoding="utf-8")
-
-    def fail_read_text(*args, **kwargs) -> str:
-        raise AssertionError("services log tail should not materialize the full log with read_text")
-
-    monkeypatch.setattr(type(log_path), "read_text", fail_read_text)
 
     assert (
         services_pool_fixtures._read_services_log_tail(log_path)
@@ -626,3 +660,40 @@ def test_register_services_pool_items_groups_tests_by_pool_for_xdist() -> None:
 
     groups = [item.markers[0].kwargs["name"] for item in items]
     assert groups == ["e2e-pool-aaa", "e2e-pool-aaa", "e2e-pool-ccc", "e2e/test_d.py"]
+
+
+def test_xdist_workers_share_one_docker_platform(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    closed: list[str] = []
+    started: list[str] = []
+
+    def start() -> services_pool.RunningServices:
+        started.append("platform")
+        return services_pool.RunningServices(
+            url="http://localhost:9000",
+            log_path=None,
+            proc=None,
+            config_path=tmp_path / "platform.yaml",
+            close=lambda: closed.append("platform"),
+            docker_network_name="e2e-net",
+        )
+
+    monkeypatch.delenv("PYTEST_XDIST_WORKER", raising=False)
+    assert services_pool._shares_platform_across_workers({"backend": "docker"}) is False
+    monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw0")
+    assert services_pool._shares_platform_across_workers({"backend": "docker"}) is True
+    assert services_pool._shares_platform_across_workers({"backend": "subprocess"}) is False
+    owner = services_pool._acquire_shared_platform(tmp_path, "abc123", start)
+    monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw1")
+    attached = services_pool._acquire_shared_platform(tmp_path, "abc123", start)
+
+    # The second worker attaches to the first worker's platform instead of starting its own.
+    assert started == ["platform"]
+    assert attached.url == owner.url
+    assert attached.docker_network_name == "e2e-net"
+    assert attached.close is None
+
+    services_pool._release_shared_platform(attached)
+    assert closed == []
+    services_pool._release_shared_platform(owner)
+    assert closed == ["platform"]
+    assert not (tmp_path / "e2e-platform-abc123.json").exists()

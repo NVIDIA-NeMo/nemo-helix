@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -25,8 +25,17 @@ NG_ROLLOUT_INDEX = "_ng_rollout_index"
 NG_ATTEMPT_INDEX = "_ng_attempt_index"
 #: Set on a record Gym routes to the failures sidecar instead of the rollouts file.
 NG_FAILURE_CLASS = "_ng_failure_class"
+#: The Fabric ``RunResult`` mapping the registered agent attaches to its rollout record (the
+#: ``fabric_result`` field of ``NeMoRegisteredAgentVerifyResponse``). It crosses a process
+#: boundary as JSON, so this name is the whole contract; a record without it ran no Fabric agent.
+FABRIC_RESULT_KEY = "fabric_result"
 #: Fields excluded from a row's content hash (runtime-injected, not task-defining).
 RUNTIME_KEYS = frozenset({NG_TASK_INDEX, NG_ROLLOUT_INDEX})
+
+
+def is_undispatched(record: Mapping[str, Any]) -> bool:
+    """Gym writes this sidecar evidence when the dispatch budget expires before a row starts."""
+    return record.get("_ng_omitted_rollout") is True and record.get("_ng_dispatch_drained") is True
 
 
 #: Lines of subprocess output retained in memory for inclusion in a failure message.

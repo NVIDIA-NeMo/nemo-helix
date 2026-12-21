@@ -6,6 +6,7 @@ import concurrent.futures
 import io
 import json
 import tempfile
+import traceback
 from collections.abc import AsyncGenerator, Generator
 from contextlib import asynccontextmanager, contextmanager, redirect_stderr, redirect_stdout
 from dataclasses import dataclass
@@ -20,6 +21,8 @@ import duckdb
 import pandas as pd
 import typer
 import typer.testing
+from data_designer.config.utils.storage_encoding import read_dataframe_storage_plan
+from data_designer.config.utils.storage_schema import JsonStoragePlan
 from data_designer.engine.resources.seed_reader import SeedReader
 from data_designer_nemo.nemotron_personas import get_file_path_for_locale, get_resource_name_for_locale
 from nemo_data_designer_plugin.cli.main import DataDesignerCLI
@@ -112,6 +115,9 @@ class MockHuggingFaceSeedReader(SeedReader[dd.HuggingFaceSeedSource]):
 
     def get_dataset_uri(self) -> str:
         return self._table_name
+
+    def get_storage_plan(self) -> JsonStoragePlan:
+        return read_dataframe_storage_plan(SEED_DATA)
 
 
 @contextmanager
@@ -253,7 +259,7 @@ def _make_data_designer_cli_app() -> typer.Typer:
     cli = DataDesignerCLI()
     app = cli.get_cli()
     add_function_commands(app, {"preview": PreviewFunction}, cli=cli)
-    add_job_commands(app, {"create": CreateJob}, cli=cli)
+    add_job_commands(app, {"data-designer.create": CreateJob}, cli=cli)
     return app
 
 
@@ -298,6 +304,16 @@ def invoke_cli(
         cli_state = _make_data_designer_cli_state(client_context, output_format=output_format)
 
     return runner.invoke(app, command, obj=cli_state)
+
+
+def assert_cli_exit_code(result: click.testing.Result, expected: int) -> None:
+    crashed = result.exception is not None and not isinstance(result.exception, SystemExit)
+    if not crashed and result.exit_code == expected:
+        return
+    details = f"Expected exit code {expected}, got {result.exit_code}.\nOutput:\n{result.output}"
+    if crashed and result.exc_info is not None:
+        details += "\nTraceback:\n" + "".join(traceback.format_exception(*result.exc_info))
+    raise AssertionError(details)
 
 
 def write_config_file(tmp_path: Path, source: str, *, name: str = "data_designer_config.py") -> Path:
@@ -440,6 +456,7 @@ async def task_context(
                     workspace="default",
                     client=client_context.client,
                     attempt_id=job.attempt_id,
+                    fileset_name=job.fileset,
                 ),
                 job_id=job.id,
                 attempt_id=job.attempt_id,

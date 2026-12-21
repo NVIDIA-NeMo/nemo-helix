@@ -190,3 +190,42 @@ class PushStepConfig(BaseModel):
                 if not ref.startswith(f"{self.registry}/"):
                     raise ValueError(f"{ref} is not on {self.registry}")
         return self
+
+
+#: Where the remote build step finds the build service's credential, when the deployment names one.
+REMOTE_CREDENTIAL_ENV = "NHX_BUILD_REMOTE_CREDENTIAL"
+
+
+class RemoteBuildImage(BaseModel):
+    name: str = Field(description="The `ContainerImage` row name.")
+    source: ContextSource | None = Field(default=None, description="The build context; None for a copy.")
+    base_image: str | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description=(
+            "For a copy, the image it copies, pinned by digest. The service builds it from a context holding only "
+            "a Dockerfile `FROM` this image, since it builds from contexts only."
+        ),
+    )
+    platform: str
+    registry: str
+    repository: str
+    tag: str = Field(description="The system tag the service publishes the image under.")
+    labels: dict[str, str] = Field(
+        default_factory=dict, exclude_if=lambda value: not value, description="The spec's `labels`."
+    )
+
+    @model_validator(mode="after")
+    def _a_context_or_a_copy(self) -> RemoteBuildImage:
+        """The step packs a context from exactly one of the two, so a row with both or neither can't be built."""
+        if (self.source is None) == (self.base_image is None):
+            raise ValueError(f"{self.name}: exactly one of source and base_image is set")
+        return self
+
+
+class RemoteBuildStepConfig(BaseModel):
+    images: list[RemoteBuildImage] = Field(min_length=1)
+    build_timeout_seconds: int = Field(gt=0)
+    settings: dict[str, str] = Field(default_factory=dict, description="`builder.remote.settings`, for the client.")
+    #: Whether a credential secret is configured: the step then refuses to run without it.
+    uses_credential: bool = False

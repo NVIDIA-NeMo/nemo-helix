@@ -21,7 +21,7 @@ guardable.
 | `relay-victim/` | deepagents | registered (Route A) | `telemetry:` block in `agent.yaml` — the adapter wires it, no code |
 | `hermes-victim/` | hermes | registered (Route A) | opt-in Hermes plugin, enabled in the Dockerfile; no `telemetry:` block |
 | `langchain-victim/` | langchain | BYO (Route B) | `middleware=[NemoRelayMiddleware()]` on `create_agent` |
-| `langgraph-victim/` | langgraph | BYO (Route B) | `create_tool_node` / `awrap_tool_call` on a hand-built `ToolNode` |
+| `langgraph-victim/` | langgraph | BYO (Route B) | `awrap_tool_call` on a hand-built `ToolNode`, `nemo_relay.llm.execute` in the model node |
 | `other-victim/` | other | BYO (Route B) | `nemo_relay.typed.tool_execute` called by hand, per tool call |
 
 **Registered vs BYO.** A registered agent is a Fabric spec (`nemo-agents-spec-v1`) the platform
@@ -36,5 +36,5 @@ between them is the Relay-attachment line. Read them side by side to see what ea
 of you. The two registered examples share the MCP `ledger` tool server for the same reason.
 
 Each subdirectory has its own README with the exact `nemo` commands. Start from the one that
-matches the agent you actually have; if you are unsure, the `nemo-agent-hardener` skill's
-`references/relay-attachment.md` walks the attachment decision.
+matches the agent you actually have; if you are unsure, Agent Hardener's
+[Relay connection guide](https://github.com/NVIDIA-NeMo/agent-hardener/blob/77611613e77b1d652ce5f8ff86a242fba9620bf7/agent_hardener/skills/agent-hardener/references/relay-connection.md) walks the attachment decision.

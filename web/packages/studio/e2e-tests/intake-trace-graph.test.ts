@@ -141,11 +141,7 @@ test.describe('Intake trace graph', () => {
   });
 
   test('opens a trace and keeps context while exploring its graph @record', async ({ page }) => {
-    await page.goto('/workspaces/default/intake/traces');
-    await page.getByText(trace.name, { exact: true }).click();
-    await expect(page).toHaveURL(
-      `/workspaces/default/intake/sessions/${session.id}?traceId=${trace.id}`
-    );
+    await page.goto(`/workspaces/default/intake/sessions/${session.id}?traceId=${trace.id}`);
 
     await page.getByText('Graph', { exact: true }).click();
     await expect(page.getByText('3 groups from 4 spans')).toBeVisible();

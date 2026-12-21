@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { ModelDeploymentStatus, type ModelEntity } from '@nemo/sdk/generated/platform/schema';
+import type { ModelEntity } from '@nemo/sdk/generated/platform/schema';
+import { ModelDeploymentStatus } from '@nemo/sdk/generated/platform/schema/ModelDeploymentStatus';
 import type { DeploymentIndicatorState } from '@studio/hooks/useModelDeploymentStatuses';
 import { getWorkspaceNewDeploymentRoute } from '@studio/routes/utils';
 
@@ -40,7 +41,9 @@ export function getDeployAction(
   state: DeploymentIndicatorState | undefined,
   model: ModelEntity
 ): DeployActionTarget | null {
-  if (!state) return null;
+  if (!state) {
+    return null;
+  }
 
   const offer =
     state.kind === 'not-deployed' ||
@@ -50,7 +53,9 @@ export function getDeployAction(
         state.status === ModelDeploymentStatus.DELETED ||
         state.status === ModelDeploymentStatus.LOST));
 
-  if (!offer) return null;
+  if (!offer) {
+    return null;
+  }
 
   // An adapter has no deployment of its own: it is loaded by whatever serves its
   // base model, so that is what the wizard is pointed at. The label stays "Deploy"

@@ -42,7 +42,7 @@ from nemo_evals.sdk.job_resources import AgentEvaluatorJobResource
 from nemo_evals.sdk.resources import Evaluator
 from nemo_evals.shared.metric_bundles.bundles import bundle_metric
 from nemo_evals.shared.metric_bundles.cloudpickle import CloudpickleMetricBundlePackager
-from nemo_helix_plugin.client.errors import UnprocessableEntityError
+from nemo_helix_plugin.client.errors import NotFoundError, UnprocessableEntityError
 from nemo_helix_plugin.client.types import RetryPolicy
 from nemo_helix_plugin.evals.client import EvaluatorClient
 from nemo_helix_plugin.files.client import FilesClient
@@ -115,7 +115,8 @@ def _stored_taskset(client: Evaluator) -> str:
     return taskset_name
 
 
-def test_a_live_gym_runner_submits_and_round_trips_through_the_service(subprocess_platform: str) -> None:
+@pytest.mark.parametrize("scoring", ["gym", "external"])
+def test_a_live_gym_runner_submits_and_round_trips_through_the_service(subprocess_platform: str, scoring) -> None:
     client = _evaluator(subprocess_platform)
     taskset_name = _stored_taskset(client)
 
@@ -133,6 +134,7 @@ def test_a_live_gym_runner_submits_and_round_trips_through_the_service(subproces
             hydra_params={"simple_agent": {"responses_api_agents": {"x": 1}}},
             env_vars={"WMT_TRANSLATION_COMET_PY_CACHE": "/shared/cache"},
             reward_key="score",
+            scoring=scoring,
         )
     )
 
@@ -143,24 +145,16 @@ def test_a_live_gym_runner_submits_and_round_trips_through_the_service(subproces
     )
     assert job.name, "the service returned no job name"
 
-    # The resource's own status route resolves for an agent job. Worth asserting rather than
-    # assuming: `job_route_base_url` builds the status path from `/evaluate/jobs` while agent jobs
-    # live under `/agent-evaluate/jobs`, and a review round questioned whether that 404s. It does
-    # not — the status lookup ignores the collection prefix — but nothing else covers it, since the
-    # execution path polls through `nhx.testing` rather than this resource.
-    status = job.get_job_status()
+    # A fresh client has only the job name, as it would after a notebook restart.
+    fresh = _evaluator(subprocess_platform)
+    with pytest.raises(NotFoundError, match="Evaluate job collection"):
+        fresh.get_job_resource(job.name)
+    reconnected = fresh.get_agent_eval_job_resource(job.name)
+    assert reconnected.job.id == job.job.id
+    status = reconnected.get_job_status()
     assert status.status, f"the agent job's status route returned no status: {status!r}"
 
-    # Read back over the wire rather than trusting the submit response, so what is asserted is what
-    # the service *stored*. Fetched with a plain GET because ``evaluator.get_job_resource`` is the
-    # row-evaluation reader — it validates the job's spec as an ``EvaluateSpec``, which an agent
-    # job's spec is not. An agent-job reader is worth having; it is not part of submission.
-    fetched = httpx.get(
-        f"{subprocess_platform}/apis/evals/v2/workspaces/{WORKSPACE}/agent-evaluate/jobs/{job.name}",
-        timeout=30,
-    )
-    assert fetched.status_code == 200, fetched.text
-    target = fetched.json()["spec"]["target"]
+    target = reconnected.job.spec.model_dump(mode="json")["target"]
 
     # The target survived as a Gym target carrying the runner's own settings, rather than defaults
     # or a different kind.
@@ -169,6 +163,7 @@ def test_a_live_gym_runner_submits_and_round_trips_through_the_service(subproces
     assert target["num_repeats"] == 3
     assert target["concurrency"] == 7
     assert target["reward_key"] == "score"
+    assert target["scoring"] == scoring
     assert target["bind_resources_server"] is False
     assert target["hydra_params"] == {"simple_agent": {"responses_api_agents": {"x": 1}}}
     assert target["env_vars"] == {"WMT_TRANSLATION_COMET_PY_CACHE": "/shared/cache"}

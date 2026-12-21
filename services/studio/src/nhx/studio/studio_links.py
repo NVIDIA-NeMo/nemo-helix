@@ -31,11 +31,6 @@ STUDIO_LINK_DESTINATIONS: dict[str, StudioLinkDestination] = {
         aliases=("workspace_home", "workspace_index"),
     ),
     "dashboard": StudioLinkDestination("Workspace dashboard", "/workspaces/{workspace}/dashboard"),
-    "assistant": StudioLinkDestination(
-        "NeMo Assistant",
-        "/workspaces/{workspace}/dashboard/assistant",
-        aliases=("claude_code", "claude_code_chat", "assistant_chat"),
-    ),
     "agents": StudioLinkDestination(
         "Agents",
         "/workspaces/{workspace}/agents",
@@ -94,7 +89,7 @@ STUDIO_LINK_DESTINATIONS: dict[str, StudioLinkDestination] = {
     ),
     "base_model_chat": StudioLinkDestination(
         "Chat with base model {name}",
-        "/workspaces/{workspace}/base-models/{name}?tab=chat-playground",
+        "/workspaces/{workspace}/base-models/{name}/chat",
         aliases=("base_model_playground", "base_model_chat_playground", "chat_with_base_model"),
         requires_name=True,
     ),
@@ -188,24 +183,26 @@ STUDIO_LINK_DESTINATIONS: dict[str, StudioLinkDestination] = {
     "filesets": StudioLinkDestination("Filesets", "/workspaces/{workspace}/filesets"),
     "fileset_new": StudioLinkDestination(
         "Create fileset",
-        "/workspaces/{workspace}/filesets/new",
+        "/workspaces/{workspace}/filesets/~new",
         aliases=("new_fileset", "create_fileset", "new_dataset", "create_dataset"),
-    ),
-    "fileset_panel": StudioLinkDestination(
-        "Fileset {name}",
-        "/workspaces/{workspace}/filesets/{name}",
-        aliases=("fileset_side_panel", "dataset_panel"),
-        requires_name=True,
     ),
     "fileset": StudioLinkDestination(
         "Fileset {name}",
-        "/workspaces/{workspace}/filesets/{name}/detail",
-        aliases=("fileset_detail", "fileset_detail_page", "dataset", "dataset_detail"),
+        "/workspaces/{workspace}/filesets/{name}",
+        aliases=(
+            "fileset_detail",
+            "fileset_detail_page",
+            "dataset",
+            "dataset_detail",
+            "fileset_panel",
+            "fileset_side_panel",
+            "dataset_panel",
+        ),
         requires_name=True,
     ),
     "fileset_file": StudioLinkDestination(
         "File {file_path}",
-        "/workspaces/{workspace}/filesets/{name}/file/{file_path}",
+        "/workspaces/{workspace}/filesets/{name}/files?file={file_path}",
         aliases=("dataset_file", "fileset_file_detail"),
         required_args=("name", "file_path"),
     ),
@@ -265,7 +262,7 @@ STUDIO_LINK_DESTINATIONS: dict[str, StudioLinkDestination] = {
     ),
     "data_designer": StudioLinkDestination(
         "Data Designer",
-        "/workspaces/{workspace}/data-designer",
+        "/workspaces/{workspace}/data-designer/jobs",
         aliases=("data_designer_jobs",),
     ),
     "data_designer_new": StudioLinkDestination(
@@ -275,7 +272,7 @@ STUDIO_LINK_DESTINATIONS: dict[str, StudioLinkDestination] = {
     ),
     "data_designer_job": StudioLinkDestination(
         "Data Designer job {name}",
-        "/workspaces/{workspace}/data-designer/{name}",
+        "/workspaces/{workspace}/data-designer/jobs/{name}",
         aliases=("data_designer_job_detail",),
         requires_name=True,
     ),
@@ -384,8 +381,6 @@ _STUDIO_LINK_DESTINATION_FEATURE_FLAGS: dict[str, tuple[str, ...]] = {
     "prompt_tuning": ("customizer_enabled",),
     # Studio only mounts the Monitor route behind MONITOR_ENABLED, not the agents gate.
     "agent_monitor": ("monitor_enabled",),
-    "fileset": ("fileset_details_enabled",),
-    "inference_providers": ("inference_provider_enabled",),
     "guardrails": ("guardrails_enabled",),
     "virtual_models": ("guardrails_enabled",),
     "virtual_model_chat": ("guardrails_enabled",),
@@ -397,15 +392,14 @@ _STUDIO_LINK_DESTINATION_FEATURE_FLAGS: dict[str, tuple[str, ...]] = {
     "intake_span": ("intake_enabled",),
     "members": ("members_enabled",),
     "experiment": ("experiment",),
-    "assistant": ("assistant_studio_enabled",),
     "experiment_group": ("experiment",),
     "experiment_detail": ("experiment",),
 }
 
 # Mirrors Studio's own DASHBOARD_ROUTE_ENABLED in web/packages/studio/src/constants/environment.ts:
-# the /dashboard page exists if either variant behind it is enabled.
+# the /dashboard page exists when the sandbox dashboard is enabled.
 _STUDIO_LINK_DESTINATION_ANY_FEATURE_FLAGS: dict[str, tuple[str, ...]] = {
-    "dashboard": ("assistant_studio_enabled", "dashboard_sandbox_enabled"),
+    "dashboard": ("dashboard_sandbox_enabled",),
 }
 
 _STUDIO_FEATURE_FLAG_MAPPINGS = {
@@ -475,9 +469,9 @@ def _feature_flag_enabled(value: str | None) -> bool:
 
 
 def feature_flags_from_config(config: StudioConfig) -> dict[str, bool]:
-    replacements = config.env_replacements
+    runtime_config = config.runtime_config
     return {
-        flag: _feature_flag_enabled(replacements.get(mapping.marker, mapping.default))
+        flag: _feature_flag_enabled(runtime_config.get(mapping.key, mapping.default))
         for flag, mapping in _STUDIO_FEATURE_FLAG_MAPPINGS.items()
     }
 

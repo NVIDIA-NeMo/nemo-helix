@@ -32,7 +32,7 @@ from __future__ import annotations
 import json
 import logging
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
@@ -73,6 +73,19 @@ logger = logging.getLogger(__name__)
 #: ATIF schema version the adapter emits.
 ATIF_SCHEMA_VERSION: Literal["ATIF-v1.7"] = "ATIF-v1.7"
 
+# Intake uses these trajectory keys for status, usage, evaluation identity and verifier results.
+_RESERVED_ATIF_EXTRA_KEYS = {
+    "error",
+    USAGE_SUPERSEDED_ATTRIBUTE,
+    "evaluation_context",
+    "verifier_result",
+    "verifier",
+    "task_id",
+    "task_name",
+    "trial_name",
+    "trial_uri",
+}
+
 #: Default ``agent.version`` when the run target carries none. Neither Model nor
 #: Agent has a version field today, and ATIF requires one (design doc §3.9 #6).
 DEFAULT_AGENT_VERSION = "unknown"
@@ -90,6 +103,19 @@ TEST_CASE_NAME_ATTRIBUTE = "nemo.test_case.name"
 AGENT_NAME_ATTRIBUTE = "gen_ai.agent.name"
 AGENT_VERSION_ATTRIBUTE = "gen_ai.agent.version"
 MODEL_NAME_ATTRIBUTE = "gen_ai.request.model"
+
+#: Key of the input a trial or its task was asked: a task's ``inputs`` or a trial's ``metadata``.
+INSTRUCTION_KEY = "instruction"
+
+
+def trial_instruction(trial: AgentEvalTrial, task: AgentEvalTask | None) -> str | None:
+    """The input the trial was asked: its own when it records one, otherwise its task's.
+
+    Trials that share a task can be asked different inputs, so a trial's own input wins and is
+    never filled from a sibling's.
+    """
+    value = trial.metadata.get(INSTRUCTION_KEY, task.inputs.get(INSTRUCTION_KEY) if task is not None else None)
+    return value if isinstance(value, str) and value else None
 
 
 def session_id_for(run_id: str, trial_id: str) -> str:
@@ -568,7 +594,7 @@ def _enrich_trial_boundary(
 
     by_id = {bytes(span.span_id): (span, attrs) for span, attrs in spans if span.trace_id == root.trace_id}
     root_kind = _boundary_kind(root_attributes)
-    instruction = task.inputs.get("instruction") if task is not None else None
+    instruction = trial_instruction(trial, task)
     output = trial.output.output_text if trial.output is not None else None
     for direction, authoritative, aliases in (
         (
@@ -666,13 +692,17 @@ def trial_to_atif_ingest(
     ended_at: datetime | None = None,
     steps: RecordedSteps | None = None,
     usage_superseded: bool = False,
+    input_text: str | None = None,
+    extra: Mapping[str, object] | None = None,
 ) -> AtifCreateParams:
     """Build the ATIF ingest params for a single Trial.
 
     ``steps`` carries the trial's real ATIF trajectory when it has one (see
-    :func:`atif_steps_from_trial`). Without it this falls back to a minimal single-step
-    trajectory holding the trial's final output text, which is all a runner that emits no
-    trajectory — Harbor's ``oracle``, for one — can offer. ``agent_version`` left at its default takes
+    :func:`atif_steps_from_trial`). Without it this falls back to a minimal trajectory holding the
+    trial's final output text, which is all a runner that emits no trajectory — Harbor's ``oracle``,
+    for one — can offer. ``input_text`` puts a ``user`` step ahead of that output, which is where
+    Intake reads the trace's input from; a recorded trajectory carries its own and is left as
+    recorded. ``agent_version`` left at its default takes
     the version the trajectory itself records, when it records one. ``ended_at`` gives a trajectory with
     no duration of its own the trial's runtime as an invocation window on its final step.
 
@@ -684,21 +714,33 @@ def trial_to_atif_ingest(
     span's ``start_time`` a function of the run, not of when it was published.
 
     ``usage_superseded`` marks the trajectory as one whose model calls the Inference Gateway recorded in the session
-    (``USAGE_SUPERSEDED_ATTRIBUTE``).
+    (``USAGE_SUPERSEDED_ATTRIBUTE``). Caller-supplied ``extra`` adds trajectory metadata.
+    Keys that Intake interprets as status, usage, evaluation context or verifier data
+    raise ``ValueError``.
     """
+    trajectory_extra = dict(extra or {})
+    reserved = _RESERVED_ATIF_EXTRA_KEYS.intersection(trajectory_extra)
+    if reserved:
+        raise ValueError(f"ATIF extra contains reserved keys: {', '.join(sorted(reserved))}")
+
     output_text = trial.output.output_text if trial.output is not None else None
     if agent_version == DEFAULT_AGENT_VERSION and steps is not None and steps.agent_version:
         agent_version = steps.agent_version
     agent: AtifAgentParam = {"name": agent_name, "version": agent_version}
     if model_name is not None:
         agent["model_name"] = model_name
-    step: AtifStepParam = {
-        "source": "agent",
-        "step_id": 1,
-        "message": output_text or "",
-        "timestamp": started_at,
-    }
-    step_payload: list[AtifStepParam] = list(steps.steps) if steps is not None else [step]
+    fallback: list[AtifStepParam] = []
+    if input_text is not None:
+        fallback.append({"source": "user", "step_id": 1, "message": input_text, "timestamp": started_at})
+    fallback.append(
+        {
+            "source": "agent",
+            "step_id": len(fallback) + 1,
+            "message": output_text or "",
+            "timestamp": started_at,
+        }
+    )
+    step_payload: list[AtifStepParam] = list(steps.steps) if steps is not None else fallback
     timed = steps.timed if steps is not None else False
     if ended_at is not None and not timed:
         final_step = step_payload[-1]
@@ -720,16 +762,15 @@ def trial_to_atif_ingest(
         "steps": step_payload,
         "evaluation_context": run_task_to_evaluation_context(trial, evaluation_name=evaluation_name),
     }
-    extra: dict[str, object] = {}
     if trial.error is not None:
         error: dict[str, object] = {"type": trial.error.type}
         if trial.error.message is not None:
             error["message"] = trial.error.message
-        extra["error"] = error
+        trajectory_extra["error"] = error
     if usage_superseded:
-        extra[USAGE_SUPERSEDED_ATTRIBUTE] = True
-    if extra:
-        body["extra"] = extra
+        trajectory_extra[USAGE_SUPERSEDED_ATTRIBUTE] = True
+    if trajectory_extra:
+        body["extra"] = trajectory_extra
     if final_metrics is not None:
         body["final_metrics"] = final_metrics
     return body

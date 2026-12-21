@@ -5,13 +5,17 @@ import { ControlledSelect } from '@nemo/common/src/components/form/ControlledSel
 import { ControlledSliderWithTextInput } from '@nemo/common/src/components/form/ControlledSliderWithTextInput';
 import { ControlledSwitch } from '@nemo/common/src/components/form/ControlledSwitch';
 import { ControlledTextInput } from '@nemo/common/src/components/form/ControlledTextInput';
-import { RadioCard } from '@nemo/common/src/components/RadioCard';
+import { AutomodelTrainingSpecFinetuningType } from '@nemo/sdk/generated/customizer/schema/AutomodelTrainingSpecFinetuningType';
+import { AutomodelTrainingSpecTrainingType } from '@nemo/sdk/generated/customizer/schema/AutomodelTrainingSpecTrainingType';
+import { UnslothTrainingSpecFinetuningType } from '@nemo/sdk/generated/customizer/schema/UnslothTrainingSpecFinetuningType';
 import {
-  AutomodelTrainingSpecFinetuningType,
-  AutomodelTrainingSpecTrainingType,
-  UnslothTrainingSpecFinetuningType,
-} from '@nemo/sdk/generated/customizer/schema';
-import { RadioGroupRoot, Stack, Text } from '@nvidia/foundations-react-core';
+  Flex,
+  RadioGroupInput,
+  RadioGroupItem,
+  RadioGroupRoot,
+  Stack,
+  Text,
+} from '@nvidia/foundations-react-core';
 import { TEACHER_PRECISION_ITEMS } from '@studio/components/NewCustomizationForm/constants';
 import { FormSection } from '@studio/components/NewCustomizationForm/FormSection';
 import {
@@ -96,6 +100,7 @@ export const TrainingMethodSection = () => {
     return (
       <FormSection title="Training Method">
         <RadioGroupRoot
+          kind="tile"
           name="rlTrainingType"
           value={rlTrainingType ?? 'dpo'}
           onValueChange={(v) => {
@@ -117,22 +122,21 @@ export const TrainingMethodSection = () => {
               { shouldValidate: true }
             );
           }}
-          className="w-full"
           disabled={disabled}
         >
           <div className="grid grid-cols-2 gap-4">
             {RL_TRAINING_TYPES.map((opt) => (
-              <RadioCard
-                key={opt.value}
-                value={opt.value}
-                label={<Text kind="body/bold/md">{opt.title}</Text>}
-                description={
-                  <Text className="text-secondary" kind="body/regular/md">
+              <RadioGroupItem key={opt.value}>
+                <Stack gap="density-xs" className="flex-1">
+                  <Flex align="center" justify="between" gap="density-md">
+                    <Text kind="body/bold/md">{opt.title}</Text>
+                    <RadioGroupInput value={opt.value} />
+                  </Flex>
+                  <Text kind="body/regular/md" color="secondary">
                     {opt.description}
                   </Text>
-                }
-                labelSide="left"
-              />
+                </Stack>
+              </RadioGroupItem>
             ))}
           </div>
         </RadioGroupRoot>
@@ -170,25 +174,25 @@ export const TrainingMethodSection = () => {
         <Stack gap="density-md">
           <Text kind="label/bold/md">Fine-tuning Type</Text>
           <RadioGroupRoot
+            kind="tile"
             name="finetuningType"
             value={finetuningType ?? ''}
             onValueChange={handleFinetuningChange}
-            className="w-full"
             disabled={disabled}
           >
             <div className="grid grid-cols-2 gap-4">
               {finetuningOptions.map((opt) => (
-                <RadioCard
-                  key={opt.value}
-                  value={opt.value}
-                  label={<Text kind="body/bold/md">{opt.title}</Text>}
-                  description={
-                    <Text className="text-secondary" kind="body/regular/md">
+                <RadioGroupItem key={opt.value}>
+                  <Stack gap="density-xs" className="flex-1">
+                    <Flex align="center" justify="between" gap="density-md">
+                      <Text kind="body/bold/md">{opt.title}</Text>
+                      <RadioGroupInput value={opt.value} />
+                    </Flex>
+                    <Text kind="body/regular/md" color="secondary">
                       {opt.description}
                     </Text>
-                  }
-                  labelSide="left"
-                />
+                  </Stack>
+                </RadioGroupItem>
               ))}
             </div>
           </RadioGroupRoot>
@@ -198,6 +202,7 @@ export const TrainingMethodSection = () => {
           <Stack gap="density-md">
             <Text kind="label/bold/md">Training Type</Text>
             <RadioGroupRoot
+              kind="tile"
               name="trainingType"
               value={trainingType ?? 'sft'}
               onValueChange={(v) =>
@@ -209,22 +214,21 @@ export const TrainingMethodSection = () => {
                   }
                 )
               }
-              className="w-full"
               disabled={disabled}
             >
               <div className="grid grid-cols-2 gap-4">
                 {AUTOMODEL_TRAINING_TYPES.map((opt) => (
-                  <RadioCard
-                    key={opt.value}
-                    value={opt.value}
-                    label={<Text kind="body/bold/md">{opt.title}</Text>}
-                    description={
-                      <Text className="text-secondary" kind="body/regular/md">
+                  <RadioGroupItem key={opt.value}>
+                    <Stack gap="density-xs" className="flex-1">
+                      <Flex align="center" justify="between" gap="density-md">
+                        <Text kind="body/bold/md">{opt.title}</Text>
+                        <RadioGroupInput value={opt.value} />
+                      </Flex>
+                      <Text kind="body/regular/md" color="secondary">
                         {opt.description}
                       </Text>
-                    }
-                    labelSide="left"
-                  />
+                    </Stack>
+                  </RadioGroupItem>
                 ))}
               </div>
             </RadioGroupRoot>

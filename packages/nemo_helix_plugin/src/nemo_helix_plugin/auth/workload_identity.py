@@ -61,6 +61,21 @@ def is_workload_identity_token_exchange_enabled() -> bool:
         raise WorkloadIdentityConfigError(message) from exc
 
 
+def get_workload_access_token_ttl_seconds() -> int | None:
+    """Return how long an exchanged workload access token lives, or None when that is unknown."""
+    try:
+        from nhx.common.config import get_auth_config
+
+        workload = get_auth_config().oidc.workload
+        return workload.token_ttl_seconds if workload is not None else None
+    except ImportError:
+        logger.debug("Could not resolve auth config for the workload access token lifetime", exc_info=True)
+        return None
+    except (RuntimeError, ValidationError):
+        logger.warning("Could not resolve auth config for the workload access token lifetime", exc_info=True)
+        return None
+
+
 def get_workload_identity_token_audience() -> str:
     """Return the Kubernetes projected service-account token audience for workload identity."""
     try:
@@ -93,6 +108,11 @@ def get_workload_delegation_audience() -> str:
     except (RuntimeError, ValidationError):
         logger.warning("Could not resolve auth config for workload delegation audience", exc_info=True)
         return DEFAULT_WORKLOAD_AUDIENCE
+
+
+def docker_job_workload_group(workspace: str) -> str:
+    """Stable actor group for verified Docker jobs, requiring explicit workspace role grants."""
+    return f"nhx:docker:jobs:{workspace}"
 
 
 def workload_delegation_expires_at(
@@ -128,10 +148,14 @@ def build_docker_opaque_workload_delegation(
     ttl_seconds_active: int,
     now: datetime.datetime | None = None,
     job_id: str | None = None,
+    job_uid: str | None = None,
     attempt_id: str | None = None,
     step_id: str | None = None,
 ) -> tuple[WorkloadDelegationEntity, str]:
-    """Build a Docker opaque-proof delegation row and the corresponding proof token."""
+    """Build a Docker opaque-proof delegation row and the corresponding proof token.
+
+    ``job_uid`` is the Job's immutable ID, which Auth mints into the exchanged token with ``attempt_id``.
+    """
     _validate_optional_job_fields(job_id=job_id, attempt_id=attempt_id, step_id=step_id)
     delegation_name = _docker_delegation_name_for_workload(
         scope=scope,
@@ -153,6 +177,7 @@ def build_docker_opaque_workload_delegation(
             workload_claim_id=scope.workload_claim_id,
             workload_generation=workload_generation,
             job_id=job_id,
+            job_uid=job_uid,
             attempt_id=attempt_id,
             step_id=step_id,
             auth_context=_copy_auth_context(auth_context),

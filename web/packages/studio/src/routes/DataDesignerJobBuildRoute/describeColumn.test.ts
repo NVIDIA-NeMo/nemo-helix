@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { SamplerType } from '@nemo/sdk/generated/data-designer/schema';
+import { SamplerType } from '@nemo/sdk/generated/data-designer/schema/SamplerType';
 import type { ColumnTypeOption } from '@studio/components/AddColumnPalette/types';
 import {
   type BuilderColumn,
@@ -11,7 +11,9 @@ import { describeColumn } from '@studio/routes/DataDesignerJobBuildRoute/describ
 
 const optionFor = (columnType: string, samplerType?: string): ColumnTypeOption => {
   const found = findColumnOption({ columnType, samplerType } as never);
-  if (!found) throw new Error(`no palette option for ${columnType}/${samplerType}`);
+  if (!found) {
+    throw new Error(`no palette option for ${columnType}/${samplerType}`);
+  }
   return found;
 };
 

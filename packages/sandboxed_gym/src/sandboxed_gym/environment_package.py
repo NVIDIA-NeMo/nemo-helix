@@ -24,8 +24,16 @@ IMAGE_ADAPTER_ALLOWLIST: dict[str, str] = {
 }
 #: Flat directory of ``.whl`` files that wheels-v1 installs with ``--no-index --find-links``.
 WHEELS_V1_SUBDIR = "wheels"
+#: Flat ``--find-links`` pool of what each image server's own ``uv.lock`` pins; never installed, so it may hold
+#: several versions of one distribution. Besides wheels it holds source archives (a lock's hash only matches the
+#: archive PyPI serves) and a marker the packager always writes, so even an otherwise empty pool is used.
+SERVER_WHEELS_SUBDIR = "server-wheels"
+SERVER_LOCKS_MARKER = "VENDORED_SERVER_LOCKS.txt"
+SERVER_SDIST_SUFFIXES = (".tar.gz", ".zip")
 #: Subdirectory for a custom Gym agent.
 CUSTOM_AGENT_SUBDIR = "responses_api_agents"
+#: Subdirectory for a custom Gym environment server.
+CUSTOM_ENVIRONMENT_SERVER_SUBDIR = "environment_servers"
 #: Subdirectory for a custom Gym resources server.
 CUSTOM_RESOURCES_SERVER_SUBDIR = "resources_servers"
 #: Gym model configs. A native-v1 ``config_paths`` entry may name one; other files in this tree are rejected.
@@ -180,6 +188,8 @@ class WheelsV1Package:
     config_paths: tuple[Path, ...]
     wheelhouse_path: Path
     wheel_files: tuple[Path, ...]
+    #: ``server-wheels/`` when the package ships one. Searched with ``--find-links``, never installed.
+    server_wheelhouse_path: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -191,6 +201,7 @@ class AdapterWheelsV1Package:
     config_paths: tuple[Path, ...]
     wheelhouse_path: Path
     wheel_files: tuple[Path, ...]
+    server_wheelhouse_path: Path | None = None
 
 
 EnvironmentPackage = NativeV1Package | WheelsV1Package | AdapterWheelsV1Package
@@ -305,6 +316,15 @@ def validate_environment_manifest_against_listing(
             "each agent and resources-server directory that ships code needs exactly one of requirements.txt or "
             "pyproject.toml "
             f"(Gym discovers servers by that file): {', '.join(bad_server_dirs)}"
+        )
+
+    allowed = (".whl", *SERVER_SDIST_SUFFIXES, f"/{SERVER_LOCKS_MARKER}")
+    server_wheels = (path for path in entries if path.startswith(f"{SERVER_WHEELS_SUBDIR}/"))
+    bad = [p for p in server_wheels if "/" in p.removeprefix(f"{SERVER_WHEELS_SUBDIR}/") or not p.endswith(allowed)]
+    if bad:
+        raise EnvironmentPackageError(
+            f"{SERVER_WHEELS_SUBDIR}/ must be flat and hold only wheels, source archives and the marker: "
+            f"{', '.join(bad)}"
         )
 
     if not _vendors_wheels(manifest):
@@ -518,6 +538,17 @@ def validate_environment_package_layout(
                 raise EnvironmentPackageError(f"wheel symlinks are not allowed: {wheel.relative_to(root).as_posix()}")
             _require_contained(root, wheel.resolve(), wheel.relative_to(root).as_posix())
 
+        server_wheelhouse = root / SERVER_WHEELS_SUBDIR
+        if server_wheelhouse.is_symlink():
+            raise EnvironmentPackageError(f"wheelhouse symlinks are not allowed: {SERVER_WHEELS_SUBDIR}")
+        if server_wheelhouse.exists():
+            for entry in _resolve_contained_directory(root, SERVER_WHEELS_SUBDIR).iterdir():
+                if entry.is_symlink():
+                    raise EnvironmentPackageError(
+                        f"wheel symlinks are not allowed: {entry.relative_to(root).as_posix()}"
+                    )
+                _require_contained(root, entry.resolve(), entry.relative_to(root).as_posix())
+
     validate_environment_manifest_against_listing(
         manifest,
         (path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()),
@@ -544,6 +575,8 @@ def load_environment_package(environment_root: str | Path) -> EnvironmentPackage
 
     wheelhouse_path = (root / WHEELS_V1_SUBDIR).resolve()
     wheel_files = tuple(path.resolve() for path in sorted(wheelhouse_path.glob("*.whl")))
+    server_wheelhouse = root / SERVER_WHEELS_SUBDIR
+    server_wheelhouse_path = server_wheelhouse.resolve() if any(server_wheelhouse.glob("*")) else None
     if isinstance(manifest, AdapterWheelsV1Manifest):
         return AdapterWheelsV1Package(
             root=root,
@@ -551,6 +584,7 @@ def load_environment_package(environment_root: str | Path) -> EnvironmentPackage
             config_paths=config_paths,
             wheelhouse_path=wheelhouse_path,
             wheel_files=wheel_files,
+            server_wheelhouse_path=server_wheelhouse_path,
         )
     return WheelsV1Package(
         root=root,
@@ -558,6 +592,7 @@ def load_environment_package(environment_root: str | Path) -> EnvironmentPackage
         config_paths=config_paths,
         wheelhouse_path=wheelhouse_path,
         wheel_files=wheel_files,
+        server_wheelhouse_path=server_wheelhouse_path,
     )
 
 

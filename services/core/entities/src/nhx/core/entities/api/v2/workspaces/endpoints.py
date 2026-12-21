@@ -32,6 +32,7 @@ from nhx.common.api.common import DeleteResponse, ErrorResponse, GenericSortFiel
 from nhx.common.api.filter import ComparisonOperation, FilterOperation, FilterOperator, LogicalOperation
 from nhx.common.auth.client import AuthClient
 from nhx.common.auth.models import Principal
+from nhx.common.auth.target import workspace_scoped_access
 from nhx.core.entities.api.dependencies import AuthClientDep, EntityRepository, WorkspaceRepository
 from nhx.core.entities.api.v2.utils import (
     ROLE_BINDING_ENTITY_TYPE,
@@ -150,6 +151,20 @@ async def _count_active_admins(
     return count
 
 
+async def _can_set_workspace_limits(auth_client: AuthClient, workspace: str | None) -> bool:
+    """Whether the caller may set workspace limits.
+
+    Editor already holds ``workspaces.update``, so limits get their own Admin check.
+    Pass ``workspace=None`` on create, where the creator is auto-granted Admin and so an
+    Admin check proves nothing: only platform admins and services may set limits then.
+    """
+    if not auth_client.auth_enabled or auth_client.principal.caller_kind == "service_principal":
+        return True
+    if await auth_client.has_role("system", "HelixAdmin"):
+        return True
+    return workspace is not None and await auth_client.has_role(workspace, "Admin")
+
+
 async def _delete_all_role_bindings(entity_repository: EntityRepository, workspace: str) -> list[Entity]:
     """Delete all role bindings in a workspace.
 
@@ -229,6 +244,12 @@ async def create_workspace(
             detail=f"Workspace names beginning with '{SAMPLE_WORKSPACE_PREFIX}' are reserved for the sample flow",
         )
 
+    if workspace.limits is not None and not await _can_set_workspace_limits(auth_client, None):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Setting workspace limits when creating a workspace requires a platform admin",
+        )
+
     existing = await workspace_repository.get_workspace_by_name(name=workspace.name)
     if existing:
         raise HTTPException(
@@ -240,6 +261,7 @@ async def create_workspace(
         new_workspace = await workspace_repository.create_workspace(
             name=workspace.name,
             description=workspace.description,
+            limits=workspace.limits,
             created_by=auth_client.principal.effective_id,
         )
     except IntegrityError as e:
@@ -367,6 +389,7 @@ async def list_workspaces(
 
 @router.get(
     "/v2/workspaces/{name}",
+    dependencies=[workspace_scoped_access(workspace_parameter="name")],
     response_model=Workspace,
     tags=[API_TAG],
     summary="Get workspace by ID",
@@ -383,10 +406,16 @@ async def list_workspaces(
 async def get_workspace(
     name: str,
     repository: WorkspaceRepository,
+    auth_client: AuthClientDep,
 ) -> Workspace:
     """Get workspace by name."""
+    expected_id = auth_client.scoped_workspace_id()
     workspace = await repository.get_workspace_by_name(name=name)
-    if workspace is None or workspace._deletion_stage is not None:
+    if (
+        workspace is None
+        or workspace._deletion_stage is not None
+        or (expected_id is not None and workspace.id != expected_id)
+    ):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Workspace '{name}' not found",
@@ -402,13 +431,16 @@ async def get_workspace(
     summary="Update workspace",
     responses={404: {"model": ErrorResponse, "description": "Workspace not found"}},
     description=textwrap.dedent("""
-        Update a workspace's description.
+        Update a workspace's description and/or limits.
+
+        Setting `limits` requires the Admin role on the workspace. Omitted fields are unchanged.
 
         Example:
         ```
         PUT /apis/entities/v2/workspaces/ml-team
         {
-            "description": "Updated description for ML Team"
+            "description": "Updated description for ML Team",
+            "limits": {"max_concurrent_jobs": 50}
         }
         ```
     """),
@@ -420,10 +452,16 @@ async def update_workspace(
     auth_client: AuthClientDep,
 ) -> Workspace:
     """Update workspace."""
+    if workspace_data.limits is not None and not await _can_set_workspace_limits(auth_client, name):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Setting workspace limits requires the Admin role on the workspace",
+        )
     try:
         workspace = await repository.update_workspace(
             name=name,
             description=workspace_data.description,
+            limits=workspace_data.limits,
             updated_by=auth_client.principal.effective_id,
         )
         if workspace is None:

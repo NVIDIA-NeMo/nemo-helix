@@ -6,11 +6,13 @@
 from __future__ import annotations
 
 import json
+import math
 from typing import Annotated, Literal, cast
 
 import typer
 from nemo_helix_plugin.cli import create_typer_app
 from nemo_helix_plugin.cli_codegen import handle_code_generation
+from nemo_helix_plugin.cli_confirm import confirm_destructive
 from nemo_helix_plugin.cli_error_handling import handle_errors
 from nemo_helix_plugin.cli_input import (
     build_request_body,
@@ -21,11 +23,16 @@ from nemo_helix_plugin.cli_input import (
 from nemo_helix_plugin.cli_kwargs import build_kwargs, merge_filter_dict
 from nemo_helix_plugin.cli_options import (
     OUTPUT_FORMAT_FLAGS,
+    AllPagesOption,
     EntityOutputFormatOption,
     ListOutputFormatOption,
     NoTruncateOption,
     OutputColumnsOption,
+    PageOption,
+    PageSizeOption,
     StreamOutputOption,
+    WorkspaceOption,
+    YesOption,
 )
 from nemo_helix_plugin.cli_output import (
     Column,
@@ -38,13 +45,15 @@ from nemo_helix_plugin.cli_pagination import (
     collect_offset_pages,
     warn_if_more_pages,
 )
-from nemo_helix_plugin.cli_state import CLIState, cli_state
+from nemo_helix_plugin.cli_state import CLIState, cli_state, resolve_cli_workspace, resolve_output_format
 from nemo_helix_plugin.cli_warnings import collect_warnings
+from nemo_helix_plugin.client.errors import NemoHTTPError
 from nemo_helix_plugin.intake.client import IntakeClient
 from nemo_helix_plugin.intake.types import (
     ANNOTATION_INPUT_ADAPTER,
     AtifCreateRequest,
     ChatCompletionsIngestRequest,
+    CompareEvaluationsQueryParams,
     DirectSpansIngestRequest,
     EvaluatorResultCreateRequest,
     ListAnnotationsQueryParams,
@@ -66,6 +75,7 @@ from nhx.intake.cli_commands.transcript import (
 
 app = create_typer_app(name="intake", help="Intake operations")
 annotations_app = create_typer_app(name="annotations", help="Manage annotations")
+evaluations_app = create_typer_app(name="evaluations", help="Manage evaluations")
 evaluator_results_app = create_typer_app(name="evaluator_results", help="Manage evaluator_results")
 ingest_app = create_typer_app(name="ingest", help="Ingest operations")
 ingest_atif_app = create_typer_app(name="atif", help="Manage atif")
@@ -78,6 +88,7 @@ spans_groups_app = create_typer_app(name="groups", help="Manage groups")
 traces_app = create_typer_app(name="traces", help="Manage traces")
 
 app.add_typer(annotations_app, name="annotations")
+app.add_typer(evaluations_app, name="evaluations")
 app.add_typer(evaluator_results_app, name="evaluator-results")
 app.add_typer(ingest_app, name="ingest")
 app.add_typer(sessions_app, name="sessions")
@@ -257,14 +268,14 @@ def list_traces(
             help="Response mode. summary returns root-span fields without payloads or rollups; preview adds token, cost, and span-count rollups plus 300-character input/output previews; detailed returns rollups and full payloads.",
         ),
     ] = None,
-    page: Annotated[int | None, typer.Option("--page", help="Page number.")] = None,
-    page_size: Annotated[int | None, typer.Option("--page-size", help="Page size.")] = None,
+    page: PageOption = None,
+    page_size: PageSizeOption = None,
     sort: Annotated[Literal["started_at", "-started_at"] | None, typer.Option("--sort")] = None,
     output_format: ListOutputFormatOption = None,
     no_truncate: NoTruncateOption = None,
     columns: OutputColumnsOption = None,
     stream: StreamOutputOption = False,
-    all_pages: Annotated[bool, typer.Option("--all-pages", help="Fetch all pages")] = False,
+    all_pages: AllPagesOption = False,
 ) -> None:
     """List Traces"""
     state = cli_state(ctx)
@@ -513,14 +524,14 @@ def list_spans(
             help="Response mode. summary omits payloads and raw attributes; preview includes input and output truncated to 300 characters; detailed returns full payloads and raw attributes.",
         ),
     ] = None,
-    page: Annotated[int | None, typer.Option("--page", help="Page number.")] = None,
-    page_size: Annotated[int | None, typer.Option("--page-size", help="Page size.")] = None,
+    page: PageOption = None,
+    page_size: PageSizeOption = None,
     sort: Annotated[Literal["started_at", "-started_at"] | None, typer.Option("--sort")] = None,
     output_format: ListOutputFormatOption = None,
     no_truncate: NoTruncateOption = None,
     columns: OutputColumnsOption = None,
     stream: StreamOutputOption = False,
-    all_pages: Annotated[bool, typer.Option("--all-pages", help="Fetch all pages")] = False,
+    all_pages: AllPagesOption = False,
 ) -> None:
     """List Spans"""
     state = cli_state(ctx)
@@ -649,8 +660,8 @@ def list_groups(
         str | None, typer.Option("--filter.tool-name", rich_help_panel="Filter Options")
     ] = None,
     filter_trace_id: Annotated[str | None, typer.Option("--filter.trace-id", rich_help_panel="Filter Options")] = None,
-    page: Annotated[int | None, typer.Option("--page", help="Page number.")] = None,
-    page_size: Annotated[int | None, typer.Option("--page-size", help="Page size.")] = None,
+    page: PageOption = None,
+    page_size: PageSizeOption = None,
     sort: Annotated[
         Literal["span_count", "-span_count", "started_at", "-started_at"] | None,
         typer.Option(
@@ -662,7 +673,7 @@ def list_groups(
     no_truncate: NoTruncateOption = None,
     columns: OutputColumnsOption = None,
     stream: StreamOutputOption = False,
-    all_pages: Annotated[bool, typer.Option("--all-pages", help="Fetch all pages")] = False,
+    all_pages: AllPagesOption = False,
 ) -> None:
     """List Span Groups"""
     state = cli_state(ctx)
@@ -759,6 +770,50 @@ def list_span_evaluator_results(
     )
 
 
+@evaluations_app.command("compare")
+@collect_warnings
+@handle_errors
+def compare_evaluations(
+    ctx: typer.Context,
+    baseline: Annotated[str, typer.Argument(help="Name of the baseline Evaluation.")],
+    candidate: Annotated[str, typer.Argument(help="Name of the candidate Evaluation.")],
+    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    metric: Annotated[
+        str,
+        typer.Option(
+            "--metric",
+            help=(
+                "Metric to compare: an evaluator as 'evaluators.<name>', or one of 'cost_usd', "
+                "'latency_ms', 'tokens'. Evaluator scores are higher-is-better; the rollup "
+                "metrics are lower-is-better."
+            ),
+        ),
+    ] = ...,  # ty: ignore[invalid-parameter-default]
+    output_format: EntityOutputFormatOption = None,
+) -> None:
+    """Compare two evaluations per test case on one metric.
+
+    Both runs' attempts are averaged per test case (a failed evaluator result scores 0;
+    an unscored attempt is omitted), the shared test cases are paired, and the result
+    reports the better/same/worse counts, the mean paired difference, a 95% bootstrap
+    interval over the paired mean differences, and P(candidate better).
+    """
+    state = cli_state(ctx)
+    resolved_output_format = state.get_output_format(output_format)
+
+    query_params: CompareEvaluationsQueryParams = {
+        "baseline": baseline,
+        "candidate": candidate,
+        "metric": metric,
+    }
+    kwargs = build_kwargs(workspace=workspace, query_params=query_params)
+    if handle_code_generation(IntakeClient, "compare_evaluations", kwargs, resolved_output_format, state):
+        return
+
+    result = state.typed_client(IntakeClient).compare_evaluations(workspace=workspace, query_params=query_params)
+    _format_entity(state, result, resolved_output_format)
+
+
 # ---------------------------------------------------------------------------
 # annotations
 # ---------------------------------------------------------------------------
@@ -828,6 +883,18 @@ def create_annotations(
         input_payload["name"] = name
     if exist_ok is not None:
         input_payload["exist_ok"] = exist_ok
+    # --value arrives as a string; numeric labels need a finite JSON number. --input-data
+    # (JSON/YAML) can also carry non-finite floats such as `.inf`, so check those too.
+    if input_payload.get("value_type") == "numeric" and isinstance(input_payload.get("value"), (str, float)):
+        error = typer.BadParameter("must be a finite number when --value-type is numeric", param_hint="--value")
+        try:
+            numeric_value = float(input_payload["value"])
+        except ValueError:
+            raise error from None
+        # float() accepts "nan" and "inf", which are not valid JSON numbers.
+        if not math.isfinite(numeric_value):
+            raise error
+        input_payload["value"] = numeric_value
     # Validate required fields are present after merging
     validate_required_fields(
         input_payload,
@@ -897,14 +964,14 @@ def list_annotations(
     filter_value_text: Annotated[
         str | None, typer.Option("--filter.value-text", rich_help_panel="Filter Options")
     ] = None,
-    page: Annotated[int | None, typer.Option("--page", help="Page number.")] = None,
-    page_size: Annotated[int | None, typer.Option("--page-size", help="Page size.")] = None,
+    page: PageOption = None,
+    page_size: PageSizeOption = None,
     sort: Annotated[Literal["created_at", "-created_at"] | None, typer.Option("--sort")] = None,
     output_format: ListOutputFormatOption = None,
     no_truncate: NoTruncateOption = None,
     columns: OutputColumnsOption = None,
     stream: StreamOutputOption = False,
-    all_pages: Annotated[bool, typer.Option("--all-pages", help="Fetch all pages")] = False,
+    all_pages: AllPagesOption = False,
 ) -> None:
     """List Annotations"""
     state = cli_state(ctx)
@@ -1125,14 +1192,14 @@ def list_evaluator_results(
         str | None, typer.Option("--filter.session-id", rich_help_panel="Filter Options")
     ] = None,
     filter_span_id: Annotated[str | None, typer.Option("--filter.span-id", rich_help_panel="Filter Options")] = None,
-    page: Annotated[int | None, typer.Option("--page", help="Page number.")] = None,
-    page_size: Annotated[int | None, typer.Option("--page-size", help="Page size.")] = None,
+    page: PageOption = None,
+    page_size: PageSizeOption = None,
     sort: Annotated[Literal["created_at", "-created_at", "value", "-value"] | None, typer.Option("--sort")] = None,
     output_format: ListOutputFormatOption = None,
     no_truncate: NoTruncateOption = None,
     columns: OutputColumnsOption = None,
     stream: StreamOutputOption = False,
-    all_pages: Annotated[bool, typer.Option("--all-pages", help="Fetch all pages")] = False,
+    all_pages: AllPagesOption = False,
 ) -> None:
     """List Evaluator Results"""
     state = cli_state(ctx)
@@ -1229,6 +1296,52 @@ def retrieve_sessions(
 
     result = state.typed_client(IntakeClient).get_session(id=id, workspace=workspace)
     _format_entity(state, result, resolved_output_format)
+
+
+@sessions_app.command("delete")
+@collect_warnings
+@handle_errors
+def delete_session(
+    ctx: typer.Context,
+    id: Annotated[str, typer.Argument(help="Session whose entire current telemetry will be deleted.")],
+    workspace: WorkspaceOption = None,
+    yes: YesOption = False,
+    output_format: EntityOutputFormatOption = None,
+) -> None:
+    """Delete one session's current telemetry (workspace Admin required).
+
+    An evaluation association found before the deletion writes blocks the request.
+    Use --yes for explicit confirmation in scripts.
+
+    After a storage failure, repeat the command with the same workspace and
+    session ID to repair incomplete deletion, even if sessions get returns 404.
+
+    Example: nemo intake sessions delete session-1 --workspace team-a --yes
+    """
+    state = cli_state(ctx)
+    resolved_output_format = resolve_output_format(ctx, output_format)
+    resolved_workspace = resolve_cli_workspace(ctx, workspace)
+    kwargs = {"id": id, "workspace": resolved_workspace}
+    if handle_code_generation(IntakeClient, "delete_session", kwargs, resolved_output_format, state, result="none"):
+        return
+    confirm_destructive(
+        f"Delete ALL current traces and spans in session '{id}' in workspace '{resolved_workspace}'?",
+        yes=yes,
+    )
+    try:
+        state.typed_client(IntakeClient).delete_session(**kwargs)
+    except NemoHTTPError as error:
+        guidance = {
+            403: "Requires intake.sessions.delete, workspace access, and write scope (workspace Admin by default).",
+            404: "Session is missing or already removed.",
+            409: "Deletion is blocked by an evaluation association or conflicting trace-index ownership.",
+            503: "Cleanup may be incomplete. Retry with the same workspace and session, "
+            "even if sessions get returns 404.",
+        }.get(error.status_code)
+        if guidance:
+            typer.echo(guidance, err=True)
+        raise
+    typer.echo(f"Deleted current telemetry for session '{id}' in workspace '{resolved_workspace}'.")
 
 
 # ---------------------------------------------------------------------------

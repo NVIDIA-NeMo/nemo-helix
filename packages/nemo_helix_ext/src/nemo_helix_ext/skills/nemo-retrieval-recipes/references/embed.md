@@ -12,14 +12,14 @@
 | 0+1 | `nemo data-designer retrieval-run` | both |
 | 2 Finetune | `nemo customization automodel --job-json <embed-job.json>`, where the file holds the Stage 2 spec below (`recipe: bi_encoder`) | model entity |
 | 3 Eval | `nemo evals retrieve-eval` | `eval_results.json` |
-| 4 Export | Automodel job writes both layouts. Set `training.retrieval.export.primary` to `onnx` or `hf`. Newer Retriever NIMs (2.2.0+) need `hf` at the fileset root. | Retriever NIM layout |
+| 4 Export | Automodel job writes both layouts. Set `training.retrieval.export.primary` to `onnx` or `hf`. Use `hf` for the Retriever NIM 2.2.0 example below. | Retriever NIM layout |
 | 5 Deploy | ModelDeployment + Retriever NIM 2.2.0 | `/v1/embeddings` |
 
 Default stop after `retrieve-eval`. Fileset-backed models must be served first
 (`deploy.md`). Do not run a separate export step. Primary vs alternate is a
 job setting: `training.retrieval.export.primary: hf` puts Hugging Face weights
-at the fileset root (ONNX under `alternates/onnx`). Retriever NIM 2.2.0 and
-newer require that HF-primary layout.
+at the fileset root (ONNX under `alternates/onnx`), where the tuned deployment
+in `deploy.md` looks by default.
 
 ## Commands
 
@@ -139,7 +139,8 @@ and mining caches remain under `additional/`.
 Stage 3 reads the frozen `eval_beir` subtree from the same job result.
 Both `target` and `baseline` must already have IGW providers (`deploy.md`) before submit.
 `query_prefix` / `passage_prefix` default to `query: ` / `passage: `, matching Stage 2
-training and Stage 1 mining.
+training and Stage 1 mining. If Stage 2 used other `training.retrieval.query_prefix` /
+`passage_prefix` values, pass those here for the best scores.
 
 ```bash
 nemo evals retrieve-eval --spec '{
@@ -160,10 +161,9 @@ nemo evals retrieve-eval --spec '{
 
 ## Stage 4 / deploy
 
-Confirm the fileset layout after the job; do not re-export. Newer Retriever
-NIMs load PyTorch weights, so set `training.retrieval.export.primary: hf` on
-the Automodel job (HF at the root, ONNX under `alternates/onnx`). Leave
-`primary: onnx` only for NIMs that still expect ONNX at the fileset root.
+Confirm the fileset layout after the job; do not re-export. If an existing
+job used `primary: onnx`, its PyTorch weights are under `alternates/hf`.
+Use the tuned path override in `deploy.md` for that layout.
 Set `training.retrieval.export.dimensions: true` for Matryoshka.
 
 Create Deployment Manager configs and wait for `READY` using `deploy.md`

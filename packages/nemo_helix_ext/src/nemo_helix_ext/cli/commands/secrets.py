@@ -37,10 +37,13 @@ from nemo_helix_ext.cli.core.help_formatter import collect_warnings, create_type
 from nemo_helix_ext.cli.core.pagination import PaginationType, warn_if_more_pages
 from nemo_helix_ext.cli.core.stdin_utils import resolve_secret_value, validate_required_fields
 from nemo_helix_ext.cli.core.types import (
+    AllPagesOption,
     EntityOutputFormatOption,
     ListOutputFormatOption,
     NoTruncateOption,
     OutputColumnsOption,
+    PageOption,
+    PageSizeOption,
     StreamOutputOption,
 )
 
@@ -368,13 +371,13 @@ def delete_secrets(
 def list_secrets(
     ctx: typer.Context,
     workspace: Annotated[str | None, typer.Option("--workspace")] = None,
-    page: Annotated[int | None, typer.Option("--page", help="Page number.")] = None,
-    page_size: Annotated[int | None, typer.Option("--page-size", help="Page size.")] = None,
+    page: PageOption = None,
+    page_size: PageSizeOption = None,
     output_format: ListOutputFormatOption = None,
     no_truncate: NoTruncateOption = None,
     columns: OutputColumnsOption = None,
     stream: StreamOutputOption = False,
-    all_pages: Annotated[bool, typer.Option("--all-pages", help="Fetch all pages")] = False,
+    all_pages: AllPagesOption = False,
 ) -> None:
     """List available secrets"""
     state: CLIContext = ctx.obj

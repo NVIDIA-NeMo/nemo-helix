@@ -152,6 +152,8 @@ docs/fern/versions/v[0-9]*.yml
 
 # Generated from k8s/helm/values.yaml + README.md at docs build time (docs/fern/scripts/sync-helm-docs.mjs)
 docs/helm/index.mdx
+# Generated from lockfiles and image pins by docs/fern/scripts/sync-library-versions.mjs.
+docs/fern/snippets/_snippets/library-versions.mdx
 
 # nektos/act files commonly used
 .act-variables
@@ -172,11 +174,6 @@ docs/superpowers/
 crash-dumps/
 # Locally built nemo-helix wheels for Dockerfile.fabric-local builds
 agents/*/wheelhouse/
-
-# Names a specific cloud project (bucket, service accounts, registry paths), so
-# it stays local. plugins/_temporary-scaled-evals/deploy/k8s/local.env.example is the
-# committed template.
-plugins/_temporary-scaled-evals/deploy/k8s/local.env
 
 # Renames
 services/core/auth/src/nmp/

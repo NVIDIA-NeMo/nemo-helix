@@ -23,6 +23,7 @@ from nemo_evals.harbor.remote.profile import ResolvedHarborSandboxPolicy, Resour
 from nemo_evals.harbor.remote.sandbox_policy import (
     compose_resources_violation,
     task_gpus_violation,
+    task_network_violation,
     task_resources_violation,
 )
 from nemo_evals.image_builds.models import ImageBuild
@@ -73,6 +74,7 @@ PreparationErrorCode = Literal[
     "unsupported_gpu_type",
     "gpu_request_exceeds_policy",
     "gpu_unsupported_by_backend",
+    "network_mode_unsupported",
     "resources_exceed_policy",
     # Prebuilt images (M3 story 2)
     "image_unavailable",
@@ -203,8 +205,9 @@ class ImageBuildPreparer:
         self, task: ResolvedTask, *, policy: ResolvedHarborSandboxPolicy, clients: PreparationClients
     ) -> PreparationCheck:
         """Reject non-Harbor tasks, tasks whose sandboxes (agent or separate verifier) ask for GPUs the profile
-        doesn't have or exceed its ceilings, and compose files that can't run as a pod. A compose file's notices
-        are returned with an accepted task.
+        doesn't have or exceed its ceilings, tasks narrower than public on a profile that uses its platform's network
+        rules, compose tasks on a backend profile, and compose files that can't run as a pod. A compose file's
+        notices are returned with an accepted task.
 
         Build roles can't show compose: a compose file whose only service is ``main`` builds just ``main``.
         So the archive is still read, for its compose file only.
@@ -222,6 +225,8 @@ class ImageBuildPreparer:
                 return _rejected(code=code, detail=detail)
             if (violation := task_resources_violation(task_config, policy)) is not None:
                 return _rejected(code="resources_exceed_policy", detail=violation)
+            if (violation := task_network_violation(task_config, policy)) is not None:
+                return _rejected(code="network_mode_unsupported", detail=violation)
             archive = await read_task_archive(clients.files, task.spec.source)
         except ImagePlanError as exc:
             return PreparationCheck(error=_plan_error(exc))
@@ -285,8 +290,18 @@ def _check_compose(task: ComposeTask, policy: ResolvedHarborSandboxPolicy) -> Pr
     """Reject a compose task that can't run as a pod, or whose services declare more than the policy allows.
 
     The parser's own message is the detail, so users see which key of which file is the problem. An accepted task
-    carries the parser's notices.
+    carries the parser's notices. A sandbox backend runs single-container tasks only, so a profile on one refuses
+    every compose task before anything is built.
     """
+    if policy.backend is not None:
+        return _rejected(
+            code="multi_container_not_yet_supported",
+            detail=(
+                f"sandbox profile {policy.profile!r} runs on the {policy.backend!r} sandbox backend, which runs "
+                "single-container tasks only; this task has a compose file"
+            ),
+        )
+
     try:
         services = check_compose_task(task)
     except ComposeError as exc:
@@ -332,6 +347,7 @@ def _from_build(build: ImageBuild, definition: ResolvedHarborTaskDefinition) -> 
             builder_image=image.builder_image,
             build_job=image.build_job,
             source_archive_digest=definition.source.files_hash if built else None,
+            platform=image.platform,
             runtime_config=image.runtime_config,
         )
         if image_type is None:

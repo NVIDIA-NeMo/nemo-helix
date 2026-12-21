@@ -169,7 +169,7 @@ export function resolveConfigModel(config: RailsConfig | undefined, configLabel:
 }
 
 /** What the run targeted, for stamping onto the record. */
-export interface RunRecordContext {
+interface RunRecordContext {
   /** Parent config db_version. Omitted for a draft run — a draft has no version. */
   configVersion?: number;
   /** True when the run targeted an unsaved draft. */
@@ -280,7 +280,9 @@ async function persistRun(
   try {
     return await write(check);
   } catch (error) {
-    if (!isVersionConflictError(error) || !check.parent) throw error;
+    if (!isVersionConflictError(error) || !check.parent) {
+      throw error;
+    }
     const latest = await getGuardrailCheck(workspace, check.name, check.parent);
     return write(latest);
   }

@@ -4,9 +4,10 @@
 """The agent-layer Job's work: make the layer's build context, have Builder build it, and record the result.
 
 The context is the task's environment context, or nothing for a prebuilt image. The generated Dockerfile, the agent
-to install, and the agent installer the Job's first step put on job storage are the build's mounts, apart from the
-context. Each goes up as a tar archive in a fileset of its own. Builder's name for the build is keyed by what the layer holds (the environment's files or image,
-the agent install, the installer and the platform), so tasks with the same environment share one build.
+to install, and the agent installer for the layer's platform, from those the Job's first step put on job storage, are
+the build's mounts, apart from the context. Each goes up as a tar archive in a fileset of its own. Builder's name for
+the build is keyed by what the layer holds (the environment's files or image, the agent install, the installer and the
+platform), so tasks with the same environment share one build.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
+from platform import machine
 
 from nemo_builder_plugin.identity import normalize_reference
 from nemo_builder_plugin.schema import BuildMount, FileSetSource
@@ -34,15 +36,14 @@ from nemo_evals.agent_layers.dockerfile import (
     LAYER_DOCKERFILE,
     layer_dockerfile,
 )
-from nemo_evals.agent_layers.models import AgentLayerEntity, layer_entity_name
+from nemo_evals.agent_layers.models import AgentLayerEntity
 from nemo_evals.api.task_definitions.harbor import HarborTaskDefinition
-from nemo_evals.entities import TaskEntity, TaskRevisionEntity
-from nemo_evals.image_builds.builder import ImageBuilder, adopt_or_build, usable_build
+from nemo_evals.entities import TaskRevisionEntity
+from nemo_evals.image_builds.builder import ImageBuilder, adopt_or_build, published_platform, usable_build
 from nemo_evals.image_builds.models import TERMINAL_BUILD_STATUSES, TERMINAL_IMAGE_STATUSES, BuildImage
 from nemo_evals.image_builds.planning import MAIN_SERVICE, ImagePlanError, TaskArchive, parse_task_config, plan_images
 from nemo_evals.image_builds.runner import apply_builder_image, downloaded_archive, refresh_images
-from nemo_evals.revisions import get_revision
-from nemo_helix_plugin.entities import EntityClient
+from nemo_evals.job_records import JobRecords, RecordConflictError
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.files.types import CreateFilesetRequest
 from pydantic import BaseModel, ConfigDict
@@ -59,6 +60,7 @@ MOUNTS_ROOT = "mounts"
 #: The generated Dockerfile, where the build reads it: in the agent's mount.
 MOUNTED_DOCKERFILE = f"{AGENT_MOUNT}/{LAYER_DOCKERFILE}"
 _BUILDER_NAME_PREFIX = "harbor-agent-"
+_ARCHITECTURES = {"x86_64": "amd64", "aarch64": "arm64"}
 
 
 class AgentLayerBuildSpec(BaseModel):
@@ -73,41 +75,84 @@ class AgentLayerBuildSpec(BaseModel):
     attempt: int
 
 
+#: A layer's record, and the revision it builds on or why that revision can't be read.
+LayerRecords = JobRecords[AgentLayerEntity, TaskRevisionEntity | str]
+
+
 async def run_agent_layer_build(
-    spec: AgentLayerBuildSpec,
+    records: LayerRecords,
     *,
-    entities: EntityClient,
     files: AsyncFilesClient,
     builder: ImageBuilder,
-    installer: Path,
+    installers: Path,
     poll_interval: float = DEFAULT_POLL_INTERVAL_SECONDS,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> AgentLayerEntity:
-    """Build one attempt's layer, recording progress on its record; ``installer`` is the installer's tar archive."""
-    head = await entities.get(TaskEntity, name=spec.task, workspace=spec.workspace)
-    layer = await entities.get(
-        AgentLayerEntity,
-        name=layer_entity_name(spec.revision_digest, spec.agent_key, spec.attempt),
-        workspace=spec.workspace,
-        parent=head.id,
-    )
+    """Build one attempt's layer, recording progress on its record; ``installers`` holds an installer archive per
+    platform, ``<os>-<arch>.tar.gz``.
+
+    Returns the record as last stored. When a write is refused because the record changed since, the build stops
+    without writing again.
+    """
+    layer, revision = await records.load()
     if layer.status in TERMINAL_BUILD_STATUSES:
         return layer
     try:
-        revision = await get_revision(entities, TaskRevisionEntity, head, spec.revision_digest)
-        if not isinstance(revision.spec, HarborTaskDefinition):
-            return await _fail(entities, layer, f"task {layer.task} is not a Harbor task")
-        image = await _submit(spec, layer, revision.spec, files=files, builder=builder, installer=installer)
-    except ImagePlanError as exc:
-        return await _fail(entities, layer, str(exc))
+        return await _build(
+            layer,
+            revision,
+            records=records,
+            files=files,
+            builder=builder,
+            installers=installers,
+            poll_interval=poll_interval,
+            timeout=timeout,
+            sleep=sleep,
+            clock=clock,
+        )
+    except RecordConflictError as exc:
+        logger.info("Agent layer %s of %s changed since this Job read it; stopping: %s", layer.name, layer.task, exc)
+        return records.acknowledged
     except Exception as exc:
         logger.exception("Agent layer %s of %s raised", layer.name, layer.task)
-        return await _fail(entities, layer, f"agent-layer error: {exc}")
+        try:
+            # A write whose response was lost may have committed: settle it first, so the failure is written at the
+            # version stored and an ending it already recorded is kept.
+            await records.resend_unconfirmed()
+            if records.acknowledged.status in TERMINAL_BUILD_STATUSES:
+                return records.acknowledged
+            # At the version last stored: refused if anyone has written or ended the record since.
+            return await _fail(records, records.acknowledged.model_copy(deep=True), f"agent-layer error: {exc}")
+        except RecordConflictError:
+            return records.acknowledged
+
+
+async def _build(
+    layer: AgentLayerEntity,
+    revision: TaskRevisionEntity | str,
+    *,
+    records: LayerRecords,
+    files: AsyncFilesClient,
+    builder: ImageBuilder,
+    installers: Path,
+    poll_interval: float,
+    timeout: float,
+    sleep: Callable[[float], Awaitable[None]],
+    clock: Callable[[], float],
+) -> AgentLayerEntity:
+    if isinstance(revision, str):
+        return await _fail(records, layer, f"agent-layer error: {revision}")
+    if not isinstance(revision.spec, HarborTaskDefinition):
+        return await _fail(records, layer, f"task {layer.task} is not a Harbor task")
+    try:
+        image = await _submit(layer, revision.spec, files=files, builder=builder, installers=installers)
+    except ImagePlanError as exc:
+        return await _fail(records, layer, str(exc))
     layer.status = "running"
     layer.image = image
-    layer = await entities.update(layer)
+    layer = await records.save(layer)
     started = clock()
     while layer.image is not None and layer.image.status not in TERMINAL_IMAGE_STATUSES:
         if clock() - started > timeout:
@@ -116,22 +161,21 @@ async def run_agent_layer_build(
             break
         await sleep(poll_interval)
         if await refresh_images(builder, [layer.image]):
-            layer = await entities.update(layer)
+            layer = await records.save(layer)
     assert layer.image is not None
     layer.status = "ready" if layer.image.status == "ready" else "failed"
     layer.error = layer.image.error if layer.status == "failed" else None
     logger.info("Agent layer %s of %s finished %s", layer.name, layer.task, layer.status)
-    return await entities.update(layer)
+    return await records.save(layer)
 
 
 async def _submit(
-    spec: AgentLayerBuildSpec,
     layer: AgentLayerEntity,
     definition: HarborTaskDefinition,
     *,
     files: AsyncFilesClient,
     builder: ImageBuilder,
-    installer: Path,
+    installers: Path,
 ) -> BuildImage:
     """Use the build of the same layer another task made, or make the layer's context and have Builder build it.
 
@@ -147,13 +191,20 @@ async def _submit(
             main = await asyncio.to_thread(_plan_main, definition, archive)
             base_image = _base_image(main.image, layer.environment_digest) if main.image is not None else None
             environment = main.context_digest if base_image is None else base_image
+            # The platform the run's image build chose for the environment image, so the layer matches the image the
+            # run prepared; asking the registry again could fail and fall back to the node's platform. The registry
+            # only for a layer recorded without one, before the run carried it.
+            platform = layer.platform or main.platform
+            if platform is None and base_image is not None:
+                platform = await published_platform(builder, base_image)
             name = layer_builder_name(
-                environment=environment or "", agent_key=spec.agent_key, user=user, platform=main.platform
+                environment=environment or "", agent_key=layer.agent_key, user=user, platform=platform
             )
             built = await usable_build(builder, name, built_after=layer.built_after)
             if built is None:
                 environment_dockerfile = await asyncio.to_thread(_stage_environment, main, archive, context)
         if built is None:
+            installer = installer_archive(installers, platform)
             mounted = Path(scratch) / MOUNTS_ROOT
             (mounted / AGENT_DIR).mkdir(parents=True)
             # In the agent's mount, not the context: a task's `COPY . .` would copy it into the image.
@@ -166,14 +217,14 @@ async def _submit(
             agent = {**layer.agent.model_dump(mode="json"), "user": user}
             (mounted / AGENT_DIR / AGENT_FILE).write_text(json.dumps(agent), encoding="utf-8")
             await asyncio.to_thread(_unpack, installer, mounted / INSTALLER_DIR)
-            source, mounts = await _upload_context(files, spec.workspace, name, Path(scratch))
+            source, mounts = await _upload_context(files, layer.workspace, name, Path(scratch))
             built = await adopt_or_build(
                 builder,
                 name=name,
                 source=source,
                 dockerfile=MOUNTED_DOCKERFILE,
                 mounts=mounts,
-                platform=main.platform,
+                platform=platform,
                 built_after=layer.built_after,
             )
     image = BuildImage(
@@ -182,7 +233,7 @@ async def _submit(
         context_path=CONTEXT_ROOT,
         dockerfile=MOUNTED_DOCKERFILE,
         context_digest=main.context_digest,
-        platform=main.platform,
+        platform=platform,
         builder_image=built.name,
         build_job=built.provenance.job.rpartition("/")[2],
     )
@@ -197,6 +248,24 @@ def _base_image(image: str, digest: str | None) -> str:
     """
     reference = normalize_reference(image)
     return str(replace(reference, tag=None, digest=digest) if digest is not None else reference)
+
+
+def installer_archive(installers: Path, platform: str | None) -> Path:
+    """The installer in ``installers`` for a layer built for ``platform``, or for None, the deployment's default, which
+    is the nodes' own platform.
+
+    Raises:
+        ImagePlanError: There is no installer for that platform.
+    """
+    if platform is None:
+        architecture = machine().lower()
+        platform = f"linux/{_ARCHITECTURES.get(architecture, architecture)}"
+    path = installers / f"{platform.replace('/', '-')}.tar.gz"
+    if not path.is_file():
+        raise ImagePlanError(
+            "installer_unavailable", f"the agent installer isn't built for {platform}, the environment image's platform"
+        )
+    return path
 
 
 def install_user(agent_user: str | int | None, image_user: str | None) -> str | int | None:
@@ -304,8 +373,8 @@ def _pack(directory: Path, archive: Path, arcname: str) -> None:
         tar.add(directory, arcname=arcname)
 
 
-async def _fail(entities: EntityClient, layer: AgentLayerEntity, error: str) -> AgentLayerEntity:
+async def _fail(records: LayerRecords, layer: AgentLayerEntity, error: str) -> AgentLayerEntity:
     layer.status = "failed"
     layer.error = error
     logger.info("Agent layer %s of %s failed: %s", layer.name, layer.task, error)
-    return await entities.update(layer)
+    return await records.save(layer)

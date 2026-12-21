@@ -45,7 +45,7 @@ spec:
 {{- end }}
       serviceAccountName: {{ include "nhx-core.controllerServiceAccountName" . }}
       securityContext:
-        {{- include "nemo-common.podSecurityContext" (dict "global" .Values.podSecurityContext "local" .Values.core.controller.podSecurityContext) | nindent 8 }}
+        {{- include "nemo-common.podSecurityContext" (dict "global" .Values.podSecurityContext "local" .Values.core.controller.podSecurityContext "globalIds" true) | nindent 8 }}
       containers:
         - name: nhx-core
           securityContext:
@@ -60,6 +60,7 @@ spec:
             - {{ . | quote }}
             {{- end }}
           env:
+            {{- include "nemo-helix.preferDualStackEnv" . | nindent 12 }}
             - name: NHX_CONFIG_FILE_PATH
               value: /etc/nhx/config.yaml
             - name: NHX_BASE_URL
@@ -124,6 +125,9 @@ spec:
             - name: config
               mountPath:  /etc/nhx/config.yaml
               subPath: config.yaml
+            {{- if include "nemo-helix.tokenSigningWorkloadMountEnabled" . }}
+            {{- include "nemo-helix.tokenSigningVolumeMount" . | nindent 12 }}
+            {{- end }}
             {{- with .Values.core.controller.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -131,6 +135,9 @@ spec:
         - name: config
           configMap:
             name: {{ include "nemo-helix.platform-configmap" . }}
+        {{- if include "nemo-helix.tokenSigningWorkloadMountEnabled" . }}
+        {{- include "nemo-helix.tokenSigningVolume" . | nindent 8 }}
+        {{- end }}
         {{- with .Values.core.controller.extraVolumes }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

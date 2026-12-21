@@ -48,6 +48,7 @@ class MintSpec:
     expires_in: int = 3600  # negative -> already expired
     kid: str = KID_ACTIVE  # KID_ROGUE -> signature by an unpublished key
     unsigned: bool = False  # True -> alg=none token
+    email_verified: bool | None = True  # None -> omit the claim
 
 
 class MiniOIDCIssuer:
@@ -137,6 +138,8 @@ class MiniOIDCIssuer:
             claims["aud"] = spec.audience
         if spec.email is not None:
             claims["email"] = spec.email
+            if spec.email_verified is not None:
+                claims["email_verified"] = spec.email_verified
         if spec.groups:
             claims["groups"] = spec.groups
         if spec.scopes:

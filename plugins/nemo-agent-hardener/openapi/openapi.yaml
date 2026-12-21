@@ -18,6 +18,34 @@ paths:
                 additionalProperties: true
                 type: object
                 title: Response Healthz Apis Agent Hardener V1 Healthz Get
+  /apis/agent-hardener/v2/workspaces/{workspace}/execution:
+    get:
+      tags:
+      - Agent Hardener Manifests
+      summary: Get Execution Settings
+      description: How war-games run on this deployment, so Studio asks for a victim
+        image only where a run needs one.
+      operationId: get_execution_settings_apis_agent_hardener_v2_workspaces__workspace__execution_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExecutionSettings'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /apis/agent-hardener/v2/workspaces/{workspace}/jobs:
     post:
       tags:
@@ -649,7 +677,22 @@ paths:
       - Agent Hardener Manifests
       summary: Create Manifest
       description: '`init`: resolve the named source into a manifest and persist it
-        by ``name``.'
+        by ``name``.
+
+
+        With ``update_existing``, a project upload on a name that already holds a
+        project manifest updates
+
+        that manifest in place (200, not 201): a project has no registered agent to
+        `refresh` from, so
+
+        re-uploading it is how it takes changes. The flag is opt-in so a form that
+        means "create" cannot
+
+        replace someone''s manifest by reusing its name. Any other collision is refused
+        before anything is
+
+        resolved or uploaded, so a refusal leaves no orphaned scaffold behind.'
       operationId: create_manifest_apis_agent_hardener_v2_workspaces__workspace__manifests_post
       parameters:
       - name: workspace
@@ -667,6 +710,12 @@ paths:
       responses:
         '201':
           description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentHardenerManifest'
+        '200':
+          description: Project manifest updated in place (`update_existing`).
           content:
             application/json:
               schema:
@@ -1037,6 +1086,38 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+    post:
+      tags:
+      - Agent Hardener Runs
+      summary: Create Run
+      description: Record a new war-game run.
+      operationId: create_run_apis_agent_hardener_v2_workspaces__workspace__runs_post
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RunRecord'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentHardenerRun'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /apis/agent-hardener/v2/workspaces/{workspace}/runs/{name}:
     get:
       tags:
@@ -1070,12 +1151,50 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+    put:
+      tags:
+      - Agent Hardener Runs
+      summary: Update Run
+      description: Replace a run record's fields (e.g. running -> completed).
+      operationId: update_run_apis_agent_hardener_v2_workspaces__workspace__runs__name__put
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RunRecord'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentHardenerRun'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
     delete:
       tags:
       - Agent Hardener Runs
       summary: Delete Run
-      description: Delete a war-game run record. The underlying platform job is cancelled/deleted
-        separately.
+      description: Delete a war-game run record and, by cascade, its events. The platform
+        job is cancelled/deleted separately.
       operationId: delete_run_apis_agent_hardener_v2_workspaces__workspace__runs__name__delete
       parameters:
       - name: workspace
@@ -1207,7 +1326,8 @@ paths:
       tags:
       - Agent Hardener Events
       summary: Ingest Event
-      description: Ingest one run event (the run's EventBus POSTs here).
+      description: Ingest one run event (the run's EventBus POSTs here); a resent
+        event is stored once.
       operationId: ingest_event_apis_agent_hardener_v2_workspaces__workspace__runs__name__events_post
       parameters:
       - name: workspace
@@ -1241,13 +1361,7 @@ paths:
       tags:
       - Agent Hardener Events
       summary: Get Events
-      description: 'Return all persisted run events with sequence id greater than
-        *after*.
-
-
-        Falls back to downloading from the run''s ``events_fileset`` when the local
-
-        file is absent (e.g. after a pod restart).'
+      description: Return the run's events with sequence id greater than *after*.
       operationId: get_events_apis_agent_hardener_v2_workspaces__workspace__runs__name__events_get
       parameters:
       - name: workspace
@@ -1837,6 +1951,561 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /apis/agent-hardener/v2/workspaces/{workspace}/victim-context/jobs:
+    post:
+      tags:
+      - Agent Hardener Victim Context Jobs
+      summary: Create Job
+      operationId: create_job_apis_agent_hardener_v2_workspaces__workspace__victim_context_jobs_post
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VictimContextJobRequest'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VictimContextJob'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    get:
+      tags:
+      - Agent Hardener Victim Context Jobs
+      summary: List Jobs
+      operationId: list_jobs_apis_agent_hardener_v2_workspaces__workspace__victim_context_jobs_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: sort
+        in: query
+        required: false
+        schema:
+          allOf:
+          - $ref: '#/components/schemas/VictimContextJobsSortField'
+          description: The field to sort by. To sort in decreasing order, use `-`
+            in front of the field name.
+          default: -created_at
+        description: The field to sort by. To sort in decreasing order, use `-` in
+          front of the field name.
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          description: Page number.
+          default: 1
+          title: Page
+        description: Page number.
+      - name: page_size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 1000
+          minimum: 1
+          description: Page size.
+          default: 10
+          title: Page Size
+        description: Page size.
+      - in: query
+        name: filter
+        style: deepObject
+        required: false
+        explode: true
+        schema:
+          $ref: '#/components/schemas/VictimContextJobsListFilter'
+        description: Filter jobs on various criteria.
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VictimContextJobsPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/agent-hardener/v2/workspaces/{workspace}/victim-context/jobs/{job}/results/{name}:
+    get:
+      tags:
+      - Agent Hardener Victim Context Jobs
+      summary: Get Job Result
+      operationId: get_job_result_apis_agent_hardener_v2_workspaces__workspace__victim_context_jobs__job__results__name__get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: job
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Job
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HelixJobResultResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/agent-hardener/v2/workspaces/{workspace}/victim-context/jobs/{job}/results/{name}/download:
+    get:
+      tags:
+      - Agent Hardener Victim Context Jobs
+      summary: Download Job Result
+      operationId: download_job_result_apis_agent_hardener_v2_workspaces__workspace__victim_context_jobs__job__results__name__download_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: job
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Job
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '404':
+          description: Not Found
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/agent-hardener/v2/workspaces/{workspace}/victim-context/jobs/{name}:
+    get:
+      tags:
+      - Agent Hardener Victim Context Jobs
+      summary: Get Job
+      operationId: get_job_apis_agent_hardener_v2_workspaces__workspace__victim_context_jobs__name__get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VictimContextJob'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    patch:
+      tags:
+      - Agent Hardener Victim Context Jobs
+      summary: Update Job
+      operationId: update_job_apis_agent_hardener_v2_workspaces__workspace__victim_context_jobs__name__patch
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VictimContextJobUpdate'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VictimContextJob'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      tags:
+      - Agent Hardener Victim Context Jobs
+      summary: Delete Job
+      operationId: delete_job_apis_agent_hardener_v2_workspaces__workspace__victim_context_jobs__name__delete
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      responses:
+        '204':
+          description: Successful Response
+        '404':
+          description: Job not Found
+        '409':
+          description: Job is not in a terminal state
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/agent-hardener/v2/workspaces/{workspace}/victim-context/jobs/{name}/attempts:
+    get:
+      tags:
+      - Agent Hardener Victim Context Jobs
+      summary: List Job Attempts
+      operationId: list_job_attempts_apis_agent_hardener_v2_workspaces__workspace__victim_context_jobs__name__attempts_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      - name: sort
+        in: query
+        required: false
+        schema:
+          enum:
+          - seq
+          - -seq
+          type: string
+          default: -seq
+          title: Sort
+      - name: filter
+        in: query
+        required: false
+        schema:
+          title: Filter
+          type: string
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          description: Page number.
+          default: 1
+          title: Page
+        description: Page number.
+      - name: page_size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 1000
+          minimum: 1
+          description: Page size.
+          default: 25
+          title: Page Size
+        description: Page size.
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VictimContextJobAttemptsPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/agent-hardener/v2/workspaces/{workspace}/victim-context/jobs/{name}/attempts/{attempt}:
+    get:
+      tags:
+      - Agent Hardener Victim Context Jobs
+      summary: Get Job Attempt
+      operationId: get_job_attempt_apis_agent_hardener_v2_workspaces__workspace__victim_context_jobs__name__attempts__attempt__get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      - name: attempt
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Attempt
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VictimContextJobAttempt'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/agent-hardener/v2/workspaces/{workspace}/victim-context/jobs/{name}/cancel:
+    post:
+      tags:
+      - Agent Hardener Victim Context Jobs
+      summary: Cancel Job
+      operationId: cancel_job_apis_agent_hardener_v2_workspaces__workspace__victim_context_jobs__name__cancel_post
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VictimContextJob'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/agent-hardener/v2/workspaces/{workspace}/victim-context/jobs/{name}/logs:
+    get:
+      tags:
+      - Agent Hardener Victim Context Jobs
+      summary: Get Job Logs
+      operationId: get_job_logs_apis_agent_hardener_v2_workspaces__workspace__victim_context_jobs__name__logs_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      - name: limit
+        in: query
+        required: false
+        schema:
+          title: Limit
+          type: integer
+      - name: page_cursor
+        in: query
+        required: false
+        schema:
+          title: Page Cursor
+          type: string
+      - name: tail
+        in: query
+        required: false
+        schema:
+          title: Tail
+          type: integer
+          maximum: 10000
+          exclusiveMinimum: 0
+      - name: attempt_id
+        in: query
+        required: false
+        schema:
+          title: Attempt Id
+          type: string
+      - name: step_id
+        in: query
+        required: false
+        schema:
+          title: Step Id
+          type: string
+      - name: task_id
+        in: query
+        required: false
+        schema:
+          title: Task Id
+          type: string
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HelixJobLogPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/agent-hardener/v2/workspaces/{workspace}/victim-context/jobs/{name}/results:
+    get:
+      tags:
+      - Agent Hardener Victim Context Jobs
+      summary: List Job Results
+      operationId: list_job_results_apis_agent_hardener_v2_workspaces__workspace__victim_context_jobs__name__results_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      - name: attempt_id
+        in: query
+        required: false
+        schema:
+          title: Attempt Id
+          type: string
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HelixJobListResultResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/agent-hardener/v2/workspaces/{workspace}/victim-context/jobs/{name}/status:
+    get:
+      tags:
+      - Agent Hardener Victim Context Jobs
+      summary: Get Job Status
+      operationId: get_job_status_apis_agent_hardener_v2_workspaces__workspace__victim_context_jobs__name__status_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HelixJobStatusResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
 components:
   schemas:
     AgentHardenerManifest:
@@ -1909,6 +2578,13 @@ components:
           description: In-container glob patterns scoping which processes may egress;
             agent-hardener requires them because the layout of an image it did not
             write cannot be inferred.
+        victim_image:
+          type: string
+          title: Victim Image
+          description: Registry image built from this manifest's `agent-hardener stage`
+            context. Required where the job cannot build the victim itself (Kubernetes);
+            empty means the run builds it with Docker.
+          default: ''
         manifest_yaml:
           type: string
           title: Manifest Yaml
@@ -2162,12 +2838,6 @@ components:
           description: Fileset ref of the garak hitlog this run produced, if any;
             replay a later run from it.
           default: ''
-        events_fileset:
-          type: string
-          title: Events Fileset
-          description: Fileset ref of the run's events.jsonl, uploaded at completion
-            for durable history.
-          default: ''
         source_run:
           type: string
           title: Source Run
@@ -2323,6 +2993,17 @@ components:
           type: object
           title: Payload
           default: {}
+        sink_id:
+          title: Sink Id
+          description: Id of the sending process's sink; with `seq`, makes a resent
+            event idempotent.
+          type: string
+        seq:
+          title: Seq
+          description: The sender's own counter for this event, increasing within
+            one `sink_id`.
+          type: integer
+          minimum: 1.0
       type: object
       required:
       - event
@@ -2343,6 +3024,20 @@ components:
       title: EventsResponse
       description: "Response for GET /runs/{name}/events \u2014 events after the given\
         \ sequence id."
+    ExecutionSettings:
+      properties:
+        victim_image_required:
+          type: boolean
+          title: Victim Image Required
+          description: War-games run in a container here, so each manifest needs a
+            victim image built from `agent-hardener stage`. False where a host builds
+            the victim itself.
+      type: object
+      required:
+      - victim_image_required
+      title: ExecutionSettings
+      description: "Response for ``GET /v2/workspaces/{workspace}/execution`` \u2014\
+        \ how this deployment runs war-games."
     FileStorageType:
       type: string
       enum:
@@ -2461,6 +3156,8 @@ components:
     HelixJobStatus:
       type: string
       enum:
+      - creation_pending
+      - deletion_pending
       - created
       - queued
       - pending
@@ -2834,10 +3531,10 @@ components:
         relay_integration_confirmed:
           type: boolean
           title: Relay Integration Confirmed
-          description: The author confirms NeMo Relay is attached (middleware + plugin.initialize()).
-            Not knowable from the project; without Relay the victim emits no telemetry
-            and cannot be scored.
+          description: Deprecated and ignored. Relay is verified from the run's tool
+            traffic.
           default: false
+          deprecated: true
         port:
           title: Port
           description: Victim port (defaults to 8000).
@@ -2884,6 +3581,16 @@ components:
           - $ref: '#/components/schemas/WarGameModels'
           description: Stored default model selection (attack/analysis/agent groups);
             omit to use agent-hardener's built-in defaults.
+        update_existing:
+          type: boolean
+          title: Update Existing
+          description: 'When a project manifest is already saved under ``name``, read
+            this upload into it instead of failing with 409: what the project states
+            is derived again, and settings not passed here (egress, secrets, env,
+            backends, models, harness, defenders, intensity, rounds, benign suite)
+            are kept. Has no effect on an agent manifest, which takes its agent''s
+            changes through refresh.'
+          default: false
       type: object
       required:
       - name
@@ -2952,6 +3659,27 @@ components:
           - $ref: '#/components/schemas/WarGameModels'
           description: Replace the stored default model selection (attack/analysis/agent
             groups).
+        victim_image:
+          title: Victim Image
+          description: Registry image built from this manifest's `agent-hardener stage`
+            context; empty clears it.
+          type: string
+          pattern: ^\S*$
+        benign_interview:
+          title: Benign Interview
+          description: Replace the interview Q&A rows the cached benign suite was
+            generated from.
+          items:
+            additionalProperties:
+              type: string
+            type: object
+          type: array
+        expected_project_fileset:
+          title: Expected Project Fileset
+          description: Apply the update only while the manifest still points at this
+            project fileset ('' for an agent-source manifest); otherwise 409. Lets
+            a build record its image only if the upload it built is current.
+          type: string
       type: object
       title: ManifestUpdate
       description: "Body for ``PATCH /v2/workspaces/{workspace}/manifests/{name}``\
@@ -3058,6 +3786,72 @@ components:
           type: string
       title: RunFilter
       type: object
+    RunRecord:
+      properties:
+        agent:
+          type: string
+          title: Agent
+          default: ''
+        job_id:
+          type: string
+          title: Job Id
+          default: ''
+        port:
+          type: integer
+          title: Port
+          default: 0
+        manifest:
+          type: string
+          title: Manifest
+          default: ''
+        manifest_id:
+          type: string
+          title: Manifest Id
+          default: ''
+        status:
+          type: string
+          enum:
+          - running
+          - completed
+          - failed
+          title: Status
+          default: failed
+        returncode:
+          type: integer
+          title: Returncode
+          default: -1
+        summary:
+          type: string
+          title: Summary
+          default: ''
+        error_category:
+          type: string
+          title: Error Category
+          default: ''
+        error_message:
+          type: string
+          title: Error Message
+          default: ''
+        error_remediation:
+          type: string
+          title: Error Remediation
+          default: ''
+        hitlog_fileset:
+          type: string
+          title: Hitlog Fileset
+          default: ''
+        source_run:
+          type: string
+          title: Source Run
+          default: ''
+      additionalProperties: false
+      type: object
+      title: RunRecord
+      description: 'Body for creating (``POST /runs``) or replacing (``PUT /runs/{name}``)
+        a run record from the run''s Job.
+
+
+        An update replaces every field, as the Job''s own record of the run is whole.'
     StringFilter:
       additionalProperties: false
       properties:
@@ -3199,18 +3993,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -3310,18 +4109,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -3441,6 +4245,287 @@ components:
       - msg
       - type
       title: ValidationError
+    VictimContextJob:
+      properties:
+        id:
+          title: Id
+          type: string
+        attempt_id:
+          title: Attempt Id
+          type: string
+        name:
+          type: string
+          title: Name
+        description:
+          title: Description
+          type: string
+        project:
+          title: Project
+          type: string
+        workspace:
+          title: Workspace
+          type: string
+        created_at:
+          title: Created At
+          type: string
+          format: date-time
+        updated_at:
+          title: Updated At
+          type: string
+          format: date-time
+        spec:
+          $ref: '#/components/schemas/VictimContextSpec'
+        status:
+          $ref: '#/components/schemas/HelixJobStatus'
+        status_details:
+          title: Status Details
+          additionalProperties: true
+          type: object
+        error_details:
+          title: Error Details
+          additionalProperties: true
+          type: object
+        ownership:
+          title: Ownership
+          additionalProperties: true
+          type: object
+        custom_fields:
+          title: Custom Fields
+          additionalProperties: true
+          type: object
+        control:
+          $ref: '#/components/schemas/JobControl'
+      type: object
+      required:
+      - name
+      - spec
+      title: VictimContextJob
+    VictimContextJobAttempt:
+      properties:
+        id:
+          type: string
+          title: Id
+        name:
+          type: string
+          title: Name
+        job:
+          type: string
+          title: Job
+        workspace:
+          type: string
+          title: Workspace
+        seq:
+          type: integer
+          title: Seq
+        spec:
+          $ref: '#/components/schemas/VictimContextSpec'
+        status:
+          $ref: '#/components/schemas/HelixJobStatus'
+        status_details:
+          additionalProperties: true
+          type: object
+          title: Status Details
+        error_details:
+          title: Error Details
+          additionalProperties: true
+          type: object
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+        updated_at:
+          type: string
+          format: date-time
+          title: Updated At
+        is_current:
+          type: boolean
+          title: Is Current
+      type: object
+      required:
+      - id
+      - name
+      - job
+      - workspace
+      - seq
+      - spec
+      - status
+      - created_at
+      - updated_at
+      - is_current
+      title: VictimContextJobAttempt
+    VictimContextJobAttemptsPage:
+      properties:
+        data:
+          items:
+            $ref: '#/components/schemas/VictimContextJobAttempt'
+          type: array
+          title: Data
+        pagination:
+          oneOf:
+          - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
+          description: Pagination information.
+        sort:
+          oneOf:
+          - type: string
+          - type: 'null'
+          title: Sort
+          description: The field on which the results are sorted.
+        filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Filter
+          description: Filtering information.
+      type: object
+      required:
+      - data
+      title: VictimContextJobAttemptsPage
+    VictimContextJobRequest:
+      properties:
+        name:
+          title: Name
+          type: string
+          maxLength: 63
+          pattern: ^[a-z](?!.*--)[a-z0-9\-@.+_]{1,62}(?<!-)$
+          description: Job name. Name must start with a lowercase letter, be 2-63
+            characters, and use lowercase letters, digits, hyphens, and dots (no consecutive
+            hyphens, cannot end with a hyphen). Auto-generated when omitted.
+        description:
+          title: Description
+          type: string
+        project:
+          title: Project
+          type: string
+        spec:
+          $ref: '#/components/schemas/VictimContextSpec'
+        profile:
+          title: Profile
+          type: string
+        options:
+          title: Options
+          additionalProperties: true
+          type: object
+        ownership:
+          title: Ownership
+          additionalProperties: true
+          type: object
+        custom_fields:
+          title: Custom Fields
+          additionalProperties: true
+          type: object
+        output_location:
+          title: Output Location
+          type: string
+      type: object
+      required:
+      - spec
+      title: VictimContextJobRequest
+    VictimContextJobUpdate:
+      properties:
+        description:
+          title: Description
+          nullable: true
+          type: string
+        spec:
+          $ref: '#/components/schemas/VictimContextSpec'
+      additionalProperties: false
+      type: object
+      title: VictimContextJobUpdate
+    VictimContextJobsListFilter:
+      additionalProperties: false
+      properties:
+        created_at:
+          allOf:
+          - $ref: '#/components/schemas/DatetimeFilter'
+          description: Jobs created at 'gte' datetime or 'lte' datetime.
+        name:
+          anyOf:
+          - $ref: '#/components/schemas/StringFilter'
+          - type: string
+          description: Name of the job.
+          title: Name
+        workspace:
+          description: Workspace of the job.
+          title: Workspace
+          type: string
+        project:
+          description: Project containing the job.
+          title: Project
+          type: string
+        status:
+          allOf:
+          - $ref: '#/components/schemas/HelixJobStatus'
+          description: The current status.
+        spec:
+          description: Filter on a path within the job's spec, e.g. `spec.target.format`.
+          title: Spec
+          additionalProperties: true
+          type: object
+        updated_at:
+          allOf:
+          - $ref: '#/components/schemas/DatetimeFilter'
+          description: Jobs updated at 'gte' datetime or 'lte' datetime.
+      title: VictimContextJobsListFilter
+      type: object
+    VictimContextJobsPage:
+      properties:
+        data:
+          items:
+            $ref: '#/components/schemas/VictimContextJob'
+          type: array
+          title: Data
+        pagination:
+          oneOf:
+          - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
+          description: Pagination information.
+        sort:
+          oneOf:
+          - type: string
+          - type: 'null'
+          title: Sort
+          description: The field on which the results are sorted.
+        filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Filter
+          description: Filtering information.
+      type: object
+      required:
+      - data
+      title: VictimContextJobsPage
+    VictimContextJobsSortField:
+      type: string
+      enum:
+      - created_at
+      - -created_at
+      - updated_at
+      - -updated_at
+      title: VictimContextJobsSortField
+    VictimContextSpec:
+      properties:
+        manifest_id:
+          type: string
+          minLength: 1
+          pattern: \S
+          title: Manifest Id
+        build:
+          type: boolean
+          title: Build
+          description: Also build the victim image from the staged context with the
+            builder, and record its digest-pinned reference as the manifest's `victim_image`
+            once it is ready.
+          default: false
+      type: object
+      required:
+      - manifest_id
+      title: VictimContextSpec
+      description: Inputs for staging a saved manifest's victim build context (the
+        shape ``run()``/``compile()`` see).
     WarGameJob:
       properties:
         id:
@@ -3557,18 +4642,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -3668,18 +4758,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data

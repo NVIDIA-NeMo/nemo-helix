@@ -49,7 +49,9 @@ export const AgentHardenerManifestsDataView: FC = () => {
   // A war-game replays the manifest's benign suite, so require one first: with none, send the user to the
   // manifest page to generate it rather than silently kicking off an inline interview mid-run.
   const startRun = (manifest: AgentHardenerManifestWithId) => {
-    if (!manifest.name) return;
+    if (!manifest.name) {
+      return;
+    }
     if (!manifest.benign_suite?.length) {
       toast.error(
         'No benign suite for this manifest yet — generate it first, then run the war-game.'
@@ -104,8 +106,8 @@ export const AgentHardenerManifestsDataView: FC = () => {
                 row.original.name &&
                 navigate(getAgentHardenerManifestDetailRoute(workspace, row.original.name)),
             },
-            { label: 'Delete', onSelect: () => setToDelete(row.original) },
           ]}
+          deleteAction={{ onSelect: () => setToDelete(row.original) }}
         />
       ),
     }),
@@ -140,21 +142,24 @@ export const AgentHardenerManifestsDataView: FC = () => {
           },
         }}
       />
-      <DeleteConfirmationModal
-        onNotify={notify}
-        open={!!toDelete}
-        onClose={() => setToDelete(null)}
-        title={`Delete ${toDelete?.name ?? 'manifest'}?`}
-        description="This permanently deletes the manifest and its cached benign suite."
-        successText="Manifest deleted."
-        errorText="Failed to delete the manifest."
-        onDelete={async () => {
-          if (!toDelete?.name) return false;
-          await deleteManifest.mutateAsync({ workspace, name: toDelete.name });
-          invalidate();
-          return true;
-        }}
-      />
+      {toDelete && (
+        <DeleteConfirmationModal
+          onNotify={notify}
+          open
+          onClose={() => setToDelete(null)}
+          entity="manifest"
+          ids={[toDelete.name ?? 'unnamed']}
+          description="The manifest and its cached benign suite are deleted and can't be restored."
+          onDelete={async () => {
+            if (!toDelete.name) {
+              return false;
+            }
+            await deleteManifest.mutateAsync({ workspace, name: toDelete.name });
+            invalidate();
+            return true;
+          }}
+        />
+      )}
     </>
   );
 };

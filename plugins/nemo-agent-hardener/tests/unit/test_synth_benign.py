@@ -9,14 +9,19 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 import yaml
 from _doubles import make_job_context, make_sdk
 from nemo_agent_hardener_plugin.cli import _shared, war_game
+from nemo_helix_plugin.client.errors import NotFoundError
 from nemo_helix_plugin.job_context import JobContext
 from typer.testing import CliRunner
 
 _HEADER = "tool,payload,label,rationale,persona\n"
+
+
+pytestmark = pytest.mark.usefixtures("no_provisioned_inference_key")
 
 
 def _ctx(tmp_path: Path, workspace: str = "ws1") -> JobContext:
@@ -117,7 +122,7 @@ def _fake_run_agent_hardener_success(tmp_path: Path):
         target = tmp_path / "synth-storage" / "benign_profiles" / "target-x"
         target.mkdir(parents=True, exist_ok=True)
         (target / "requests.csv").write_text(_HEADER + "search,hi,benign,r,pe\n", encoding="utf-8")
-        return SimpleNamespace(returncode=0), "", None, None
+        return SimpleNamespace(returncode=0), "", None, None, None
 
     return _fake
 
@@ -180,7 +185,7 @@ def test_run_synth_benign_raises_on_subprocess_failure(tmp_path: Path, monkeypat
     manifest = _write_manifest(tmp_path)
     failure = SimpleNamespace(category="sandbox", message="boom", remediation="retry")
     monkeypatch.setattr(
-        execution, "_run_agent_hardener", lambda *a, **k: (SimpleNamespace(returncode=1), "log", None, failure)
+        execution, "_run_agent_hardener", lambda *a, **k: (SimpleNamespace(returncode=1), "log", None, failure, None)
     )
 
     with pytest.raises(AgentHardenerRunError) as exc:
@@ -195,7 +200,7 @@ def test_run_synth_benign_raises_when_no_csv_written(tmp_path: Path, monkeypatch
     manifest = _write_manifest(tmp_path)
     # Success exit but the run produced no requests.csv under the pinned root.
     monkeypatch.setattr(
-        execution, "_run_agent_hardener", lambda *a, **k: (SimpleNamespace(returncode=0), "", None, None)
+        execution, "_run_agent_hardener", lambda *a, **k: (SimpleNamespace(returncode=0), "", None, None, None)
     )
 
     with pytest.raises(AgentHardenerRunError):
@@ -215,6 +220,7 @@ def test_synth_benign_job_execute_happy_path(tmp_path: Path, monkeypatch: pytest
     monkeypatch.setattr(job_mod._common, "check_victim_secrets", lambda *a, **k: None)
     monkeypatch.setattr(job_mod, "_materialize_manifest", lambda sdk, mid, ctx: str(manifest))
     monkeypatch.setattr(job_mod, "_manifest_secret_values", lambda *_a: {})
+    monkeypatch.setattr(job_mod, "_effective_models", lambda sdk, config, ctx: None)
     monkeypatch.setattr(
         job_mod.AgentHardenerConfig,
         "get",
@@ -371,7 +377,6 @@ def test_synth_benign_job_service_driver_runs_serve_and_finalizes(
     monkeypatch.setattr(job_mod, "_manifest_secret_values", lambda *_a: {})
     monkeypatch.setattr(job_mod, "_effective_models", lambda sdk, config, ctx: None)
     monkeypatch.setattr(job_mod, "_manifest_facts", lambda mani: ("agent-x", 8000))
-    monkeypatch.setattr(job_mod, "_save_events_fileset", lambda *a, **k: "")
     monkeypatch.setattr(
         job_mod.AgentHardenerConfig,
         "get",
@@ -414,10 +419,21 @@ def test_synth_benign_job_compile_builds_synth_task_step(monkeypatch: pytest.Mon
 
     from nemo_agent_hardener_plugin.jobs import synth_benign as job_mod
 
+    async def _saved_manifest(entity_type: Any, *, name: str, workspace: str) -> Any:
+        return entity_type(name=name, workspace=workspace)
+
+    async def _no_missing_secrets(*_args: object) -> list[str]:
+        return []
+
+    monkeypatch.setattr(job_mod._common, "missing_secret_refs", _no_missing_secrets)
     spec = job_mod.SynthBenignSpec(manifest_id="m1", driver="service")
     platform_spec = asyncio.run(
         job_mod.AgentHardenerSynthBenignJob.compile(
-            workspace="ws1", spec=spec, entity_client=object(), job_name="job-1", async_sdk=object()
+            workspace="ws1",
+            spec=spec,
+            entity_client=SimpleNamespace(get=_saved_manifest),
+            job_name="job-1",
+            async_sdk=object(),
         )
     )
 
@@ -495,9 +511,8 @@ def _patch_cli(monkeypatch: pytest.MonkeyPatch, captured: dict[str, Any]) -> Any
         run=lambda **kw: captured.update(run=kw) or {"status": "completed"},
         synth_benign=lambda **kw: captured.update(synth=kw) or {"status": "completed", "suite_size": 4},
     )
-    monkeypatch.setattr(_shared.checks, "require_preflight", lambda _c: None)
-    monkeypatch.setattr(_shared, "make_sdk", lambda _u: SimpleNamespace(agent_hardener=fake_iron))
-    monkeypatch.setattr(_shared, "base_url", lambda: "http://localhost:8080")
+    monkeypatch.setattr(_shared, "require_host_preflight", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(_shared, "platform_client", lambda: SimpleNamespace(agent_hardener=fake_iron))
     monkeypatch.setattr(war_game, "missing_secrets", lambda _p, env_files: [])
     monkeypatch.setattr(
         _shared.AgentHardenerConfig,
@@ -547,7 +562,7 @@ def test_cli_run_forwards_manifest_id(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: dict[str, Any] = {}
     app = _patch_cli(monkeypatch, captured)
 
-    result = CliRunner().invoke(app, ["run", "--manifest-id", "m1"])
+    result = CliRunner().invoke(app, ["run", "--manifest-id", "m1", "--local"])
 
     assert result.exit_code == 0, result.output
     assert captured["run"]["manifest_id"] == "m1"
@@ -566,13 +581,20 @@ def test_cli_run_rejects_config_and_manifest_id(tmp_path: Path, monkeypatch: pyt
     assert "run" not in captured
 
 
+def _nothing_saved(name: str, **_kw: Any) -> dict[str, Any]:
+    """`manifests.get` when nothing is saved under the name being initialized."""
+    raise NotFoundError(httpx.Response(404, json={"detail": f"{name} not found"}))
+
+
 def _patch_cli_context(
     monkeypatch: pytest.MonkeyPatch, cli_main: Any, sdk: Any, *, bin_path: Path | None = None
 ) -> None:
     """Stub the `_command_context` preamble so an init test never touches a host or a real binary."""
-    monkeypatch.setattr(_shared.checks, "require_preflight", lambda _c: None)
-    monkeypatch.setattr(_shared, "make_sdk", lambda _u: sdk)
-    monkeypatch.setattr(_shared, "base_url", lambda: "http://localhost:8080")
+    manifests = sdk.agent_hardener.manifests
+    if not hasattr(manifests, "get"):
+        manifests.get = _nothing_saved
+    monkeypatch.setattr(_shared, "require_host_preflight", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(_shared, "platform_client", lambda: sdk)
     monkeypatch.setattr(
         _shared.AgentHardenerConfig,
         "get",
@@ -701,6 +723,7 @@ def test_synth_benign_writes_the_victim_dotenv_when_env_file_is_given(
     monkeypatch.setattr(job_mod._common, "build_subprocess_env", lambda _c, _e=None: {})
     monkeypatch.setattr(job_mod, "_materialize_manifest", lambda sdk, mid, ctx: str(manifest))
     monkeypatch.setattr(job_mod, "_manifest_secret_values", lambda *_a: {})
+    monkeypatch.setattr(job_mod, "_effective_models", lambda sdk, config, ctx: None)
     monkeypatch.setattr(
         job_mod.AgentHardenerConfig,
         "get",

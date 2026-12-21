@@ -3,6 +3,7 @@
 
 import { modelsGetProvider } from '@nemo/sdk/generated/platform/model-providers';
 import type { ModelEntity, ModelProvider } from '@nemo/sdk/generated/platform/schema';
+import { ModelProviderStatus } from '@nemo/sdk/generated/platform/schema/ModelProviderStatus';
 import { useModelIsServed } from '@studio/hooks/useModelIsServed';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderHook, waitFor } from '@testing-library/react';
@@ -122,5 +123,19 @@ describe('useModelIsServed', () => {
     await waitFor(() => expect(result.current.isLoading).toBe(false));
     expect(result.current.isServed).toBe(false);
     expect(result.current.isError).toBe(false);
+  });
+
+  it('reports the first serving provider, which the gateway routes to, even when a later one is ready', async () => {
+    mockedGetProvider.mockImplementation(async (_workspace, name) => ({
+      ...buildProvider(['ws/my-model']),
+      name,
+      status: name === 'provider-a' ? ModelProviderStatus.ERROR : ModelProviderStatus.READY,
+    }));
+    const { result } = renderHook(
+      () => useModelIsServed(buildModel({ model_providers: ['ws/provider-a', 'ws/provider-b'] })),
+      { wrapper: createWrapper() }
+    );
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(result.current.provider?.name).toBe('provider-a');
   });
 });

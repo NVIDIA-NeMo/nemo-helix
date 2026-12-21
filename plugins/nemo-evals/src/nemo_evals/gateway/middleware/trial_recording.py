@@ -19,6 +19,15 @@ from datetime import UTC, datetime
 from typing import Any
 
 from nemo_evals.gateway.recorder import CallRecorder, FinishedCall, intake_sink
+from nemo_evals.gateway.routing import (
+    JUDGE_SCORE,
+    JUDGE_THRESHOLD,
+    ROUTER_OUTCOME,
+    ROUTER_SESSION,
+    SELECTED_MODEL,
+    route_label,
+    router_session,
+)
 from nemo_evals.gateway.spans import CallerSpan, trial_trace_id
 from nemo_evals.gateway.tokens import TrialClaims, claims_a_trial, platform_token_reader
 from nemo_evals.gateway.usage import CallApi, TokenUsage, model_from_payload, usage_from_payload
@@ -29,6 +38,13 @@ from nemo_helix_plugin.inference_middleware import (
     InferenceRequest,
     InferenceResponse,
     NemoInferenceMiddleware,
+)
+from nemo_helix_plugin.inference_routing import (
+    JUDGE_SCORE_STATE_KEY,
+    JUDGE_THRESHOLD_STATE_KEY,
+    ROUTER_SESSION_STATE_KEY,
+    SELECTED_MODEL_STATE_KEY,
+    SWITCHYARD_NAMESPACE,
 )
 from nemo_helix_plugin.models.refs import parse_workspace_name_ref
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -72,8 +88,11 @@ class _ObservedCall:
         self.token = token
         self.served_model_name = served_model_name
         self.api = CallApi.from_path(request.path)
+        # Request middleware can translate between APIs before sending the call.
+        self.upstream_api = CallApi.from_path((ctx.proxied_request or request).path)
         self.usage = TokenUsage()
         self.response_model: str | None = None
+        self.routing: dict[str, object] = {}
         self.agent_headers = {
             name: value[:MAX_HEADER_VALUE_LENGTH] for name in AGENT_HEADERS if (value := request.headers.get(name))
         }
@@ -82,9 +101,36 @@ class _ObservedCall:
     def observe(self, payload: object) -> None:
         if not isinstance(payload, Mapping):
             return
-        if (usage := usage_from_payload(self.api, payload)) is not None:
+        if (usage := usage_from_payload(self.upstream_api, payload)) is not None:
             self.usage.merge(usage)
         self.response_model = model_from_payload(payload) or self.response_model
+
+    def observe_route(self, response: InferenceResponse) -> None:
+        native = self.ctx.state(SWITCHYARD_NAMESPACE)
+        callback = self.ctx.provider_calls_back_as_caller
+        if callback:
+            # Switchyard server 0.3 reports the choice in a response header, also for SSE.
+            selected = next(
+                (value for key, value in response.headers.items() if key.lower() == "x-model-router-selected-model"),
+                None,
+            )
+        else:
+            selected = native.get(SELECTED_MODEL_STATE_KEY)
+        if not (model := route_label(selected)):
+            return
+        self.routing[SELECTED_MODEL] = model
+        session = (
+            router_session((self.ctx.proxied_request or self.ctx.original_request).headers, native=False)
+            if callback
+            else route_label(native.get(ROUTER_SESSION_STATE_KEY))
+        )
+        if session:
+            self.routing[ROUTER_SESSION] = session
+        if callback:
+            self.routing[ROUTER_OUTCOME] = True
+        elif native.has(JUDGE_SCORE_STATE_KEY) and native.has(JUDGE_THRESHOLD_STATE_KEY):
+            self.routing[JUDGE_SCORE] = native.get(JUDGE_SCORE_STATE_KEY)
+            self.routing[JUDGE_THRESHOLD] = native.get(JUDGE_THRESHOLD_STATE_KEY)
 
     def finished(
         self, started_at: datetime, *, cancelled: bool, error: bool = False, routing_span: str | None = None
@@ -92,12 +138,14 @@ class _ObservedCall:
         proxied = self.ctx.proxied_request
         model = (proxied.body if proxied is not None else self.ctx.original_request.body).get("model")
         attributes: dict[str, object] = {
-            "gen_ai.operation.name": "chat",
             "nemo.virtual_model": f"{self.ctx.workspace}/{self.ctx.virtual_model_name}",
             "nemo.inference.api": self.api.value,
             **{f"{AGENT_HEADER_ATTRIBUTE_PREFIX}{name}": value for name, value in self.agent_headers.items()},
             **self.usage.attributes(),
+            **self.routing,
         }
+        if routing_span is None and (operation := self.upstream_api.gen_ai_operation) is not None:
+            attributes["gen_ai.operation.name"] = operation
         if isinstance(model, str):
             attributes["gen_ai.request.model"] = model
         if self.response_model is not None:
@@ -205,6 +253,7 @@ class TrialRecordingMiddleware(NemoInferenceMiddleware):
         if recorder is None or credential is None or not claims_a_trial(credential):
             return response
         call = _ObservedCall(ctx, credential, self._served_model_name)
+        call.observe_route(response)
         started_at = ctx.state(MIDDLEWARE_NAME).get(STARTED_AT_STATE_KEY) or datetime.now(UTC)
         routing_span: str | None = None
         if ctx.provider_calls_back_as_caller:

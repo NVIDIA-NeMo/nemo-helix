@@ -5,7 +5,7 @@ import { HelixJobTerminalStatuses } from '@nemo/common/src/constants/query';
 import { parseJsonl } from '@nemo/common/src/utils/parseRecords';
 import { useEvalsGetEvalResult } from '@nemo/sdk/generated/evals/evals-plugin-eval-results-routes';
 import { useEvalsGetEvaluateJobResult } from '@nemo/sdk/generated/evals/evals-plugin-jobs-routes';
-import { HelixJobStatus } from '@nemo/sdk/generated/platform/schema';
+import { HelixJobStatus } from '@nemo/sdk/generated/platform/schema/HelixJobStatus';
 import { platformFetch } from '@nemo/sdk/src/utils/platformRequest';
 import type { DatasetEvalRow } from '@studio/components/evaluation/Jobs/datasetEval/DatasetEvalRowResultsPanel';
 import { useQuery } from '@tanstack/react-query';
@@ -18,7 +18,9 @@ const parseRowScores = (text: string): DatasetEvalRow[] =>
 
 const downloadText = async (url: string, label: string): Promise<string> => {
   const response = await platformFetch(url);
-  if (!response.ok) throw new Error(`Failed to download ${label}: ${response.statusText}`);
+  if (!response.ok) {
+    throw new Error(`Failed to download ${label}: ${response.statusText}`);
+  }
   return response.text();
 };
 

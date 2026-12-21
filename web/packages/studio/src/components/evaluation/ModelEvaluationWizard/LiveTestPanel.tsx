@@ -7,15 +7,17 @@ import { PreviewBox } from '@nemo/common/src/components/PreviewBox';
 import { resolveKeyPath } from '@nemo/common/src/utils/file';
 import { formatEvaluatorScore } from '@nemo/common/src/utils/formatters';
 import { Button, Flex, Spinner, Stack, Text } from '@nvidia/foundations-react-core';
-import type { EvaluationFormValues } from '@studio/components/evaluation/ModelEvaluationWizard/types';
+import type { EvaluationFormValues } from '@studio/components/evaluation/EvalWizard/types';
+import { useDatasetPreview } from '@studio/components/evaluation/EvalWizard/useDatasetPreview';
 import { useDatasetBindings } from '@studio/components/evaluation/ModelEvaluationWizard/useDatasetBindings';
-import { useDatasetPreview } from '@studio/components/evaluation/ModelEvaluationWizard/useDatasetPreview';
 import { useLiveTest } from '@studio/components/evaluation/ModelEvaluationWizard/useLiveTest';
 import { type FC, useEffect, useState } from 'react';
 import { useFormContext, useWatch } from 'react-hook-form';
 
 const asText = (value: unknown): string => {
-  if (value === undefined || value === null) return '';
+  if (value === undefined || value === null) {
+    return '';
+  }
   return typeof value === 'string' ? value : JSON.stringify(value, null, 2);
 };
 
@@ -69,7 +71,9 @@ export const LiveTestPanel: FC = () => {
   const modelResponse = state.status === 'done' ? state.result.output : null;
 
   const runTest = handleSubmit((values) => {
-    if (!row) return;
+    if (!row) {
+      return;
+    }
     void run(values, bindings, row);
   });
 
@@ -118,7 +122,7 @@ export const LiveTestPanel: FC = () => {
 
       {state.status === 'busy' ? (
         <Flex align="center" gap="density-sm">
-          <Spinner size="small" aria-label={state.label} />
+          <Spinner kind="ring" aria-label={state.label} />
           <Text kind="body/regular/md" className="text-secondary">
             {state.label}
           </Text>

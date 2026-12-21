@@ -11,11 +11,13 @@ import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
 import { AdvancedParametersAccordion } from '@studio/routes/SafeSynthesizerNewRoute/components/AdvancedParametersAccordion';
 import { Generation } from '@studio/routes/SafeSynthesizerNewRoute/components/Generation';
 import { JobName } from '@studio/routes/SafeSynthesizerNewRoute/components/JobName';
+import { PiiReplacementSettings } from '@studio/routes/SafeSynthesizerNewRoute/components/PiiReplacementSettings';
 import { PrivacyProtection } from '@studio/routes/SafeSynthesizerNewRoute/components/PrivacyProtection';
 import { TrainingData } from '@studio/routes/SafeSynthesizerNewRoute/components/TrainingData';
 import {
   safeSynthesizerJobRequestSchema,
   getSafeSynthesizerFormDefaults,
+  toGenerateJobRequest,
 } from '@studio/routes/SafeSynthesizerNewRoute/schema';
 import { getGenerateJobRoute, getSafeSynthesizerRoute } from '@studio/routes/utils';
 import { type FC, useState } from 'react';
@@ -74,21 +76,9 @@ export const SafeSynthesizerNewRoute: FC = () => {
 
   const submitForm = () => {
     setErrorMessage(null); // Clear any existing errors
-    const formData = getValues();
-
-    // Remove empty fields for group_training_examples_by and order_training_examples_by
-    if (formData.spec.config.data) {
-      if (!formData.spec.config.data.group_training_examples_by?.trim()) {
-        delete formData.spec.config.data.group_training_examples_by;
-      }
-      if (!formData.spec.config.data.order_training_examples_by?.trim()) {
-        delete formData.spec.config.data.order_training_examples_by;
-      }
-    }
-
     createJobMutation.mutate({
       workspace: workspace,
-      data: formData,
+      data: toGenerateJobRequest(getValues()),
     });
   };
 
@@ -173,6 +163,7 @@ export const SafeSynthesizerNewRoute: FC = () => {
                     meet your data sharing needs.
                   </Text>
                   <PrivacyProtection />
+                  <PiiReplacementSettings />
                 </Stack>
                 <Divider orientation="horizontal" width="small" />
                 <Stack gap="density-2xl">

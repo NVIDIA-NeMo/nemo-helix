@@ -4,13 +4,14 @@
 import { DEFAULT_WORKSPACE } from '@nemo/common/src/models/constants';
 import { evalsCreateEvaluateJob } from '@nemo/sdk/generated/evals/evals-plugin-jobs-routes';
 import { getListEvaluationsQueryKey } from '@nemo/sdk/generated/platform/evaluations';
+import { getListExperimentsQueryKey } from '@nemo/sdk/generated/platform/experiments';
 import {
-  createExperiment,
-  getListExperimentsQueryKey,
-} from '@nemo/sdk/generated/platform/experiments';
-import { filesDownloadFile } from '@nemo/sdk/generated/platform/files';
+  filesDownloadFile,
+  getFilesListFilesetFilesQueryKey,
+} from '@nemo/sdk/generated/platform/files';
 import type { EvaluationResponse } from '@nemo/sdk/generated/platform/schema';
 import { AgentEvaluationWizard } from '@studio/components/evaluation/AgentEvaluationWizard';
+import { ensureDefaultExperiment } from '@studio/components/evaluation/defaultExperiment';
 import {
   createRunEvaluation,
   EVAL_CONFIG_FILESET_KEY,
@@ -20,7 +21,7 @@ import {
 import { ROUTES } from '@studio/constants/routes';
 import { mockApiUrl } from '@studio/mocks/mockApiUrl';
 import { server } from '@studio/mocks/node';
-import { renderRoute, screen, waitFor } from '@studio/tests/util/render';
+import { renderRoute, screen, waitFor, within } from '@studio/tests/util/render';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 
@@ -29,9 +30,9 @@ vi.mock('@nemo/sdk/generated/evals/evals-plugin-jobs-routes', async (importOrigi
   evalsCreateEvaluateJob: vi.fn(),
 }));
 
-vi.mock('@nemo/sdk/generated/platform/experiments', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@nemo/sdk/generated/platform/experiments')>()),
-  createExperiment: vi.fn(),
+vi.mock('@studio/components/evaluation/defaultExperiment', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@studio/components/evaluation/defaultExperiment')>()),
+  ensureDefaultExperiment: vi.fn(),
 }));
 
 vi.mock('@nemo/sdk/generated/platform/files', async (importOriginal) => ({
@@ -48,6 +49,22 @@ vi.mock('@studio/components/evaluation/experimentEvalConfig', async (importOrigi
   evaluationConfigError: vi.fn(),
   findEvalConfigFile: vi.fn(),
 }));
+
+vi.mock('@studio/components/filesets/hooks/useDownloadFileAsArrayBuffer', () => ({
+  useFetchFileAsArrayBuffer: () => async () =>
+    new TextEncoder().encode('{"prompt": "hi", "expected": "hi"}\n').buffer,
+}));
+
+vi.mock('@nemo/common/src/components/DatasetFileSelect/ControlledDatasetFileSelect', async () =>
+  (await import('@studio/tests/util/mockDatasetPick')).datasetFileSelectMock()
+);
+
+vi.mock('@studio/components/evaluation/EvalWizard/useDatasetPreview', async (importOriginal) =>
+  (await import('@studio/tests/util/mockDatasetPick')).datasetPreviewMock(await importOriginal(), {
+    prompt: 'hi',
+    expected: 'hi',
+  })
+);
 
 const AGENT = 'my-agent';
 
@@ -72,7 +89,7 @@ metrics:
 `;
 
 // A stored config carries the dataset reference that upload bakes in.
-const STORED_EVAL_CONFIG = `dataset: default/baseline-data#dataset.jsonl
+const STORED_EVAL_CONFIG = `dataset: default/source-data#dataset.jsonl
 ${EVAL_CONFIG}`;
 
 const SOURCE: EvaluationResponse = {
@@ -104,7 +121,17 @@ const mockLists = () => {
     http.get(mockApiUrl(getListEvaluationsQueryKey, ':workspace'), ({ request }) => {
       const name = new URL(request.url).searchParams.get('filter[name]');
       return HttpResponse.json({ data: name ? [] : [SOURCE] });
-    })
+    }),
+    http.get(mockApiUrl(getFilesListFilesetFilesQueryKey, ':workspace', ':name'), () =>
+      HttpResponse.json({
+        data: ['rows.jsonl', 'dataset.jsonl'].map((path) => ({
+          path,
+          size: 1,
+          file_ref: path,
+          file_url: '',
+        })),
+      })
+    )
   );
 };
 
@@ -121,7 +148,7 @@ const renderWizard = () =>
   });
 
 const setParallelism = async (user: ReturnType<typeof userEvent.setup>, value: string) => {
-  const field = await screen.findByRole('spinbutton', { name: 'Parallel requests' });
+  const field = await screen.findByRole('spinbutton', { name: 'Parallel Requests' });
   await user.clear(field);
   await user.type(field, value);
 };
@@ -132,9 +159,9 @@ const submittedParallelism = () =>
 beforeEach(() => {
   mockLists();
   vi.mocked(evalsCreateEvaluateJob).mockResolvedValue({ name: 'job-1' } as never);
-  vi.mocked(createExperiment).mockResolvedValue({
-    id: 'grp_new',
-    name: 'model-update-tests',
+  vi.mocked(ensureDefaultExperiment).mockResolvedValue({
+    id: 'grp_default',
+    name: 'my-agent-experiment',
   } as never);
   vi.mocked(createRunEvaluation).mockResolvedValue('eval_new' as never);
   vi.mocked(evaluationConfigError).mockResolvedValue(null);
@@ -147,21 +174,19 @@ afterEach(() => {
 });
 
 describe('AgentEvaluationWizard parallel requests', () => {
-  it('submits the chosen parallelism for a new experiment', async () => {
+  it('submits the chosen parallelism for a new evaluation', async () => {
     const user = userEvent.setup();
     renderWizard();
 
-    await user.click(await screen.findByRole('radio', { name: /Create a new experiment/ }));
-    await user.click(screen.getByRole('button', { name: 'Next' }));
-    await user.type(await screen.findByLabelText('Name'), 'model-update-tests');
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
+    await user.click(await screen.findByRole('radio', { name: /Configure a new evaluation run/ }));
     await user.click(screen.getByRole('button', { name: 'Next' }));
 
-    await user.upload(
-      screen.getByLabelText('Dataset file'),
-      new File(['{"prompt": "hi", "expected": "hi"}\n'], 'dataset.jsonl', {
-        type: 'application/json',
-      })
+    await user.click(await screen.findByLabelText('Dataset file ref'));
+    await user.paste(`${DEFAULT_WORKSPACE}/data#rows.jsonl`);
+    await user.click(
+      within(
+        await screen.findByRole('radiogroup', { name: 'Eval configuration source' })
+      ).getByRole('radio', { name: 'Upload' })
     );
     await user.upload(
       screen.getByLabelText('Eval configuration file'),
@@ -169,13 +194,17 @@ describe('AgentEvaluationWizard parallel requests', () => {
     );
     await setParallelism(user, '2');
 
-    await waitFor(async () => {
-      await user.click(screen.getByRole('button', { name: 'Next' }));
-      expect(screen.getByLabelText('Evaluation Name')).toBeInTheDocument();
-    });
-    await user.type(screen.getByLabelText('Evaluation Name'), 'run-1');
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Run Evaluation' })).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'Next' })).not.toHaveAttribute('aria-disabled')
+    );
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    const runName = await screen.findByLabelText('Evaluation Run Name');
+    await user.clear(runName);
+    await user.type(runName, 'run-1');
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Run Evaluation' })).not.toHaveAttribute(
+        'aria-disabled'
+      )
     );
     await user.click(screen.getByRole('button', { name: 'Run Evaluation' }));
 
@@ -191,17 +220,23 @@ describe('AgentEvaluationWizard parallel requests', () => {
     await user.click(screen.getByRole('button', { name: 'Next' }));
     await user.click(await screen.findByRole('combobox', { name: /evaluation to re-run/i }));
     await user.click(await screen.findByRole('option', { name: 'baseline' }));
-    const name = await screen.findByLabelText('New Evaluation Name');
+    const name = await screen.findByLabelText('New Evaluation Run Name');
     await user.clear(name);
     await user.type(name, 'baseline-throttled');
     await setParallelism(user, '2');
 
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Run Evaluation' })).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'Run Evaluation' })).not.toHaveAttribute(
+        'aria-disabled'
+      )
     );
     await user.click(screen.getByRole('button', { name: 'Run Evaluation' }));
 
     await waitFor(() => expect(evalsCreateEvaluateJob).toHaveBeenCalledTimes(1));
     expect(submittedParallelism()).toBe(2);
+    expect(createRunEvaluation).toHaveBeenCalledWith(
+      DEFAULT_WORKSPACE,
+      expect.objectContaining({ datasetName: 'source-data' })
+    );
   });
 });

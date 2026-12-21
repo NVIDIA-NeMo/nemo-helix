@@ -54,7 +54,7 @@ def test_oidc_discovery_response_rejects_unknown_bearer_token_source() -> None:
         )
 
 
-@pytest.mark.parametrize("source", ["id_token", "refresh_token", None, ""])
+@pytest.mark.parametrize("source", ["refresh_token", None, ""])
 def test_parse_bearer_token_source_rejects_unknown_values(source: object) -> None:
     with pytest.raises(ValueError, match="bearer_token_source"):
         parse_bearer_token_source(source)

@@ -7,7 +7,7 @@
 
 ## Key Concepts
 
-- **One install, everything included**: `nemo-helix-plugin` depends on `nhx-common` (the platform library) transitively. Plugin authors also need `nemo-helix` for `get_entity_client` and SDK features.
+- **One install, everything included**: plugins declare `nemo-helix-plugin` as their only NeMo Helix dependency. It carries the typed clients and `get_entity_client`. Do not add `nemo-helix` as a runtime dependency.
 - **Four primary surfaces**: `NemoService` (HTTP routes), `NemoCLI` (CLI commands), `NemoJob` (schedulable jobs), `NemoController` (background reconcile loop).
 - **Discovery via entry-points**: Plugins register surfaces under entry-point groups (`nemo.services`, `nemo.cli`, `nemo.jobs`, `nemo.controllers`) in `pyproject.toml`. The platform scans these at startup — no code registration needed.
 - **Entities for persistent state**: Use `NemoEntity` + `NemoEntitiesClient` to store plugin data in the NeMo Helix entity store. Entity types are global — use plugin-scoped names (`"my_plugin_widget"` not `"widget"`).
@@ -38,11 +38,11 @@ Before writing any plugin code, load the relevant skill. Skills contain exact im
 
 ## Typed client types vs server types
 
-`nemo_helix_plugin.<service>.types` holds pure-pydantic wire shapes. The plugin package must not depend on `nhx_common` or a service package, so any behavior that needs server modules or runtime deps (kubernetes, docker, jinja2) lives on a server-side subclass. For example, the plugin has `class KubernetesVolume(BaseModel)` with data only, and the server subclasses it to add `to_k8s()`.
+`nemo_helix_plugin.<service>.types` holds pure-pydantic wire shapes. The plugin package must not depend on `nhx_common` or a service package, so any behavior that needs server modules or runtime deps (kubernetes, docker, jinja2) lives on a server-side subclass. For example, the plugin has `class KubernetesVolume(BaseModel)` with data only, and the Jobs service converts it to a `kubernetes.client.V1Volume` in its own code.
 
-- **Behavior that pulls deps stays on the server subclass**: methods that build `kubernetes.client.V1*` objects, validators that import auth or config modules.
+- **Behavior that pulls deps stays on the server**: code that builds `kubernetes.client.V1*` objects, validators that import auth or config modules.
 - **Import-time env defaults stay server-side.** A field defaulting to `os.getenv(...)` gets a plain literal default in the plugin; the server subclass restores the env-driven one.
-- **Re-type nested fields on the server.** A field `additional_volumes: list[KubernetesVolume]` on another config still resolves to the behavior-less plugin type, so `.to_k8s()` fails at runtime. The server subclass must override nested fields all the way up the config tree. The type checker does not catch this; the service's backend tests do.
+- **Re-type nested fields on the server.** A field `additional_volumes: list[KubernetesVolume]` on another config still resolves to the plugin type, so server-only fields, validators and schema extras don't apply. The server subclass must override nested fields all the way up the config tree. The type checker does not catch this; the service's backend tests do.
 - **Same-named pydantic classes are not interchangeable.** A field typed as the plugin `AuthContext` rejects a server `AuthContext` instance. The server subclass overrides the field with the server type, and the server schemas module must not re-export the plugin class under the same name (it shadows the server import).
 - **Some types are server-only.** Filters that subclass `nhx.common.entities.Filter` or responses that wrap raw entity instances stay server-side; the client passes filter query-param strings and DTO equivalents.
 - **Constants** from `nhx.common.entities.constants` (name regex, max lengths) are inlined in the plugin module with a comment pointing at the origin.

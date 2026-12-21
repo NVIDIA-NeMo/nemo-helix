@@ -11,4 +11,3 @@ third_party/osv-licenses.*\.json
 
 packages/nhx_common/tests/config/test_config\.py
 
-plugins/_temporary-scaled-evals/deploy/.*

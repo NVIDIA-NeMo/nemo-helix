@@ -110,9 +110,7 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
                 item.add_marker(pytest.mark.xdist_group(fixture))
 
 
-#: Controllers these tests need. Not ``--controller-group all``: that also starts
-#: ``scaled-evals-jobs``, which wants its own Postgres on 5432, and without it
-#: ``/health/ready`` never returns 200 and every fixture below times out.
+#: Controllers these tests need, rather than ``--controller-group all``.
 REQUIRED_CONTROLLERS = ("jobs", "entities", "models")
 
 #: Services these tests call. Not ``--service-group all``: that also starts about 15 plugins no test

@@ -15,6 +15,7 @@ import httpx
 import pytest
 from nemo_builder_plugin.entities import ContainerImage, Provenance
 from nemo_builder_plugin.schema import BuildMount, FileSetSource, ImageSource, SubmitBuildResponse
+from nemo_evals.image_builds import builder as builder_module
 from nemo_evals.image_builds.builder import (
     HttpImageBuilder,
     adopt_or_build,
@@ -60,18 +61,26 @@ class _Builder:
         *,
         job: str | None = "active",
         conflicting: frozenset[int] = frozenset(),
+        appearing: frozenset[int] = frozenset(),
+        written: datetime | None = None,
     ) -> None:
         self.statuses = revisions
+        #: When every row was written; None leaves it unrecorded, as if long ago.
+        self.written = written
         self.job = job
         #: Revisions Builder holds for another request.
         self.conflicting = conflicting
+        #: Revisions another request writes just before this one's submit: a 409, and a pending row to read.
+        self.appearing = set(appearing)
         self.submitted: list[int] = []
 
     async def get_image(self, name: str) -> ContainerImage | None:
         revision = int(name.rsplit("-", 1)[1])
         if revision > len(self.statuses):
             return None
-        return _container_image(name, self.statuses[revision - 1])
+        image = _container_image(name, self.statuses[revision - 1])
+        image._created_at = self.written
+        return image
 
     async def job_status(self, job: str) -> str | None:
         return self.job
@@ -87,6 +96,10 @@ class _Builder:
         mounts: Sequence[BuildMount] = (),
     ) -> SubmitBuildResponse:
         self.submitted.append(revision)
+        if revision in self.appearing:
+            self.appearing.discard(revision)
+            self.statuses.append("pending")
+            raise ConflictError(httpx.Response(409, json={"detail": "submitted by alice"}))
         if revision in self.conflicting:
             raise ConflictError(httpx.Response(409, json={"detail": "a revision names one request"}))
         return _submitted(name, revision)
@@ -124,6 +137,117 @@ async def test_ensure_build_moves_past_a_revision_builder_holds_for_another_requ
 
     assert builder.submitted == [1, 2]
     assert submitted.job == "builder-harbor-env-0123456789ab-2"
+
+
+async def test_ensure_build_reads_again_after_losing_the_race_for_a_revision() -> None:
+    """Another member's submit wrote the row first, and Builder refuses this one until their job exists."""
+    builder = _Builder([], appearing=frozenset({1}))
+
+    submitted = await ensure_build(builder, name="harbor-env-0123456789ab", source=_SOURCE, dockerfile="Dockerfile")
+
+    assert builder.submitted == [1, 1]
+    assert submitted.job == "builder-harbor-env-0123456789ab-1"
+
+
+class _JobComing(_Builder):
+    """Revision 1 is another member's, written moments ago: Builder refuses this request's submit of it until its
+    job exists, which it does after ``checks`` reads of the job, or never when None. Once it exists, a submit of the
+    same request joins it, and one of ``different`` is refused as another request's."""
+
+    def __init__(self, *, checks: int | None, different: bool = False) -> None:
+        super().__init__(["pending"], job=None, written=datetime.now(timezone.utc))
+        self.checks = checks
+        self.different = different
+
+    async def job_status(self, job: str) -> str | None:
+        if self.checks is not None:
+            if self.checks == 0:
+                self.job = "active"
+            self.checks -= 1
+        return self.job
+
+    async def submit(
+        self,
+        *,
+        name: str,
+        revision: int,
+        source: FileSetSource | ImageSource,
+        dockerfile: str | None,
+        platform: str | None,
+        mounts: Sequence[BuildMount] = (),
+    ) -> SubmitBuildResponse:
+        if revision == 1 and (self.job is None or self.different):
+            self.submitted.append(revision)
+            raise ConflictError(httpx.Response(409, json={"detail": "refused"}))
+        return await super().submit(
+            name=name, revision=revision, source=source, dockerfile=dockerfile, platform=platform, mounts=mounts
+        )
+
+
+@pytest.fixture
+def no_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(builder_module, "_JOB_WAITS", (0.0, 0.0, 0.0))
+
+
+async def test_ensure_build_joins_a_revision_once_its_job_appears(no_waiting: None) -> None:
+    """Another member's submit wrote it moments ago and is creating its job: a build of the next revision would
+    build the same image twice."""
+    builder = _JobComing(checks=2)
+
+    submitted = await ensure_build(builder, name="harbor-env-0123456789ab", source=_SOURCE, dockerfile="Dockerfile")
+
+    assert builder.submitted == [1, 1]
+    assert submitted.job == "builder-harbor-env-0123456789ab-1"
+
+
+async def test_ensure_build_joins_a_revision_whose_job_appeared_just_after_the_refusal(no_waiting: None) -> None:
+    builder = _JobComing(checks=1)
+
+    submitted = await ensure_build(builder, name="harbor-env-0123456789ab", source=_SOURCE, dockerfile="Dockerfile")
+
+    assert builder.submitted == [1, 1]
+    assert submitted.job == "builder-harbor-env-0123456789ab-1"
+
+
+async def test_ensure_build_moves_on_when_the_revisions_job_never_appears(no_waiting: None) -> None:
+    """Its submit died, or Jobs refused the job: a revision whose job won't come would fail once JOB_GRACE is up."""
+    builder = _JobComing(checks=None)
+
+    submitted = await ensure_build(builder, name="harbor-env-0123456789ab", source=_SOURCE, dockerfile="Dockerfile")
+
+    assert builder.submitted == [1, 2]
+    assert submitted.job == "builder-harbor-env-0123456789ab-2"
+
+
+async def test_ensure_build_moves_on_when_the_revision_whose_job_appears_is_another_requests(
+    no_waiting: None,
+) -> None:
+    """Such as one built for the platform the deployment defaulted to moments ago."""
+    builder = _JobComing(checks=2, different=True)
+
+    submitted = await ensure_build(builder, name="harbor-env-0123456789ab", source=_SOURCE, dockerfile="Dockerfile")
+
+    assert builder.submitted == [1, 1, 2]
+    assert submitted.job == "builder-harbor-env-0123456789ab-2"
+
+
+async def test_ensure_build_moves_past_a_pending_revision_whose_job_is_another_requests() -> None:
+    """Its job may have appeared only since the refusal, so the same revision is tried once more before moving on."""
+    builder = _Builder(["pending"], conflicting=frozenset({1}), written=datetime.now(timezone.utc))
+
+    submitted = await ensure_build(builder, name="harbor-env-0123456789ab", source=_SOURCE, dockerfile="Dockerfile")
+
+    assert builder.submitted == [1, 1, 2]
+    assert submitted.job == "builder-harbor-env-0123456789ab-2"
+
+
+async def test_ensure_build_raises_builders_refusal_when_no_revision_appeared() -> None:
+    builder = _Builder([], conflicting=frozenset({1}))
+
+    with pytest.raises(ConflictError):
+        await ensure_build(builder, name="harbor-env-0123456789ab", source=_SOURCE, dockerfile="Dockerfile")
+
+    assert builder.submitted == [1]
 
 
 def test_builder_name_depends_on_the_contexts_contents_and_dockerfile() -> None:
@@ -181,6 +305,16 @@ async def test_adopt_or_build_uses_the_build_of_a_request_that_won_the_race() ->
 
     assert builder.submitted == [1]
     assert image.name == "harbor-env-0123456789ab-1"
+
+
+async def test_adopt_or_build_reports_a_refusal_that_wrote_no_build() -> None:
+    """Builder answers 409 for a deployment it can't build on too; with no winner's build to read, that is not a race."""
+    builder = _Builder([], conflicting=frozenset({1}))
+
+    with pytest.raises(RuntimeError, match="a revision names one request"):
+        await adopt_or_build(builder, name="harbor-env-0123456789ab", source=_SOURCE, dockerfile="Dockerfile")
+
+    assert builder.submitted == [1]
 
 
 def test_archive_source_splits_a_fileset_reference() -> None:

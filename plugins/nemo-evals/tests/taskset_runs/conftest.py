@@ -23,7 +23,9 @@ from nhx_evals_sdk.metrics.exact_match import ExactMatchMetric
 
 @pytest.fixture
 def plan(
-    resolved_spec: AgentEvalSpec, sandbox_policy: ResolvedHarborSandboxPolicy, harbor_config: HarborTaskJobsConfig
+    resolved_spec: AgentEvalSpec,
+    sandbox_policy: ResolvedHarborSandboxPolicy,
+    harbor_config: HarborTaskJobsConfig,
 ) -> TasksetRunPlan:
     """Bind the resolved-spec fixture to a fixed keyed run and pinned taskset revision.
 
@@ -61,6 +63,7 @@ def acceptance(plan: TasksetRunPlan) -> RunAcceptance:
     accepted_at = datetime(2026, 10, 5, tzinfo=timezone.utc)
     return RunAcceptance(
         plan=plan,
+        frozen_tasks_digest="a" * 64,
         idempotency_key="key",
         request_digest="request-digest",
         accepted_at=accepted_at,
@@ -73,7 +76,8 @@ def acceptance(plan: TasksetRunPlan) -> RunAcceptance:
 @pytest.fixture
 def store(entity_store, files_client: AsyncFilesClient) -> TasksetRunStore:
     """Return a store over the entity and Files fixtures without production retries."""
-    return TasksetRunStore._with_entity_adapter(entity_store, files_client)
+    store = TasksetRunStore._with_entity_adapter(entity_store, files_client)
+    return store
 
 
 @pytest.fixture

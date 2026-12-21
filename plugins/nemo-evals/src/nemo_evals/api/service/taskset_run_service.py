@@ -1,13 +1,15 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Caller-scoped run acceptance and stored-record reads without execution joins."""
+"""Caller-scoped run acceptance, stored-record reads and optional task telemetry."""
 
 import asyncio
 import logging
-from collections.abc import Callable, Coroutine, Iterable
+from collections.abc import Callable, Coroutine, Generator, Iterable
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 from typing import Any
 from urllib.parse import quote
 
@@ -16,8 +18,10 @@ from nemo_evals.agent_layers.models import AgentLayer
 from nemo_evals.agent_layers.run_agents import agent_layer_request, setup_network_is_public
 from nemo_evals.agent_layers.service import AgentLayerService, AgentNotLayerableError, agent_layer_key
 from nemo_evals.api.fields import TasksetRef, parse_subentity_ref
+from nemo_evals.api.sandbox_profile_access import RestrictedProfileAccess
 from nemo_evals.api.task_definitions.harbor import ResolvedHarborTaskDefinition
 from nemo_evals.api.taskset_run_schemas import (
+    TasksetRunDryRunResponse,
     TasksetRunInput,
     TasksetRunStatus,
     TasksetRunSubmitResponse,
@@ -28,7 +32,7 @@ from nemo_evals.api.taskset_run_schemas import (
     to_task,
 )
 from nemo_evals.config import EvaluatorConfig, HarborTaskJobsConfig, platform_config
-from nemo_evals.entities import TasksetEntity, TasksetRevisionEntity
+from nemo_evals.entities import AgentEvalResultEntity, TasksetEntity, TasksetRevisionEntity
 from nemo_evals.harbor.remote.images import PreparedImage
 from nemo_evals.harbor.remote.preparation import (
     ImagePreparer,
@@ -51,24 +55,26 @@ from nemo_evals.jobs.agent_evaluate import AgentEvalJob
 from nemo_evals.jobs.agent_spec import (
     AgentEvalSpec,
     ResolvedTask,
-    registered_agent_files_receipt,
+    agent_files_receipt,
     registered_agent_source,
     target_agent_identity,
 )
+from nemo_evals.jobs.attempt_tasks import snapshot_bytes
 from nemo_evals.jobs.gateway_models import open_book_notice, platform_gateway_url_override, require_closed_book_route
 from nemo_evals.jobs.harbor_task_spec import PreparedHarborEnvironment
 from nemo_evals.revisions import RevisionNotFoundError, get_revision
 from nemo_evals.source_authorization import remember_allowed
 from nemo_evals.task_identity import UnsupportedTaskKindError
-from nemo_evals.taskset_runs.entities import MemberPhase, TasksetRunEntity
+from nemo_evals.taskset_runs.entities import MemberPhase, ResultState, TasksetRunEntity
 from nemo_evals.taskset_runs.identifiers import derive_run_id
+from nemo_evals.taskset_runs.model_usage import TaskModelUsage, load_model_usage
 from nemo_evals.taskset_runs.plan_storage import delete_fileset_ref
-from nemo_evals.taskset_runs.progress import build_progress
 from nemo_evals.taskset_runs.run_evaluation import (
     EvaluationDatasetMismatchError,
     ForeignEvaluationError,
     IntakeRunEvaluations,
     RunEvaluations,
+    check_run_evaluation,
     ensure_run_evaluation,
 )
 from nemo_evals.taskset_runs.specs import PlannedAgentLayers, RunIntakePublication, TasksetRunPlan
@@ -83,6 +89,7 @@ from nemo_helix_plugin.config import NemoHelixConfig
 from nemo_helix_plugin.dependencies import RequestAuthorizer
 from nemo_helix_plugin.entities import EntityClient
 from nemo_helix_plugin.entity_client import NemoEntityNotFoundError
+from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.intake.client import AsyncIntakeClient
 from nemo_helix_plugin.jobs.client import AsyncJobsClient
 from nemo_helix_plugin.jobs.image import get_qualified_image
@@ -95,13 +102,6 @@ logger = logging.getLogger(__name__)
 
 MAX_CONCURRENT_IMAGE_PREPARATIONS = 10
 """Image checks or preparations one submit runs at once (each reads a task archive or an image build)."""
-
-MAX_CONCURRENT_PROGRESS_READS = 10
-"""How many runs the run list counts progress for at the same time.
-
-Counting a run's progress reads all of its tasks from the Entity Store, so this limits how many of those reads
-one list request makes at once.
-"""
 
 
 @dataclass(frozen=True)
@@ -198,6 +198,34 @@ async def pin_taskset_ref(entity_client: EntityClient, ref: TasksetRef, workspac
     return TasksetRef(f"{source_workspace}/{name}#{revision.content_hash}")
 
 
+@contextmanager
+def _run_evaluation_errors(run_id: str, verb: str, doing: str) -> Generator[None]:
+    """Map what Intake answers about run ``run_id``'s Evaluation to submit's errors; ``verb`` and ``doing`` name the call."""
+    try:
+        yield
+    except ForeignEvaluationError as exc:
+        raise RunEvaluationError(run_id, str(exc)) from exc
+    except EvaluationDatasetMismatchError as exc:
+        raise RunEvaluationMismatchError(run_id, str(exc)) from exc
+    except PermissionDeniedError as exc:
+        # Submit checked the permission just before, so it was revoked since; retrying can't help.
+        raise RunEvaluationDeniedError(run_id, f"Intake refused to {verb} its Evaluation") from exc
+    except NemoClientError as exc:
+        raise RunEvaluationError(run_id, f"{doing} its Intake Evaluation failed: {exc}") from exc
+
+
+def _never_run(write: object) -> None:
+    """Take a deferred write and drop it: a dry run writes nothing."""
+    del write
+
+
+def _spec_notices(spec: AgentEvalSpec, policy: ResolvedHarborSandboxPolicy) -> list[str]:
+    """What the resolved tasks ask for that the run does differently, as submit reports it."""
+    configs = [(t.id, t.spec.config) for t in spec.tasks if isinstance(t.spec, ResolvedHarborTaskDefinition)]
+    notices = [defaulted_resources_notice(configs, policy), open_book_notice(spec.target, configs)]
+    return [notice for notice in notices if notice is not None]
+
+
 class TasksetRunService:
     """Accept Harbor submissions and project stored runs/members into public DTOs.
 
@@ -219,6 +247,7 @@ class TasksetRunService:
         task_jobs: TaskJobs | None = None,
         evaluations: RunEvaluations | None = None,
         auth_context: AuthContext | None = None,
+        restricted_profiles: RestrictedProfileAccess | None = None,
     ) -> None:
         """Bind request-scoped storage, identity and budget dependencies.
 
@@ -235,6 +264,8 @@ class TasksetRunService:
             evaluations: Intake operations for a run's Evaluation; defaults to Intake as the caller.
             auth_context: The caller's full principal, stored on each new run for the run controller to
                 create on the caller's behalf; None with auth off.
+            restricted_profiles: Whether the caller may use a sandbox profile marked restricted; the default
+                refuses every restricted profile.
         """
         self._store = store
         self._entities = entity_client
@@ -247,23 +278,22 @@ class TasksetRunService:
         self._task_jobs = task_jobs or JobsServiceTaskJobs(AsyncJobsClient.from_client(async_client))
         self._evaluations = evaluations or IntakeRunEvaluations(AsyncIntakeClient.from_client(async_client))
         self._auth_context = auth_context
+        self._restricted_profiles = restricted_profiles or RestrictedProfileAccess()
 
     async def get(self, workspace: str, run_id: str) -> TasksetRunStatus | None:
-        """Read one stored run with its progress counted from its members, without loading plans or reading Jobs.
+        """Read one stored run with the progress snapshot the controller stored on it: one record read, and no
+        member, plan or Jobs reads.
 
         Args:
             workspace: Workspace that scopes the record lookup.
             run_id: Public run name in that workspace.
 
         Returns:
-            Stored public status with ``progress`` (None while the run has no members), or None only
+            Stored public status with ``progress`` (None while the run has no snapshot), or None only
             when the record is absent. Storage and projection failures propagate for the route to report as errors.
         """
         run = await self._store.find(workspace, run_id)
-        if run is None:
-            return None
-        members = await self._store.list_all_members(run)
-        return to_status(run).model_copy(update={"progress": build_progress(members) if members else None})
+        return to_status(run, progress=True) if run is not None else None
 
     async def list_runs(
         self,
@@ -285,7 +315,8 @@ class TasksetRunService:
             mine: Restrict to the effective caller's runs when True.
             page: One-based page number.
             page_size: Maximum records on the requested page.
-            progress: Include each run's progress, counted from its tasks the same way as getting a single run.
+            progress: Include each run's stored progress snapshot, as getting a single run does. The page is
+                still one run-list read: no members are read.
 
         Returns:
             Newest-first status page preserving the store's pagination and sort.
@@ -299,19 +330,8 @@ class TasksetRunService:
             page_size=page_size,
         )
 
-        statuses = [to_status(run) for run in result.data]
-        if progress:
-            reads = asyncio.Semaphore(MAX_CONCURRENT_PROGRESS_READS)
-
-            async def with_progress(run: TasksetRunEntity, status: TasksetRunStatus) -> TasksetRunStatus:
-                async with reads:
-                    members = await self._store.list_all_members(run)
-                return status.model_copy(update={"progress": build_progress(members) if members else None})
-
-            statuses = await _all(with_progress(run, status) for run, status in zip(result.data, statuses, strict=True))
-
         return Page(
-            data=statuses,
+            data=[to_status(run, progress=progress) for run in result.data],
             pagination=result.pagination,
             sort=result.sort,
             filter=result.filter,
@@ -325,6 +345,7 @@ class TasksetRunService:
         phase: MemberPhase | None,
         page: int,
         page_size: int,
+        include_model_usage: bool = False,
     ) -> Page[TasksetRunTask] | None:
         """Project one member page only after verifying its workspace-scoped parent.
 
@@ -332,6 +353,7 @@ class TasksetRunService:
             workspace: Workspace containing the run and its children.
             run_id: Public run name whose persisted entity ID scopes the members.
             phase: Optional member phase filter; None includes every phase.
+            include_model_usage: Read the merged bundle's saved model usage as the caller.
             page: One-based page number.
             page_size: Maximum records on the requested page.
 
@@ -344,8 +366,11 @@ class TasksetRunService:
         if run is None:
             return None
         result = await self._store.list_members(run, phase=phase, page=page, page_size=page_size)
+        tasks = [to_task(member) for member in result.data]
+        if include_model_usage:
+            await self._add_model_usage(run, tasks)
         return Page(
-            data=[to_task(member) for member in result.data],
+            data=tasks,
             pagination=result.pagination,
             sort=result.sort,
             filter=result.filter,
@@ -427,7 +452,33 @@ class TasksetRunService:
         wait = timedelta(seconds=harbor.agent_layer_wait_seconds)
         return PlannedAgentLayers(key=agent_layer_key(agent), wait_until=self._clock() + wait)
 
-    async def get_task(self, workspace: str, run_id: str, task_index: int) -> TasksetRunTaskDetail | None:
+    async def _add_model_usage(self, run: TasksetRunEntity, tasks: list[TasksetRunTask]) -> None:
+        accepted = [task for task in tasks if task.phase == MemberPhase.SUCCEEDED and task.bundle_ref]
+        if not accepted or run.result_state != ResultState.READY:
+            return
+        try:
+            # One record and one snapshot read per page, independent of its number of tasks.
+            async with asyncio.timeout(10):
+                record = await self._entities.get(AgentEvalResultEntity, name=run.name, workspace=run.workspace)
+                snapshots = await load_model_usage(
+                    files=AsyncFilesClient.from_client(self._async_client),
+                    workspace=run.workspace,
+                    bundle_ref=record.bundle_ref,
+                )
+            for task in accepted:
+                task.model_usage = snapshots.get(str(task.task_index)) or TaskModelUsage(
+                    collection_error="snapshot_unavailable"
+                )
+        except Exception as exc:
+            logger.info("Cannot read run %s usage snapshot (%s)", run.name, type(exc).__name__)
+            for task in accepted:
+                task.model_usage = TaskModelUsage(
+                    collection_error="timeout" if isinstance(exc, TimeoutError) else "snapshot_unavailable"
+                )
+
+    async def get_task(
+        self, workspace: str, run_id: str, task_index: int, *, include_model_usage: bool = False
+    ) -> TasksetRunTaskDetail | None:
         """Read one task of a run, with its trials read from its task Job on this request.
 
         The Job is read as the caller. If the caller can't read it, the Job no longer exists or can't be reached,
@@ -446,6 +497,8 @@ class TasksetRunService:
             return None
 
         task = TasksetRunTaskDetail.model_validate(to_task(member).model_dump())
+        if include_model_usage:
+            await self._add_model_usage(run, [task])
         if member.task_job is None:
             return task
 
@@ -487,19 +540,51 @@ class TasksetRunService:
         Raises:
             TimeoutAboveMaximumError: The current operator maximum is exceeded.
             HTTPException: The caller cannot read a source.
+            RestrictedSandboxProfileError: The sandbox profile is restricted and the caller wasn't granted it.
             TasksetRunResolutionError: A source is missing or incompatible.
             RunRequestConflict: The key already belongs to another logical request.
             RunEvaluationError: The run's Intake Evaluation couldn't be created; nothing was accepted.
             ValueError: ``req`` has no idempotency_key.
             Exception: Unexpected storage and integrity failures propagate.
         """
+        outcome = await self._submit(req, workspace=workspace, caller=caller, dry_run=False)
+        assert isinstance(outcome, SubmitOutcome)
+        return outcome
+
+    async def check(self, req: TasksetRunInput, *, workspace: str, caller: str) -> TasksetRunDryRunResponse:
+        """Check a submission as submit does, and stop before each of its writes: a dry run.
+
+        Nothing is written: no agent files snapshot, agent layer, Intake Evaluation, plan or run. Where a write
+        would be refused as the caller, its permission is checked instead. Agent layers can't refuse a submit,
+        so a dry run loses nothing by skipping them. A request this ``idempotency_key`` already accepted isn't
+        returned, as submit would; it's checked again, with a warning that submitting returns that run.
+
+        Args:
+            req: As for :meth:`submit`.
+            workspace: Workspace the run would belong to.
+            caller: Effective principal ID, as for :meth:`submit`.
+
+        Returns:
+            The pinned taskset revision, the task count, and the warnings submitting would give.
+
+        Raises:
+            Exception: Whatever :meth:`submit` raises for the same request, before it would accept the run.
+        """
+        preview = await self._submit(req, workspace=workspace, caller=caller, dry_run=True)
+        assert isinstance(preview, TasksetRunDryRunResponse)
+        return preview
+
+    async def _submit(
+        self, req: TasksetRunInput, *, workspace: str, caller: str, dry_run: bool
+    ) -> SubmitOutcome | TasksetRunDryRunResponse:
+        """Submit, or with ``dry_run`` check: one path, so a dry run checks whatever submit checks."""
         caller = normalize_run_caller(caller)
         # These checks run before the replay lookup on purpose: a lowered timeout maximum, a removed dispatcher
         # or sandbox profile, disabled runs or revoked access refuse a retry as they would a new request.
         # How the Jobs run (images, TTL, egress, deadlines) stays frozen in the accepted plan. Run status stays
         # readable via GET.
         timeout = check_timeout(req.timeout_seconds, self._config.runs)
-        harbor, policy, dispatcher_profile = await self._check_execution(req)
+        harbor, policy, dispatcher_profile = await self._check_execution(req, workspace)
         await self._authorize(req, workspace)
         if req.publication is not None:
             await self._authorize_publication(workspace)
@@ -508,11 +593,14 @@ class TasksetRunService:
             raise ValueError("submit needs an idempotency_key; the route generates one when the caller omits it")
         run_id = derive_run_id(workspace, caller, req.idempotency_key)
         replay = await self._store.replay(workspace, run_id, digest)
+        notices: list[str] = []
         if replay is not None:
-            return SubmitOutcome(TasksetRunSubmitResponse(**to_status(replay).model_dump()), created=False)
+            if not dry_run:
+                return SubmitOutcome(TasksetRunSubmitResponse(**to_status(replay).model_dump()), created=False)
+            notices.append(f"submitting returns run {replay.name}, which this idempotency_key already accepted")
 
-        pinned, spec = await self._resolve(req, workspace)
-        snapshot = registered_agent_files_receipt(spec.target)
+        pinned, spec = await self._resolve(req, workspace, dry_run=dry_run)
+        snapshot = agent_files_receipt(spec.target)
         acceptance_started = False
         try:
             try:
@@ -521,11 +609,24 @@ class TasksetRunService:
                 raise TasksetRunResolutionError(str(exc)) from exc
             intake = await self._resolve_publication(req, workspace, spec, taskset_ref=pinned.root)
             prepared, task_notices = await self._prepare_images(spec.tasks, policy, caller=caller)
+            if dry_run:
+                # Below, only the Evaluation's create-or-adopt checks more than a write would, so a dry run reads
+                # what it would find and stops here. A replay returns the accepted run before any of it.
+                await self._authorize_plan(workspace, run_id)
+                if intake is not None and replay is None:
+                    await self._check_run_evaluation(workspace, run_id, intake)
+                active = await self._duplicate_warnings(workspace, pinned.root, run_id, caller)
+                return TasksetRunDryRunResponse(
+                    taskset=pinned.root,
+                    task_count=len(spec.tasks),
+                    warnings=[*notices, *active, *task_notices, *_spec_notices(spec, policy)],
+                )
             # The run's members wait in image_preparing for their layers, while the ones not ready yet are built.
             agent_layers = await self._start_agent_layers(spec, harbor, prepared, timeout=timeout)
             plan = TasksetRunPlan(
                 run_id=run_id,
                 workspace=workspace,
+                submitted_by=caller,
                 taskset_ref=pinned.root,
                 spec=spec,
                 max_concurrent_task_jobs=req.execution.max_concurrent_task_jobs,
@@ -539,7 +640,7 @@ class TasksetRunService:
             )
             # Before accept, so every stored run has its Evaluation. An accept that fails after this leaves the
             # Evaluation behind; a retry with the same idempotency_key derives the same run id and adopts it.
-            notices = await self._ensure_run_evaluation(plan) if intake is not None else []
+            notices += await self._ensure_run_evaluation(plan) if intake is not None else []
             notices += task_notices
             # Until its first task gets a slot, the run's deadlines count the queue timeout from acceptance; the
             # run controller restarts them from that slot with the execution budget (TasksetRunStore.start).
@@ -550,6 +651,7 @@ class TasksetRunService:
             )
             acceptance = RunAcceptance(
                 plan=plan,
+                frozen_tasks_digest=sha256(snapshot_bytes(plan.spec)).hexdigest(),
                 idempotency_key=req.idempotency_key,
                 request_digest=digest,
                 accepted_at=accepted_at,
@@ -570,13 +672,13 @@ class TasksetRunService:
             # Even a subsequent absent lookup cannot prove a create did not commit.
             raise
 
-        warnings = await self._duplicate_warnings(result.run, caller) if result.created else []
-        configs = [(t.id, t.spec.config) for t in spec.tasks if isinstance(t.spec, ResolvedHarborTaskDefinition)]
-        if (resources := defaulted_resources_notice(configs, policy)) is not None:
-            notices.append(resources)
-        if (open_book := open_book_notice(spec.target, configs)) is not None:
-            notices.append(open_book)
-        status = TasksetRunSubmitResponse(**to_status(result.run).model_dump(), warnings=[*warnings, *notices])
+        run = result.run
+        warnings = (
+            await self._duplicate_warnings(run.workspace, run.taskset_ref, run.name, caller) if result.created else []
+        )
+        status = TasksetRunSubmitResponse(
+            **to_status(run).model_dump(), warnings=[*warnings, *notices, *_spec_notices(spec, policy)]
+        )
         return SubmitOutcome(status, created=result.created)
 
     def _default_dispatcher_image(self) -> str:
@@ -584,16 +686,19 @@ class TasksetRunService:
         return get_qualified_image("nhx-tasks", tag=self._platform.image_tag, registry=self._platform.image_registry)
 
     async def _check_execution(
-        self, req: TasksetRunInput
+        self, req: TasksetRunInput, workspace: str
     ) -> tuple[HarborTaskJobsConfig, ResolvedHarborSandboxPolicy, str]:
         """Check the deployment can run the request's execution settings; freeze its sandbox and dispatcher profiles.
 
-        The sandbox profile is frozen with the request's resource overrides. An omitted dispatcher profile
-        is the operator's first ``dispatcher_profiles`` entry.
+        The sandbox profile is frozen with the request's resource overrides. A profile the operator marked
+        restricted needs the caller's permission in ``workspace``, whether the request named it or it is the
+        default. An omitted dispatcher profile is the operator's first ``dispatcher_profiles`` entry.
 
         Raises:
             TasksetRunResolutionError: Runs are off, the profile or dispatcher profile can't be used, or a
                 resource override exceeds the profile's ceilings.
+            RestrictedSandboxProfileError: The profile is restricted and the caller may not use it; always,
+                with authentication off.
         """
         harbor = self._config.runs.harbor
         if harbor is None:
@@ -602,6 +707,8 @@ class TasksetRunService:
             policy = resolve_sandbox_policy(harbor, self._platform, req.execution.sandbox)
         except SandboxPolicyError as exc:
             raise TasksetRunResolutionError(str(exc)) from exc
+        if policy.restricted:
+            await self._restricted_profiles.require(policy.profile, workspace)
         profile = req.execution.dispatcher_profile or harbor.dispatcher_profiles[0]
         if profile not in harbor.dispatcher_profiles:
             allowed = ", ".join(harbor.dispatcher_profiles)
@@ -752,25 +859,30 @@ class TasksetRunService:
                 accepted; a retry with the same idempotency_key adopts an Evaluation this attempt created.
         """
         assert plan.intake is not None
-        try:
+        with _run_evaluation_errors(plan.run_id, "create", "creating"):
             await ensure_run_evaluation(self._evaluations, plan.workspace, plan.run_id, plan)
-        except ForeignEvaluationError as exc:
-            raise RunEvaluationError(plan.run_id, str(exc)) from exc
-        except EvaluationDatasetMismatchError as exc:
-            raise RunEvaluationMismatchError(plan.run_id, str(exc)) from exc
-        except PermissionDeniedError as exc:
-            # Submit checked the permission just before, so it was revoked since; retrying can't help.
-            raise RunEvaluationDeniedError(plan.run_id, "Intake refused to create its Evaluation") from exc
-        except NemoClientError as exc:
-            raise RunEvaluationError(plan.run_id, f"creating its Intake Evaluation failed: {exc}") from exc
         return [f"Intake: Evaluation {plan.run_id} in Experiment {plan.intake.experiment}"]
 
-    async def _resolve(self, req: TasksetRunInput, workspace: str) -> tuple[TasksetRef, AgentEvalSpec]:
+    async def _check_run_evaluation(self, workspace: str, run_id: str, intake: RunIntakePublication) -> None:
+        """Refuse a dry run that :meth:`_ensure_run_evaluation` would refuse on submit, creating nothing.
+
+        Raises:
+            RunEvaluationDeniedError: Intake refused the caller the Evaluation.
+            RunEvaluationMismatchError: The run's Evaluation exists with another dataset.
+            RunEvaluationError: The Evaluation isn't the run's, or Intake failed to read it.
+        """
+        with _run_evaluation_errors(run_id, "read", "reading"):
+            await check_run_evaluation(self._evaluations, workspace, run_id, intake)
+
+    async def _resolve(
+        self, req: TasksetRunInput, workspace: str, *, dry_run: bool = False
+    ) -> tuple[TasksetRef, AgentEvalSpec]:
         """Pin before resolving so a concurrent publication cannot replace task members.
 
         Args:
             req: Request whose logical digest has already been computed.
             workspace: Default workspace for unqualified inputs.
+            dry_run: Defer resolution's writes, a registered agent's files snapshot, and never run them.
 
         Returns:
             Verified taskset digest reference and existing resolved evaluation spec.
@@ -790,8 +902,10 @@ class TasksetRunService:
                 entity_client=self._entities,
                 async_sdk=self._async_client,
                 is_local=False,
+                for_taskset_run=True,
                 # The resolver reads with service credentials; check each nested source as the caller first.
                 authorize=remember_allowed(self._authorizer),
+                defer=_never_run if dry_run else None,
             )
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
@@ -801,11 +915,13 @@ class TasksetRunService:
             raise TypeError("AgentEvalJob.to_spec returned an unexpected spec type")
         return pinned, spec
 
-    async def _duplicate_warnings(self, run: TasksetRunEntity, caller: str) -> list[str]:
+    async def _duplicate_warnings(self, workspace: str, taskset_ref: str, run_id: str, caller: str) -> list[str]:
         """Find advisory overlaps without allowing a lookup failure to undo acceptance.
 
         Args:
-            run: Newly accepted authoritative record, including its pinned revision.
+            workspace: Workspace of the run.
+            taskset_ref: The run's pinned taskset revision.
+            run_id: The run, which isn't reported as overlapping itself.
             caller: Normalized creator identity used by the run store's filter.
 
         Returns:
@@ -813,11 +929,21 @@ class TasksetRunService:
             list when lookup fails. Ordinary failures are logged.
         """
         try:
-            active = await self._store.list_active(run.workspace, caller, run.taskset_ref)
-            return [f"{other.name} is already running {run.taskset_ref}" for other in active if other.name != run.name]
+            active = await self._store.list_active(workspace, caller, taskset_ref)
+            return [f"{other.name} is already running {taskset_ref}" for other in active if other.name != run_id]
         except Exception:
-            logger.warning("Failed to look up overlapping taskset runs for %s", run.name, exc_info=True)
+            logger.warning("Failed to look up overlapping taskset runs for %s", run_id, exc_info=True)
             return []
+
+    async def _authorize_plan(self, workspace: str, run_id: str) -> None:
+        """Check the caller may store the run's plan, as submit does with the caller's client.
+
+        Only a dry run calls this: it stores no plan, so the write's own check never runs.
+        """
+        filesets = f"/apis/files/v2/workspaces/{quote(workspace, safe='')}/filesets"
+        await self._authorizer("POST", filesets)
+        # One representative plan FileSet: the platform authorizes file writes per workspace collection.
+        await self._authorizer("PUT", f"{filesets}/{quote(run_id, safe='')}-plan/-/plan.json")
 
     async def _authorize(self, req: TasksetRunInput, workspace: str) -> None:
         """Check source reads using the caller's grants before service-backed resolution.

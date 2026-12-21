@@ -29,7 +29,8 @@ def test_merge_adds_endpoints_and_role_permissions() -> None:
             "endpoints": {
                 "/apis/customization/v2/workspaces/{workspace}/automodel/jobs": {
                     "post": {
-                        "permissions": ["customization.automodel.jobs.create"],
+                        "direct": {"actor_perms": ["customization.automodel.jobs.create"]},
+                        "delegated": {"actor_perms": [], "subject_perms": ["customization.automodel.jobs.create"]},
                         "scopes": ["customization:write", "platform:write"],
                     },
                 },
@@ -74,6 +75,25 @@ def test_default_role_grants_require_an_exact_admin_action(permission_id: str, e
     if not expected_roles:
         expected_leaf["has_role"] = False
     assert registry_leaf == expected_leaf
+
+
+@pytest.mark.parametrize("parent_first", [True, False], ids=["parent-first", "child-first"])
+def test_merge_keeps_parent_and_child_permission_metadata(parent_first: bool) -> None:
+    entries = [
+        ("contract-plugin.admin", "Administer records"),
+        ("contract-plugin.admin.details", "Read administration details"),
+    ]
+    if not parent_first:
+        entries.reverse()
+    contribution = AuthzContribution(permissions=dict(entries))
+
+    merged = merge_authz_contributions({"authz": {}}, [contribution.to_dict()])
+
+    assert merged["authz"]["permissions"]["contract-plugin"]["admin"] == {
+        "description": "Administer records",
+        "has_role": False,
+        "details": {"description": "Read administration details"},
+    }
 
 
 def test_admin_permissions_preserve_explicit_grants_and_inputs() -> None:

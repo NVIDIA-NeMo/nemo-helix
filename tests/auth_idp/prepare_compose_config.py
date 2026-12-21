@@ -11,6 +11,9 @@ type YamlScalar = str | int | float | bool | None
 type YamlValue = YamlScalar | YamlMapping | list[YamlValue]
 type YamlMapping = dict[str, YamlValue]
 
+E2E_WORKSPACE_READER_ROLE = "ContractWorkspaceReader"
+E2E_WORKSPACE_ROLES: YamlMapping = {E2E_WORKSPACE_READER_ROLE: {"permissions": ["workspaces.read"]}}
+
 
 def _normalize_yaml(value: object) -> YamlValue:
     if value is None or isinstance(value, str | int | float | bool):
@@ -76,6 +79,10 @@ def render_authentik_compose_e2e_config(
 
     platform = _mapping_at(config, "platform")
     platform["advertised_base_url"] = _url_with_port(platform.get("advertised_base_url"), gateway_port)
+
+    auth = _mapping_at(config, "auth")
+    roles = _mapping(auth.setdefault("roles", {}), "auth.roles")
+    roles.update(E2E_WORKSPACE_ROLES)
 
     oidc = _mapping_at(config, "auth", "oidc")
     public_client = _mapping_at(oidc, "public_client")

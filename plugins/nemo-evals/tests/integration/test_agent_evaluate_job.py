@@ -33,6 +33,7 @@ from pathlib import Path
 import cloudpickle
 import httpx
 import pytest
+from filesets import parse_fileset_ref
 from nemo_evals.api.schemas import (
     EvaluatorTaskDefinition,
     MetricInline,
@@ -58,9 +59,12 @@ from nemo_evals.shared.metric_bundles.bundles import bundle_metric
 from nemo_evals.shared.metric_bundles.cloudpickle import CloudpickleMetricBundlePackager
 from nemo_evals.shared.metric_bundles.inline import InlineMetricBundlePackager
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
+from nemo_helix_plugin.client.errors import NotFoundError
 from nemo_helix_plugin.client.types import RetryPolicy
+from nemo_helix_plugin.files.client import FilesClient
 from nemo_helix_plugin.job_context import JobContext, StoragePaths
 from nemo_helix_plugin.job_results import LocalJobResults
+from nemo_helix_plugin.jobs.schemas import HelixJobStatusResponse
 from nemo_helix_plugin.scheduler import NemoJobScheduler
 from nemo_helix_plugin.workspaces.client import WorkspacesClient
 from nemo_helix_plugin.workspaces.types import CreateWorkspaceRequest
@@ -115,6 +119,16 @@ class _OutputContainsMetric:
     async def compute_scores(self, input: MetricInput) -> MetricResult:  # noqa: A002
         text = input.candidate.output_text or ""
         return MetricResult(outputs=[MetricOutput(name="contains", value=self.expected.lower() in text.lower())])
+
+
+def _fileset_exists(base_url: str, ref: str) -> bool:
+    """Whether the fileset ``ref`` names still exists."""
+    workspace, name, _ = parse_fileset_ref(ref, workspace_fallback=None)
+    try:
+        FilesClient(base_url=base_url, workspace=workspace).get_fileset(workspace=workspace, name=name)
+    except NotFoundError:
+        return False
+    return True
 
 
 def _output_contains_metric(expected: str) -> MetricInline:
@@ -405,6 +419,11 @@ def test_mixed_job_types_list_endpoints_do_not_cross_render(subprocess_platform:
     agent_name = agent_resp.get("name") or agent_resp.get("id")
     assert row_name and agent_name, f"submit responses carried no name/id: {row_resp}, {agent_resp}"
 
+    evaluator = Evaluator.from_client(client)
+    assert evaluator.get_job_resource(row_name, workspace=workspace).name == row_name
+    with pytest.raises(NotFoundError, match="AgentEvaluate job collection"):
+        evaluator.get_agent_eval_job_resource(row_name, workspace=workspace)
+
     base = f"{subprocess_platform}/apis/evals/v2/workspaces/{workspace}"
     # The core regression: the agent-evaluate list must 200 (not 500) in a mixed workspace, and it
     # must contain only the agent job — the row job is filtered out by the distinct source.
@@ -528,19 +547,21 @@ def test_submit_over_taskset_ref_resolves_and_scores(subprocess_platform: str, t
     job_name = response.get("name") or response.get("id")
     assert job_name, f"submit response carried no job name/id: {response}"
 
-    job = wait_for_platform_job(client, job_name, WORKSPACE, timeout=360)
-    assert job.status == "completed", f"job {job_name} ended {job.status!r}: {getattr(job, 'status_details', None)}"
+    job = evaluator.get_agent_eval_job_resource(job_name)
+    progress: list[HelixJobStatusResponse] = []
+    job.wait_until_done(poll_interval_seconds=1, job_timeout_seconds=360, on_progress=progress.append)
+    assert progress[-1].status == "completed"
+    assert progress[-1].id == job.job.id
 
     persisted = (
         httpx.get(f"{subprocess_platform}/apis/evals/v2/workspaces/{WORKSPACE}/agent-evaluate/jobs/{job_name}")
         .raise_for_status()
         .json()
     )
-    persisted_ids = [task["id"] for task in persisted["spec"]["tasks"]]
-    assert set(persisted_ids) == set(task_names)
-    if source == "refs":
-        assert persisted_ids == task_names
-    assert all(task["spec"]["metrics"][0]["bundle_kind"] == "metric-bundle" for task in persisted["spec"]["tasks"])
+    # The job kept its tasks in a file, and its reply only counts them. The run succeeded, so the worker deleted the
+    # file; the result bundle keeps the tasks it ran.
+    assert persisted["spec"].get("tasks") is None and persisted["spec"]["task_count"] == len(task_names)
+    assert not _fileset_exists(subprocess_platform, persisted["spec"]["frozen_tasks"]["ref"])
 
     import io
     import tarfile
@@ -552,11 +573,20 @@ def test_submit_over_taskset_ref_resolves_and_scores(subprocess_platform: str, t
         .download_job_result(job=job_name, name=DEFAULT_RESULT_NAME)
         .read()
     )
-    with tarfile.open(fileobj=io.BytesIO(payload)) as archive:
-        member = next(member for member in archive.getmembers() if member.name.endswith("trials.jsonl"))
+
+    def bundle_rows(archive: tarfile.TarFile, file_name: str) -> list[dict]:
+        member = next(member for member in archive.getmembers() if member.name.rsplit("/", 1)[-1] == file_name)
         stream = archive.extractfile(member)
         assert stream is not None
-        trials = [json.loads(line) for line in stream if line.strip()]
+        return [json.loads(line) for line in stream if line.strip()]
+
+    with tarfile.open(fileobj=io.BytesIO(payload)) as archive:
+        tasks = bundle_rows(archive, "tasks.jsonl")
+        trials = bundle_rows(archive, "trials.jsonl")
+    persisted_ids = [task["id"] for task in tasks]
+    assert set(persisted_ids) == set(task_names)
+    if source == "refs":
+        assert persisted_ids == task_names
     assert {trial["task_id"] for trial in trials} == set(task_names)
 
     # The taskset expanded to BOTH members and both were scored: the numeric metric aggregates to

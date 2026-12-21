@@ -15,7 +15,7 @@ import nemo_agents_plugin.container.fabric_validator as fabric_validator
 import nemo_agents_plugin.container.metadata as metadata
 import nemo_agents_plugin.container.template as template
 import pytest
-from nemo_agents_plugin.agent_config import AgentConfig
+from nemo_agents_plugin.agent_config import AgentConfig, SkillsConfig
 from nemo_agents_plugin.container.builder import build_fabric_agent_image
 from nemo_agents_plugin.container.errors import ManagedFileConflictError
 from nemo_agents_plugin.container.fabric_validator import (
@@ -329,6 +329,7 @@ class TestFabricBuilderValidationHook:
         monkeypatch.setattr(metadata, "extract_agent_metadata", lambda *args, **kwargs: image_metadata)
         monkeypatch.setattr(template, "render_fabric_dockerfile", render)
         monkeypatch.setattr(builder, "docker_build", docker_build)
+        monkeypatch.setattr(builder, "pin_base_image", lambda url, tag, platforms: f"{tag}@sha256:abc")
 
         result = build_fabric_agent_image(
             agent_config_path,
@@ -346,6 +347,7 @@ class TestFabricBuilderValidationHook:
             skip_validation=True,
             platforms=["linux/amd64"],
             push=True,
+            cache_scope="team-a",
         )
 
         assert result == "fabric-agent:test"
@@ -353,7 +355,7 @@ class TestFabricBuilderValidationHook:
             agent_config_path,
             pyproject,
             base_image_url="registry.example/base",
-            base_image_tag="release",
+            base_image_tag="release@sha256:abc",
             python_version="3.13",
             uv_version="0.8.15",
             allow_root=True,
@@ -364,6 +366,7 @@ class TestFabricBuilderValidationHook:
             metadata=image_metadata,
             wheel_filename="",
             contract_version=mock.ANY,
+            cache_scope="team-a",
         )
         docker_build.assert_called_once_with(
             context_dir=tmp_path.resolve(),
@@ -371,7 +374,7 @@ class TestFabricBuilderValidationHook:
             tag="fabric-agent:test",
             build_args={
                 "BASE_IMAGE_URL": "registry.example/base",
-                "BASE_IMAGE_TAG": "release",
+                "BASE_IMAGE_TAG": "release@sha256:abc",
                 "PYTHON_VERSION": "3.13",
             },
             platforms=["linux/amd64"],
@@ -380,6 +383,30 @@ class TestFabricBuilderValidationHook:
         )
         assert not (tmp_path / "Dockerfile.generated").exists()
         assert not (tmp_path / ".dockerignore").exists()
+
+    def test_scoped_build_inspects_and_builds_the_same_platform(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent_config_path = _write_package_config(tmp_path / "agent.yaml")
+        pin = MagicMock(return_value="release@sha256:amd")
+        docker_build = MagicMock(return_value="fabric-agent:test")
+        monkeypatch.setattr(metadata, "extract_agent_metadata", lambda *args, **kwargs: _image_metadata())
+        monkeypatch.setattr(builder, "_daemon_platform", lambda: "linux/amd64")
+        monkeypatch.setattr(builder, "pin_base_image", pin)
+        monkeypatch.setattr(builder, "docker_build", docker_build)
+
+        build_fabric_agent_image(
+            agent_config_path,
+            tag="fabric-agent:test",
+            base_image_url="registry.example/base",
+            base_image_tag="release",
+            skip_validation=True,
+            cache_scope="team-a",
+        )
+
+        pin.assert_called_once_with("registry.example/base", "release", ["linux/amd64"])
+        assert docker_build.call_args.kwargs["platforms"] == ["linux/amd64"]
+        assert docker_build.call_args.kwargs["build_args"]["BASE_IMAGE_TAG"] == "release@sha256:amd"
 
     def test_packages_nested_config_and_skill(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         agent_config_path = _write_package_config(tmp_path / "configs" / "agent.yaml", "../skills/review")
@@ -554,13 +581,17 @@ class TestValidateFabricPackageArtifacts:
             context_dir=tmp_path,
         )
 
-    def test_rejects_absolute_skill_path(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("field", ["paths", "skill", "folder"])
+    def test_rejects_absolute_skill_path(self, tmp_path: Path, field: str) -> None:
         agent_config_path = _agent_config_path(tmp_path)
         absolute_skill = _skill(tmp_path / "skills" / "review")
 
+        config = _agent_config(str(absolute_skill))
+        if field != "paths":
+            config.skills = SkillsConfig.model_validate({"directories": [{field: str(absolute_skill)}]})
         with pytest.raises(FabricPackageArtifactError, match="must be relative to agent.yaml"):
             validate_fabric_package_artifacts(
-                _agent_config(str(absolute_skill)),
+                config,
                 agent_config_path=agent_config_path,
                 context_dir=tmp_path,
             )

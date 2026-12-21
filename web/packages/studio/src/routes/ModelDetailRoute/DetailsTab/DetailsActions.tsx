@@ -3,6 +3,7 @@
 
 import { getBaseModelsQueryKeyPrefix } from '@nemo/common/src/api/entity-store/useBaseModels';
 import { DeleteConfirmationModal } from '@nemo/common/src/components/DeleteConfirmationModal';
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { getURNFromNamedEntityRef } from '@nemo/common/src/namedEntity';
 import {
   getModelsListModelsQueryKey,
@@ -11,12 +12,13 @@ import {
 import type { ModelEntity } from '@nemo/sdk/generated/platform/schema';
 import { Button, Flex } from '@nvidia/foundations-react-core';
 import { CUSTOMIZER_ENABLED } from '@studio/constants/environment';
+import { DELETE_MODEL_DESCRIPTION } from '@studio/constants/models';
 import { canFineTuneModel } from '@studio/hooks/useModelCustomizationEligibility';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { getNewCustomizationFormRoute, getWorkspaceBaseModelsRoute } from '@studio/routes/utils';
 import { useQueryClient } from '@tanstack/react-query';
 import { type FC, useState } from 'react';
-import { Link, useNavigate } from 'react-router';
+import { useNavigate } from 'react-router';
 
 export interface DetailsActionsProps {
   model: ModelEntity;
@@ -46,7 +48,9 @@ export const DetailsActions: FC<DetailsActionsProps> = ({ model, canDelete }) =>
     }
   };
 
-  if (!CUSTOMIZER_ENABLED && !canDelete) return null;
+  if (!CUSTOMIZER_ENABLED && !canDelete) {
+    return null;
+  }
 
   return (
     <Flex gap="density-sm">
@@ -58,12 +62,9 @@ export const DetailsActions: FC<DetailsActionsProps> = ({ model, canDelete }) =>
           {deleteOpen && (
             <DeleteConfirmationModal
               open
-              title={`Delete model: ${model.name}`}
-              description="This permanently removes the model entity from the workspace. Related deployments and resources may be affected."
-              confirmationText={model.name}
-              simpleConfirm
-              successText={`Successfully deleted model ${model.name}`}
-              errorText="Failed to delete the model. Try again or check your permissions."
+              entity="model"
+              ids={[model.name]}
+              description={DELETE_MODEL_DESCRIPTION}
               onClose={() => setDeleteOpen(false)}
               onDelete={handleDelete}
             />

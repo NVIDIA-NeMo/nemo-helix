@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { FilesetDetailTab } from '@studio/routes/FilesetDetailRoute/constants';
 import { ModelDetailTab } from '@studio/routes/ModelDetailRoute/constants';
 import {
   getEvaluationBenchmarkDetailsRoute,
@@ -10,14 +11,17 @@ import {
   getEvaluationMetricsRunRoute,
   getEvaluationNewRoute,
   getEvaluationSessionDetailRoute,
-  getFilesetDetailsRoute,
+  getDatasetDetailRoute,
+  getFilesetDetailRoute,
   getFilesetRoute,
   getIntakeSessionRoute,
   getIntakeSessionTraceRoute,
-  getIntakeTracesRoute,
   getWorkspaceBaseModelsRoute,
+  getWorkspaceCustomizationJobListRoute,
   getWorkspaceInferenceProvidersRoute,
+  getBaseModelDetailRoute,
   getModelDetailRoute,
+  getNewFilesetRoute,
 } from '@studio/routes/utils';
 
 describe('Evaluation route helpers', () => {
@@ -85,15 +89,15 @@ describe('Evaluation route helpers', () => {
 describe('getFilesetRoute', () => {
   const workspace = 'test-workspace';
 
-  it('routes a bare name to the panel route with a full entity reference', () => {
+  it('routes a bare name to the detail page', () => {
     expect(getFilesetRoute(workspace, 'unchanged-blue')).toBe(
-      '/workspaces/test-workspace/filesets/test-workspace%2Funchanged-blue'
+      '/workspaces/test-workspace/filesets/unchanged-blue'
     );
   });
 
-  it('preserves a namespace already present on the reference', () => {
+  it('drops the namespace from a full entity reference', () => {
     expect(getFilesetRoute(workspace, 'default/unchanged-blue')).toBe(
-      '/workspaces/test-workspace/filesets/default%2Funchanged-blue'
+      '/workspaces/test-workspace/filesets/unchanged-blue'
     );
   });
 });
@@ -123,41 +127,56 @@ describe('getWorkspaceBaseModelsRoute (deep linking)', () => {
 
   it('encodes model names with special characters (e.g. slash) for the path', () => {
     expect(getWorkspaceBaseModelsRoute(workspace, { model: 'org/my-model' })).toBe(
-      '/workspaces/my-workspace/base-models/org%2Fmy-model'
+      '/workspaces/my-workspace/base-models/org%2Fmy-model/details'
     );
   });
 
-  it('appends tab query param when both model and tab are provided', () => {
+  it('defaults to the details path segment when a model is provided without a tab', () => {
+    expect(getWorkspaceBaseModelsRoute(workspace, { model: 'my-model' })).toBe(
+      '/workspaces/my-workspace/base-models/my-model/details'
+    );
+  });
+
+  it('appends the tab path segment when both model and tab are provided', () => {
     expect(
       getWorkspaceBaseModelsRoute(workspace, {
         model: 'my-model',
-        tab: 'chat-playground',
+        tab: ModelDetailTab.Chat,
       })
-    ).toBe('/workspaces/my-workspace/base-models/my-model?tab=chat-playground');
+    ).toBe('/workspaces/my-workspace/base-models/my-model/chat');
+  });
+
+  it('keeps the details path segment when the details tab is provided', () => {
+    expect(
+      getWorkspaceBaseModelsRoute(workspace, {
+        model: 'my-model',
+        tab: ModelDetailTab.Details,
+      })
+    ).toBe('/workspaces/my-workspace/base-models/my-model/details');
   });
 
   it('preserves provided query params on model detail paths', () => {
     const searchParams = new URLSearchParams({
       s: 'llama',
-      filters: JSON.stringify([{ id: 'customizable', value: { fine_tunable: true } }]),
+      tab: 'fine-tunable',
       sort: '-created_at',
     });
 
     expect(getWorkspaceBaseModelsRoute(workspace, { model: 'my-model', searchParams })).toBe(
-      `/workspaces/my-workspace/base-models/my-model?${searchParams.toString()}`
+      `/workspaces/my-workspace/base-models/my-model/details?${searchParams.toString()}`
     );
   });
 
-  it('combines provided query params with tab query param', () => {
+  it('combines provided query params with the tab path segment', () => {
     const searchParams = new URLSearchParams({ s: 'llama' });
 
     expect(
       getWorkspaceBaseModelsRoute(workspace, {
         model: 'my-model',
-        tab: 'chat-playground',
+        tab: ModelDetailTab.Chat,
         searchParams,
       })
-    ).toBe('/workspaces/my-workspace/base-models/my-model?s=llama&tab=chat-playground');
+    ).toBe('/workspaces/my-workspace/base-models/my-model/chat?s=llama');
   });
 
   it('preserves provided query params on base models list paths', () => {
@@ -166,6 +185,49 @@ describe('getWorkspaceBaseModelsRoute (deep linking)', () => {
     expect(getWorkspaceBaseModelsRoute(workspace, { searchParams })).toBe(
       '/workspaces/my-workspace/base-models?s=llama&sort=-created_at'
     );
+  });
+});
+
+describe('getWorkspaceCustomizationJobListRoute (panel deep linking)', () => {
+  const workspace = 'my-workspace';
+
+  it('returns the fine-tuning list path when no model is provided', () => {
+    expect(getWorkspaceCustomizationJobListRoute(workspace)).toBe(
+      '/workspaces/my-workspace/fine-tune/models'
+    );
+  });
+
+  it('defaults to the details path segment when a model is provided without a tab', () => {
+    expect(getWorkspaceCustomizationJobListRoute(workspace, { model: 'my-model' })).toBe(
+      '/workspaces/my-workspace/fine-tune/models/my-model/details'
+    );
+  });
+
+  it('nests the adapter under its model and appends the tab segment', () => {
+    expect(
+      getWorkspaceCustomizationJobListRoute(workspace, {
+        model: 'my-model',
+        adapter: 'my-adapter',
+        tab: ModelDetailTab.Chat,
+      })
+    ).toBe('/workspaces/my-workspace/fine-tune/models/my-model/adapters/my-adapter/chat');
+  });
+
+  it('ignores an adapter without a model', () => {
+    expect(getWorkspaceCustomizationJobListRoute(workspace, { adapter: 'my-adapter' })).toBe(
+      '/workspaces/my-workspace/fine-tune/models'
+    );
+  });
+
+  it('preserves provided query params on list and panel paths', () => {
+    const searchParams = new URLSearchParams({ s: 'qwen', sort: '-created_at' });
+
+    expect(getWorkspaceCustomizationJobListRoute(workspace, { searchParams })).toBe(
+      '/workspaces/my-workspace/fine-tune/models?s=qwen&sort=-created_at'
+    );
+    expect(
+      getWorkspaceCustomizationJobListRoute(workspace, { model: 'my-model', searchParams })
+    ).toBe('/workspaces/my-workspace/fine-tune/models/my-model/details?s=qwen&sort=-created_at');
   });
 });
 
@@ -199,44 +261,52 @@ describe('intake session detail routes', () => {
   });
 });
 
-describe('getFilesetDetailsRoute', () => {
-  // Callers must pass raw values: the helper encodes the path param via generatePath and
-  // the folder query param via URLSearchParams. Pre-encoding would double-encode, so a
-  // fileset named `a/b` would arrive at useParams() as `a%2Fb` instead of `a/b`.
-  it.each([
-    ['default/my-fileset', 'default%2Fmy-fileset'],
-    ['default/100% coverage', 'default%2F100%25%20coverage'],
-    ['default/tag#1', 'default%2Ftag%231'],
-    ['default/with spaces', 'default%2Fwith%20spaces'],
-  ])('encodes %j exactly once', (filesetId, encoded) => {
-    expect(getFilesetDetailsRoute('my-workspace', filesetId)).toBe(
-      `/workspaces/my-workspace/filesets/${encoded}`
-    );
-    // The route param round-trips back to the original name.
-    expect(decodeURIComponent(encoded)).toBe(filesetId);
-  });
-
-  it('encodes the folder query param without double-encoding', () => {
-    expect(getFilesetDetailsRoute('my-workspace', 'default/set', 'nested/folder 1')).toBe(
-      '/workspaces/my-workspace/filesets/default%2Fset?filesetFolder=nested%2Ffolder+1'
+describe('getNewFilesetRoute', () => {
+  it('uses a segment no fileset name can take, so a fileset named "new" stays reachable', () => {
+    expect(getNewFilesetRoute('my-workspace')).toBe('/workspaces/my-workspace/filesets/~new');
+    expect(getFilesetDetailRoute('my-workspace', 'new')).toBe(
+      '/workspaces/my-workspace/filesets/new'
     );
   });
 });
 
-describe('getIntakeTracesRoute', () => {
-  it('links to the unfiltered traces list by default', () => {
-    expect(getIntakeTracesRoute('default')).toBe('/workspaces/default/intake/traces');
+describe('getFilesetDetailRoute', () => {
+  // Callers must pass raw values: the helper encodes the path param via generatePath and
+  // query params via URLSearchParams. Pre-encoding would double-encode.
+  it.each([
+    ['my-fileset', 'my-fileset'],
+    ['100% coverage', '100%25%20coverage'],
+    ['tag#1', 'tag%231'],
+  ])('encodes %j exactly once', (filesetName, encoded) => {
+    expect(getFilesetDetailRoute('my-workspace', filesetName)).toBe(
+      `/workspaces/my-workspace/filesets/${encoded}`
+    );
   });
 
-  it('encodes an agent filter the traces table reads back', () => {
-    const url = new URL(
-      getIntakeTracesRoute('ws-a', { agentName: 'email-security-triage' }),
-      'http://x'
+  it('opens the Files tab when a folder or file is given', () => {
+    expect(getFilesetDetailRoute('my-workspace', 'set', { folder: 'nested/folder 1' })).toBe(
+      '/workspaces/my-workspace/filesets/set/files?filesetFolder=nested%2Ffolder+1'
     );
-    expect(url.pathname).toBe('/workspaces/ws-a/intake/traces');
-    expect(JSON.parse(decodeURIComponent(url.searchParams.get('filters') ?? ''))).toEqual([
-      { id: 'agent_name', value: 'email-security-triage' },
-    ]);
+    expect(getFilesetDetailRoute('my-workspace', 'set', { file: 'a/b.jsonl' })).toBe(
+      '/workspaces/my-workspace/filesets/set/files?file=a%2Fb.jsonl'
+    );
+  });
+
+  it('respects an explicit tab', () => {
+    expect(getFilesetDetailRoute('my-workspace', 'set', { tab: FilesetDetailTab.Card })).toBe(
+      '/workspaces/my-workspace/filesets/set/card'
+    );
+  });
+});
+
+describe('getDatasetDetailRoute', () => {
+  it('builds the detail page under /datasets with the same query options', () => {
+    expect(getDatasetDetailRoute('my-workspace', '100% coverage')).toBe(
+      '/workspaces/my-workspace/datasets/100%25%20coverage'
+    );
+    expect(getDatasetDetailRoute('my-workspace', 'set', { folder: 'nested' })).toBe(
+      '/workspaces/my-workspace/datasets/set/files?filesetFolder=nested'
+    );
   });
 });
 
@@ -248,9 +318,24 @@ describe('getModelDetailRoute', () => {
     );
   });
 
-  it('adds the tab as a query parameter', () => {
+  it('adds the tab as a path segment, except for the default Details tab', () => {
     expect(getModelDetailRoute('ws', 'my-model', { tab: ModelDetailTab.Training })).toBe(
-      '/workspaces/ws/fine-tune/models/my-model?tab=training'
+      '/workspaces/ws/fine-tune/models/my-model/training'
     );
+    expect(
+      getModelDetailRoute('ws', 'my-model', { adapterName: 'my-adapter', tab: ModelDetailTab.Chat })
+    ).toBe('/workspaces/ws/fine-tune/models/my-model/adapters/my-adapter/chat');
+    expect(getModelDetailRoute('ws', 'my-model', { tab: ModelDetailTab.Details })).toBe(
+      '/workspaces/ws/fine-tune/models/my-model'
+    );
+  });
+});
+
+describe('getBaseModelDetailRoute', () => {
+  it('puts the tab in the catalog URL', () => {
+    expect(getBaseModelDetailRoute('ws', 'my-model', ModelDetailTab.Deployment)).toBe(
+      '/workspaces/ws/base-models/my-model/deployment'
+    );
+    expect(getBaseModelDetailRoute('ws', 'my-model')).toBe('/workspaces/ws/base-models/my-model');
   });
 });

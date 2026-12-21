@@ -324,6 +324,29 @@ class TestFormatLicenses:
             '{"name": "cloudpickle", "license": "BSD-3-CLAUSE", "compatible": true}'
         )
 
+    def test_format_licenses_fills_vendored_wheel_from_overrides(self, tmp_path):
+        """A package exported as a vendored wheel path still gets its reviewed override."""
+        from nemo_helix_tools.license.generator import format_licenses
+
+        license_dir = tmp_path / "third_party"
+        license_dir.mkdir()
+        osv_json = license_dir / "osv-licenses.json"
+        osv_json.write_text(json.dumps({"results": [{"packages": []}]}), encoding="utf-8")
+        (license_dir / "requirements-main.txt").write_text(
+            "./third_party/wheels/data_designer_retrieval_sdg-0.2.1-py3-none-any.whl ; sys_platform == 'linux' \\\n"
+            "    --hash=sha256:5c2b5d7da3340ed730d03bc0163318fae96656e4e414e8907b295ab72ea6fffd\n",
+            encoding="utf-8",
+        )
+        overrides_file = tmp_path / "overrides.yaml"
+        overrides_file.write_text("overrides:\n  data-designer-retrieval-sdg: Apache-2.0\n", encoding="utf-8")
+        output_file = license_dir / "licenses.jsonl"
+
+        format_licenses(osv_json, output_file, overrides_file, format_type="jsonl")
+
+        assert output_file.read_text(encoding="utf-8") == (
+            '{"name": "data-designer-retrieval-sdg", "license": "APACHE-2.0", "compatible": true}'
+        )
+
     def test_format_licenses_deduplicates_osv_and_override_fallback_rows(self, tmp_path):
         """Reviewed override fallback rows should not duplicate packages already emitted by OSV."""
         from nemo_helix_tools.license.generator import format_licenses
@@ -704,3 +727,36 @@ class TestPypiMetadata:
             )
             == ""
         )
+
+
+def test_sanitize_osv_json_strips_paths_and_vulnerability_data(tmp_path):
+    import json
+
+    from nemo_helix_tools.license.generator import _sanitize_osv_json
+
+    osv_file = tmp_path / "osv.json"
+    osv_file.write_text(
+        json.dumps(
+            {
+                "results": [
+                    {
+                        "source": {"path": "/home/me/uv.lock", "type": "lockfile"},
+                        "packages": [
+                            {
+                                "package": {"name": "a", "version": "1", "ecosystem": "PyPI"},
+                                "licenses": ["MIT"],
+                                "groups": [{"ids": ["GHSA-x"]}],
+                                "vulnerabilities": [{"id": "GHSA-x", "modified": "2026-01-01"}],
+                            }
+                        ],
+                    }
+                ]
+            }
+        )
+    )
+
+    _sanitize_osv_json(osv_file)
+
+    result = json.loads(osv_file.read_text())["results"][0]
+    assert result["source"] == {"type": "lockfile"}
+    assert result["packages"] == [{"package": {"name": "a", "version": "1", "ecosystem": "PyPI"}, "licenses": ["MIT"]}]

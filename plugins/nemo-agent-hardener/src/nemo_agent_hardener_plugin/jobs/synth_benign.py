@@ -19,11 +19,10 @@ from __future__ import annotations
 import logging
 import tempfile
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 
 from nemo_agent_hardener_plugin.config import AgentHardenerConfig
 from nemo_agent_hardener_plugin.jobs import _common
-from nemo_agent_hardener_plugin.jobs.artifacts import _save_events_fileset
 from nemo_agent_hardener_plugin.jobs.errors import classify_exception
 from nemo_agent_hardener_plugin.jobs.execution import (
     RunOutcome,
@@ -39,8 +38,9 @@ from nemo_agent_hardener_plugin.jobs.manifest import (
     _materialize_manifest,
 )
 from nemo_agent_hardener_plugin.jobs.records import _create_run, _run_data, _update_run, read_and_persist_suite
-from nemo_agent_hardener_plugin.jobs.run import _effective_models
-from nemo_helix_plugin.agent_hardener.types import SynthBenignSpec
+from nemo_agent_hardener_plugin.jobs.run import _effective_models, _step_secrets
+from nemo_helix_plugin.agent_hardener.types import SynthBenignSpec, WarGameModels
+from nemo_helix_plugin.entity_client import NemoEntitiesClient
 from nemo_helix_plugin.job import NemoJob
 from nemo_helix_plugin.job_context import JobContext
 from nemo_helix_plugin.jobs.api_factory import (
@@ -80,18 +80,24 @@ class AgentHardenerSynthBenignJob(NemoJob):
         runtime by ``_run_service_driven`` (as the war-game ``stop_after_synth`` path does), so no pre-creation
         is needed here.
         """
-        del workspace, entity_client, job_name, options
+        del job_name, options
         synth = SynthBenignSpec.model_validate(spec)
         executor, environment = await _common.task_step_executor(
             "nemo_agent_hardener_plugin.tasks.synth_benign", step="synth", profile=profile, async_sdk=async_sdk
         )
+        manifest = await _common.load_manifest(
+            cast(NemoEntitiesClient, entity_client), workspace=workspace, manifest_id=synth.manifest_id
+        )
+        _common.require_victim_image(executor, step="synth", manifest=manifest)
+        secret_refs, pinned = await _step_secrets(manifest, WarGameModels(), workspace=workspace, async_sdk=async_sdk)
         return HelixJobSpec(
             steps=[
                 HelixJobStep(
                     name="synth",
                     executor=executor,
-                    config=synth.model_dump(mode="json"),
+                    config={**synth.model_dump(mode="json"), **pinned},
                     environment=environment,
+                    secret_refs=secret_refs,
                 ),
             ],
         )
@@ -132,7 +138,7 @@ class AgentHardenerSynthBenignJob(NemoJob):
             manifest,
             _build_native_subprocess_env(plugin_config, runtime_env),
             config.get("env_file"),
-            _manifest_secret_values(sdk, manifest_id, ctx),
+            _manifest_secret_values(sdk, manifest_id, ctx, config.get("pinned_secret_refs")),
         )
         _reject_platform_auth_sources(manifest, env_file)
         _common.check_victim_secrets(manifest, env, env_file)
@@ -211,7 +217,6 @@ class AgentHardenerSynthBenignJob(NemoJob):
         stale_warning: str | None = None,
     ) -> None:
         """Finalize the run record ``_run_service_driven`` left as ``running`` (synth-only: no hitlog)."""
-        events_fileset = _save_events_fileset(sdk, workspace=ctx.workspace, run_name=outcome.record_name or "")
         data = _run_data(
             agent,
             port,
@@ -222,7 +227,6 @@ class AgentHardenerSynthBenignJob(NemoJob):
             manifest_id=manifest_id,
             source_run=str(config.get("source_run") or ""),
             failure=outcome.failure,
-            events_fileset=events_fileset,
         )
         if outcome.record_name:
             _update_run(sdk, workspace=ctx.workspace, name=outcome.record_name, data=data)

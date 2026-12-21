@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 from uuid import uuid4
 
 from nemo_compass_plugin.platform_client import LOOPBACK_HOSTS
-from nemo_helix_ext.config.config import Config
+from nemo_helix_plugin.client.config.config import Config
 from nooa.tracing import enable_tracing, flush_traces, set_session
 from nooa.tracing.exporters import otlp
 

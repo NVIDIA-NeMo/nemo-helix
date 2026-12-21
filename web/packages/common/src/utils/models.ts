@@ -7,12 +7,10 @@ import {
 } from '@nemo/common/src/api/models/modelPages';
 import { getURNFromNamedEntityRef } from '@nemo/common/src/namedEntity';
 import type { ResourceRef } from '@nemo/common/src/types';
-import {
-  type Adapter,
-  FinetuningType,
-  ModelDeploymentStatus,
-  type ModelEntity,
-} from '@nemo/sdk/generated/platform/schema';
+import type { Adapter, ModelEntity, ModelProvider } from '@nemo/sdk/generated/platform/schema';
+import { FinetuningType } from '@nemo/sdk/generated/platform/schema/FinetuningType';
+import { ModelDeploymentStatus } from '@nemo/sdk/generated/platform/schema/ModelDeploymentStatus';
+import { ModelProviderStatus } from '@nemo/sdk/generated/platform/schema/ModelProviderStatus';
 
 const DEFAULT_WORKSPACE = 'default';
 
@@ -27,14 +25,18 @@ export const groupModelsByWorkspace = (
   models: ModelEntity[],
   { sort = false }: { sort?: boolean } = {}
 ): ModelWorkspaceGroup[] => {
-  if (!models.length) return [];
+  if (!models.length) {
+    return [];
+  }
   const byWorkspace = models.reduce<Record<string, ModelEntity[]>>((acc, model) => {
     const ws = model.workspace ?? DEFAULT_WORKSPACE;
     (acc[ws] ??= []).push(model);
     return acc;
   }, {});
   const entries = Object.entries(byWorkspace);
-  if (sort) entries.sort(([a], [b]) => a.localeCompare(b));
+  if (sort) {
+    entries.sort(([a], [b]) => a.localeCompare(b));
+  }
   return entries.map(([ws, ms]) => buildWorkspaceGroup(ws, ms));
 };
 
@@ -52,6 +54,8 @@ export const hasModelProvider = (model: ModelEntity): boolean =>
 export const isBaseModel = (model: ModelEntity) => {
   return !model.base_model;
 };
+
+export const FINE_TUNABLE_MODEL_FILTER = { fileset: true };
 
 /**
  * Given a ModelEntity, return the base model URN
@@ -88,8 +92,10 @@ export const getBaseModelURN = (model: ModelEntity) => {
  * @param adapter - The adapter to target, if any
  * @returns The value for the request's `model` field
  */
+export const ADAPTERS_INFIX = '&adapters/';
+
 export const toInferenceModelName = (model: ModelEntity, adapter?: Adapter | null): string =>
-  adapter ? `${model.name}&adapters/${adapter.workspace}/${adapter.name}` : model.name;
+  adapter ? `${model.name}${ADAPTERS_INFIX}${adapter.workspace}/${adapter.name}` : model.name;
 
 /**
  * Platform-side model entity id, as it appears in a provider's `served_models`.
@@ -193,7 +199,9 @@ const ADAPTER_FINETUNING_TYPES: ReadonlySet<FinetuningType> = new Set([
  * at all and is served on its own.
  */
 export function isServedByBaseModel(model: ModelEntity): boolean {
-  if (!model.base_model) return false;
+  if (!model.base_model) {
+    return false;
+  }
   return Boolean(model.finetuning_type && ADAPTER_FINETUNING_TYPES.has(model.finetuning_type));
 }
 
@@ -205,6 +213,39 @@ const DEPLOYMENT_TERMINAL_DISABLED: ReadonlySet<ModelDeploymentStatus> = new Set
   ModelDeploymentStatus.LOST,
   ModelDeploymentStatus.DELETING,
 ]);
+
+const PROVIDER_FAILED: ReadonlySet<ModelProviderStatus> = new Set([
+  ModelProviderStatus.ERROR,
+  ModelProviderStatus.LOST,
+  ModelProviderStatus.DELETING,
+  ModelProviderStatus.DELETED,
+]);
+
+const PROVIDER_STARTING: ReadonlySet<ModelProviderStatus> = new Set([
+  ModelProviderStatus.CREATED,
+  ModelProviderStatus.PENDING,
+]);
+
+export interface ProviderChatStatus {
+  readonly status: ModelChatStatus;
+  readonly reason?: string;
+}
+
+export function getProviderChatStatus({
+  workspace,
+  name,
+  status,
+  status_message: message,
+}: ModelProvider): ProviderChatStatus {
+  if (status && PROVIDER_FAILED.has(status)) {
+    const detail = message?.trim() ? `: ${message.trim()}` : '.';
+    return { status: 'disabled', reason: `Provider ${workspace}/${name} is ${status}${detail}` };
+  }
+  if (status && PROVIDER_STARTING.has(status)) {
+    return { status: 'pending' };
+  }
+  return { status: 'enabled' };
+}
 
 export type GetModelEntityChatStatusOptions = {
   /**

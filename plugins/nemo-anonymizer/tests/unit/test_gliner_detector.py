@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import os
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
@@ -40,7 +42,7 @@ class _FakeFilesClient:
 
     def create_fileset(self, *, workspace: str, body: Any) -> _Fileset:
         self.created.append({"workspace": workspace, "body": body})
-        self._existing = _Fileset(_Storage("huggingface", gliner_detector.GLINER_MODEL_ID))
+        self._existing = _Fileset(_Storage("huggingface", gliner_detector.gliner_model_id()))
         return self._existing
 
 
@@ -58,12 +60,12 @@ def test_ensure_fileset_creates_when_missing(monkeypatch: pytest.MonkeyPatch) ->
     body = fake.created[0]["body"]
     assert body.name == gliner_detector.GLINER_FILESET_NAME
     assert fake.created[0]["workspace"] == gliner_detector.GLINER_FILESET_WORKSPACE
-    assert body.storage.repo_id == gliner_detector.GLINER_MODEL_ID
-    assert body.storage.revision == gliner_detector.GLINER_MODEL_REVISION
+    assert body.storage.repo_id == gliner_detector.gliner_model_id()
+    assert body.storage.revision == gliner_detector.gliner_model_revision()
 
 
 def test_ensure_fileset_is_idempotent_when_present_and_matching(monkeypatch: pytest.MonkeyPatch) -> None:
-    existing = _Fileset(_Storage("huggingface", gliner_detector.GLINER_MODEL_ID))
+    existing = _Fileset(_Storage("huggingface", gliner_detector.gliner_model_id()))
     fake = _FakeFilesClient(existing=existing)
     _patch_files_client(monkeypatch, fake)
 
@@ -98,9 +100,9 @@ def test_is_gliner_cached_reflects_snapshot_presence(monkeypatch: pytest.MonkeyP
     snapshot = (
         tmp_path
         / "hub"
-        / repo_folder_name(repo_id=gliner_detector.GLINER_MODEL_ID, repo_type="model")
+        / repo_folder_name(repo_id=gliner_detector.gliner_model_id(), repo_type="model")
         / "snapshots"
-        / gliner_detector.GLINER_MODEL_REVISION
+        / gliner_detector.gliner_model_revision()
     )
     snapshot.mkdir(parents=True)
     # A config-only snapshot is a partial/interrupted download, not a usable model.
@@ -161,14 +163,14 @@ def test_prewarm_downloads_through_files_and_aligns_cache(monkeypatch: pytest.Mo
     # Pulled through the Files HF resolve API as the fileset ref, with the service token.
     assert captured["repo_id"] == f"{gliner_detector.GLINER_FILESET_WORKSPACE}/{gliner_detector.GLINER_FILESET_NAME}"
     assert captured["endpoint"] == "http://localhost:8080/apis/files/v2/hf"
-    assert captured["revision"] == gliner_detector.GLINER_MODEL_REVISION
+    assert captured["revision"] == gliner_detector.gliner_model_revision()
     assert captured["token"] == "service:anonymizer"
 
     # The whole repo-cache folder is COPIED (not symlinked) to the upstream repo name,
     # with the Hub metadata intact so upstream's offline snapshot_download resolves it.
-    upstream_folder = hub / repo_folder_name(repo_id=gliner_detector.GLINER_MODEL_ID, repo_type="model")
+    upstream_folder = hub / repo_folder_name(repo_id=gliner_detector.gliner_model_id(), repo_type="model")
     assert upstream_folder.is_dir() and not upstream_folder.is_symlink()
-    assert (upstream_folder / "refs" / gliner_detector.GLINER_MODEL_REVISION).read_text() == "f" * 40
+    assert (upstream_folder / "refs" / gliner_detector.gliner_model_revision()).read_text() == "f" * 40
     copied_snapshot = upstream_folder / "snapshots" / ("f" * 40)
     assert (copied_snapshot / "config.json").read_text() == "{}"
     assert (copied_snapshot / "model.safetensors").exists()
@@ -178,7 +180,7 @@ def test_prewarm_downloads_through_files_and_aligns_cache(monkeypatch: pytest.Mo
     # the align must also expose a snapshots/<SHA> entry pointing at it. Without
     # this the offline loader fails with LocalEntryNotFoundError (regression:
     # the real Files pull-through uses a hash != the pinned SHA).
-    sha_snapshot = upstream_folder / "snapshots" / gliner_detector.GLINER_MODEL_REVISION
+    sha_snapshot = upstream_folder / "snapshots" / gliner_detector.gliner_model_revision()
     assert sha_snapshot.is_symlink()
     assert (sha_snapshot / "config.json").read_text() == "{}"
     assert (sha_snapshot / "model.safetensors").exists()
@@ -201,3 +203,120 @@ class _Overrides:
 )
 def test_caller_supplied_entity_detector(selected_models: object | None, expected: bool) -> None:
     assert gliner_detector.caller_supplied_entity_detector(selected_models) is expected
+
+
+@pytest.fixture
+def read_only_dir(tmp_path: Path) -> Iterator[Path]:
+    """A directory the test process cannot write into, like a hardened pod's ``$HOME``."""
+    if os.geteuid() == 0:
+        pytest.skip("root ignores directory permissions")
+    path = tmp_path / "read-only-home"
+    path.mkdir()
+    path.chmod(0o555)
+    yield path
+    path.chmod(0o755)
+
+
+_CACHE_ENV_VARS = ("HF_HOME", "HF_HUB_CACHE", "XDG_CACHE_HOME")
+
+
+def test_gliner_caches_under_redirects_unwritable_caches_to_scratch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, read_only_dir: Path
+) -> None:
+    monkeypatch.delenv("HF_HOME", raising=False)
+    monkeypatch.setenv("HF_HUB_CACHE", str(read_only_dir / ".cache" / "huggingface" / "hub"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(read_only_dir / ".cache"))
+    before = {name: os.environ.get(name) for name in _CACHE_ENV_VARS}
+    scratch = tmp_path / "scratch"
+
+    with gliner_detector.gliner_caches_under(scratch):
+        assert os.environ["HF_HOME"] == str(scratch / "huggingface")
+        assert os.environ["HF_HUB_CACHE"] == str(scratch / "huggingface" / "hub")
+        assert os.environ["XDG_CACHE_HOME"] == str(scratch / "cache")
+        # The prewarm and the GLiNER child must agree on the cache location.
+        assert gliner_detector._hf_hub_cache_dir() == scratch / "huggingface" / "hub"
+        assert gliner_detector._upstream_snapshot_dir().is_relative_to(scratch)
+
+    assert {name: os.environ.get(name) for name in _CACHE_ENV_VARS} == before
+
+
+def test_gliner_caches_under_keeps_writable_caches(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    hub = tmp_path / "home" / ".cache" / "huggingface" / "hub"  # not created yet; parent is writable
+    monkeypatch.setenv("HF_HUB_CACHE", str(hub))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "home" / ".cache"))
+    monkeypatch.delenv("HF_HOME", raising=False)
+
+    with gliner_detector.gliner_caches_under(tmp_path / "scratch"):
+        assert os.environ["HF_HUB_CACHE"] == str(hub)
+        assert os.environ["XDG_CACHE_HOME"] == str(tmp_path / "home" / ".cache")
+        assert "HF_HOME" not in os.environ
+
+
+def test_gliner_caches_under_restores_environment_on_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, read_only_dir: Path
+) -> None:
+    monkeypatch.setenv("HF_HUB_CACHE", str(read_only_dir / "hub"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(read_only_dir))
+    monkeypatch.delenv("HF_HOME", raising=False)
+
+    with pytest.raises(RuntimeError, match="boom"):
+        with gliner_detector.gliner_caches_under(tmp_path / "scratch"):
+            raise RuntimeError("boom")
+
+    assert os.environ["HF_HUB_CACHE"] == str(read_only_dir / "hub")
+    assert os.environ["XDG_CACHE_HOME"] == str(read_only_dir)
+    assert "HF_HOME" not in os.environ
+
+
+def test_gliner_caches_under_redirects_when_cache_parent_is_not_traversable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Another uid's mode-0700 $HOME: exists() on paths beneath it raises PermissionError.
+    if os.geteuid() == 0:
+        pytest.skip("root ignores directory permissions")
+    private_home = tmp_path / "private-home"
+    private_home.mkdir()
+    private_home.chmod(0o000)
+    monkeypatch.setenv("HF_HUB_CACHE", str(private_home / ".cache" / "huggingface" / "hub"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(private_home / ".cache"))
+    monkeypatch.delenv("HF_HOME", raising=False)
+    scratch = tmp_path / "scratch"
+
+    try:
+        with gliner_detector.gliner_caches_under(scratch):
+            assert os.environ["HF_HUB_CACHE"] == str(scratch / "huggingface" / "hub")
+            assert os.environ["XDG_CACHE_HOME"] == str(scratch / "cache")
+    finally:
+        private_home.chmod(0o755)
+
+
+def test_gliner_caches_under_keeps_read_only_cache_with_complete_weights(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, read_only_dir: Path
+) -> None:
+    # A pre-populated read-only hub cache can be loaded without writes, so it is reused.
+    read_only_dir.chmod(0o755)
+    hub = read_only_dir / "hub"
+    snapshot = (
+        hub
+        / repo_folder_name(repo_id=gliner_detector.gliner_model_id(), repo_type="model")
+        / "snapshots"
+        / gliner_detector.gliner_model_revision()
+    )
+    snapshot.mkdir(parents=True)
+    (snapshot / "config.json").write_text("{}")
+    (snapshot / "model.safetensors").write_text("weights")
+    hub.chmod(0o555)
+    read_only_dir.chmod(0o555)
+    monkeypatch.setenv("HF_HUB_CACHE", str(hub))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(read_only_dir / ".cache"))
+    monkeypatch.delenv("HF_HOME", raising=False)
+    scratch = tmp_path / "scratch"
+
+    try:
+        with gliner_detector.gliner_caches_under(scratch):
+            assert os.environ["HF_HUB_CACHE"] == str(hub)
+            assert "HF_HOME" not in os.environ
+            # The XDG decision is independent: the runtime env still needs a writable dir.
+            assert os.environ["XDG_CACHE_HOME"] == str(scratch / "cache")
+    finally:
+        hub.chmod(0o755)

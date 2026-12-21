@@ -15,9 +15,10 @@ Usage::
         ComputeSpecInline,
         EnvironmentSpecInline,
     )
+    from nemo_helix_plugin.agents.types import FilesetSkillSource
     from nemo_helix_plugin.client.client import NemoClient
 
-    client = NemoClient(base_url="http://localhost:8000", workspace="default")
+    client =NemoClient(base_url="http://localhost:8000", workspace="default")
     agents = AgentsResource(client)
 
     # Agent CRUD
@@ -49,6 +50,11 @@ Usage::
     )
     dep = agents.deployments.create(agent="calculator", environment="default/repo-research-ben")
 
+    # Skills: named pointers to where a skill's files live
+    skill = agents.skills.create(
+        name="code-review", source=FilesetSkillSource(fileset="review-skills", path="code-review"),
+    )
+
     # Invocation (routes through the agents gateway)
     result = agents.invoke(agent="calculator", input="What is 2+2?")
     result = agents.invoke(
@@ -70,7 +76,6 @@ exposes ``jobs`` only; agent CRUD, deployments, and ``invoke`` remain sync-only.
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Mapping, Sequence
 from typing import TypeVar
 
@@ -88,6 +93,8 @@ from nemo_helix_plugin.agents.types import (
     CreateDeploymentRequest,
     CreateEnvironmentRequest,
     CreateEnvironmentSpecRequest,
+    CreateSkillRequest,
+    FilesetSkillSource,
     InvokeAgentRequest,
     JsonMap,
     ListAgentJobsQueryParams,
@@ -97,10 +104,10 @@ from nemo_helix_plugin.agents.types import (
 )
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
 from nemo_helix_plugin.client.response import AsyncNemoPaginatedResponse, NemoPaginatedResponse, NemoResponse
+from nemo_helix_plugin.refs import parse_entity_ref
 from nemo_helix_plugin.sdk import NemoPluginSDKResources
 from pydantic import BaseModel, TypeAdapter
 
-_DEFAULT_MODEL_PLACEHOLDER = re.compile(r"\$(?:\{NEMO_DEFAULT_MODEL\}|NEMO_DEFAULT_MODEL(?![A-Za-z0-9_]))")
 _DEFAULT_WORKSPACE = "default"
 _JSON_MAP_ADAPTER = TypeAdapter(JsonMap)
 _ModelT = TypeVar("_ModelT", bound=BaseModel)
@@ -129,18 +136,6 @@ def _spec_to_dict(spec: BaseModel | Mapping[str, object] | None) -> JsonMap:
     if isinstance(spec, BaseModel):
         return _json_map(spec.model_dump(exclude_unset=True, mode="json"))
     return _json_map(dict(spec))
-
-
-def _contains_default_model_placeholder(value: object) -> bool:
-    """Return True when *value* still contains an unresolved default-model placeholder."""
-    if isinstance(value, str):
-        protected = value.replace("$$", "\0DOLLAR\0")
-        return _DEFAULT_MODEL_PLACEHOLDER.search(protected) is not None
-    if isinstance(value, dict):
-        return any(_contains_default_model_placeholder(item) for item in value.values())
-    if isinstance(value, list):
-        return any(_contains_default_model_placeholder(item) for item in value)
-    return False
 
 
 def _agents_client_from_client(client: NemoClient) -> AgentsClient:
@@ -185,6 +180,7 @@ class AgentsResource:
         self._environments: _EnvironmentResource | None = None
         self._environment_specs: _EnvironmentSpecResource | None = None
         self._compute_specs: _ComputeSpecResource | None = None
+        self._skills: _SkillResource | None = None
         self._jobs: _JobsResource | None = None
 
     # ------------------------------------------------------------------
@@ -221,7 +217,7 @@ class AgentsResource:
         Returns:
             The registered agent as a dict.
         """
-        from nemo_agents_plugin.utils import inject_default_model
+        from nemo_agents_plugin.utils import contains_default_model_placeholder, inject_default_model
 
         payload: JsonMap = {"name": name}
         if description:
@@ -230,7 +226,7 @@ class AgentsResource:
             payload["labels"] = dict(labels)
         if config is not None:
             resolved_config = _json_map(inject_default_model(dict(config)))
-            if _contains_default_model_placeholder(resolved_config):
+            if contains_default_model_placeholder(resolved_config):
                 raise ValueError(
                     "Agent config references ${NEMO_DEFAULT_MODEL}, but no default model is selected. "
                     "Run `nemo setup`, set NEMO_DEFAULT_MODEL, or replace the placeholder with an explicit "
@@ -293,6 +289,13 @@ class AgentsResource:
         if self._compute_specs is None:
             self._compute_specs = _ComputeSpecResource(self._client)
         return self._compute_specs
+
+    @property
+    def skills(self) -> "_SkillResource":
+        """Sub-resource for Skill CRUD (``nemo.agents.skills``)."""
+        if self._skills is None:
+            self._skills = _SkillResource(self._client)
+        return self._skills
 
     @property
     def jobs(self) -> "_JobsResource":
@@ -388,6 +391,7 @@ class _DeploymentResource:
         image: str | None = None,
         use_image_entrypoint: bool = False,
         environment: str | Mapping[str, object] | AgentEnvironmentInline | None = None,
+        gateway_read_timeout_seconds: int | None = None,
         workspace: str | None = None,
     ) -> JsonMap:
         """Create a deployment for *agent*.
@@ -396,7 +400,7 @@ class _DeploymentResource:
             agent: Name of the agent to deploy.
             name: Deployment name (auto-generated if omitted).
             deployment_mode: Runtime backend — ``"subprocess"`` (default),
-                ``"docker"``, ``"k8s"``, or ``"openshell"``. Container modes run the agent as a
+                ``"docker"``, ``"k8s"``, ``"openshell"``, or ``"opensandbox"``. Container modes run the agent as a
                 durable container through the deployments plugin and require a
                 configured executor.
             image: Container image for container modes. When omitted, uses the
@@ -410,6 +414,7 @@ class _DeploymentResource:
                 inline environment dict. Its EnvironmentSpec is merged into the
                 agent config and its ComputeSpec/secret refs are snapshotted onto
                 the deployment at creation time.
+            gateway_read_timeout_seconds: Maximum seconds the gateway waits between reads from the agent.
             workspace: Target workspace.
 
         Returns:
@@ -432,6 +437,8 @@ class _DeploymentResource:
             payload["use_image_entrypoint"] = True
         if environment_body is not None:
             payload["environment"] = environment_body
+        if gateway_read_timeout_seconds is not None:
+            payload["gateway_read_timeout_seconds"] = gateway_read_timeout_seconds
         response = self._client.create_deployment(
             workspace=workspace,
             body=CreateDeploymentRequest.model_validate(payload),
@@ -620,6 +627,53 @@ class _ComputeSpecResource:
         self._client.delete_compute_spec(workspace=workspace, name=name).data()
 
 
+class _SkillResource:
+    """Skill CRUD under ``nemo.agents.skills``.
+
+    A Skill names where an agent skill's files live: a folder of a FileSet that holds a ``SKILL.md``. A run
+    that names the Skill copies the files from there when it is submitted.
+    """
+
+    def __init__(self, client: AgentsClient) -> None:
+        self._client = client
+
+    def create(
+        self,
+        *,
+        name: str,
+        source: FilesetSkillSource | Mapping[str, object],
+        description: str = "",
+        workspace: str | None = None,
+    ) -> JsonMap:
+        """Create a Skill.
+
+        Args:
+            name: Unique skill name within the workspace. It is the folder an agent finds the skill under.
+            source: Where the skill's files live, as a :class:`FilesetSkillSource` or a plain dict. The files
+                need not exist yet: a run that names the Skill checks them when it is submitted.
+            description: Human-readable description of the skill.
+            workspace: Target workspace.
+
+        Returns:
+            The created Skill as a dict.
+        """
+        payload = {"name": name, "description": description, "source": _spec_to_dict(source)}
+        response = self._client.create_skill(workspace=workspace, body=CreateSkillRequest.model_validate(payload))
+        return _json_map_from_response(response)
+
+    def list(self, workspace: str | None = None) -> JsonMap:
+        """List Skills in *workspace*."""
+        return _json_map_from_page(self._client.list_skills(workspace=workspace))
+
+    def get(self, name: str, workspace: str | None = None) -> JsonMap:
+        """Get a Skill by name."""
+        return _json_map_from_response(self._client.get_skill(workspace=workspace, name=name))
+
+    def delete(self, name: str, workspace: str | None = None) -> None:
+        """Delete a Skill by name. The files its source names are left as they are."""
+        self._client.delete_skill(workspace=workspace, name=name).data()
+
+
 def _environment_spec_body(value: str | Mapping[str, object] | EnvironmentSpecInline) -> str | EnvironmentSpecInline:
     if isinstance(value, str):
         return value
@@ -654,13 +708,37 @@ def _execute_job_body(
     return AgentJobRequest.model_validate(payload)
 
 
-def _execute_jobs_query(agents: Sequence[str] | None) -> ListAgentJobsQueryParams:
+#: The workspace value that lists across every workspace the caller can read.
+ALL_WORKSPACES = "-"
+
+
+def qualify_agent_refs(agents: Sequence[str], *, workspace: str) -> list[str]:
+    """Return *agents* as ``workspace/name`` refs, the form execute jobs record in ``spec.agent_ref``.
+
+    A bare name is qualified with *workspace*, the workspace being listed, the same way a bare
+    name is qualified when the job is created. When listing every workspace (``-``) there is no
+    workspace to qualify with, so bare names are rejected.
+    """
+    refs: list[str] = []
+    for agent in agents:
+        if "/" not in agent and workspace == ALL_WORKSPACES:
+            raise ValueError(
+                f"Agent {agent!r} needs a workspace when listing all workspaces; pass it as 'workspace/{agent}'."
+            )
+        parsed = parse_entity_ref(agent, default_workspace=workspace)
+        refs.append(f"{parsed.workspace}/{parsed.name}")
+    return refs
+
+
+def agent_refs_filter(agents: Sequence[str], *, workspace: str) -> dict[str, object]:
+    """The jobs filter matching execute jobs that ran one of *agents* (see :func:`qualify_agent_refs`)."""
+    return {"spec.agent_ref": {"$in": qualify_agent_refs(agents, workspace=workspace)}}
+
+
+def _execute_jobs_query(agents: Sequence[str] | None, *, workspace: str) -> ListAgentJobsQueryParams:
     if not agents:
         return {}
-    for ref in agents:
-        if ref.count("/") != 1:
-            raise ValueError(f"Agent ref {ref!r} must be a 'workspace/name' ref.")
-    return {"filter": json.dumps({"spec.agent_ref": {"$in": list(agents)}})}
+    return {"filter": json.dumps(agent_refs_filter(agents, workspace=workspace))}
 
 
 class _ExecuteJobsResource:
@@ -693,12 +771,17 @@ class _ExecuteJobsResource:
     def list(self, workspace: str | None = None, *, agents: Sequence[str] | None = None) -> JsonMap:
         """List execute-agent jobs in *workspace*, optionally only runs of *agents*.
 
-        *agents* are ``workspace/name`` Agent refs. A job matches when it ran one
-        of them, including a job in *workspace* that ran another workspace's
-        agent. Jobs that ran an inline agent definition match no ref.
+        *agents* are Agent refs, ``workspace/name`` or a bare name in *workspace*.
+        A job matches when it ran one of them, including a job in *workspace*
+        that ran another workspace's agent. Jobs that ran an inline agent
+        definition match no ref. With *workspace* ``"-"`` (every workspace the
+        caller can read), each ref must name its workspace.
         """
+        resolved_workspace = self._client.resolve_workspace(workspace)
         response = self._client.list_agent_jobs(
-            workspace=workspace, collection="execute", query_params=_execute_jobs_query(agents)
+            workspace=resolved_workspace,
+            collection="execute",
+            query_params=_execute_jobs_query(agents, workspace=resolved_workspace),
         )
         return _json_map_from_page(response)
 
@@ -751,8 +834,11 @@ class _AsyncExecuteJobsResource:
 
     async def list(self, workspace: str | None = None, *, agents: Sequence[str] | None = None) -> JsonMap:
         """List execute-agent jobs in *workspace*, optionally only runs of *agents*. See the sync resource."""
+        resolved_workspace = self._client.resolve_workspace(workspace)
         response = await self._client.list_agent_jobs(
-            workspace=workspace, collection="execute", query_params=_execute_jobs_query(agents)
+            workspace=resolved_workspace,
+            collection="execute",
+            query_params=_execute_jobs_query(agents, workspace=resolved_workspace),
         )
         return _json_map_from_page(response)
 

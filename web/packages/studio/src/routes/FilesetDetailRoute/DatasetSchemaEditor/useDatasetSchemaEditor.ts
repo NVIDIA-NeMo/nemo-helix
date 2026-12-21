@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import { getFirstRow } from '@nemo/common/src/utils/file';
 import {
   buildDatasetMetadata,
@@ -26,6 +27,7 @@ import {
   deriveSelectionText,
   detectFormatFromPath,
   resolveSchemaForFile,
+  validateDatasetMetadata,
 } from '@studio/routes/FilesetDetailRoute/DatasetSchemaEditor/helpers';
 import {
   DEFAULT_SCHEMA_VALUE,
@@ -65,8 +67,12 @@ export function useDatasetSchemaEditor({
     rootSchema !== undefined && rootSchema !== null && typeof rootSchema !== 'string';
 
   const pickInitialSelection = useCallback((): string => {
-    if (hasInlineDefault) return DEFAULT_SCHEMA_VALUE;
-    if (defaultDefKey) return defaultDefKey;
+    if (hasInlineDefault) {
+      return DEFAULT_SCHEMA_VALUE;
+    }
+    if (defaultDefKey) {
+      return defaultDefKey;
+    }
     return defKeys[0] ?? SHOW_ALL_VALUE;
   }, [hasInlineDefault, defaultDefKey, defKeys]);
 
@@ -76,10 +82,16 @@ export function useDatasetSchemaEditor({
   const [selectedSchema, setSelectedSchema] = useState<string>(() => {
     if (selectedFilePath) {
       const mapped = savedMetadata?.schemas_by_path?.[selectedFilePath];
-      if (typeof mapped === 'string' && defKeys.includes(mapped)) return mapped;
+      if (typeof mapped === 'string' && defKeys.includes(mapped)) {
+        return mapped;
+      }
     }
-    if (hasInlineDefault) return DEFAULT_SCHEMA_VALUE;
-    if (defaultDefKey) return defaultDefKey;
+    if (hasInlineDefault) {
+      return DEFAULT_SCHEMA_VALUE;
+    }
+    if (defaultDefKey) {
+      return defaultDefKey;
+    }
     return defKeys[0] ?? SHOW_ALL_VALUE;
   });
 
@@ -103,7 +115,9 @@ export function useDatasetSchemaEditor({
   useEffect(() => {
     const prev = prevFilePathRef.current;
     const cur = selectedFilePath;
-    if (prev === cur) return;
+    if (prev === cur) {
+      return;
+    }
     prevFilePathRef.current = cur;
     if (!cur) {
       setSelectedSchema(SHOW_ALL_VALUE);
@@ -132,6 +146,14 @@ export function useDatasetSchemaEditor({
   // Per-selection unsaved edits: switching selections preserves what the user
   // had been typing. Saving or Resetting clears the entry for that selection.
   const [editsBySelection, setEditsBySelection] = useState<Record<string, string>>({});
+  const [saveError, setSaveError] = useState<string | null>(null);
+  // Bumped on every edit, reset, and selection change so a save that fails
+  // after the user moved on doesn't surface an error for superseded text.
+  const editRevision = useRef(0);
+  useEffect(() => {
+    editRevision.current += 1;
+    setSaveError(null);
+  }, [selectedSchema]);
 
   const derivedText = useMemo(
     () => deriveSelectionText(savedMetadata, selectedSchema),
@@ -143,18 +165,24 @@ export function useDatasetSchemaEditor({
   const handleEditorChange = useCallback(
     (next: string) => {
       setEditsBySelection((prev) => ({ ...prev, [selectedSchema]: next }));
+      editRevision.current += 1;
+      setSaveError(null);
     },
     [selectedSchema]
   );
 
   const handleReset = useCallback(() => {
     setEditsBySelection((prev) => {
-      if (!(selectedSchema in prev)) return prev;
+      if (!(selectedSchema in prev)) {
+        return prev;
+      }
       const next = { ...prev };
       delete next[selectedSchema];
       return next;
     });
     setInferError(null);
+    editRevision.current += 1;
+    setSaveError(null);
   }, [selectedSchema]);
 
   // Inference state lives here too (used by "Infer from existing files").
@@ -176,28 +204,36 @@ export function useDatasetSchemaEditor({
         .sort((a, b) => {
           const aDepth = a.path.split('/').length;
           const bDepth = b.path.split('/').length;
-          if (aDepth !== bDepth) return aDepth - bDepth;
+          if (aDepth !== bDepth) {
+            return aDepth - bDepth;
+          }
           return a.path.localeCompare(b.path);
         }),
     [filesList]
   );
 
   const handleInferFromExisting = useCallback(async () => {
-    if (supportedExistingFiles.length === 0) return;
+    if (supportedExistingFiles.length === 0) {
+      return;
+    }
     setIsInferring(true);
     setInferError(null);
     try {
       const perFile: PerFileInferred[] = [];
       for (const file of supportedExistingFiles.slice(0, INFER_FROM_EXISTING_MAX_FILES)) {
         const format = detectFormatFromPath(file.path);
-        if (!format) continue;
+        if (!format) {
+          continue;
+        }
         const buffer = await downloadFileHead({
           workspace,
           datasetName,
           path: file.path,
           bytes: file.size,
         });
-        if (!buffer) continue;
+        if (!buffer) {
+          continue;
+        }
         const blob = new File([buffer], file.path);
         try {
           const row = await getFirstRow(blob, format);
@@ -223,6 +259,7 @@ export function useDatasetSchemaEditor({
         ...prev,
         [SHOW_ALL_VALUE]: JSON.stringify(inferred, null, 2),
       }));
+      editRevision.current += 1;
       setSelectedSchema(SHOW_ALL_VALUE);
     } finally {
       setIsInferring(false);
@@ -232,11 +269,43 @@ export function useDatasetSchemaEditor({
   const { mutateAsync: updateMetadata, isPending: isSaving } = useFilesUpdateFilesetMetadata();
   const queryClient = useQueryClient();
 
+  const saveDataset = useCallback(
+    async (dataset: DatasetMetadataContent | null): Promise<boolean> => {
+      const submittedRevision = editRevision.current;
+      setSaveError(null);
+      try {
+        await updateMetadata({
+          workspace,
+          name: datasetName,
+          data: { metadata: { dataset: dataset as DatasetMetadataContent } },
+        });
+      } catch (err) {
+        if (editRevision.current === submittedRevision) {
+          setSaveError(getErrorMessage(err as Error, 'Failed to save schema'));
+        }
+        return false;
+      }
+      await queryClient.invalidateQueries({
+        queryKey: getFilesRetrieveFilesetQueryKey(workspace, datasetName),
+      });
+      return true;
+    },
+    [updateMetadata, workspace, datasetName, queryClient]
+  );
+
   const validation = useMemo(() => {
-    if (!text.trim()) return { valid: true as const, errors: [] };
+    if (!text.trim()) {
+      return { valid: true as const, errors: [] };
+    }
     const result = parseAndValidate(text);
-    return result.valid ? { valid: true as const, errors: [] } : result;
-  }, [text]);
+    if (!result.valid) {
+      return result;
+    }
+    if (selectedSchema === SHOW_ALL_VALUE) {
+      return validateDatasetMetadata(result.value);
+    }
+    return { valid: true as const, errors: [] };
+  }, [text, selectedSchema]);
 
   // Count of files affected by saving the current edit.
   //   Single-schema view: iterate filesList, count files whose resolved
@@ -250,13 +319,17 @@ export function useDatasetSchemaEditor({
     const files = (filesList ?? []).filter((f) => isSchemaAssignableFile(f.path));
     if (selectedSchema === SHOW_ALL_VALUE) {
       const parsed = parseAndValidate(text);
-      if (!parsed.valid) return 0;
+      if (!parsed.valid) {
+        return 0;
+      }
       const newMetadata = parsed.value as DatasetMetadataContent;
       let affected = 0;
       for (const f of files) {
         const before = resolveSchemaForFile(savedMetadata, f.path);
         const after = resolveSchemaForFile(newMetadata, f.path);
-        if (canonicalJson(before) !== canonicalJson(after)) affected += 1;
+        if (canonicalJson(before) !== canonicalJson(after)) {
+          affected += 1;
+        }
       }
       return affected;
     }
@@ -266,11 +339,17 @@ export function useDatasetSchemaEditor({
     for (const f of files) {
       const mapped = byPath[f.path];
       if (typeof mapped === 'string') {
-        if (mapped === selectedSchema) count += 1;
+        if (mapped === selectedSchema) {
+          count += 1;
+        }
         continue;
       }
-      if (mapped && typeof mapped === 'object') continue;
-      if (isDefault) count += 1;
+      if (mapped && typeof mapped === 'object') {
+        continue;
+      }
+      if (isDefault) {
+        count += 1;
+      }
     }
     return count;
   }, [selectedSchema, savedMetadata, defaultDefKey, filesList, text]);
@@ -278,7 +357,9 @@ export function useDatasetSchemaEditor({
   const [pendingShareConfirm, setPendingShareConfirm] = useState(false);
 
   const performSave = useCallback(async () => {
-    if (!validation.valid) return;
+    if (!validation.valid) {
+      return;
+    }
 
     const trimmed = text.trim();
     const isClearing = trimmed === '' && selectedSchema === SHOW_ALL_VALUE;
@@ -287,14 +368,18 @@ export function useDatasetSchemaEditor({
     // metadata.dataset payload). For single-schema selections, empty text
     // is ambiguous and isn't supported here - the user can switch to
     // Show All to clear, or edit the field they want to remove.
-    if (trimmed === '' && !isClearing) return;
+    if (trimmed === '' && !isClearing) {
+      return;
+    }
 
     let newDataset: DatasetMetadataContent | null;
     if (isClearing) {
       newDataset = null;
     } else {
       const parsed = parseAndValidate(text);
-      if (!parsed.valid) return;
+      if (!parsed.valid) {
+        return;
+      }
       if (selectedSchema === SHOW_ALL_VALUE) {
         newDataset = parsed.value as DatasetMetadataContent;
       } else {
@@ -303,37 +388,25 @@ export function useDatasetSchemaEditor({
           selectedSchema,
           parsed.value as Record<string, unknown>
         );
-        if (!result) return;
+        if (!result) {
+          return;
+        }
         newDataset = result;
       }
     }
 
-    await updateMetadata({
-      workspace,
-      name: datasetName,
-      // `dataset: null` clears the field on the backend (matches the
-      // pydantic `DatasetMetadataContent | None` default).
-      data: { metadata: { dataset: newDataset as DatasetMetadataContent } },
-    });
-    await queryClient.invalidateQueries({
-      queryKey: getFilesRetrieveFilesetQueryKey(workspace, datasetName),
-    });
+    if (!(await saveDataset(newDataset))) {
+      return;
+    }
     setEditsBySelection((prev) => {
-      if (!(selectedSchema in prev)) return prev;
+      if (!(selectedSchema in prev)) {
+        return prev;
+      }
       const next = { ...prev };
       delete next[selectedSchema];
       return next;
     });
-  }, [
-    validation.valid,
-    text,
-    selectedSchema,
-    savedMetadata,
-    updateMetadata,
-    workspace,
-    datasetName,
-    queryClient,
-  ]);
+  }, [validation.valid, text, selectedSchema, savedMetadata, saveDataset]);
 
   const handleSave = useCallback(async () => {
     if (sharedReferrerCount > 1) {
@@ -363,15 +436,8 @@ export function useDatasetSchemaEditor({
       schema_defs: { ...(savedMetadata.schema_defs ?? {}) },
       schemas_by_path: { ...(savedMetadata.schemas_by_path ?? {}) },
     };
-    await updateMetadata({
-      workspace,
-      name: datasetName,
-      data: { metadata: { dataset: newMetadata } },
-    });
-    await queryClient.invalidateQueries({
-      queryKey: getFilesRetrieveFilesetQueryKey(workspace, datasetName),
-    });
-  }, [selectedSchema, savedMetadata, updateMetadata, workspace, datasetName, queryClient]);
+    await saveDataset(newMetadata);
+  }, [selectedSchema, savedMetadata, saveDataset]);
 
   const canInferFromExisting = supportedExistingFiles.length > 0 && !isInferring;
   const canSave = userEdited && validation.valid && !isSaving;
@@ -401,6 +467,7 @@ export function useDatasetSchemaEditor({
     handleInferFromExisting,
     isSaving,
     validation,
+    saveError,
     sharedReferrerCount,
     pendingShareConfirm,
     setPendingShareConfirm,

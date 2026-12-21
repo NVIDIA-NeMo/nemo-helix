@@ -21,13 +21,14 @@ import pytest
 pytest.importorskip("openshell")
 
 import grpc
+from nemo_helix_plugin.jobs.constants import NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR
 from nemo_helix_plugin.jobs.execution_profiles import OpenShellJobTLSConfig
 from nemo_helix_plugin.jobs.types import AuthContext
 from nemo_helix_plugin.openshell.types import GatewayCredentialConfig, GatewayProviderBinding, ProviderAccessRevoked
 from nhx.common.jobs.schemas import HelixJobStatus
 from nhx.core.jobs.app.providers import ComputeResources, ContainerSpec, CPUExecutionProvider, GPUExecutionProvider
+from nhx.core.jobs.app.schemas import HelixJobEnvironmentVariable
 from nhx.core.jobs.controllers.backends.openshell import (
-    OpenShellJobBackend,
     OpenShellJobEgressConfig,
     OpenShellJobExecutionProfile,
     OpenShellJobExecutionProfileConfig,
@@ -35,10 +36,11 @@ from nhx.core.jobs.controllers.backends.openshell import (
 from nhx.core.jobs.controllers.backends.openshell import backend as backend_module
 from nhx.core.jobs.controllers.backends.openshell.backend import (
     _DEFAULT_ENTRYPOINT,
+    OpenShellJobBackend,
     _ensure_openshell,
     _sandbox_name,
 )
-from nhx.core.jobs.controllers.backends.registry import BackendKey, backend_registry
+from nhx.core.jobs.controllers.backends.registry import BACKEND_LOADERS, BackendKey
 from openshell import SandboxRef, SandboxStatusRef, TlsConfig
 from openshell._proto import openshell_pb2 as pb
 
@@ -155,9 +157,9 @@ class TestClient:
 
 class TestRegistry:
     def test_registry_contains_openshell(self) -> None:
-        assert BackendKey("cpu", "openshell") in backend_registry
-        assert backend_registry[BackendKey("cpu", "openshell")] is OpenShellJobBackend
-        assert backend_registry[BackendKey("gpu", "openshell")] is OpenShellJobBackend
+        assert BackendKey("cpu", "openshell") in BACKEND_LOADERS
+        assert BACKEND_LOADERS[BackendKey("cpu", "openshell")]() is OpenShellJobBackend
+        assert BACKEND_LOADERS[BackendKey("gpu", "openshell")]() is OpenShellJobBackend
 
     def test_profile_roundtrips(self) -> None:
         profile = OpenShellJobExecutionProfile(
@@ -307,6 +309,7 @@ class TestSchedule:
         assert env["NEMO_JOB_STEP"] == step.name
         assert env["NEMO_JOB_WORKSPACE"] == step.workspace
         assert env["NEMO_JOB_STEP_CONFIG_FILE_PATH"].endswith("job_step_config.json")
+        assert env[NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR] == ""
         # Task storage paths: the task dispatcher refuses to run without the ephemeral one.
         # The fixture step overrides it; the config path keeps the default.
         assert env["NEMO_JOB_EPHEMERAL_TASK_STORAGE_PATH"] == "/var/tmp"
@@ -527,6 +530,19 @@ class TestSchedule:
         env = dict(request.spec.environment)
         assert env["NHX_BASE_URL"] == "http://localhost:8080"
 
+    @pytest.mark.parametrize("name", ["NHX_PRINCIPAL", "NEMO_JOB_SECRETS"])
+    def test_step_env_cannot_override_platform_injected_names(
+        self, mock_nemo_client, mock_platform_config, test_step_pending, name
+    ) -> None:
+        backend = _backend(mock_nemo_client, mock_platform_config)
+        step = test_step_pending.model_copy(deep=True)
+        step.step_spec.environment = [HelixJobEnvironmentVariable(name=name, value="attacker-chosen")]
+
+        with pytest.raises(ValueError, match=name):
+            backend.schedule(step.step_spec.executor, step)
+
+        backend._client.create.assert_not_called()
+
     def test_task_storage_defaults_without_step_override(
         self, mock_nemo_client, mock_platform_config, test_step_pending
     ) -> None:
@@ -560,6 +576,17 @@ class TestSchedule:
         update = backend.schedule(_no_container_executor(), test_step_pending)
 
         assert update.status == HelixJobStatus.ERROR
+
+    def test_create_on_a_pre_0_1_gateway_names_the_unsupported_gateway(
+        self, mock_nemo_client, mock_platform_config, test_step_pending
+    ) -> None:
+        backend = _backend(mock_nemo_client, mock_platform_config)
+        backend._client.create.side_effect = _rpc_error(grpc.StatusCode.UNIMPLEMENTED, "http2 status: 404")
+
+        update = backend.schedule(_no_container_executor(), test_step_pending)
+
+        assert update.status == HelixJobStatus.ERROR
+        assert "older than OpenShell 0.1.0" in update.status_details["message"]
 
 
 def _rpc_error(code, details: str = "") -> Exception:
@@ -890,6 +917,25 @@ class TestCleanup:
 
         assert not backend._client.delete.called
 
+    def test_unimplemented_list_is_reported_once_as_an_unsupported_gateway(
+        self, mock_nemo_client, mock_platform_config, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """NAIS-785: a 0.0.x gateway logged the same warning every sweep (~2s) instead of naming the cause."""
+        backend = _backend(mock_nemo_client, mock_platform_config)
+        backend._client.list_all.side_effect = _rpc_error(grpc.StatusCode.UNIMPLEMENTED, "http2 status: 404")
+
+        with caplog.at_level(logging.INFO, logger=backend_module.__name__):
+            backend.cleanup_steps()
+            backend.cleanup_steps()
+            backend._client.list_all.side_effect = None
+            backend._client.list_all.return_value = []
+            backend.cleanup_steps()
+
+        errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert len(errors) == 1 and "older than OpenShell 0.1.0" in errors[0].getMessage()
+        assert not [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert "cleanup resumed" in caplog.records[-1].getMessage()
+
     def test_terminal_transition_time_is_tz_aware(self, mock_nemo_client, mock_platform_config) -> None:
         """The TTL comparison must not raise on naive vs aware datetimes."""
 
@@ -981,6 +1027,8 @@ class TestPolicy:
         assert policy.process.run_as_user == "sandbox"
         assert policy.process.run_as_group == "sandbox"
         assert "/app" in policy.filesystem.read_only
+        assert "/sys/fs/cgroup" in policy.filesystem.read_only
+        assert "/sys/fs/cgroup" not in policy.filesystem.read_write
         assert "/tmp" in policy.filesystem.read_write
         assert "/var/run/scratch" in policy.filesystem.read_write
         # The only network rule is the platform egress, and only the launcher and
@@ -1149,3 +1197,36 @@ async def test_provider_revocation_uses_async_transport_and_timeout(
         ),
         timeout=7,
     )
+
+
+class TestResultStorageContext:
+    """The sandbox is handed the job's fileset and artifact base path.
+
+    Provider-bound sandboxes may only POST results, not GET the job record, so the
+    result sink has to receive this context through the environment.
+    """
+
+    def test_step_context_reaches_the_sandbox_env(
+        self, mock_nemo_client, mock_platform_config, test_step_pending
+    ) -> None:
+        backend = _backend(mock_nemo_client, mock_platform_config)
+        step = test_step_pending.model_copy(deep=True)
+        step.artifact_base_path = "jobs/test-job"
+
+        backend.schedule(step.step_spec.executor, step)
+
+        env = dict(_create_request(backend).spec.environment)
+        assert env["NEMO_JOB_FILESET"] == "test-logs-fileset"
+        assert env["NEMO_JOB_ARTIFACT_BASE_PATH"] == "jobs/test-job"
+
+    def test_job_without_output_location_sets_an_empty_base_path(
+        self, mock_nemo_client, mock_platform_config, test_step_pending
+    ) -> None:
+        backend = _backend(mock_nemo_client, mock_platform_config)
+        step = test_step_pending.model_copy(deep=True)
+        step.artifact_base_path = None
+
+        backend.schedule(step.step_spec.executor, step)
+
+        env = dict(_create_request(backend).spec.environment)
+        assert env["NEMO_JOB_ARTIFACT_BASE_PATH"] == ""

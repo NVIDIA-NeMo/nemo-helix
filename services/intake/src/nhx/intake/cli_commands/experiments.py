@@ -19,10 +19,13 @@ from nemo_helix_plugin.cli_input import (
 )
 from nemo_helix_plugin.cli_kwargs import build_kwargs, merge_filter_dict
 from nemo_helix_plugin.cli_options import (
+    AllPagesOption,
     EntityOutputFormatOption,
     ListOutputFormatOption,
     NoTruncateOption,
     OutputColumnsOption,
+    PageOption,
+    PageSizeOption,
     StreamOutputOption,
 )
 from nemo_helix_plugin.cli_output import (
@@ -71,6 +74,10 @@ _IS_FAVORITE_HELP = (
     "Whether this Experiment is marked as a favorite. Defaults to false on create; omit on update to preserve "
     "the existing value."
 )
+_TYPE_HELP = (
+    "Whether this Experiment groups evaluations of models or of agents. A display and filter hint only. Omit on "
+    "update to preserve the existing value."
+)
 _SHOW_OVER_TIME_HELP = (
     "Whether Studio should display this Experiment's Evaluation results over time. Defaults to false on create; "
     "omit on update to preserve the existing value."
@@ -104,6 +111,7 @@ def create_experiments(
     summary: Annotated[
         str | None, typer.Option("--summary", help="Human- or agent-authored summary of the experiment's findings.")
     ] = None,
+    experiment_type: Annotated[Literal["model", "agent"] | None, typer.Option("--type", help=_TYPE_HELP)] = None,
     exist_ok: Annotated[
         bool | None,
         typer.Option(
@@ -159,6 +167,8 @@ def create_experiments(
         input_payload["show_evaluations_over_time"] = show_evaluations_over_time
     if summary is not None:
         input_payload["summary"] = summary
+    if experiment_type is not None:
+        input_payload["type"] = experiment_type
     if exist_ok is not None:
         input_payload["exist_ok"] = exist_ok
     # Validate required fields are present after merging
@@ -223,7 +233,7 @@ def list_experiments(
         typer.Option(
             "--filter",
             metavar="FILTER_JSON",
-            help="Use --filter with JSON for complex/nested queries, or --filter.FIELD options for simple fields. Both can be combined, with field options taking precedence.\nJSON-only fields:\n  metadata: dict[str, str]\n\nFilter experiments by name, insight_id, is_favorite, show_evaluations_over_time, baseline_evaluation_name, is_deleted, or a metadata key/value (filter[metadata.<key>]=<value>). Pass is_deleted=true to return only soft-deleted experiments; omit to see only live ones.",
+            help="Use --filter with JSON for complex/nested queries, or --filter.FIELD options for simple fields. Both can be combined, with field options taking precedence.\nJSON-only fields:\n  metadata: dict[str, str]\n\nFilter experiments by name, insight_id, type, is_favorite, show_evaluations_over_time, baseline_evaluation_name, is_deleted, or a metadata key/value (filter[metadata.<key>]=<value>). Pass is_deleted=true to return only soft-deleted experiments; omit to see only live ones.",
             rich_help_panel="Filter Options",
         ),
     ] = None,
@@ -243,8 +253,11 @@ def list_experiments(
     filter_show_evaluations_over_time: Annotated[
         bool | None, typer.Option("--filter.show-evaluations-over-time", rich_help_panel="Filter Options")
     ] = None,
-    page: Annotated[int | None, typer.Option("--page", help="Page number.")] = None,
-    page_size: Annotated[int | None, typer.Option("--page-size", help="Page size.")] = None,
+    filter_type: Annotated[
+        Literal["model", "agent"] | None, typer.Option("--filter.type", rich_help_panel="Filter Options")
+    ] = None,
+    page: PageOption = None,
+    page_size: PageSizeOption = None,
     sort: Annotated[
         Literal["-created_at", "created_at", "-updated_at", "updated_at", "-name", "name"] | None,
         typer.Option("--sort", help="Sort field; prefix with '-' for descending."),
@@ -253,7 +266,7 @@ def list_experiments(
     no_truncate: NoTruncateOption = None,
     columns: OutputColumnsOption = None,
     stream: StreamOutputOption = False,
-    all_pages: Annotated[bool, typer.Option("--all-pages", help="Fetch all pages")] = False,
+    all_pages: AllPagesOption = False,
 ) -> None:
     """List Experiments"""
     state = cli_state(ctx)
@@ -282,6 +295,7 @@ def list_experiments(
                 is_favorite=filter_is_favorite,
                 name=filter_name,
                 show_evaluations_over_time=filter_show_evaluations_over_time,
+                type=filter_type,
             ),
             page=page,
             page_size=page_size,
@@ -375,6 +389,7 @@ def update_experiments(
     summary: Annotated[
         str | None, typer.Option("--summary", help="Human- or agent-authored summary of the experiment's findings.")
     ] = None,
+    experiment_type: Annotated[Literal["model", "agent"] | None, typer.Option("--type", help=_TYPE_HELP)] = None,
     input_file: Annotated[
         str | None,
         typer.Option("--input-file", help="Path to JSON file (use '-' for stdin)", rich_help_panel="Input Options"),
@@ -426,6 +441,8 @@ def update_experiments(
         input_payload["show_evaluations_over_time"] = show_evaluations_over_time
     if summary is not None:
         input_payload["summary"] = summary
+    if experiment_type is not None:
+        input_payload["type"] = experiment_type
     # Validate required fields are present after merging
     validate_required_fields(
         input_payload,

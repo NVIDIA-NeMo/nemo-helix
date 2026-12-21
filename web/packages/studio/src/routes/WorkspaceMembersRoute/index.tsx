@@ -13,11 +13,13 @@ import type { WorkspaceMember } from '@nemo/sdk/generated/platform/schema';
 import { Button, PageHeader, Stack } from '@nvidia/foundations-react-core';
 import { useWorkspaceMembers } from '@studio/api/entity-store/useWorkspaceMembers';
 import { queryClient } from '@studio/api/queryClient';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
+import { CREATE_SHORTCUT } from '@studio/components/CommandPalette/shortcuts';
 import { MembersDataView } from '@studio/components/dataViews/MembersDataView';
 import { FeatureFlagBadge } from '@studio/components/FeatureFlagBadge';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
-import { getWorkspaceMembersRoute, getWorkspaceSettingsRoute } from '@studio/routes/utils';
+import { getWorkspaceSettingsRoute } from '@studio/routes/utils';
 import { MEMBERS_ROUTE_HEADER_DESCRIPTION } from '@studio/routes/WorkspaceMembersRoute/constants';
 import {
   WorkspaceMemberModal,
@@ -38,7 +40,7 @@ export const WorkspaceMembersRoute: FC = () => {
   useBreadcrumbs({
     items: [
       { href: getWorkspaceSettingsRoute(workspace), slotLabel: 'Settings' },
-      { href: getWorkspaceMembersRoute(workspace), slotLabel: 'Members' },
+      { slotLabel: 'Members' },
     ],
   });
 
@@ -53,6 +55,18 @@ export const WorkspaceMembersRoute: FC = () => {
     setModalMode('edit');
     setModalOpen(true);
   }, []);
+
+  usePageCommands([
+    {
+      id: 'create',
+      title: 'Add member',
+      keywords: ['new', 'invite', 'user', 'access'],
+      shortcut: CREATE_SHORTCUT,
+      // Same gate as the header button.
+      enabled: !isForbidden,
+      perform: openAdd,
+    },
+  ]);
 
   const closeModal = useCallback(() => {
     setModalOpen(false);
@@ -114,17 +128,17 @@ export const WorkspaceMembersRoute: FC = () => {
         existingMembers={membersData?.data ?? []}
       />
 
-      <DeleteConfirmationModal
-        open={Boolean(removingMember)}
-        onClose={() => setRemovingMember(null)}
-        title="Remove Workspace Member"
-        description={`Revoke all roles for ${removingMember?.principal ?? ''} in this workspace.`}
-        simpleConfirm
-        confirmationText={removingMember?.principal}
-        successText="Member removed."
-        errorText="Could not remove member."
-        onDelete={handleRemove}
-      />
+      {removingMember && (
+        <DeleteConfirmationModal
+          open
+          verb="remove"
+          entity="member"
+          ids={[removingMember.principal]}
+          description="All of their roles in this workspace are revoked."
+          onDelete={handleRemove}
+          onClose={() => setRemovingMember(null)}
+        />
+      )}
     </AccessibleTitle>
   );
 };

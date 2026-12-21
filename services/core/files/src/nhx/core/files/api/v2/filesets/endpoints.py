@@ -27,6 +27,7 @@ from nhx.common.api.common import ErrorResponse, PaginationData
 from nhx.common.api.parsed_filter import ParsedFilter, make_filter_dep
 from nhx.common.api.utils import generate_openapi_extra_params
 from nhx.common.auth import AuthClient, get_auth_client
+from nhx.common.auth.target import workspace_scoped_access
 from nhx.common.entities.client import (
     EntityBase,
     EntityClient,
@@ -34,7 +35,7 @@ from nhx.common.entities.client import (
     EntityNotFoundError,
     EntityStoreError,
 )
-from nhx.common.files.storage_config import LocalStorageConfig, S3StorageConfig
+from nhx.common.files.storage_config import GitStorageConfig, LocalStorageConfig, S3StorageConfig
 from nhx.common.observability import BaseContext, scoped_app_ctx
 from nhx.common.secrets.exceptions import SecretAccessDeniedError, SecretNotFoundError
 from nhx.common.service.dependencies import (
@@ -43,13 +44,18 @@ from nhx.common.service.dependencies import (
     get_service_config_factory,
 )
 from nhx.core.files.api.endpoint_helpers import (
+    HTTP_EXCEPTION_DETAIL,
     UPSTREAM_STORAGE_ACCESS_DETAIL,
     CacheContext,
     get_cache_status_for_files,
     get_download_file_info,
     get_fileset,
     list_storage_files,
+    require_writable_storage,
+    resolve_download_storage,
     resolve_storage_secrets_for_user,
+    runtime_storage_http_error,
+    storage_errors_as_http,
     stream_file_download,
 )
 from nhx.core.files.api.v2.filesets.schemas import (
@@ -68,10 +74,6 @@ from nhx.core.files.api.v2.filesets.schemas import (
 from nhx.core.files.app.backends import storage_impl_factory
 from nhx.core.files.app.backends.factory import StorageConfig
 from nhx.core.files.app.cache import CacheStatus, warm_fileset_cache
-from nhx.core.files.app.external_hosts import (
-    ExternalHostInvalidError,
-    ExternalHostNotAllowedError,
-)
 from nhx.core.files.app.file_lock import FileLockManager
 from nhx.core.files.app.streaming import (
     MultipartChunkProcessor,
@@ -86,7 +88,6 @@ from nhx.core.files.exceptions import (
     NotFoundError,
     StorageAccessError,
     StorageBackendError,
-    StorageConfigError,
     StorageUnavailableError,
 )
 from starlette.status import (
@@ -135,21 +136,21 @@ router = APIRouter()
 _REFERENCE_COUNT_PAGE_SIZE = 1
 
 
+def _require_scoped_fileset_storage(fileset: Fileset, default_storage: StorageConfig) -> None:
+    """Require an ID-bound platform path for mutable storage."""
+    if not isinstance(fileset.storage, (LocalStorageConfig, S3StorageConfig)):
+        return
+    if fileset.id and fileset.storage == default_storage.copy_config(f"filesets/{fileset.id}"):
+        return
+    raise HTTPException(
+        status_code=HTTP_403_FORBIDDEN,
+        detail="Workspace-restricted keys require ID-bound storage for access to platform files",
+    )
+
+
 def _sanitize_for_log(value: object) -> str:
     """Strip line breaks from a value before logging."""
     return str(value).replace("\r", "").replace("\n", "")
-
-
-_HTTP_EXCEPTION_DETAIL = {
-    "content": {
-        "application/json": {
-            "schema": {
-                "type": "object",
-                "properties": {"detail": {"type": "string"}},
-            }
-        }
-    }
-}
 
 
 class _ModelFilesetReference(EntityBase):
@@ -257,6 +258,14 @@ def _validate_user_storage_config(storage: StorageConfig, config: FilesConfig) -
                 "Provide explicit credentials via access_key_id_secret and secret_access_key_secret."
             ),
         )
+    if isinstance(storage, GitStorageConfig) and not storage.known_hosts.strip():
+        raise HTTPException(
+            status_code=HTTP_400_BAD_REQUEST,
+            detail=(
+                "known_hosts is required for git storage. Get the host's keys from "
+                "git-repositories/find-files and pass the line of the key whose fingerprint you confirmed."
+            ),
+        )
 
 
 @dataclass
@@ -303,7 +312,7 @@ async def create_fileset(
     except EntityNotFoundError:
         pass
 
-    try:
+    with storage_errors_as_http("Error creating fileset"):
         if create_request.storage is None:
             default_config = config.default_storage_config
             storage = default_config.copy_config(f"filesets/{workspace}/{create_request.name}")
@@ -322,46 +331,6 @@ async def create_fileset(
 
         # Re-create storage_impl with resolved config for validation
         storage_impl = storage_impl_factory(storage, secrets)
-    except ExternalHostNotAllowedError as exc:
-        raise HTTPException(
-            HTTP_400_BAD_REQUEST,
-            f"Storage host or endpoint not in allowed list: {exc}",
-        ) from exc
-    except ExternalHostInvalidError as exc:
-        raise HTTPException(HTTP_400_BAD_REQUEST, f"Invalid URL for external host: {exc}") from exc
-    except StorageAccessError as exc:
-        logger.warning(f"Storage access denied: {exc}")
-        raise HTTPException(
-            HTTP_400_BAD_REQUEST,
-            f"Access denied to storage backend: {exc}",
-        ) from exc
-    except SecretNotFoundError as exc:
-        logger.warning(f"Secret not found: {exc}")
-        raise HTTPException(
-            HTTP_400_BAD_REQUEST,
-            f"Secret not found: {exc}",
-        ) from exc
-    except SecretAccessDeniedError as exc:
-        logger.warning(f"Secret access denied: {exc}")
-        raise HTTPException(
-            HTTP_400_BAD_REQUEST,
-            f"Access denied to secret: {exc}",
-        ) from exc
-    except StorageConfigError as exc:
-        logger.warning(f"Storage config invalid: {exc}")
-        raise HTTPException(
-            HTTP_400_BAD_REQUEST,
-            f"Invalid storage configuration: {exc}",
-        ) from exc
-    except StorageUnavailableError as exc:
-        logger.warning(f"Storage backend unavailable: {exc}")
-        raise HTTPException(
-            HTTP_502_BAD_GATEWAY,
-            f"Storage backend unavailable: {exc}",
-        ) from exc
-    except StorageBackendError as exc:
-        logger.warning(f"Storage validation failed: {exc}")
-        raise HTTPException(HTTP_400_BAD_REQUEST, f"Error creating fileset: {[str(exc)]}") from exc
 
     try:
         custom_fields = create_request.custom_fields or dict()
@@ -410,6 +379,7 @@ async def create_fileset(
     status_code=HTTP_200_OK,
     response_model=FilesetPage,
     response_model_exclude_none=True,
+    dependencies=[workspace_scoped_access()],
     openapi_extra=generate_openapi_extra_params(
         filter_schema=FilesetFilter,
         filter_description="Filter filesets by name, description, purpose, storage_type, created_at, and updated_at.",
@@ -451,6 +421,7 @@ async def list_filesets(
 
 @router.get(
     "/v2/workspaces/{workspace}/filesets/{name}",
+    dependencies=[workspace_scoped_access()],
     summary="Get Fileset by Workspace and Name",
     responses={404: {"model": ErrorResponse, "description": "Fileset not found"}},
     status_code=HTTP_200_OK,
@@ -478,11 +449,11 @@ async def retrieve_fileset(
         HTTP_404_NOT_FOUND: {"model": ErrorResponse, "description": "Fileset not found"},
         HTTP_409_CONFLICT: {
             "description": "Fileset is referenced by a model or adapter entity",
-            **_HTTP_EXCEPTION_DETAIL,
+            **HTTP_EXCEPTION_DETAIL,
         },
         HTTP_503_SERVICE_UNAVAILABLE: {
             "description": "Fileset references could not be verified",
-            **_HTTP_EXCEPTION_DETAIL,
+            **HTTP_EXCEPTION_DETAIL,
         },
     },
 )
@@ -519,7 +490,7 @@ async def _get_fileset_entity_by_id(workspace: str, fileset_id: str, entity_stor
     "/v2/workspaces/{workspace}/filesets/by-id/{fileset_id}",
     response_model=FilesetOutput,
     summary="Get Fileset by ID",
-    responses={HTTP_404_NOT_FOUND: {"description": "Fileset not found", **_HTTP_EXCEPTION_DETAIL}},
+    responses={HTTP_404_NOT_FOUND: {"description": "Fileset not found", **HTTP_EXCEPTION_DETAIL}},
 )
 async def get_fileset_by_id(
     workspace: str,
@@ -535,14 +506,14 @@ async def get_fileset_by_id(
     response_model=FilesetOutput,
     summary="Delete Fileset by ID",
     responses={
-        HTTP_404_NOT_FOUND: {"description": "Fileset not found", **_HTTP_EXCEPTION_DETAIL},
+        HTTP_404_NOT_FOUND: {"description": "Fileset not found", **HTTP_EXCEPTION_DETAIL},
         HTTP_409_CONFLICT: {
             "description": "Fileset is referenced, changed concurrently, or deletion is in progress",
-            **_HTTP_EXCEPTION_DETAIL,
+            **HTTP_EXCEPTION_DETAIL,
         },
         HTTP_503_SERVICE_UNAVAILABLE: {
             "description": "Fileset references could not be verified",
-            **_HTTP_EXCEPTION_DETAIL,
+            **HTTP_EXCEPTION_DETAIL,
         },
     },
 )
@@ -672,6 +643,7 @@ async def _delete_fileset_locked(
 
 @router.patch(
     "/v2/workspaces/{workspace}/filesets/{name}",
+    dependencies=[workspace_scoped_access()],
     responses={404: {"model": ErrorResponse, "description": "Fileset not found"}},
     summary="Update Fileset Metadata",
     response_model=FilesetOutput,
@@ -720,19 +692,19 @@ async def update_fileset_metadata(
     responses={
         HTTP_400_BAD_REQUEST: {
             "description": "Storage configuration, secret, or source rejected the refresh",
-            **_HTTP_EXCEPTION_DETAIL,
+            **HTTP_EXCEPTION_DETAIL,
         },
         HTTP_404_NOT_FOUND: {
             "description": "Fileset not found",
-            **_HTTP_EXCEPTION_DETAIL,
+            **HTTP_EXCEPTION_DETAIL,
         },
         HTTP_409_CONFLICT: {
             "description": "Fileset does not track a mutable revision",
-            **_HTTP_EXCEPTION_DETAIL,
+            **HTTP_EXCEPTION_DETAIL,
         },
         HTTP_502_BAD_GATEWAY: {
             "description": "Storage backend unavailable",
-            **_HTTP_EXCEPTION_DETAIL,
+            **HTTP_EXCEPTION_DETAIL,
         },
     },
 )
@@ -772,7 +744,7 @@ async def refresh_fileset(
             f"Fileset '{workspace}/{name}' does not track a revision that can be refreshed",
         )
 
-    try:
+    with storage_errors_as_http("Error refreshing fileset"):
         secrets = await resolve_storage_secrets_for_user(fileset.storage, workspace, client, auth_client)
         storage_impl = storage_impl_factory(fileset.storage, secrets)
         tracked_impl = storage_impl_factory(storage_impl.config_at_tracked_revision(), secrets)
@@ -780,33 +752,6 @@ async def refresh_fileset(
         # removed from it since then stops being reachable through a refresh.
         await tracked_impl.validate_storage()
         storage = await tracked_impl.resolve_config()
-    except ExternalHostNotAllowedError as exc:
-        raise HTTPException(
-            HTTP_400_BAD_REQUEST,
-            f"Storage host or endpoint not in allowed list: {exc}",
-        ) from exc
-    except ExternalHostInvalidError as exc:
-        raise HTTPException(HTTP_400_BAD_REQUEST, f"Invalid URL for external host: {exc}") from exc
-    except (SecretNotFoundError, SecretAccessDeniedError) as exc:
-        logger.warning(
-            "Secret unavailable while refreshing %s/%s: %s",
-            _sanitize_for_log(workspace),
-            _sanitize_for_log(name),
-            exc,
-        )
-        raise HTTPException(HTTP_400_BAD_REQUEST, f"Secret unavailable: {exc}") from exc
-    except StorageAccessError as exc:
-        logger.warning(f"Storage access denied: {exc}")
-        raise HTTPException(HTTP_400_BAD_REQUEST, f"Access denied to storage backend: {exc}") from exc
-    except StorageConfigError as exc:
-        logger.warning(f"Storage config invalid: {exc}")
-        raise HTTPException(HTTP_400_BAD_REQUEST, f"Invalid storage configuration: {exc}") from exc
-    except StorageUnavailableError as exc:
-        logger.warning(f"Storage backend unavailable: {exc}")
-        raise HTTPException(HTTP_502_BAD_GATEWAY, f"Storage backend unavailable: {exc}") from exc
-    except StorageBackendError as exc:
-        logger.warning(f"Storage refresh failed: {exc}")
-        raise HTTPException(HTTP_400_BAD_REQUEST, f"Error refreshing fileset: {exc}") from exc
 
     fileset = await entity_store.update(fileset.model_copy(update={"storage": storage}))
 
@@ -861,7 +806,10 @@ async def list_fileset_files(
         # External storage with opt-in: actually check cache
         cache_storage = storage_impl_factory(config.default_storage_config, {})
         lock_manager = _get_cache_lock_manager(entity_store, config)
-        cache_status_map = await get_cache_status_for_files(files, storage, cache_storage, lock_manager)
+        try:
+            cache_status_map = await get_cache_status_for_files(files, storage, cache_storage, lock_manager)
+        except (StorageAccessError, StorageUnavailableError, StorageBackendError) as exc:
+            raise runtime_storage_http_error(exc) from exc
     else:
         # External storage without opt-in: null (didn't check)
         cache_status_map = {}
@@ -875,6 +823,7 @@ async def list_fileset_files(
     status_code=HTTP_200_OK,
     response_class=Response,
     responses={HTTP_200_OK: {"description": "Successful Response"}},
+    dependencies=[workspace_scoped_access()],
     openapi_extra={"x-codeSamples": _HEAD_FILE_CODE_SAMPLES},
 )
 async def head_file(
@@ -895,11 +844,14 @@ async def head_file(
     """
     logger.info(f"HEAD /filesets/{name}/-/{path} - workspace={workspace}")
     fileset = await get_fileset(workspace, name, entity_store)
+    scoped = auth_client.scoped_workspace_id() is not None
+    if scoped:
+        _require_scoped_fileset_storage(fileset, config.default_storage_config)
     secrets = await resolve_storage_secrets_for_user(fileset.storage, workspace, client, auth_client)
-    storage = storage_impl_factory(fileset.storage, secrets)
+    storage = await resolve_download_storage(storage_impl_factory(fileset.storage, secrets), path)
 
     cache_ctx: CacheContext | None = None
-    if fileset.storage.type != config.default_storage_config.type:
+    if not scoped and fileset.storage.type != config.default_storage_config.type:
         cache_ctx = CacheContext(
             storage=storage_impl_factory(config.default_storage_config, {}),
             lock_manager=_get_cache_lock_manager(entity_store, config),
@@ -923,6 +875,7 @@ async def head_file(
 
 @router.get(
     "/v2/workspaces/{workspace}/filesets/{name}/-/{path:path}",
+    dependencies=[workspace_scoped_access()],
     summary="Download File Content",
     responses={
         HTTP_200_OK: {
@@ -930,7 +883,8 @@ async def head_file(
             "content": {
                 "application/octet-stream": {"schema": {"type": "string", "format": "binary"}},
             },
-        }
+        },
+        HTTP_409_CONFLICT: {"description": "Upstream object changed; retry the request", **HTTP_EXCEPTION_DETAIL},
     },
     response_class=FileResponse,  # coerces SDK into returning a File
 )
@@ -954,12 +908,15 @@ async def download_file(
     """
     logger.info(f"GET /filesets/{name}/-/{path} - workspace={workspace}")
     fileset = await get_fileset(workspace, name, entity_store)
+    scoped = auth_client.scoped_workspace_id() is not None
+    if scoped:
+        _require_scoped_fileset_storage(fileset, config.default_storage_config)
     with scoped_app_ctx(FilesContext(fileset_name=fileset.name, path=path)):
         secrets = await resolve_storage_secrets_for_user(fileset.storage, workspace, client, auth_client)
-        storage = storage_impl_factory(fileset.storage, secrets)
+        storage = await resolve_download_storage(storage_impl_factory(fileset.storage, secrets), path)
 
         cache_ctx: CacheContext | None = None
-        if fileset.storage.type != config.default_storage_config.type:
+        if not scoped and fileset.storage.type != config.default_storage_config.type:
             # If the file being downloaded isn't from the default
             # storage backend, attempt to cache it into the default storage backend.
             # TODO: In the future we can allow filesets to specify whether they want to be cached,
@@ -989,6 +946,13 @@ async def download_file(
     "/v2/workspaces/{workspace}/filesets/{name}/-/{path:path}",
     summary="Upload Fileset Content",
     status_code=HTTP_200_OK,
+    responses={
+        HTTP_409_CONFLICT: {
+            "description": "Fileset storage is read-only",
+            **HTTP_EXCEPTION_DETAIL,
+        }
+    },
+    dependencies=[workspace_scoped_access()],
     openapi_extra={
         "requestBody": {
             "content": {
@@ -1014,9 +978,21 @@ async def upload_file(
     client: AsyncNemoClient = Depends(get_nemo_client),
     auth_client: AuthClient = Depends(get_auth_client),
 ) -> FilesetFileOutput:
-    """Upload file content to a fileset."""
+    """Upload file content to a fileset. Read-only storage returns HTTP 409."""
     logger.info(f"PUT /filesets/{name}/-/{path} - workspace={workspace}")
     fileset = await get_fileset(workspace, name, entity_store)
+    if auth_client.scoped_workspace_id() is not None:
+        _require_scoped_fileset_storage(
+            fileset, get_service_config_factory(FilesConfig)(request).default_storage_config
+        )
+    # Preserve the immutable-fileset authorization error before capability checks.
+    service_source = fileset.custom_fields.get("service_source")
+    if service_source and not auth_client.principal.id.startswith("service:"):
+        raise HTTPException(
+            status_code=HTTP_403_FORBIDDEN,
+            detail="Access denied: This fileset's files are immutable",
+        )
+    require_writable_storage(fileset.storage)
     secrets = await resolve_storage_secrets_for_user(fileset.storage, workspace, client, auth_client)
     storage = storage_impl_factory(fileset.storage, secrets)
 
@@ -1028,14 +1004,6 @@ async def upload_file(
     else:
         # Default to octet-stream for application/octet-stream or any other type
         chunk_processor = OctetStreamChunkProcessor()
-
-    # Temporary fix for making immutable datasets and preserving trust_remote_code
-    service_source = fileset.custom_fields.get("service_source")
-    if service_source and not auth_client.principal.id.startswith("service:"):
-        raise HTTPException(
-            status_code=HTTP_403_FORBIDDEN,
-            detail="Access denied: This fileset's files are immutable",
-        )
 
     # Get content length from request headers for backends that need it (e.g., S3)
     content_length_header = request.headers.get("content-length")
@@ -1099,13 +1067,21 @@ async def upload_file(
 
 @router.delete(
     "/v2/workspaces/{workspace}/filesets/{name}/-/{path:path}",
+    dependencies=[workspace_scoped_access()],
     summary="Delete a specific file from a fileset",
     status_code=HTTP_200_OK,
+    responses={
+        HTTP_409_CONFLICT: {
+            "description": "Fileset storage is read-only",
+            **HTTP_EXCEPTION_DETAIL,
+        }
+    },
 )
 async def delete_file(
     workspace: str,
     name: str,
     path: str,
+    request: Request,
     entity_store: EntityClient = Depends(get_entity_client),
     client: AsyncNemoClient = Depends(get_nemo_client),
     auth_client: AuthClient = Depends(get_auth_client),
@@ -1114,10 +1090,15 @@ async def delete_file(
     Delete a specific file from a fileset.
 
     Permanently deletes the file from the storage backend.
-    Returns metadata about the deleted file.
+    Returns metadata about the deleted file. Read-only storage returns HTTP 409.
     """
     logger.info(f"DELETE /filesets/{name}/-/{path} - workspace={workspace}")
     fileset = await get_fileset(workspace, name, entity_store)
+    if auth_client.scoped_workspace_id() is not None:
+        _require_scoped_fileset_storage(
+            fileset, get_service_config_factory(FilesConfig)(request).default_storage_config
+        )
+    require_writable_storage(fileset.storage)
     secrets = await resolve_storage_secrets_for_user(fileset.storage, workspace, client, auth_client)
     storage = storage_impl_factory(fileset.storage, secrets)
 

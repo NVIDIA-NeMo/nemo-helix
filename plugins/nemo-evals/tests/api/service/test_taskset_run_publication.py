@@ -90,7 +90,7 @@ async def test_submit_creates_the_runs_evaluation_before_accepting_it(
     job = await task_job_request(plan, run, 0, plan.task_environments[0])  # what the controller will create
     publication = HarborTaskJobSpec.model_validate(job.spec).spec.publication
     assert publication is not None and publication.intake is not None
-    assert (publication.intake.evaluation_id, publication.intake.required) == (RUN, False)
+    assert (publication.intake.evaluation_name, publication.intake.required) == (RUN, False)
 
 
 async def test_intake_setup_doesnt_come_out_of_the_runs_execution_budget(

@@ -21,13 +21,21 @@ to emit a standard `groups` custom claim. NeMo can then use its existing
 `auth.oidc.groups_claim: groups` behavior instead of adding ZITADEL-specific
 role-claim parsing.
 
+The provider registers project-qualified OAuth scopes for `platform:read` and
+`platform:write`. Helix strips the configured scope prefix and checks the
+granted scopes separately from `groups`. The introspection client lives in a
+separate project with no API scope registrations. Clients request its audience
+alongside the Helix API audience. After upgrading an existing demo, sign in
+again to obtain a token with the new audience and scopes.
+
 The Helm chart includes a post-install seed job that uses the ZITADEL
 FirstInstance admin PAT to create the demo project, OIDC client, machine users,
 project grants, and custom `groups` action. ZITADEL-generated client IDs and
 secrets are stored in the `nemo-zitadel-seed-state` Kubernetes Secret and are
-used to patch the NeMo Helix ConfigMap and Secret-backed API environment
-before API/controller pods are restarted. Client secrets stay in Kubernetes
-Secrets rather than being written into the ConfigMap.
+used to configure Helix before the API and controller pods restart. The API
+reads the introspection client ID and secret from the same seed Secret. The
+seed job waits for the API rollout and verifies that Helix can authenticate a
+fresh opaque access token with the read scope.
 
 All credentials and generated secrets in this example are for local development
 only. The runner precreates the ZITADEL master-key, workload-signing, and

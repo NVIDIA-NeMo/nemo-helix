@@ -5,10 +5,15 @@ import logging
 import threading
 import time
 import traceback
+from collections import Counter
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
 from typing import cast
 
 from nemo_helix_plugin.client.client import NemoClient
-from nemo_helix_plugin.client.errors import NemoClientError, NemoHTTPError
+from nemo_helix_plugin.client.errors import NemoClientError, NemoHTTPError, NemoTransportError
+from nemo_helix_plugin.client.retry import is_retryable
+from nemo_helix_plugin.client.types import RetryPolicy
 from nemo_helix_plugin.jobs.client import JobsClient
 from nemo_helix_plugin.jobs.types import (
     HelixJobStatusUpdateRequest,
@@ -17,19 +22,23 @@ from nemo_helix_plugin.jobs.types import (
 )
 from nhx.common.controller import Controller, HeartbeatMixin
 from nhx.common.jobs.schemas import HelixJobStatus
-from nhx.common.observability import start_span_with_ctx
+from nhx.common.observability import create_observable_gauge, start_span_with_ctx
 from nhx.core.jobs.app.ctx import JobBackendContext, JobContext
+from nhx.core.jobs.app.lifecycle import active_ttl_anchor
 from nhx.core.jobs.controllers.admission import AdmissionController, AlwaysAdmit
 from nhx.core.jobs.controllers.backends import JobUpdate, extract_provider_profile
+from nhx.core.jobs.controllers.backends.base import STOPPED_STEP_STATUSES
 from nhx.core.jobs.controllers.backends.exceptions import (
     AdmissionDeferred,
     ResourceAllocationError,
     SchedulingDeferred,
 )
 from nhx.core.jobs.controllers.backends.registry import BackendRegistry
-from nhx.core.jobs.controllers.concurrency_admission import round_robin_by_user
+from nhx.core.jobs.controllers.concurrency_admission import IN_FLIGHT_STATUSES, quota_key, round_robin_by_user
 from nhx.core.jobs.controllers.diagnostics import log_job_diagnostics_if_debug
+from nhx.core.jobs.controllers.job_group_admission import JobGroupAdmission, JobGroupAdmissionDeferred
 from opentelemetry import metrics, trace
+from opentelemetry.metrics import CallbackOptions, Observation
 
 tracer = trace.get_tracer(__name__)
 meter = metrics.get_meter(__name__)
@@ -37,6 +46,24 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_PROFILE = "default"
 DEFAULT_PROVIDER = "cpu"
+UNKNOWN_USER = "unknown"
+
+# Step counts keyed by (workspace, user).
+StepCounts = dict[tuple[str, str], int]
+
+
+@dataclass(frozen=True)
+class _BacklogSnapshot:
+    timestamp: float
+    oldest_age: float | None
+
+
+def _count_by_workspace_and_user(steps: Iterable[HelixJobStepWithContext]) -> StepCounts:
+    """Count steps per (workspace, user); steps without a principal count under ``unknown``."""
+    counts: Counter[tuple[str, str]] = Counter()
+    for step in steps:
+        counts[(step.workspace, quota_key(step) or UNKNOWN_USER)] += 1
+    return dict(counts)
 
 
 class JobScheduler(HeartbeatMixin, Controller):
@@ -46,9 +73,11 @@ class JobScheduler(HeartbeatMixin, Controller):
         nemo_client: NemoClient,
         stop_signal: threading.Event | None = None,
         admission: AdmissionController | None = None,
+        group_admission: JobGroupAdmission | None = None,
     ) -> None:
         self._backend_registry = backend_registry
         self._admission = admission or AlwaysAdmit()
+        self._group_admission = group_admission
         self._nemo_client = nemo_client
         # Typed Jobs client sharing the platform client's transport; every call passes
         # ``workspace=`` explicitly (incl. cross-workspace "-"), so the client's
@@ -67,11 +96,95 @@ class JobScheduler(HeartbeatMixin, Controller):
             description="Number of job scheduling errors",
         )
 
+        # Snapshots refreshed each scheduling pass. The gauge callbacks only read them (never call the
+        # API), and each refresh replaces the whole dict so the metric reader thread sees a consistent
+        # view. Keys with no steps are absent, so their series stop being reported.
+        self._queued_counts: StepCounts = {}
+        self._running_counts: StepCounts = {}
+        self._backlog_snapshot: _BacklogSnapshot | None = None
+        create_observable_gauge(
+            meter,
+            subsystem="jobs.scheduler",
+            name="queued",
+            description="Number of job steps queued or resuming, waiting for capacity, by workspace and user",
+            callbacks=[self._observe_queued],
+        )
+        create_observable_gauge(
+            meter,
+            subsystem="jobs.scheduler",
+            name="running",
+            description="Number of job steps currently running, by workspace and user",
+            callbacks=[self._observe_running],
+        )
+        meter.create_observable_gauge(
+            "nhx.jobs.scheduler.backlog.oldest_age",
+            callbacks=[self._observe_backlog_oldest_age],
+            unit="s",
+            description="Age of the oldest schedulable job step at the last successful scan, or zero for an empty scan",
+        )
+        meter.create_observable_gauge(
+            "nhx.jobs.scheduler.backlog.snapshot_timestamp",
+            callbacks=[self._observe_backlog_snapshot_timestamp],
+            unit="s",
+            description="Unix timestamp of the last successful scan for schedulable job steps",
+        )
+
     @property
     def is_healthy(self) -> bool:
+        """Whether the last attempt to fetch steps for scheduling succeeded."""
         return self._is_healthy
 
+    @staticmethod
+    def _observations(counts: StepCounts) -> Iterator[Observation]:
+        """Turn per-(workspace, user) counts into gauge observations."""
+        for (workspace, user), count in counts.items():
+            yield Observation(count, {"workspace": workspace, "user": user})
+
+    def _observe_queued(self, options: CallbackOptions) -> Iterator[Observation]:
+        """Gauge callback for the queued snapshot."""
+        return self._observations(self._queued_counts)
+
+    def _observe_running(self, options: CallbackOptions) -> Iterator[Observation]:
+        """Gauge callback for the running snapshot."""
+        return self._observations(self._running_counts)
+
+    def _observe_backlog_oldest_age(self, options: CallbackOptions) -> Iterator[Observation]:
+        snapshot = self._backlog_snapshot
+        if snapshot is not None and snapshot.oldest_age is not None:
+            yield Observation(snapshot.oldest_age)
+
+    def _observe_backlog_snapshot_timestamp(self, options: CallbackOptions) -> Iterator[Observation]:
+        snapshot = self._backlog_snapshot
+        if snapshot is not None:
+            yield Observation(snapshot.timestamp)
+
+    def _refresh_backlog_snapshot(self, steps: Iterable[HelixJobStepWithContext]) -> None:
+        timestamp = time.time()
+        oldest_age: float | None = 0.0
+        for step in steps:
+            anchor = active_ttl_anchor(step)
+            if anchor is None:
+                # We cannot identify the oldest step if a candidate has no timestamp.
+                oldest_age = None
+                break
+            oldest_age = max(oldest_age, timestamp - anchor.timestamp())
+        self._backlog_snapshot = _BacklogSnapshot(timestamp=timestamp, oldest_age=oldest_age)
+
+    def _refresh_running_counts(self) -> None:
+        """Recount in-flight steps for the ``running`` gauge; keep the last value if the fetch fails."""
+        query = cast(
+            ListStepsQueryParams,
+            {"filter[status]": ",".join(s.value for s in IN_FLIGHT_STATUSES)},
+        )
+        try:
+            steps = list(self._jobs.list_steps(name="-", workspace="-", query_params=query).items())
+        except NemoClientError:
+            logger.warning("Could not count running job steps for metrics", exc_info=True)
+            return
+        self._running_counts = _count_by_workspace_and_user(steps)
+
     def step(self):
+        """Run one scheduling pass: fetch schedulable steps, refresh gauges, and dispatch each step."""
         # Check stop signal before making any API calls
         if self._stop_signal and self._stop_signal.is_set():
             logger.debug("Stop signal received, skipping scheduling step")
@@ -88,6 +201,16 @@ class JobScheduler(HeartbeatMixin, Controller):
                 self._is_healthy = False
                 logger.exception("Could not fetch job steps for scheduling", exc_info=True)
                 return
+
+        self._refresh_backlog_snapshot(steps)
+        self._queued_counts = _count_by_workspace_and_user(
+            # Resumed steps deferred by admission stay RESUMING (they cannot move to QUEUED),
+            # so count them as waiting too or they would be invisible to both gauges.
+            s
+            for s in steps
+            if HelixJobStatus(s.status) in (HelixJobStatus.QUEUED, HelixJobStatus.RESUMING)
+        )
+        self._refresh_running_counts()
 
         if len(steps) > 0:
             logger.info(f"Got {len(steps)} job steps to schedule")
@@ -120,7 +243,11 @@ class JobScheduler(HeartbeatMixin, Controller):
                         raise AdmissionDeferred("Admission check failed; will retry")
                     if not decision.admitted:
                         raise AdmissionDeferred(decision.reason or "Waiting for capacity")
-                    update = self.schedule_step(step)
+                    try:
+                        update = self.schedule_step(step)
+                    except JobGroupAdmissionDeferred:
+                        self._admission.release(step)
+                        raise
                     logger.debug(
                         "Scheduled job step",
                         extra={
@@ -325,8 +452,23 @@ class JobScheduler(HeartbeatMixin, Controller):
         return steps
 
     def schedule_step(self, step: HelixJobStepWithContext) -> JobUpdate:
+        """Hand the step to its provider/profile backend and return the resulting status update."""
+        try:
+            job = self._jobs.get_job(name=step.job_id or step.job, workspace=step.workspace).data()
+        except NemoTransportError as exc:
+            if is_retryable(self._nemo_client.retry or RetryPolicy(), exc.error):
+                raise SchedulingDeferred("Job lookup temporarily unavailable") from exc
+            raise
+        except NemoHTTPError as exc:
+            if is_retryable(self._nemo_client.retry or RetryPolicy(), exc.http_response):
+                raise SchedulingDeferred("Job lookup temporarily unavailable") from exc
+            raise
+        if job.status in HelixJobStatus.lifecycle_pending():
+            raise SchedulingDeferred("Job creation or deletion is pending")
         provider, profile = extract_provider_profile(step)
         backend = self._backend_registry.get_backend(profile=profile, provider=provider)
+        if self._group_admission is not None:
+            self._group_admission.reserve(step, job_id=job.id, current_attempt_id=job.attempt_id)
         self._step_scheduled_total.add(1, attributes={"provider": provider, "profile": profile})
         with start_span_with_ctx(
             tracer,
@@ -353,4 +495,12 @@ class JobScheduler(HeartbeatMixin, Controller):
         ).data()
         original_status = HelixJobStatus(step.status)
         current_status = HelixJobStatus(current_step.status)
+        if current_status in STOPPED_STEP_STATUSES:
+            # The step was cancelled, paused or failed while the backend was starting it.
+            # Nothing syncs a stopped step again, so stop the workload the way the reconciler
+            # stops a cancelling one. The stopped status stands; the PENDING write is dropped.
+            provider, profile = extract_provider_profile(step)
+            backend = self._backend_registry.get_backend(profile=profile, provider=provider)
+            backend.stop_after_placement_conflict(step, update)
+            return True
         return current_status != original_status and original_status.can_transition_to(current_status)

@@ -6,6 +6,8 @@ import { Banner, Button, Flex, Text } from '@nvidia/foundations-react-core';
 import { NO_CONFIG_DEPLOY_MESSAGE } from '@studio/api/agents/hasAgentConfig';
 import type { FC } from 'react';
 
+export const NO_HEALTHY_DEPLOYMENTS_MESSAGE = 'No healthy deployments available to chat with.';
+
 interface NoHealthyDeploymentsBannerProps {
   agentName?: string;
   isDeploying: boolean;
@@ -22,7 +24,7 @@ export const NoHealthyDeploymentsBanner: FC<NoHealthyDeploymentsBannerProps> = (
   onDeploy,
   canDeploy,
   isAgentPending,
-  message = 'No healthy deployments available to chat with.',
+  message = NO_HEALTHY_DEPLOYMENTS_MESSAGE,
 }) => (
   <Banner
     kind="inline"

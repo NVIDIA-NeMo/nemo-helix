@@ -12,6 +12,7 @@ import re
 from typing import Dict, List, Literal, Optional, Self
 from urllib.parse import quote
 
+from nemo_helix_plugin.auth import ServiceAttributes
 from pydantic import BaseModel, Field, ValidationError
 
 from .exceptions import InvalidPrincipalHeader
@@ -145,6 +146,7 @@ class Principal(BaseModel):
     This model encapsulates the identity and authorization context for a request.
     """
 
+    verified_workload_delegation: bool = Field(default=False, exclude=True, repr=False)
     id: str = Field(default="", description="The principal's unique identifier")
     account_id: Optional[str] = Field(None, description="Stable NeMo account identifier resolved for this principal")
     email: Optional[str] = Field(None, description="The principal's email address")
@@ -229,6 +231,11 @@ class Principal(BaseModel):
     def is_delegated(self) -> bool:
         """Whether the principal is delegated."""
         return self.on_behalf_of is not None
+
+    @property
+    def effective_caller_kind(self) -> CallerKind:
+        """``caller_kind`` of the principal the request acts for: the delegated principal, else the caller."""
+        return self.effective_principal.caller_kind
 
     def is_privileged(self) -> bool:
         """Whether the principal is privileged."""
@@ -500,6 +507,13 @@ class AuthContext(BaseModel):
     principal_on_behalf_of_authz_aliases: List[str] = Field(
         default_factory=list,
         description="Alternate trusted identifiers for the on-behalf-of principal",
+    )
+    service_attributes: ServiceAttributes = Field(
+        default_factory=dict,
+        description=(
+            "Attributes the creating platform service set, by service name. Signed into the workload access "
+            "tokens of the Job it created, in the nhx_service_attributes claim"
+        ),
     )
 
     @classmethod

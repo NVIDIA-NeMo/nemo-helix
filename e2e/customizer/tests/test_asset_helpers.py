@@ -7,6 +7,7 @@ import ast
 import importlib.util
 import json
 import subprocess
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 from typing import cast
@@ -14,16 +15,23 @@ from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
+from filelock import FileLock, Timeout
+from nemo_helix_plugin.client.errors import NotFoundError
+from nhx_evals_sdk.metrics.number_check import _parse_number_answer
 
 from e2e.customizer import customizer_jobs, mine_embedding_data, stage_assets
-from e2e.customizer.assets_manifest import load, local_only_formats, repo_root
+from e2e.customizer.assets_manifest import load, local_only_formats, repo_root, select
+from e2e.customizer.customizer_eval import assert_chat_row
+from e2e.customizer.generate_customizer_data import convert_gsm8k_to_chat
 from e2e.customizer.generate_grpo_assets import (
     ADAPTER_ENV_FORMAT,
     ADAPTER_SMOKE_FORMAT,
     ENV_FORMAT,
+    GYM_SUBMODULE,
     NATIVE_ENV_FORMAT,
     NATIVE_REF_ENV_FORMAT,
     _bake_default,
+    _prepare_image_gym,
 )
 from e2e.customizer.mine_embedding_data import _download_resumable, _write_subsampled, _write_training_sample
 
@@ -182,6 +190,50 @@ def test_fixtures_only_stage_assets_the_manifest_publishes() -> None:
     assert synced["sync_model"] and synced["sync_model"] <= published_models
 
 
+@pytest.mark.parametrize(
+    ("names", "datasets", "models"),
+    [
+        ("", None, None),  # empty selects everything
+        ("gsm8k, qwen3-0.6b-base", ["gsm8k"], ["qwen3-0.6b-base"]),
+        ("qwen3-0.6b-base", [], ["qwen3-0.6b-base"]),
+    ],
+)
+def test_publish_selection(names: str, datasets: list[str] | None, models: list[str] | None) -> None:
+    manifest = load()
+    selected_datasets, selected_models = select(names, manifest)
+    assert selected_datasets == (list(manifest["datasets"]) if datasets is None else datasets)
+    folders = [model["s3_folder"] for model in selected_models]
+    assert folders == ([model["s3_folder"] for model in manifest["models"]] if models is None else models)
+
+
+@pytest.mark.parametrize(
+    ("names", "error"),
+    [
+        ("gsm8kk,qwen3-0.6b-base", "gsm8kk"),  # a typo
+        (",", "names no dataset or model"),  # the publisher would take it for a selection
+        ("  ", "names no dataset or model"),
+        ("gsm8k,deepscaler_adapter_env", "s3_published: false"),  # stays local
+    ],
+)
+def test_publish_selection_rejects_what_it_cannot_publish(names: str, error: str) -> None:
+    with pytest.raises(ValueError, match=error):
+        select(names)
+
+
+def test_gsm8k_chat_row_ends_with_the_number_the_metric_compares() -> None:
+    row = convert_gsm8k_to_chat(
+        {
+            "question": "Natalia sold 48 clips in April and half as many in May. How many in total?",
+            "answer": "In May she sold 48/2 = <<48/2=24>>24 clips.\nIn total 48+24 = <<48+24=72>>72.\n#### 1,072",
+        }
+    )
+    assert [m["role"] for m in row["messages"]] == ["system", "user", "assistant"]
+    answer = row["messages"][-1]["content"]
+    assert answer == "In May she sold 48/2 = 24 clips.\nIn total 48+24 = 72.\n#### 1072"
+    assert _parse_number_answer(answer) == 1072
+    assert_chat_row(row)
+
+
 def test_prefetch_covers_every_fixture_that_syncs_from_s3() -> None:
     tree = ast.parse((Path(__file__).parent / "conftest.py").read_text())
     syncing = {
@@ -257,6 +309,24 @@ def test_grpo_envs_are_built_locally_not_synced_from_s3() -> None:
     assert GRPO_BUILT_FORMATS <= local_only_formats(load())
 
 
+@pytest.mark.parametrize("reuse_checkout", [False, True])
+def test_grpo_build_uses_image_patch_without_changing_reused_checkout(tmp_path: Path, reuse_checkout: bool) -> None:
+    build = tmp_path / "build"
+    source = tmp_path / "local" if reuse_checkout else build
+    agent_lock = Path(GYM_SUBMODULE) / "responses_api_agents/verifiers_agent/uv.lock"
+    (source / agent_lock).parent.mkdir(parents=True)
+    (source / agent_lock).write_text("git pin\n")
+    patch_file = tmp_path / "docker/rl/patches/nemo-rl-verifiers-pin.patch"
+    patch_file.parent.mkdir(parents=True)
+    patch_file.write_text(f"--- a/{agent_lock}\n+++ b/{agent_lock}\n@@ -1 +1 @@\n-git pin\n+registry pin\n")
+
+    gym = _prepare_image_gym(tmp_path, source, build)
+
+    assert (gym / "responses_api_agents/verifiers_agent/uv.lock").read_text() == "registry pin\n"
+    if reuse_checkout:
+        assert (source / agent_lock).read_text() == "git pin\n"
+
+
 def test_generator_writes_every_built_grpo_format() -> None:
     written = {ENV_FORMAT, NATIVE_ENV_FORMAT, NATIVE_REF_ENV_FORMAT, ADAPTER_ENV_FORMAT, ADAPTER_SMOKE_FORMAT}
     assert written == GRPO_BUILT_FORMATS
@@ -317,6 +387,40 @@ def test_aws_sync_reuses_populated_cache_only_when_opted_in(tmp_path: Path, monk
     with patch.object(stage_assets.subprocess, "run") as run:
         stage_assets._aws_sync(s3_uri, staged)
     run.assert_not_called()
+
+
+@pytest.mark.parametrize("reuse_local", [False, True])
+def test_aws_sync_holds_the_cache_lock_while_syncing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reuse_local: bool
+) -> None:
+    """Parallel workers share the cache, so a second sync of the same directory waits for the first, and a worker
+    that may reuse the cache decides it under the same lock, never while another worker is mid-sync."""
+    staged = tmp_path / "datasets" / "chat_format"
+    if reuse_local:
+        monkeypatch.setenv("E2E_ASSETS_REUSE_LOCAL", "1")
+    else:
+        monkeypatch.delenv("E2E_ASSETS_REUSE_LOCAL", raising=False)
+    lock_path = tmp_path / "datasets" / ".chat_format.lock"
+    blocked: list[bool] = []
+
+    def other_worker_is_blocked(*args: object, **kwargs: object) -> bool:
+        def try_lock() -> None:
+            try:
+                FileLock(lock_path).acquire(timeout=0)
+                blocked.append(False)
+            except Timeout:
+                blocked.append(True)
+
+        other_worker = threading.Thread(target=try_lock)
+        other_worker.start()
+        other_worker.join()
+        return True
+
+    with patch.object(stage_assets.subprocess, "run", side_effect=other_worker_is_blocked) as run:
+        stage_assets._aws_sync("s3://bucket/datasets/chat_format/", staged, ready=other_worker_is_blocked)
+    # With E2E_ASSETS_REUSE_LOCAL=1 the readiness check runs (under the lock) and the sync is skipped.
+    assert blocked == [True]
+    assert run.called is not reuse_local
 
 
 def test_reuse_local_skips_only_a_complete_model_snapshot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -468,3 +572,146 @@ def test_write_subsampled_keeps_everything_without_caps(tmp_path: Path) -> None:
     # Still unique-keyed: the duplicate q0/d0 judgment is dropped.
     assert len((dst / "eval_beir" / "qrels" / "test.tsv").read_text().splitlines()) == 1 + 5
     assert len((dst / "eval_beir" / "queries.jsonl").read_text().splitlines()) == 5
+
+
+@pytest.fixture
+def source_pod():
+    from kubernetes import client as k8s
+
+    return k8s.V1Pod(
+        metadata=k8s.V1ObjectMeta(namespace="nemo-helix", name="dep-ws-x-server-abc", uid="pod-uid"),
+        status=k8s.V1PodStatus(message="HF_TOKEN=hunter2"),
+        spec=k8s.V1PodSpec(
+            node_name="node-a",
+            tolerations=[k8s.V1Toleration(key="gpu", operator="Exists")],
+            init_containers=[k8s.V1Container(name="puller")],
+            containers=[
+                k8s.V1Container(
+                    name="server", volume_mounts=[k8s.V1VolumeMount(name="weights", mount_path="/model-store")]
+                )
+            ],
+            volumes=[
+                k8s.V1Volume(
+                    name="weights",
+                    persistent_volume_claim=k8s.V1PersistentVolumeClaimVolumeSource(claim_name="dep-vol-weights"),
+                )
+            ],
+        ),
+    )
+
+
+def test_collect_substrate_k8s_logs_writes_describe_current_and_previous_logs(tmp_path: Path, source_pod) -> None:
+    api = MagicMock()
+    api.list_pod_for_all_namespaces.return_value.items = [source_pod]
+    api.read_namespaced_pod_status.return_value.status.phase = "Succeeded"
+    api.read_namespaced_pod_log.side_effect = lambda *a, **kw: (
+        "total 0" if "container" not in kw else "crashed attempt log" if kw["previous"] else "current log"
+    )
+    with patch("kubernetes.config.new_client_from_config"), patch("kubernetes.client.CoreV1Api", return_value=api):
+        assert customizer_jobs._collect_substrate_k8s_logs("ws", "x-server", tmp_path) is True
+
+    selector = api.list_pod_for_all_namespaces.call_args.kwargs["label_selector"]
+    assert "nemo.nvidia.com/deployment-name=x-server" in selector
+    assert (tmp_path / "k8s-logs-dep-ws-x-server-abc-server-previous.txt").read_text() == "crashed attempt log"
+    assert (tmp_path / "k8s-logs-dep-ws-x-server-abc-server.txt").read_text() == "current log"
+    assert (tmp_path / "k8s-logs-dep-ws-x-server-abc-puller.txt").exists()
+    describe = (tmp_path / "k8s-describe-dep-ws-x-server-abc.txt").read_text()
+    assert "hunter2" not in describe
+    assert "HF_TOKEN=<redacted>" in describe
+
+    namespace, manifest = api.create_namespaced_pod.call_args.args
+    assert namespace == source_pod.metadata.namespace
+    assert manifest["spec"]["nodeName"] == "node-a"
+    assert manifest["spec"]["tolerations"] == source_pod.spec.tolerations
+    assert api.delete_namespaced_pod.call_args.args == (manifest["metadata"]["name"], namespace)
+    assert manifest["spec"]["volumes"][0]["persistentVolumeClaim"] == {
+        "claimName": "dep-vol-weights",
+        "readOnly": True,
+    }
+    listing = (tmp_path / "k8s-model-store-dep-ws-x-server-abc.txt").read_text()
+    assert listing == "PVC dep-vol-weights mounted at /model-store:\ntotal 0"
+
+
+def test_model_store_claim_name_is_none_without_a_model_store_mount(source_pod) -> None:
+    source_pod.spec.containers[0].volume_mounts = None
+    assert customizer_jobs._model_store_claim_name(source_pod) is None
+
+
+def test_inspection_pod_cleanup_after_timeout(tmp_path: Path, source_pod) -> None:
+    api = MagicMock()
+    source_pod.spec.node_name = None
+    api.create_namespaced_pod.side_effect = TimeoutError("create timed out")
+    api.delete_namespaced_pod.side_effect = OSError("delete failed")
+    path = tmp_path / "listing.txt"
+    customizer_jobs._write_model_store_listing(api, source_pod, path)
+    namespace, manifest = api.create_namespaced_pod.call_args.args
+    assert "nodeName" not in manifest["spec"]
+    assert api.delete_namespaced_pod.call_args.args == (manifest["metadata"]["name"], namespace)
+    assert "create timed out" in path.read_text() and "delete failed" in path.read_text()
+
+
+@pytest.mark.parametrize("auto", [False, True])
+def test_log_write_failure_preserves_readiness_error_and_teardown(auto: bool) -> None:
+    client = MagicMock()
+    error = RuntimeError("not ready")
+    with (
+        patch.object(customizer_jobs, "_save_substrate_logs", side_effect=OSError("disk full")),
+        patch.object(customizer_jobs, "wait_until_routable", side_effect=error),
+        patch.object(customizer_jobs, "_find_model_deployment", return_value=("dep", "cfg")),
+        patch.object(customizer_jobs, "_wait_for_deployment_ready", side_effect=error),
+        patch.object(customizer_jobs.ModelsClient, "from_client"),
+        patch.object(customizer_jobs, "delete_deployment") as delete,
+        pytest.raises(RuntimeError) as caught,
+    ):
+        if auto:
+            customizer_jobs.wait_for_auto_deployment(client, "ws", "model")
+        else:
+            customizer_jobs._deploy_and_wait(client, "ws", "dep", "cfg", ready_timeout=1, gateway_timeout=1)
+    assert caught.value is error
+    delete.assert_called_once_with(client, "ws", "dep", "cfg")
+
+
+@pytest.mark.parametrize("gone", ["DELETED", "not_found"])
+def test_delete_deployment_deletes_config_only_after_deployment_is_gone(gone: str) -> None:
+    models = MagicMock()
+    calls: list[str] = []
+    models.delete_deployment.side_effect = lambda **_: calls.append("delete_deployment")
+    final = (
+        NotFoundError(httpx.Response(404, request=httpx.Request("GET", "http://x")))
+        if gone == "not_found"
+        else MagicMock(**{"data.return_value.status": "DELETED"})
+    )
+    models.get_deployment.side_effect = [MagicMock(**{"data.return_value.status": "DELETING"}), final]
+    models.delete_deployment_config.side_effect = lambda **_: calls.append(
+        f"delete_config after {models.get_deployment.call_count} polls"
+    )
+    with patch.object(customizer_jobs.ModelsClient, "from_client", return_value=models):
+        customizer_jobs.delete_deployment(MagicMock(), "ws", "dep", "cfg", poll_interval=0)
+    assert calls == ["delete_deployment", "delete_config after 2 polls"]
+
+
+def test_collect_substrate_k8s_logs_reports_no_pods_without_kubeconfig(tmp_path: Path) -> None:
+    with patch("kubernetes.config.new_client_from_config", side_effect=OSError("no config")):
+        assert customizer_jobs._collect_substrate_k8s_logs("ws", "x-server", tmp_path) is False
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_collect_substrate_logs_falls_back_to_kubernetes_when_docker_is_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("JOB_LOGS_DIR", str(tmp_path))
+    seen: list[str] = []
+
+    def fake_k8s(workspace: str, substrate_name: str, log_dir: Path) -> bool:
+        seen.append(substrate_name)
+        return substrate_name.endswith("-server")
+
+    with (
+        patch.dict("sys.modules", {"docker": None}),
+        patch.object(customizer_jobs, "_collect_substrate_k8s_logs", side_effect=fake_k8s),
+    ):
+        customizer_jobs._collect_substrate_logs("ws", "dep")
+
+    assert sorted(seen) == ["dep-puller", "dep-server"]
+    assert not (tmp_path / "containers-dep-server.txt").exists()
+    assert "No Docker containers or Kubernetes pods" in (tmp_path / "containers-dep-puller.txt").read_text()

@@ -11,11 +11,11 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from nemo_helix_plugin.jobs.constants import NEMO_JOB_UID_ENVVAR
 from nhx.customization_common.schemas.checkpoint import (
-    VLM_LORA_EXCLUDE_MODULES,
     CheckpointTraits,
-    lora_uses_default_targets,
     traits_from_step_model,
+    vlm_lora_exclude_modules,
 )
 from nhx.customization_common.service.constants import (
     DEFAULT_ENVIRONMENT_PATH,
@@ -57,7 +57,11 @@ from nhx.rl.tasks.training.datasets.validation import DatasetValidator
 logger = logging.getLogger(__name__)
 
 
-def _build_lora_cfg(customizer_config: TrainingStepConfig, is_vlm: bool = False) -> dict[str, Any]:
+def _build_lora_cfg(
+    customizer_config: TrainingStepConfig,
+    is_vlm: bool = False,
+    checkpoint_model_name: str | None = None,
+) -> dict[str, Any]:
     """Map TrainingStepConfig LoRA settings onto NeMo-RL DTensor lora_cfg."""
     enabled = customizer_config.training.finetuning_type in (FinetuningType.LORA, FinetuningType.LORA_MERGED)
     lora = customizer_config.training.lora
@@ -69,9 +73,14 @@ def _build_lora_cfg(customizer_config: TrainingStepConfig, is_vlm: bool = False)
     use_triton = (tp == 1) if requested_triton is None else requested_triton
     target_modules = list(lora.target_modules) if lora and lora.target_modules else []
     exclude_modules = list(lora.exclude_modules) if lora and lora.exclude_modules else []
-    if is_vlm and enabled and lora_uses_default_targets(target_modules, exclude_modules):
+    # A named target list is the caller's filter. An exclude list is unioned with the
+    # vision patterns so ``*.out_proj`` does not drop the vision-tower freeze.
+    if is_vlm and enabled and (not target_modules or target_modules == ["*proj"]):
         target_modules = []
-        exclude_modules = list(VLM_LORA_EXCLUDE_MODULES)
+        exclude_modules = vlm_lora_exclude_modules(
+            exclude_modules,
+            checkpoint_model_name=checkpoint_model_name,
+        )
     return {
         "enabled": enabled,
         "target_modules": target_modules,
@@ -252,11 +261,18 @@ def _read_manifest_config_paths(environment_path: str | None) -> list[str]:
     return list(manifest["config_paths"]) if manifest.get("config_paths") else []
 
 
+def _vllm_image_limit(validator: DatasetValidator, customizer_config: TrainingStepConfig) -> int:
+    """Inline images plus one tool-returned image per turn after the first, or a row's ``tool_images`` if larger."""
+    grpo_hp = customizer_config.training.grpo or GRPOConfig()
+    tool_turns = max(grpo_hp.max_rollout_turns - 1, 0)
+    return max(validator.max_images_per_prompt, validator.max_inline_images_per_prompt + tool_turns)
+
+
 def _resolve_gym_paths(
     customizer_config: TrainingStepConfig,
     workspace_dir: Path,
 ) -> tuple[Path, Path, int, int, int]:
-    """Return train/val paths, sample counts, and the widest prompt's image-part count.
+    """Return train/val paths, sample counts, and the vLLM per-prompt image limit.
 
     The returned paths feed ``cfg["data"]``, which NeMo-RL opens in the *training
     master* (``setup_response_data`` -> ``NemoGymDataset``). They must therefore stay
@@ -284,7 +300,7 @@ def _resolve_gym_paths(
             pvc_val,
             _count_jsonl_rows(pvc_train),
             _count_jsonl_rows(pvc_val),
-            validator.max_images_per_prompt,
+            _vllm_image_limit(validator, customizer_config),
         )
 
     prepared = prepare_dataset(
@@ -300,7 +316,7 @@ def _resolve_gym_paths(
         prepared.validation_file,
         prepared.train_samples,
         prepared.validation_samples,
-        validator.max_images_per_prompt,
+        _vllm_image_limit(validator, customizer_config),
     )
 
 
@@ -390,6 +406,13 @@ def _build_nemo_gym_env_config(
                 f"can mount the environment and dataset; {NHX_JOB_STORAGE_PVC_ENVVAR} is unset. "
                 "Set NHX_RL_JOB_STORAGE_PVC_CLAIM on the rl service."
             )
+        if not job_ctx.job_uid:
+            # The sandboxes are labelled, swept and admitted to the training pods by this id. The job name is
+            # unique only within a workspace, so it would reach, or admit, another workspace's job.
+            raise ValueError(
+                f"Sandboxed GRPO requires {NEMO_JOB_UID_ENVVAR}, the job's unique id, to label its Gym "
+                "sandboxes; it is unset. Upgrade the jobs controller, which sets it."
+            )
         prepare_sandbox_workspace(job_ctx.storage_path)
         mounts = build_sandbox_mounts(
             pvc_claim=pvc_claim,
@@ -441,7 +464,9 @@ def _build_nemo_gym_env_config(
             host_provider="opensandbox",
             environment_path=sandbox_root,
             environment_offline=offline_environment,
-            job_id=job_ctx.job_id,
+            # Not the job name: it is unique only within a workspace. The jobs controller admits the sandboxes
+            # to the training pods by this id (nemo-rl-job-id), and the job's sweeps match it.
+            job_id=job_ctx.job_uid,
             sandbox=sandbox,
         )
         # mode="json", not "python": this dict is written straight to YAML with yaml.dump
@@ -592,7 +617,11 @@ def compile_grpo_config(
     model_path = customizer_config.model.path
     precision = _adapt_precision(customizer_config.model.precision)
     parallelism = customizer_config.parallelism
-    lora_cfg = _build_lora_cfg(customizer_config, is_vlm=traits.has_vision_tower)
+    lora_cfg = _build_lora_cfg(
+        customizer_config,
+        is_vlm=traits.has_vision_tower,
+        checkpoint_model_name=traits.checkpoint_model_name,
+    )
     dynamic_batching_cfg, sequence_packing_cfg = _build_batching_config(
         customizer_config, grpo_hp, is_vlm=traits.has_vision_tower
     )
@@ -682,6 +711,14 @@ def compile_grpo_config(
         vllm_kwargs.update(grpo_hp.vllm_kwargs)
     if vllm_kwargs:
         cfg["policy"]["generation"]["vllm_kwargs"] = vllm_kwargs
+    # Gym sends rollouts to the worker's own chat-completions server, which vllm_kwargs does not
+    # configure. vLLM rejects a request with tools and an "auto" or named tool_choice unless that
+    # server has a tool parser, so give it the parser the model declares for serving. The NeMo-RL
+    # worker drops a name its vLLM does not register, with a warning, instead of failing to start.
+    if customizer_config.model.tool_call_parser:
+        cfg["policy"]["generation"]["vllm_cfg"]["http_server_serving_chat_kwargs"] = {
+            "tool_parser": customizer_config.model.tool_call_parser,
+        }
 
     if lora_cfg["enabled"]:
         cfg["policy"]["generation"]["lora_refit_mode"] = "merged"
@@ -699,12 +736,16 @@ def compile_grpo_config(
     # aliased so a caller's dict is not mutated, and router_aux_loss_coef is layered on top
     # -- the job schema already rejects the case where both would write the same key.
     hf_config_overrides: dict[str, Any] = deepcopy(grpo_hp.hf_config_overrides or {})
-    if traits.declares_nextn_predict_layers and "num_nextn_predict_layers" not in hf_config_overrides:
+    if traits.has_mtp_layers and "num_nextn_predict_layers" not in hf_config_overrides:
         hf_config_overrides["num_nextn_predict_layers"] = 0
     if grpo_hp.router_aux_loss_coef is not None:
         hf_config_overrides["router_aux_loss_coef"] = float(grpo_hp.router_aux_loss_coef)
     if hf_config_overrides:
         cfg["policy"]["hf_config_overrides"] = hf_config_overrides
+
+    if customizer_config.model.processor_kwargs:
+        # The policy processor and the Gym actor both load through AutoProcessor with these kwargs.
+        cfg["policy"]["tokenizer"]["tokenizer_kwargs"] = dict(customizer_config.model.processor_kwargs)
 
     cfg["data"] = {
         "max_input_seq_length": customizer_config.model.max_seq_length,

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -12,7 +13,7 @@ from kubernetes import client
 from nemo_helix_plugin.auth import AuthContext
 from nemo_helix_plugin.jobs.types import HelixJobStepWithContext
 from nhx.common.auth import (
-    WorkloadDelegationConflictError,
+    WorkloadDelegationAlreadyActiveError,
     WorkloadDelegationEntity,
     WorkloadDelegationScope,
     build_kubernetes_pod_uid_workload_delegation,
@@ -31,6 +32,7 @@ from nhx.core.jobs.app.constants import (
 )
 from nhx.core.jobs.controllers.backends.exceptions import JobStorageError
 from nhx.core.jobs.controllers.backends.kubernetes.common import list_pods_by_labels
+from nhx.core.jobs.controllers.backends.workload_tokens import step_service_attributes
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +78,7 @@ class KubernetesPodBoundWorkloadDelegationManager:
         self._workload_audience = workload_audience
         self._register_workload_delegation = register_workload_delegation
         self._revoke_workload_delegation = revoke_workload_delegation
+        self._lock = threading.Lock()
         self._delegations_by_target_key: dict[str, set[str]] = {}
 
     def should_manage_step(self, step: HelixJobStepWithContext) -> bool:
@@ -90,10 +93,13 @@ class KubernetesPodBoundWorkloadDelegationManager:
             return False
 
         target_key = self._target_key(target.namespace, target.name)
-        registered_delegations = self._delegations_by_target_key.setdefault(target_key, set())
+        with self._lock:
+            known_delegations = set(self._delegations_by_target_key.get(target_key, set()))
+
+        newly_registered: set[str] = set()
         for pod in self._pods_for_target(target):
             delegation_name = self._delegation_name_for_pod(target, pod)
-            if delegation_name is None or delegation_name in registered_delegations:
+            if delegation_name is None or delegation_name in known_delegations or delegation_name in newly_registered:
                 continue
             delegation = self._build_workload_delegation(
                 step=step,
@@ -103,7 +109,7 @@ class KubernetesPodBoundWorkloadDelegationManager:
             )
             try:
                 self._register_workload_delegation(delegation)
-            except WorkloadDelegationConflictError:
+            except WorkloadDelegationAlreadyActiveError:
                 logger.debug(
                     "Kubernetes workload delegation already exists",
                     extra={"delegation_name": delegation_name},
@@ -114,8 +120,12 @@ class KubernetesPodBoundWorkloadDelegationManager:
                     extra={"delegation_name": delegation_name, "target_key": target_key},
                 )
                 continue
-            registered_delegations.add(delegation_name)
-        return bool(registered_delegations)
+            newly_registered.add(delegation_name)
+
+        with self._lock:
+            if newly_registered:
+                self._delegations_by_target_key.setdefault(target_key, set()).update(newly_registered)
+            return bool(self._delegations_by_target_key.get(target_key))
 
     def ensure_for_target_after_initial_pod_wait(
         self,
@@ -141,8 +151,8 @@ class KubernetesPodBoundWorkloadDelegationManager:
             return
 
         target_key = self._target_key(target.namespace, target.name)
-        recorded_delegations = self._delegations_by_target_key.get(target_key, set())
-        delegation_names = set(recorded_delegations)
+        with self._lock:
+            delegation_names = set(self._delegations_by_target_key.get(target_key, set()))
         if not delegation_names:
             for pod in self._pods_for_target(target):
                 delegation_name = self._delegation_name_for_pod(target, pod)
@@ -156,10 +166,9 @@ class KubernetesPodBoundWorkloadDelegationManager:
             return
 
         target_key = self._target_key(namespace or self._namespace, name)
-        self._revoke_names(
-            target_key=target_key,
-            delegation_names=set(self._delegations_by_target_key.get(target_key, set())),
-        )
+        with self._lock:
+            delegation_names = set(self._delegations_by_target_key.get(target_key, set()))
+        self._revoke_names(target_key=target_key, delegation_names=delegation_names)
 
     @staticmethod
     def _target_key(namespace: str, name: str) -> str:
@@ -220,6 +229,7 @@ class KubernetesPodBoundWorkloadDelegationManager:
             raise JobStorageError("Kubernetes workload identity requires a Pod UID for on-behalf-of delegation")
 
         auth_context = AuthContext.model_validate(step.auth_context.model_dump(mode="python", exclude_none=True))
+        auth_context.service_attributes = step_service_attributes(step)
         delegation = build_kubernetes_pod_uid_workload_delegation(
             scope=WorkloadDelegationScope(
                 workload_workspace=step.workspace,
@@ -239,6 +249,7 @@ class KubernetesPodBoundWorkloadDelegationManager:
         )
         if delegation.name != delegation_name:
             raise JobStorageError("Kubernetes workload identity delegation name changed during build")
+        delegation.job_uid = step.job_id
         return delegation
 
     def _revoke_names(self, *, target_key: str, delegation_names: set[str]) -> None:
@@ -253,7 +264,13 @@ class KubernetesPodBoundWorkloadDelegationManager:
                 )
                 failed_delegations.add(delegation_name)
 
-        if failed_delegations:
-            self._delegations_by_target_key[target_key] = failed_delegations
-        else:
-            self._delegations_by_target_key.pop(target_key, None)
+        succeeded_delegations = delegation_names - failed_delegations
+        with self._lock:
+            current = self._delegations_by_target_key.get(target_key)
+            if current is not None:
+                current.difference_update(succeeded_delegations)
+                current.update(failed_delegations)
+                if not current:
+                    self._delegations_by_target_key.pop(target_key, None)
+            elif failed_delegations:
+                self._delegations_by_target_key[target_key] = set(failed_delegations)

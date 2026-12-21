@@ -29,6 +29,8 @@ def test_token_claims_extractor_projects_configured_claims(auth_config: AuthConf
     claims: JsonObject = {
         "preferred_username": "alice",
         "mail": "alice@example.com",
+        "email": "alice@example.com",
+        "email_verified": True,
         "roles": "admins, developers",
         "scope": "nhx:read write",
         "act": {
@@ -100,3 +102,92 @@ def test_token_claims_extractor_projects_configured_role_map_claim(auth_config: 
 
 def test_token_claims_extractor_returns_none_without_valid_subject(auth_config: AuthConfig) -> None:
     assert TokenClaimsExtractor(auth_config).extract({"preferred_username": ""}) is None
+
+
+@pytest.mark.parametrize(
+    "extra_claims",
+    [{}, {"email_verified": False}, {"email_verified": "false"}, {"email_verified": None}, {"email_verified": 1}],
+)
+def test_token_claims_extractor_drops_unverified_email(auth_config: AuthConfig, extra_claims: JsonObject) -> None:
+    claims: JsonObject = {"preferred_username": "mallory", "mail": "victim-admin@corp.test", **extra_claims}
+
+    token_claims = TokenClaimsExtractor(auth_config).extract(claims)
+
+    assert token_claims is not None
+    assert token_claims.subject == "mallory"
+    assert token_claims.email is None
+
+
+@pytest.mark.parametrize("verified", [True, "true", "True"])
+def test_token_claims_extractor_keeps_verified_email(auth_config: AuthConfig, verified: object) -> None:
+    claims: JsonObject = {
+        "preferred_username": "alice",
+        "mail": "alice@example.com",
+        "email": "alice@example.com",
+        "email_verified": verified,
+    }
+
+    token_claims = TokenClaimsExtractor(auth_config).extract(claims)
+
+    assert token_claims is not None
+    assert token_claims.email == "alice@example.com"
+
+
+def test_token_claims_extractor_unverified_email_never_becomes_authz_alias(auth_config: AuthConfig) -> None:
+    from nhx.common.auth.token_resolver import ResolvedBearerToken, ResolvedTokenKind
+
+    claims: JsonObject = {"preferred_username": "mallory", "mail": "victim-admin@corp.test", "email_verified": False}
+    token_claims = TokenClaimsExtractor(auth_config).extract(claims)
+    assert token_claims is not None
+
+    principal = ResolvedBearerToken(claims=token_claims, token_kind=ResolvedTokenKind.OIDC_ACCESS_TOKEN).principal
+
+    assert principal.email is None
+    assert principal.authz_aliases == ["mallory"]
+
+
+def test_token_claims_extractor_can_opt_out_of_email_verification(auth_config: AuthConfig) -> None:
+    auth_config.oidc.require_verified_email = False
+    claims: JsonObject = {"preferred_username": "alice", "mail": "alice@example.com"}
+
+    token_claims = TokenClaimsExtractor(auth_config).extract(claims)
+
+    assert token_claims is not None
+    assert token_claims.email == "alice@example.com"
+
+
+def test_token_claims_extractor_rejects_unverified_email_used_as_subject(auth_config: AuthConfig) -> None:
+    auth_config.oidc.subject_claim = "mail"
+
+    assert TokenClaimsExtractor(auth_config).extract({"mail": "victim-admin@corp.test"}) is None
+    verified: JsonObject = {"mail": "alice@corp.test", "email": "alice@corp.test", "email_verified": True}
+    assert TokenClaimsExtractor(auth_config).extract(verified)
+
+
+def test_token_claims_extractor_drops_custom_email_that_differs_from_verified_email(auth_config: AuthConfig) -> None:
+    claims: JsonObject = {
+        "preferred_username": "mallory",
+        "mail": "victim-admin@corp.test",
+        "email": "mallory@corp.test",
+        "email_verified": True,
+    }
+
+    token_claims = TokenClaimsExtractor(auth_config).extract(claims)
+
+    assert token_claims is not None
+    assert token_claims.email is None
+
+
+def test_token_claims_extractor_rejects_unverified_standard_email_used_as_subject(auth_config: AuthConfig) -> None:
+    auth_config.oidc.subject_claim = "email"
+
+    assert TokenClaimsExtractor(auth_config).extract({"email": "victim-admin@corp.test", "mail": "x@corp.test"}) is None
+
+
+def test_token_claims_extractor_rejects_custom_subject_that_differs_from_verified_email(
+    auth_config: AuthConfig,
+) -> None:
+    auth_config.oidc.subject_claim = "mail"
+    claims: JsonObject = {"mail": "victim-admin@corp.test", "email": "mallory@corp.test", "email_verified": True}
+
+    assert TokenClaimsExtractor(auth_config).extract(claims) is None

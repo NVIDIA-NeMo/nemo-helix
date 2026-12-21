@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { TanstackTable } from '@nemo/common/src/components/DataView/internal';
 import { ENTITY_EMPTY_STATES } from '@nemo/common/src/components/EntityEmptyState/registry';
 import { JOB_POLLING_INTERVAL_LONG } from '@nemo/common/src/constants';
 import { DEFAULT_WORKSPACE } from '@nemo/common/src/models/constants';
 import { getListTracesQueryKey } from '@nemo/sdk/generated/platform/traces';
+import { getIntakeTraceRowId } from '@studio/components/IntakeLists/intakeTraceRowId';
 import { IntakeTracesTable } from '@studio/components/IntakeLists/IntakeTracesTable';
 import { ROUTES } from '@studio/constants/routes';
 import { mockTracesPage } from '@studio/mocks/intake/telemetry';
@@ -19,6 +21,47 @@ import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 
 describe('IntakeTracesTable', () => {
+  it('keeps reused trace IDs distinct in table rows, cells and row lookup', async () => {
+    const traces = ['session-a', 'session-b'].map((sessionId) => ({
+      ...mockTracesPage.data[0],
+      id: 'shared-trace',
+      session_id: sessionId,
+      name: `Trace in ${sessionId}`,
+    }));
+    const table = TanstackTable.createTable({
+      data: traces,
+      columns: [{ accessorKey: 'name' }, { accessorKey: 'session_id' }],
+      getRowId: getIntakeTraceRowId,
+      getCoreRowModel: TanstackTable.getCoreRowModel(),
+      state: {},
+      onStateChange: () => {},
+      renderFallbackValue: null,
+    });
+    const rows = table.getRowModel().rows;
+    expect(new Set(rows.map((row) => row.id)).size).toBe(2);
+    expect(new Set(rows.flatMap((row) => row.getAllCells().map((cell) => cell.id))).size).toBe(4);
+    for (const [index, row] of rows.entries()) {
+      expect(table.getRow(row.id).original).toBe(traces[index]);
+    }
+
+    server.use(
+      http.get(mockApiUrl(getListTracesQueryKey, ':workspace'), () =>
+        HttpResponse.json({
+          ...mockTracesPage,
+          data: traces,
+          pagination: { ...mockTracesPage.pagination, total_results: traces.length },
+        })
+      )
+    );
+    renderRoute(<IntakeTracesTable workspace={DEFAULT_WORKSPACE} />, {
+      history: getIntakeTracesRoute(DEFAULT_WORKSPACE),
+    });
+    const firstRow = await screen.findByRole('row', { name: /Trace in session-a/ });
+    const secondRow = screen.getByRole('row', { name: /Trace in session-b/ });
+    expect(firstRow).toHaveAttribute('data-row-id', rows[0].id);
+    expect(secondRow).toHaveAttribute('data-row-id', rows[1].id);
+  });
+
   it('loads trace rows in preview mode for bounded payloads and aggregate metrics', async () => {
     const requestedModes: Array<string | null> = [];
     server.use(
@@ -53,7 +96,7 @@ describe('IntakeTracesTable', () => {
       history: '/workspaces/default/intake/traces',
       routes: [
         {
-          path: ROUTES.workspace.intakeTraces,
+          path: '/workspaces/:workspace/intake/traces',
           element: <IntakeTracesTable workspace="default" />,
         },
         {
@@ -110,7 +153,7 @@ describe('IntakeTracesTable', () => {
       history: '/workspaces/default/intake/traces',
       routes: [
         {
-          path: ROUTES.workspace.intakeTraces,
+          path: '/workspaces/:workspace/intake/traces',
           element: <IntakeTracesTable workspace="default" />,
         },
         {
@@ -133,7 +176,7 @@ describe('IntakeTracesTable', () => {
     );
   });
 
-  it('seeds a clearable 30-day started_at filter into trace list requests', async () => {
+  it('applies a clearable 30-day started_at filter to trace list requests without putting it in the URL', async () => {
     const user = userEvent.setup();
     const startedAtParams: Array<string | null> = [];
     server.use(
@@ -143,12 +186,18 @@ describe('IntakeTracesTable', () => {
       })
     );
 
-    renderRoute(<IntakeTracesTable workspace="default" />, {
-      history: '/workspaces/default/intake/traces',
-    });
+    renderRoute(
+      <>
+        <IntakeTracesTable workspace="default" />
+        <LocationDisplay />
+      </>,
+      { history: '/workspaces/default/intake/traces' }
+    );
 
     await screen.findByText('Answer customer policy question');
-    await waitFor(() => expect(startedAtParams.filter(Boolean).length).toBeGreaterThan(0));
+    expect(startedAtParams.length).toBeGreaterThan(0);
+    expect(startedAtParams.every(Boolean)).toBe(true);
+    expect(screen.getByTestId(LOCATION_DISPLAY_TEST_ID).textContent).not.toContain('filters');
 
     const seededGte = new Date(startedAtParams.filter(Boolean).at(-1) as string);
     const daysAgo = (Date.now() - seededGte.getTime()) / 86_400_000;
@@ -225,7 +274,8 @@ describe('IntakeTracesTable', () => {
     expect(screen.queryByText('Evaluation Run ID')).not.toBeInTheDocument();
   });
 
-  it('filters trace list requests by agent from a deep link', async () => {
+  it('scopes list requests to agentName and does not offer the agent column filter', async () => {
+    const user = userEvent.setup();
     const agentParams: (string | null)[] = [];
     server.use(
       http.get(mockApiUrl(getListTracesQueryKey, ':workspace'), ({ request }) => {
@@ -234,11 +284,17 @@ describe('IntakeTracesTable', () => {
       })
     );
 
-    renderRoute(<IntakeTracesTable workspace="default" />, {
-      history: getIntakeTracesRoute('default', { agentName: 'email-security-triage' }),
+    renderRoute(<IntakeTracesTable workspace="default" agentName="agent-a" />, {
+      history: '/workspaces/default/intake/traces',
     });
 
-    await waitFor(() => expect(agentParams).toContain('email-security-triage'));
+    await screen.findByText('Answer customer policy question');
+    expect(agentParams.length).toBeGreaterThan(0);
+    expect(agentParams.every((value) => value === 'agent-a')).toBe(true);
+
+    await user.click(await screen.findByTestId('open-filters-button'));
+    expect(await screen.findByTestId('column-filter-session_id')).toBeInTheDocument();
+    expect(screen.queryByTestId('column-filter-agent_name')).not.toBeInTheDocument();
   });
   it('offers the intake skill and CLI when no traces have been ingested', async () => {
     const user = userEvent.setup();
@@ -317,7 +373,9 @@ describe('IntakeTracesTable', () => {
       server.use(
         http.get(mockApiUrl(getListTracesQueryKey, ':workspace'), async () => {
           requestCount += 1;
-          if (requestCount > 1) await pollHeld;
+          if (requestCount > 1) {
+            await pollHeld;
+          }
           return HttpResponse.json(mockTracesPage);
         })
       );

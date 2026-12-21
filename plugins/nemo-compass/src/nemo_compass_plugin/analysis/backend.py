@@ -365,6 +365,7 @@ def _insight_to_record(insight: Insight, *, workspace: str) -> dict:
     """
     return {
         "id": insight.id,
+        "compass_id": insight.compass_id,
         "workspace": workspace,
         "name": insight.name,
         "title": insight.title,
@@ -451,6 +452,8 @@ class RemoteCompassBackend(CompassBackend):
             page_size=page_size,
             agent=agent,
             status=status,
+            # Deduping findings never reads the counts, and each costs an Intake request per insight.
+            include_experiment_count=False,
         )
 
     async def persist_result(self, *, workspace: str, agent: str, result: CompassResult) -> str:

@@ -158,6 +158,15 @@ class RetrievalPrepareJobConfig(BaseModel):
     attn_implementation: Literal["sdpa", "flash_attention_2", "eager"] = "sdpa"
     add_bos_token: bool | None = True
     add_eos_token: bool | None = False
+    tokenizer_backend: Literal["nemo_wrapped_auto", "nemo_auto"] = Field(
+        default="nemo_wrapped_auto",
+        description=(
+            "How the mining encoder's tokenizer is loaded. 'nemo_wrapped_auto' uses Hugging Face AutoTokenizer, "
+            "which loads a Mistral-family checkpoint's tekken.json when it ships one and tokenizer.json otherwise. "
+            "'nemo_auto' lets Automodel prefer a model-type tokenizer such as Mistral's tekken.json; use it only "
+            "for an encoder that ships one."
+        ),
+    )
     dist_backend: str = "nccl"
     dist_timeout_minutes: int = Field(default=30, ge=1)
     mining: RetrievalMiningOptions = Field(default_factory=RetrievalMiningOptions)

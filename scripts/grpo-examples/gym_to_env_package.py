@@ -11,8 +11,8 @@ get a working package quickly, or as a starting point for your own build.
 
 Run it with a dedicated interpreter, not ``uv run`` (that is the project ``.venv``).
 ``wheels-v1`` calls ``sys.executable -m pip``, and installing into the project
-environment makes it diverge from ``uv.lock``. ``flox activate`` then fails trying
-to recreate ``.venv``, which blocks commits and uploads.
+environment makes it diverge from ``uv.lock``. Use a separate environment to keep
+workspace syncs from removing conversion dependencies.
 
     UV_PROJECT_ENVIRONMENT=.venv-conversion uv sync --frozen --package nhx-rl
     .venv-conversion/bin/python scripts/grpo-examples/gym_to_env_package.py \\
@@ -149,6 +149,22 @@ def referenced_servers(config_files: list[Path]) -> list[tuple[str, str]]:
                         seen.add(key)
                         found.append(key)
     return found
+
+
+def locked_server_dirs(gym_root: Path, pkg_server_dir: Path, selected: Path, config_files: list[Path]) -> list[Path]:
+    """Directories of every server the job starts, each built by Gym from its own ``uv.lock``.
+
+    The selected server is read from the Gym checkout when it has a lock there (its ``uv.lock`` locates
+    ``nemo-gym`` relative to the checkout), else from the packaged copy. The others are the servers the
+    configs name, plus the ``legacy_agent`` relay Gym puts in front of any agent without a config.
+    """
+    from nhx.rl.tasks.environment.server_locks import LEGACY_AGENT_SERVER
+
+    referenced = [Path(server_type) / impl for server_type, impl in referenced_servers(config_files)]
+    if any(rel.parts[0] == "responses_api_agents" for rel in [selected, *referenced]):
+        referenced.append(LEGACY_AGENT_SERVER)
+    in_tree = gym_root / selected
+    return [in_tree if (in_tree / "uv.lock").is_file() else pkg_server_dir, *(gym_root / r for r in referenced)]
 
 
 def _kept_requirement_line(stripped: str) -> str | None:
@@ -528,9 +544,28 @@ def rl_dependency_policy(nemo_rl_root: Path) -> tuple[list[str], list[str]]:
             "host applies during the offline install."
         )
     return (
-        _keep_pkg_resources_setuptools(list(uv_config["override-dependencies"])),
-        list(uv_config["constraint-dependencies"]),
+        _keep_pkg_resources_setuptools(_requirement_strings(uv_config["override-dependencies"])),
+        _requirement_strings(uv_config["constraint-dependencies"]),
     )
+
+
+def _requirement_strings(items: list) -> list[str]:
+    """Keep requirement lines and drop package-scoped uv override tables.
+
+    ``override-dependencies`` may name one package and replace only its
+    dependencies (``{ package = { name = "...", version = "..." }, dependencies = [...] }``).
+    ``uv pip compile --override`` takes requirement strings. Those scoped tables are not
+    requirements, and promoting their inner dependencies would apply them to every package.
+    """
+    lines: list[str] = []
+    for item in items:
+        if isinstance(item, str):
+            lines.append(item)
+            continue
+        if isinstance(item, dict) and "package" in item:
+            continue
+        raise SystemExit(f"unsupported uv dependency entry: {item!r}")
+    return lines
 
 
 def _keep_pkg_resources_setuptools(overrides: list[str]) -> list[str]:
@@ -935,6 +970,7 @@ def main() -> int:
     nemo_rl_root = None
     ray_version = openai_version = gym_version = None
     wheels = None
+    server_wheels = None
     if args.format == "wheels-v1":
         if args.nemo_rl_root is None:
             raise SystemExit("wheels-v1 needs --nemo-rl-root, the NeMo-RL checkout at the commit NEMO_RL_REF pins.")
@@ -956,6 +992,18 @@ def main() -> int:
             nemo_rl_root,
             gym_root,
             extra_requirements,
+        )
+        # Gym builds each server from its own uv.lock, which offline reads only the uv cache; wheels/ cannot hold
+        # every lock's versions, so vendor them separately.
+        from nhx.rl.tasks.environment.server_locks import vendor_server_wheels
+
+        server_wheels = vendor_server_wheels(
+            args.out_dir,
+            wheels,
+            locked_server_dirs(
+                gym_root, pkg_server_dir, rel, [args.out_dir / path for path in config_paths] + [policy_model]
+            ),
+            args.arch,
         )
     manifest = write_manifest(args.out_dir, args.format, policy_relpath, config_paths, name, args.description)
 
@@ -981,6 +1029,7 @@ def main() -> int:
                 "ray_version": ray_version,
                 "openai_version": openai_version,
                 "wheel_count": len(list(wheels.glob("*.whl"))) if wheels else 0,
+                "server_wheel_count": len(list(server_wheels.glob("*.whl"))) if server_wheels else 0,
                 "next": [f"{Path(sys.executable).parent / 'pi-to-gym-conversion'} --validate-only {args.out_dir}"],
             },
             indent=2,

@@ -29,6 +29,8 @@ function getFilterLabel(column: DataViewColumn): string {
 function formatFilterValue(column: DataViewColumn): string {
   const filter = column.columnDef.meta?.filter;
   const value = column.getFilterValue();
+  const options = filter && 'options' in filter ? filter.options : undefined;
+  const labelFor = (v: unknown) => options?.find((opt) => opt.value === v)?.label ?? String(v);
 
   if (isDateTimeFilter(filter)) {
     const dt = value as DatetimeFilterValue | undefined;
@@ -41,37 +43,13 @@ function formatFilterValue(column: DataViewColumn): string {
   }
 
   if (typeof value === 'string') {
-    const options =
-      (filter?.type === 'single-select' || filter?.type === 'multi-select') && filter.options;
-    if (options) {
-      const match = options.find((opt) => opt.value === value);
-      return match?.label ?? value;
-    }
-    return value;
+    return labelFor(value);
   }
-
   if (Array.isArray(value)) {
-    const options =
-      (filter?.type === 'single-select' || filter?.type === 'multi-select') && filter.options;
-    return value
-      .map((v) => {
-        if (options) {
-          const match = options.find((opt) => opt.value === v);
-          return match?.label ?? v;
-        }
-        return String(v);
-      })
-      .join(', ');
+    return value.map(labelFor).join(', ');
   }
-
   if (typeof value === 'object' && value != null) {
-    const keys = Object.keys(value);
-    const options =
-      (filter?.type === 'single-select' || filter?.type === 'multi-select') && filter.options;
-    if (options) {
-      return keys.map((k) => options.find((opt) => opt.value === k)?.label ?? k).join(', ');
-    }
-    return keys.join(', ');
+    return Object.keys(value).map(labelFor).join(', ');
   }
 
   return value != null ? String(value) : '';
@@ -100,13 +78,17 @@ export function StudioAppliedFilters() {
   const { table } = useInnerDataViewContext();
   const filteredValues = table.getState().columnFilters;
 
-  if (filteredValues.length === 0) return null;
+  if (filteredValues.length === 0) {
+    return null;
+  }
 
   return (
     <Flex align="center" gap="density-xs" wrap="wrap">
       {filteredValues.map(({ id: columnId }) => {
         const column = table.getColumn(columnId);
-        if (!column || !column.columnDef.meta?.filter) return null;
+        if (!column || !column.columnDef.meta?.filter) {
+          return null;
+        }
 
         return <FilterTag key={columnId} column={column} />;
       })}

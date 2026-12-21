@@ -32,7 +32,7 @@ Each backend can also print its live schema, and the generated REST shapes are i
 
 The training libraries publish benchmarked recipes per model. Start a job from the closest one instead of from defaults:
 
-- **Automodel jobs**: [Automodel `r0.6.0` LLM fine-tuning recipes](https://github.com/NVIDIA-NeMo/Automodel/tree/r0.6.0/examples/llm_finetune). Nemotron recipes are under [`llm_finetune/nemotron`](https://github.com/NVIDIA-NeMo/Automodel/tree/r0.6.0/examples/llm_finetune/nemotron).
+- **Automodel jobs**: [Automodel `r0.7.0` LLM fine-tuning recipes](https://github.com/NVIDIA-NeMo/Automodel/tree/r0.7.0/examples/llm_finetune). Nemotron recipes are under [`llm_finetune/nemotron`](https://github.com/NVIDIA-NeMo/Automodel/tree/r0.7.0/examples/llm_finetune/nemotron).
 - **RL jobs (DPO, GRPO)**: [NeMo-RL `r0.8.0` recipes](https://github.com/NVIDIA-NeMo/RL/tree/r0.8.0/examples/configs/recipes/llm). Only the `fsdp2` and `automodel` recipes apply; Megatron recipes do not.
 
 Copy the learning rate, LoRA rank and alpha, batch sizes, sequence length, and parallel layout into the job, then scale the batch to your GPU count. Ignore `max_steps` and the `ci` block; those are CI smoke-test settings.
@@ -55,10 +55,44 @@ An Automodel job is configured with the following top-level sections: `model`, `
 
 | Parameter | Values | Description | Default |
 |-----------|--------|-------------|---------|
-| `training.training_type` | `sft`, `distillation` | Training method | `sft` |
+| `training.training_type` | `sft`, `distillation`, `partial_sft`, `partial_distillation` | Training method. `partial_sft` and `partial_distillation` train like `sft` and `distillation`, but only the modules that `freeze_modules` and `unfreeze_modules` leave trainable. They work with every `finetuning_type` | `sft` |
 | `training.finetuning_type` | `lora`, `lora_merged`, `all_weights` | Adapter regime. `lora` trains an adapter; `lora_merged` merges it into the base weights; `all_weights` performs full-weight training | `lora` |
 | `training.lora` | `{ rank, alpha, merge, target_modules }` | LoRA configuration (auto-filled with defaults when `finetuning_type` is a LoRA variant) | *(see below)* |
-| `training.max_seq_length` | integer | Maximum sequence length | `2048` |
+| `training.max_seq_length` | integer | Maximum token sequence length. The recipe truncates longer samples. For a vision-language model each image's tokens count toward it, so it must exceed the tokens one image uses plus the text in the row | `2048` |
+| `training.processor_arguments` | object | Keyword arguments passed as-is to the vision-language processor. Use it to bound image size; each processor reads different keys (see below). A key the model's processor config does not set is rejected instead of silently ignored, except `use_fast`. A model whose spec records no processor config keys is not checked, so a misspelled key is ignored there. Set it in a spec file; there is no CLI flag. Vision-language checkpoints only | `null` |
+| `training.tokenizer_backend` | `nemo_auto`, `nemo_wrapped_auto`, `transformers_auto`, `tokenizers` | How Automodel loads the tokenizer. Leave it unset unless the tokenizer fails to load. Unset, `bi_encoder` and `cross_encoder` use `nemo_wrapped_auto` (the checkpoint's Hugging Face `tokenizer.json`), and other recipes use Automodel's default, `nemo_auto`, which prefers a tokenizer Automodel registers for the model type (for example Mistral's `tekken.json`). Not supported for vision-language models | `null` |
+| `training.activation_checkpointing` | boolean | Recompute activations in the backward pass instead of storing them. Lowers memory for a modest slowdown. Commonly enabled for large mixture-of-experts models | `false` |
+| `training.backend` | object | Kernel selection for the model's components: `attn`, `linear`, `rms_norm`, `rope`, `experts`, `dispatcher`, `rope_fusion`, `fake_balanced_gate` and `enable_hf_state_dict_adapter`. Unset fields are left to Automodel. For a mixture-of-experts model the compiler sets `dispatcher` to `torch` unless you set it. `deepep` and `hybridep` are included in the training image and need Hopper or Blackwell GPUs. When the expert group spans nodes (`expert_parallel_size` larger than `num_gpus_per_node`), `deepep` needs every GPU on each node: 8 GPUs per node and `expert_parallel_size` a multiple of 8, because it treats every 8 consecutive ranks as one NVLink domain. The API rejects other layouts; use `hybridep` for them. Expert groups across nodes also need RDMA interfaces in the job pods and the NVIDIA driver loaded with `PeerMappingOverride=1` | `null` |
+| `training.mask_generation_prompt` | boolean | Chat (messages) data only. Leaves out of the loss the tokens the chat template writes before each assistant reply: the role header and any empty reasoning block such as `<think></think>` | `false` |
+| `training.freeze_modules` | list of `{ path }` or `{ glob }` | Partial training types only. Modules to freeze, each with everything under it. `glob` uses shell-style patterns where `*` also crosses `.`. A selector that matches nothing fails the job | `null` |
+| `training.unfreeze_modules` | list of `{ path }` or `{ glob }` | Partial training types only. Modules to make trainable; wins over `freeze_modules` and over the frozen vision tower of vision-language jobs. With LoRA it needs `lora_merged` (an unmerged adapter is rejected); on a Base model, unfreeze `*embed_tokens` so LoRA can learn the end-of-turn token (`<|im_end|>`) and the model stops generating | `null` |
+
+Each processor bounds image size through its own keys, so there is no single pixel limit. Set the keys your model's processor reads in `training.processor_arguments`:
+
+| Model | Keys | Example |
+|-------|------|---------|
+| Qwen3-VL | `size` (`longest_edge`, `shortest_edge`; pixel areas) | `{"size": {"longest_edge": 2621440, "shortest_edge": 65536}}` |
+| Qwen2.5-VL | `min_pixels`, `max_pixels` | `{"min_pixels": 65536, "max_pixels": 2621440}` |
+| Nemotron Omni, including Super VL | `min_num_patches`, `max_num_patches` (one patch is 16 by 16 pixels) | `{"min_num_patches": 256, "max_num_patches": 2304}` |
+
+Other processors use a fixed size or soft-token count (Gemma 3, Gemma 4), tile the image (Llama 3.2 Vision, Nemotron Nano VL, Phi-4), or take a token limit (Kimi-VL).
+
+`processor_arguments` applies to training only. A vLLM deployment of the result uses the processor's defaults unless you pass the same bound in its `additional_args`: `--mm-processor-kwargs` with the keys under `images_kwargs`, for Qwen3-VL `{"images_kwargs": {"size": {"longest_edge": 2621440, "shortest_edge": 65536}}}`. Without it, images are served at a larger size than the model was trained on, and a large image can exceed `--max-model-len`.
+
+A processor drops a key it does not read, so the platform rejects any key outside the model's processor config and lists the keys it does set. `use_fast` is also accepted. Models registered before the model spec recorded these keys are not checked, so a misspelled key is silently ignored for them.
+
+<Note>
+
+When to set `training.tokenizer_backend`:
+
+- **Usually never.** For every Nemotron and Qwen checkpoint Customizer documents, the unset default loads the right tokenizer.
+- **Nemotron 3 Embed 1B** declares model type `ministral3`, which Automodel maps to Mistral's `tekken.json`, but the checkpoint ships only `tokenizer.json`. The retrieval default handles this, so never set `nemo_auto` for it.
+- **SFT or distillation on such a checkpoint:** set `nemo_wrapped_auto`.
+- **Mistral-family LLMs that ship `tekken.json`:** keep the default.
+
+</Note>
+
+Customizer loads weights for training the way Automodel does: when `training.precision` is unset, every training type, distillation included, loads the weights in the checkpoint's own format, usually bf16, and trains them in that format. `Adam` and `AdamW` update each weight in the format it was loaded in and keep their running averages in that format too, so with bf16 weights an update too small for bf16 to represent is rounded away. This matters most in long full-weight runs with a small learning rate. To keep those updates, set `training.precision` to `fp32`: the weights are then loaded in fp32, and they, their gradients and Adam state stay fp32 during training, which roughly doubles their memory; training checkpoints are also written in fp32. The forward and backward passes still compute in bf16, on one GPU or many. For the trade-offs, see Automodel's [mixed-precision training guide](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.7.0/docs/guides/mixed-precision-training.mdx).
 
 LoRA parameters (`training.lora`):
 
@@ -67,7 +101,19 @@ LoRA parameters (`training.lora`):
 | `rank` | LoRA rank (low-rank dimension). Higher = more capacity and memory | `16` |
 | `alpha` | LoRA scaling factor | `32` |
 | `merge` | Merge the adapter into the base model at the end of training | `false` |
-| `target_modules` | List of module patterns to adapt; `null` applies LoRA to all linear layers | `null` |
+| `target_modules` | List of module patterns to adapt; `null` applies LoRA to all linear layers. Cannot be combined with `exclude_modules`. A job that sets it does not get the compiler's vision-tower excludes | `null` |
+
+On a NemotronH checkpoint, such as Nemotron 3.5 Super VL, a job that leaves `target_modules` unset also has `*.out_proj` excluded, so the Mamba `out_proj` modules are not adapted. Name them in `target_modules` to adapt them. [Reference Recipe: Nemotron 3.5 Super VL](#reference-recipe-nemotron-35-super-vl) does that.
+
+### Merge an Existing Adapter
+
+To merge an adapter you already trained, run a merge job. It merges the adapter into the base model, uploads the 16-bit result to a new fileset, and registers a Model Entity with `finetuning_type: lora_merged`. The base model and adapter are unchanged.
+
+```bash
+nemo customization automodel merge --model default/my-base --adapter default/my-lora --output.name my-merged
+```
+
+From Python, use `customization.automodel.merge_jobs.create(spec={...}, workspace="default")` with the same `model`, `adapter` and `output` fields. The merge runs on the CPU and needs no GPU. It reads the base checkpoint one safetensors shard at a time and writes each back with the adapter's weights added, so its memory does not grow with the model: the default `memory` of `16Gi` is enough when the shards are a few GiB, as they are for a 120B model. PEFT does the arithmetic for each adapted weight, so rsLoRA, DoRA and per-module rank or alpha merge this way too. An adapter it cannot merge that way (a module that is not a single tensor in the checkpoint, such as experts fused on load, or `modules_to_save` or `lora_bias`) is merged through PEFT, which loads the whole model in bf16; the job log says so. For those, set `memory` to about 1.5 times the checkpoint's size, for example `"400Gi"` for a 120B model. The merged checkpoint keeps the base's tensor names, config, tokenizer and remote code. The adapter must be a LoRA adapter trained on `model`, and `output.name` cannot be the name of either. Embedding and ranking models are not supported.
 
 ### Schedule
 
@@ -77,6 +123,7 @@ LoRA parameters (`training.lora`):
 | `schedule.max_steps` | Optional cap on training steps. When set, training stops at this many steps even if `epochs` is not reached | `null` |
 | `schedule.val_check_interval` | Validation cadence. Use a fractional value (e.g. `0.5` for twice per epoch); avoid integer step counts that may not divide evenly | `null` |
 | `schedule.validation_split` | Share of the training rows held out for validation when the dataset has no validation file | `0.1` |
+| `schedule.checkpoint_selection` | Checkpoint to publish: `best` (lowest validation loss), `last`, or `both`. Validation runs at each `val_check_interval`, and a checkpoint is saved at each | `best` |
 | `schedule.seed` | Random seed | `null` |
 
 ### Batch
@@ -93,7 +140,49 @@ LoRA parameters (`training.lora`):
 |-----------|-------------|---------|
 | `optimizer.learning_rate` | Step size for weight updates. Left unset, it depends on `finetuning_type` | `5e-5` (LoRA), `5e-6` (`all_weights`) |
 | `optimizer.weight_decay` | L2 regularization strength | `0.01` |
+| `optimizer.optimizer` | `auto`, `Adam`, `AdamW` or `FusedAdam`. `auto` uses Transformer Engine FusedAdam, without master weights, for retrieval recipes and torch Adam for SFT | `auto` |
+| `optimizer.fused_adam` | FusedAdam options: `master_weights`, `store_param_remainders`, `adam_w_mode`. Master weights are off unless set. Requires `optimizer.optimizer: FusedAdam` written explicitly; `auto` is rejected, also for retrieval recipes. See [Full-Weight Training on bf16 Checkpoints](#full-weight-training-on-bf16-checkpoints) | unset |
+| `optimizer.adam_beta1`, `optimizer.adam_beta2` | Adam moment decay rates | `0.9`, `0.999` |
+| `optimizer.lr_decay_style` | `cosine`, `linear` or `constant` | `cosine` |
 | `optimizer.warmup_steps` | Linear warmup steps before the main schedule | `0` |
+
+#### Full-Weight Training on bf16 Checkpoints
+
+A bf16 weight keeps 8 significant bits, so an update smaller than about 0.2% to 0.4% of the weight's value is rounded away. Adam moves each weight by about the learning rate per step, so for typical weights of 0.01 to 0.05, learning rates under about `1e-4` lose part or all of every update, and more as the schedule decays. Training then stalls: the loss flattens early and the tuned model barely differs from the base.
+
+This applies to every job that trains the model's own weights (`finetuning_type: all_weights`, including `partial_sft` and `partial_distillation`) while they are loaded and trained in bf16: `training.precision` unset on a bf16 checkpoint, or set to `bf16`. Every default learning rate for these jobs is under the threshold:
+
+| Job | Default learning rate | Default optimizer (`auto`) | Keeps small updates by default? | What to set |
+|-----|-----------------------|----------------------------|---------------------------------|-------------|
+| `sft`, `partial_sft`, `distillation`, `partial_distillation` | `5e-6` | torch Adam | No | Master weights, below |
+| `bi_encoder` recipe | `1e-5` | FusedAdam without master weights | No | Master weights, below |
+| `cross_encoder` recipe | `3e-6` | FusedAdam without master weights | No | Master weights, below |
+
+To keep the updates, set the job's optimizer to FusedAdam with fp32 master weights:
+
+```json
+"optimizer": {
+  "optimizer": "FusedAdam",
+  "fused_adam": {"master_weights": true, "store_param_remainders": true}
+}
+```
+
+- `master_weights: true` keeps an fp32 copy of each trained weight in the optimizer and applies every update to it. The model's weights, gradients and checkpoints stay bf16.
+- `store_param_remainders: true` stores only the 16 bits of each fp32 copy that the bf16 weight lacks, instead of a full fp32 copy. It requires `master_weights` and bf16 weights; a job that also sets `training.precision` to `fp16` or `fp32` is rejected.
+- Write `"optimizer": "FusedAdam"` for retrieval recipes too. `auto` already picks FusedAdam there, but a job that sets `fused_adam` with `optimizer` left at `auto` is rejected.
+- FusedAdam applies weight decay the AdamW way (`adam_w_mode: true`). The torch Adam that `auto` picks for SFT adds weight decay to the gradient instead; set `adam_w_mode` to `false` to keep that behavior.
+
+The alternative is `training.precision: fp32`: the weights are loaded in fp32, and they, their gradients and Adam state stay fp32 during training; training checkpoints are also written in fp32. Don't combine it with `fused_adam`: the weights are already fp32, so master weights only add a second fp32 copy, and `store_param_remainders` is rejected.
+
+Approximate memory per trained weight, for the weight, its gradient and the optimizer state:
+
+| Setting | Bytes per weight | Keeps small updates |
+|---------|------------------|---------------------|
+| torch Adam, bf16 weights (SFT and distillation default) | 8 | No |
+| FusedAdam, bf16 weights, no master weights (retrieval default) | 12 | No |
+| FusedAdam with `master_weights` and `store_param_remainders` | 14 | Yes |
+| FusedAdam with `master_weights` only | 16 | Yes |
+| `training.precision: fp32` with torch Adam | 16 | Yes |
 
 Retrieval recipes replace the batch and optimizer defaults above. When `training.recipe` resolves to `bi_encoder` or `cross_encoder`, either set explicitly or chosen by `auto` from the checkpoint head, each of these fields you leave unset takes the recipe's value:
 
@@ -103,6 +192,12 @@ Retrieval recipes replace the batch and optimizer defaults above. When `training
 | `batch.micro_batch_size` | `8` | `8` |
 | `optimizer.learning_rate` | `1e-5` | `3e-6` |
 | `optimizer.warmup_steps` | `5` | `100` |
+
+Both learning rates are under the bf16 threshold, so `all_weights` retrieval jobs on bf16 checkpoints need fp32 master weights. See [Full-Weight Training on bf16 Checkpoints](#full-weight-training-on-bf16-checkpoints).
+
+<Note>
+`auto` reads the checkpoint head that model registration infers from the checkpoint's files. A Qwen3 reranker (a `Qwen3ForCausalLM` that scores with its yes/no logits) looks like a chat model unless its model card sets `pipeline_tag: text-ranking`, as the published Qwen3-Reranker does. A Qwen3 reranker trained by Customizer, or fine-tuned elsewhere, doesn't carry that tag, so `auto` trains it with `sft`. Set `training.recipe: cross_encoder` explicitly to re-tune it.
+</Note>
 
 ### Parallelism
 
@@ -127,6 +222,53 @@ The `parallelism` block scales Automodel training across GPUs and nodes.
 - For MoE models, when `expert_parallel_size` is set: the number of experts must be divisible by `expert_parallel_size`, `(data_parallel_size × context_parallel_size)` must be divisible by `expert_parallel_size`, and `tensor_parallel_size` must be `1` when `expert_parallel_size > 1`.
 
 </Note>
+
+<a id="reference-recipe-nemotron-35-super-vl"></a>
+### Reference Recipe: Nemotron 3.5 Super VL
+
+This spec reproduces the upstream Automodel CORD-v2 LoRA recipe on one node of 8 GPUs. It trains 177,012,736 parameters, the same count upstream reports, and 400 steps took about 18 minutes on 8x B200. Scores and the walkthrough that builds it are on [Nemotron Vision-Language Models](/documentation/customizer-reference/models/nemotron-vl#measured-uplift) and [Vision LoRA on CORD-v2](/documentation/customizer-reference/tutorials/cord-v2-vision-lora).
+
+```json
+{
+  "model": "default/nemotron-3-5-super-vl-120b-a12b-bf16",
+  "dataset": {"training": "default/cord-v2"},
+  "training": {
+    "training_type": "sft",
+    "finetuning_type": "lora",
+    "lora": {
+      "rank": 64,
+      "alpha": 128,
+      "target_modules": [
+        "*.mixer.in_proj", "*.mixer.out_proj",
+        "*.mixer.q_proj", "*.mixer.k_proj", "*.mixer.v_proj", "*.mixer.o_proj",
+        "*.mixer.fc1_latent_proj", "*.mixer.fc2_latent_proj",
+        "*.mixer.shared_experts.up_proj", "*.mixer.shared_experts.down_proj"
+      ]
+    },
+    "max_seq_length": 4096,
+    "activation_checkpointing": true,
+    "backend": {
+      "attn": "te", "linear": "te", "rms_norm": "torch_fp32",
+      "rope_fusion": false, "fake_balanced_gate": false,
+      "enable_hf_state_dict_adapter": true
+    }
+  },
+  "schedule": {"epochs": 4, "val_check_interval": 100, "checkpoint_selection": "best", "seed": 42},
+  "batch": {"global_batch_size": 8, "micro_batch_size": 1},
+  "optimizer": {
+    "optimizer": "FusedAdam", "learning_rate": 2e-4, "weight_decay": 0.01,
+    "adam_beta1": 0.9, "adam_beta2": 0.95, "warmup_steps": 0, "lr_decay_style": "constant"
+  },
+  "parallelism": {"num_nodes": 1, "num_gpus_per_node": 8, "tensor_parallel_size": 1, "expert_parallel_size": 8}
+}
+```
+
+Why each setting is there:
+
+- **`target_modules`.** Names all 272 modules the upstream recipe adapts: Mamba `in_proj` and `out_proj`, attention `q_proj`, `k_proj`, `v_proj` and `o_proj`, the mixture-of-experts latent projections, and the shared experts. Left unset, the platform excludes the Mamba `out_proj` and adapts 232. None of the patterns match the vision tower.
+- **`dispatcher`.** Upstream uses `hybridep`. The spec leaves `dispatcher` unset, so the compiler uses `torch`; set `hybridep` to match upstream on Hopper or Blackwell GPUs. It changes how tokens are routed between expert-parallel ranks, not the model's math.
+- **`optimizer`.** Upstream also sets FusedAdam `master_weights`, `store_param_remainders` and bf16 moments. The spec leaves them unset. `optimizer.fused_adam` sets the first two, and there is no field for the moment dtypes.
+- **`parallelism`.** `expert_parallel_size` 8 divides the 8 GPUs and stays on one node. Tensor parallel stays at 1, as the mixture-of-experts rule requires.
 
 ### Distillation
 
@@ -187,10 +329,12 @@ Full-weight training (`training.finetuning_type: "all_weights"`) cannot be combi
 
 | Parameter | Values | Description | Default |
 |-----------|--------|-------------|---------|
-| `training.training_type` | `sft` | Training method | `sft` |
+| `training.training_type` | `sft`, `partial_sft` | Training method. `partial_sft` trains like `sft`, but only the modules that `freeze_modules` and `unfreeze_modules` leave trainable | `sft` |
 | `training.finetuning_type` | `lora`, `all_weights` | Adapter regime. `lora` trains an adapter; `all_weights` performs full-weight training | `lora` |
 | `training.lora` | `LoRAParams` object | LoRA configuration (auto-filled with defaults when `finetuning_type` is `lora`) | *(see below)* |
 | `training.use_gradient_checkpointing` | `unsloth`, `true`, `false` | Gradient checkpointing mode. `unsloth` uses Unsloth's optimized implementation | `unsloth` |
+| `training.freeze_modules` | list of `{ path }` or `{ glob }` | `partial_sft` only. Modules to freeze, each with everything under it, with the same rules as Automodel. A selector that matches nothing fails the job | `null` |
+| `training.unfreeze_modules` | list of `{ path }` or `{ glob }` | `partial_sft` only. Modules to train in full; wins over `freeze_modules`. With `lora` they become the adapter's `modules_to_save` (see the warning below) | `null` |
 
 LoRA parameters (`training.lora`):
 
@@ -205,10 +349,20 @@ LoRA parameters (`training.lora`):
 | `random_state` | LoRA initialization seed | `3407` |
 | `use_dora` | Use weight-decomposed LoRA (DoRA). Can improve quality at low ranks with additional training overhead | `false` |
 | `loftq_config` | LoftQ initialization configuration for quantized base models | `null` |
-| `modules_to_save` | Additional non-LoRA modules to train and save in full, such as `embed_tokens` or `lm_head` | `null` |
+| `modules_to_save` | Additional non-LoRA modules to train and save in full, such as `embed_tokens` or `lm_head` (see the warning below) | `null` |
 | `layers_to_transform` | Layer index or list of layer indexes to receive LoRA; `null` applies LoRA to all layers | `null` |
 | `layer_replication` | Layer-replication ranges, such as `[[0, 16], [8, 24]]` | `null` |
 | `init_lora_weights` | LoRA initialization: `true`, `false`, `gaussian`, `pissa`, `olora`, or `loftq` | `true` |
+
+<Warning>
+
+Fully trained modules in a LoRA adapter, from `lora.modules_to_save` or from `unfreeze_modules` with `finetuning_type: lora`, have two limits:
+
+- For Llama, Mistral, Gemma, and Qwen2/Qwen3 models, Unsloth accepts only `embed_tokens` and `lm_head`. Any other module fails the job; use `finetuning_type: all_weights` to train it.
+- vLLM can't serve the adapter unmerged, because it rejects adapters that carry full modules. Set `output.save_method` to `merged_16bit` and deploy the merged model.
+- On a model with tied embeddings, unfreeze `embed_tokens` and `lm_head` together. `embed_tokens` alone trains only the input side, so a Base model can't learn to emit `<|im_end|>` and never stops generating.
+
+</Warning>
 
 ### Schedule
 

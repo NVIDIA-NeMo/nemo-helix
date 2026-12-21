@@ -33,9 +33,10 @@ nemo agents optimize run-strategy --strategy <strategy> --agent <agent> [options
 ```
 
 The job runs on the platform, so it cannot read your filesystem: configuration files go in a
-fileset. Strategy jobs run in the platform host's environment when a `subprocess` execution profile
-is registered, and otherwise in the `nhx-tasks` image under the `cpu` profile. Follow a run with
-`nemo jobs watch <job>`, and download its results with `nemo jobs results download`.
+fileset. The `config-tuning` strategy prefers a `subprocess` profile with the requested name. On a
+`cpu` profile of that name, it uses the profile's `default_task_image` and falls back to the
+platform's `nhx-tasks` image. Follow a run with `nemo jobs watch <job>` and download its results
+with `nemo jobs results download`.
 
 To add your own strategy, see
 [Optimization Strategy Plugins](/documentation/reference/plugin-architecture#optimization-strategy-plugins).
@@ -183,7 +184,7 @@ You do not need traces or insights for all optimization strategies, but they can
 [generate Insights](/documentation/agents/traces-and-insights/insights-from-traces) from them:
 
 ```bash
-nemo compass analysis-runs create --agent my-agent --wait
+nemo compass analyze my-agent
 ```
 
 Each Insight names a recurring problem and the traces that show it, which points to a strategy: a
@@ -219,7 +220,7 @@ Run the same tasks and metrics against every agent with
 
 Create an [Experiment](/documentation/evaluate-models/experiments) for the investigation, linked to the
 Insight with `insight_id`, and an Evaluation in it for each agent you evaluate. Set
-`publication.intake.evaluation_id` on each agent-evaluate job to publish its trials and scores to that
+`publication.intake.evaluation_name` on each agent-evaluate job to publish its trials and scores to that
 Evaluation. The Experiment's leaderboard and Pareto view then rank the baseline and candidates on
 quality, cost, and latency. Pin the baseline to keep it at the top.
 

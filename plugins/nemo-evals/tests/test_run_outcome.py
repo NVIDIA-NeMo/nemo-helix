@@ -4,11 +4,15 @@
 
 from __future__ import annotations
 
+import asyncio
+import threading
 from pathlib import Path
-from unittest.mock import AsyncMock
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
+from nemo_evals.jobs import run_outcome
 from nemo_evals.jobs.run_outcome import (
     STATUS_DETAILS_KEY,
     RunOutcome,
@@ -21,7 +25,13 @@ from nemo_helix_plugin.job_context import JobContext, StoragePaths
 from nemo_helix_plugin.job_results import LocalJobResults
 from nemo_helix_plugin.jobs.client import AsyncJobsClient
 from nhx_evals_sdk.agent_eval.results import AgentEvalResult, AgentEvalSummary
-from nhx_evals_sdk.agent_eval.scores import AgentEvalScoreStatus, AgentEvalTaskScore
+from nhx_evals_sdk.agent_eval.runtimes.gym.results import SCORED_OUTSIDE_HELIX
+from nhx_evals_sdk.agent_eval.scores import (
+    AgentEvalDiagnostic,
+    AgentEvalDiagnosticSeverity,
+    AgentEvalScoreStatus,
+    AgentEvalTaskScore,
+)
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, AgentEvalTrialStatus, AgentOutput, TrialError
 from nhx_evals_sdk.values.protocol import MetricOutput
 from nhx_evals_sdk.values.results import AggregatedMetricResult, EvaluationResult, RowScore
@@ -89,6 +99,7 @@ class TestVerdict:
                 "total": 28,
                 "errored": 28,
                 "scored": 0,
+                "captured": 0,
                 "failed": True,
                 "message": (
                     "No usable scores across 28 rows (28 reported errors). "
@@ -121,6 +132,25 @@ class TestAgentEvalOutcome:
 
         assert outcome == RunOutcome(unit="trials", total=1, errored=0, scored=0)
         assert outcome.failed
+
+    def test_judge_budget_errors_are_counted_once_per_trial(self) -> None:
+        trials = [_trial("t1", status=AgentEvalTrialStatus.COMPLETED)]
+        failed = _score("t1", status=AgentEvalScoreStatus.FAILED)
+        failed.diagnostics.append(
+            AgentEvalDiagnostic(
+                severity=AgentEvalDiagnosticSeverity.ERROR,
+                message="increase max_tokens",
+                details={"exception_type": "TokenBudgetExhaustedError"},
+            )
+        )
+        scores = [failed, failed.model_copy(update={"metric_type": "other"})]
+        assert agent_eval_outcome(_agent_result(trials, scores)) == RunOutcome(
+            unit="trials", total=1, errored=1, scored=0
+        )
+        scores.append(_score("t1", status=AgentEvalScoreStatus.COMPLETED))
+        assert agent_eval_outcome(_agent_result(trials, scores)) == RunOutcome(
+            unit="trials", total=1, errored=1, scored=1
+        )
 
     def test_a_completed_score_holding_only_nan_is_not_scored(self) -> None:
         """An LLM judge under ``ignore_request_failure`` returns NaN outputs with a COMPLETED status."""
@@ -168,6 +198,25 @@ class TestAgentEvalOutcome:
 
         assert outcome == RunOutcome(unit="trials", total=1, errored=1, scored=1)
 
+    def test_a_captured_trial_completes_a_run_scored_outside_helix(self) -> None:
+        """With external scoring nothing is scored; a run fails only when nothing was captured either."""
+        external = {SCORED_OUTSIDE_HELIX: True}
+        captured = _trial("t1", status=AgentEvalTrialStatus.COMPLETED).model_copy(update={"metadata": external})
+        errored = _trial("t2", status=AgentEvalTrialStatus.FAILED, error=TrialError(type="agent_never_ran")).model_copy(
+            update={"metadata": external}
+        )
+
+        nan = _score("t1", status=AgentEvalScoreStatus.COMPLETED, value=float("nan"))
+
+        outcome = agent_eval_outcome(_agent_result([captured, errored], []), external_scoring=True)
+
+        assert outcome == RunOutcome(unit="trials", total=2, errored=1, scored=0, captured=1)
+        assert not outcome.failed
+        assert outcome.message == "1 of 2 trials captured; scored outside Helix; 1 reported errors."
+        assert agent_eval_outcome(_agent_result([errored], []), external_scoring=True).failed
+        # A job scoring reused captures with a metric that yields only NaN produced nothing usable.
+        assert agent_eval_outcome(_agent_result([captured], [nan])).failed
+
 
 class TestRowEvalOutcome:
     def test_every_row_is_a_nan_placeholder(self) -> None:
@@ -188,6 +237,16 @@ class TestRowEvalOutcome:
 
         assert outcome == RunOutcome(unit="rows", total=2, errored=1, scored=1)
         assert not outcome.failed
+
+    def test_failed_fallback_metadata_does_not_count_as_a_score(self) -> None:
+        row = _row(value=float("nan"), metric_error="increase inference.max_tokens")
+        row.metrics["m"].extend(
+            [MetricOutput(name="quality.confidence", value=0.6), MetricOutput(name="escalated", value=True)]
+        )
+        assert row_eval_outcome(_row_result([row])).failed
+
+        row.metrics["sibling"] = [MetricOutput(name="quality", value=0.0)]
+        assert row_eval_outcome(_row_result([row])) == RunOutcome(unit="rows", total=1, scored=1, errored=1)
 
     def test_non_numeric_outputs_count_as_scored(self) -> None:
         rows = [
@@ -263,3 +322,79 @@ class TestReportRunOutcome:
             ctx=_ctx(tmp_path, "job-1", "attempt-1"),
             async_client=_async_client(),
         )
+
+
+async def test_status_writes_land_in_order_and_a_superseded_pending_snapshot_is_dropped(monkeypatch):
+    """A slow write still lands, an older snapshot never overwrites a newer one, and only the newest one waits.
+
+    Without dropping, a backlog of writes the reporter gave up on would hold the job's process open at exit.
+    """
+    first_started = threading.Event()
+    first_may_finish = threading.Event()
+    landed: list[int] = []
+
+    def write(details: dict[str, Any], **kwargs: Any) -> None:
+        if details["n"] == 1:
+            first_started.set()
+            first_may_finish.wait(timeout=5)
+        landed.append(details["n"])
+
+    monkeypatch.setattr(run_outcome, "report_status_details", write)
+    publish = run_outcome.status_details_writer(MagicMock(), None)
+
+    for n in (1, 2, 3):
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.05):  # the reporter gives up waiting, as it does after 15s
+                await publish({"n": n})
+        if n == 1:
+            assert await asyncio.to_thread(first_started.wait, 5)
+
+    first_may_finish.set()
+    async with asyncio.timeout(5):
+        while len(landed) < 2:
+            await asyncio.sleep(0.01)
+    await asyncio.sleep(0.05)
+
+    assert landed == [1, 3]
+
+
+async def test_status_writes_run_on_a_daemon_thread_so_they_never_hold_the_process_at_exit(monkeypatch):
+    threads: list[threading.Thread] = []
+    monkeypatch.setattr(
+        run_outcome, "report_status_details", lambda details, **kwargs: threads.append(threading.current_thread())
+    )
+
+    await run_outcome.status_details_writer(MagicMock(), None)({"n": 1})
+
+    assert [thread.daemon for thread in threads] == [True]
+
+
+async def test_a_status_write_returns_once_its_snapshot_lands_while_newer_ones_keep_arriving(monkeypatch):
+    """Each caller waits for its own snapshot's write, not for the queue to empty."""
+    started: dict[int, threading.Event] = {n: threading.Event() for n in range(1, 4)}
+    may_finish: dict[int, threading.Event] = {n: threading.Event() for n in range(1, 4)}
+
+    def write(details: dict[str, Any], **kwargs: Any) -> None:
+        started[details["n"]].set()
+        may_finish[details["n"]].wait(timeout=5)
+
+    monkeypatch.setattr(run_outcome, "report_status_details", write)
+    publish = run_outcome.status_details_writer(MagicMock(), None)
+
+    first = asyncio.ensure_future(publish({"n": 1}))
+    assert await asyncio.to_thread(started[1].wait, 5)
+    second = asyncio.ensure_future(publish({"n": 2}))
+    await asyncio.sleep(0)
+    may_finish[1].set()
+    async with asyncio.timeout(5):
+        await first
+    assert await asyncio.to_thread(started[2].wait, 5)
+    third = asyncio.ensure_future(publish({"n": 3}))  # the queue is never empty from here until 3 lands
+    may_finish[2].set()
+    async with asyncio.timeout(5):
+        await second
+    assert not third.done()
+
+    may_finish[3].set()
+    async with asyncio.timeout(5):
+        await third

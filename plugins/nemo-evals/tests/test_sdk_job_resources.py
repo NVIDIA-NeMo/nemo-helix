@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import tarfile
 from collections.abc import AsyncIterator
@@ -17,6 +18,7 @@ from unittest.mock import MagicMock, Mock
 
 import httpx
 import pytest
+from nemo_evals.sdk import job_resources
 from nemo_evals.sdk.job_resources import (
     AsyncEvaluatorJobResource,
     EvaluatorJob,
@@ -31,7 +33,7 @@ from nemo_evals.sdk.job_resources import (
 )
 from nemo_evals.shared.metric_bundles.bundles import bundle_metric
 from nemo_evals.shared.metric_bundles.cloudpickle import CloudpickleMetricBundlePackager
-from nemo_helix_plugin.client.errors import InternalServerError
+from nemo_helix_plugin.client.errors import AuthenticationError, InternalServerError
 from nemo_helix_plugin.evals.client import AsyncEvaluatorClient, EvaluatorClient
 from nemo_helix_plugin.jobs.schemas import HelixJobStatus, HelixJobStatusResponse
 from nhx_evals_sdk.metrics.exact_match import ExactMatchMetric
@@ -46,6 +48,7 @@ from pydantic import BaseModel
 from pytest_mock import MockerFixture
 
 _JOB_PAYLOAD = {
+    "id": "platform-job-original",
     "name": "job-123",
     "status": "created",
     "spec": {
@@ -58,14 +61,12 @@ _JOB_PAYLOAD = {
         "dataset": [{"expected": "a", "output": "a"}],
     },
 }
-_STATUS_URL = "https://nhx.test/apis/evals/v2/workspaces/client-ws/evaluate/jobs/job-123/status"
-_AGGREGATE_URL = (
-    "https://nhx.test/apis/evals/v2/workspaces/client-ws/evaluate/jobs/job-123/results/aggregate-scores/download"
+_STATUS_URL = "https://nhx.test/apis/evals/v2/workspaces/client-ws/evaluate/jobs/platform-job-original/status"
+_AGGREGATE_URL = "https://nhx.test/apis/evals/v2/workspaces/client-ws/evaluate/jobs/platform-job-original/results/aggregate-scores/download"
+_ROW_SCORES_URL = "https://nhx.test/apis/evals/v2/workspaces/client-ws/evaluate/jobs/platform-job-original/results/row-scores/download"
+_ARTIFACTS_URL = (
+    "https://nhx.test/apis/evals/v2/workspaces/client-ws/evaluate/jobs/platform-job-original/results/artifacts/download"
 )
-_ROW_SCORES_URL = (
-    "https://nhx.test/apis/evals/v2/workspaces/client-ws/evaluate/jobs/job-123/results/row-scores/download"
-)
-_ARTIFACTS_URL = "https://nhx.test/apis/evals/v2/workspaces/client-ws/evaluate/jobs/job-123/results/artifacts/download"
 
 
 @pytest.fixture
@@ -82,6 +83,12 @@ async def async_http_client() -> AsyncIterator[httpx.AsyncClient]:
         yield client
     finally:
         await client.aclose()
+
+
+@pytest.fixture(autouse=True)
+def no_read_retry_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the default read retry, without its sleeps."""
+    monkeypatch.setattr(job_resources, "_READ_RETRY", dataclasses.replace(job_resources._READ_RETRY, backoff_base=0))
 
 
 @pytest.fixture
@@ -375,6 +382,24 @@ def test_wait_until_done_raises_for_unexpected_terminal_status(
         _raise_for_terminal_status(unexpected)
 
 
+async def test_progress_cannot_mask_a_failed_job(
+    job_resource: EvaluatorJobResource, async_job_resource: AsyncEvaluatorJobResource, mocker: MockerFixture
+) -> None:
+    def edit_snapshot(status: HelixJobStatusResponse) -> None:
+        assert status.error_details is not None
+        status.error_details.clear()
+        status.status = HelixJobStatus.COMPLETED
+
+    for resource in (job_resource, async_job_resource):
+        mocker.patch.object(
+            resource, "get_job_status", return_value=_status_response("error", error_details={"message": "failed row"})
+        )
+    with pytest.raises(RuntimeError, match="failed row"):
+        job_resource.wait_until_done(on_progress=edit_snapshot)
+    with pytest.raises(RuntimeError, match="failed row"):
+        await async_job_resource.wait_until_done(on_progress=edit_snapshot)
+
+
 def test_wait_until_done_does_not_sleep_after_timeout(
     job_resource: EvaluatorJobResource,
     mocker: MockerFixture,
@@ -568,6 +593,50 @@ def test_download_artifacts_defaults_to_job_name_directory(
     assert (tmp_path / "job-123" / "other.txt").read_text(encoding="utf-8") == '{"ok": true}'
 
 
+async def test_status_reads_retry_transient_failures_but_not_auth_errors(job: EvaluatorJob) -> None:
+    """A client without its own retry policy still survives a transient status failure, sync and async."""
+    completed = _status_response("completed").model_dump(mode="json")
+
+    def serve(*failures: int | Exception) -> tuple[httpx.MockTransport, list[int]]:
+        calls: list[int] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(1)
+            if len(calls) <= len(failures):
+                failure = failures[len(calls) - 1]
+                if isinstance(failure, Exception):
+                    raise failure
+                return httpx.Response(failure)
+            return httpx.Response(200, json=completed)
+
+        return httpx.MockTransport(handler), calls
+
+    def sync_resource(transport: httpx.MockTransport) -> EvaluatorJobResource:
+        client = EvaluatorClient(base_url="https://nhx.test", http_client=httpx.Client(transport=transport))
+        return EvaluatorJobResource(job=job, client=client, workspace="ws")
+
+    def async_resource(transport: httpx.MockTransport) -> AsyncEvaluatorJobResource:
+        client = AsyncEvaluatorClient(base_url="https://nhx.test", http_client=httpx.AsyncClient(transport=transport))
+        return AsyncEvaluatorJobResource(job=job, client=client, workspace="ws")
+
+    transport, calls = serve(httpx.ConnectError("reset"), 503)
+    sync_resource(transport).wait_until_done(poll_interval_seconds=0)
+    assert len(calls) == 3
+    transport, calls = serve(httpx.ConnectError("reset"), 503)
+    await async_resource(transport).wait_until_done(poll_interval_seconds=0)
+    assert len(calls) == 3
+
+    transport, calls = serve(503, 503, 503, 503)
+    with pytest.raises(InternalServerError):
+        sync_resource(transport).get_job_status()
+    assert len(calls) == 4
+
+    transport, calls = serve(401)
+    with pytest.raises(AuthenticationError):
+        await async_resource(transport).get_job_status()
+    assert len(calls) == 1
+
+
 def test_download_artifacts_raises_for_http_errors(
     job_resource: EvaluatorJobResource,
     http_client: Mock,
@@ -634,7 +703,10 @@ async def test_async_get_job_status_delegates_to_metric_jobs_resource(
     status = _status_response("active")
 
     async def handler(request: httpx.Request) -> httpx.Response:
-        assert str(request.url) == "https://nhx.test/apis/evals/v2/workspaces/client-ws/evaluate/jobs/job-123/status"
+        assert (
+            str(request.url)
+            == "https://nhx.test/apis/evals/v2/workspaces/client-ws/evaluate/jobs/platform-job-original/status"
+        )
         assert request.headers["authorization"] == "Bearer platform-token"
         return httpx.Response(200, json=status.model_dump(mode="json"))
 
@@ -654,7 +726,10 @@ async def test_async_get_job_status_accepts_nullable_detail_fields(
     payload["error_details"] = None
 
     async def handler(request: httpx.Request) -> httpx.Response:
-        assert str(request.url) == "https://nhx.test/apis/evals/v2/workspaces/client-ws/evaluate/jobs/job-123/status"
+        assert (
+            str(request.url)
+            == "https://nhx.test/apis/evals/v2/workspaces/client-ws/evaluate/jobs/platform-job-original/status"
+        )
         assert request.headers["authorization"] == "Bearer platform-token"
         return httpx.Response(200, json=payload)
 
@@ -749,7 +824,7 @@ async def test_async_download_artifacts_extracts_artifact_tarball(
     async def handler(request: httpx.Request) -> httpx.Response:
         assert (
             str(request.url)
-            == "https://nhx.test/apis/evals/v2/workspaces/client-ws/evaluate/jobs/job-123/results/artifacts/download"
+            == "https://nhx.test/apis/evals/v2/workspaces/client-ws/evaluate/jobs/platform-job-original/results/artifacts/download"
         )
         assert request.headers["authorization"] == "Bearer platform-token"
         return httpx.Response(200, content=_artifact_tar_bytes())
@@ -825,4 +900,5 @@ async def test_async_wait_until_done_returns_after_completed_status(
         timeout=2.0,
         pending_timeout=1.0,
         poll_interval=0.1,
+        on_progress=None,
     )

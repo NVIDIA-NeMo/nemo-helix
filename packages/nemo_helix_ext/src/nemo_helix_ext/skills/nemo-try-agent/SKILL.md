@@ -3,39 +3,18 @@
 # SPDX-License-Identifier: Apache-2.0
 
 name: nemo-try-agent
-description: Invokes an existing NeMo Helix agent through a named deployment or directly from a local agent YAML config. Use to try, test, or query an agent and inspect its response.
-triggers:
-  - nemo-try-agent
-  - ask my agent
-  - ask my NeMo agent
-  - try the agent
-  - test it out
-  - test support agent with real question
-  - query my agent
-  - what does my agent say
-  - send to the agent
-  - try my nemo agent
-  - invoke deployed agent
-  - query running deployment
-  - invoke local agent config
-  - query local agent config
-  - invoke legacy NAT workflow
-  - test agent and show raw output
-not-for:
-  - nemo-build-agent (use to deploy an agent before querying)
-  - nemo-skill-selection (use to dispatch when intent is unclear)
-  - nemo-status (use for read-only platform health)
+description: Ask an existing NeMo Helix agent a question and inspect its response. Invoke a named deployment, a local Fabric agent.yaml, or a legacy NAT workflow YAML with sample input. Use for a one-shot test rather than building or editing the agent.
 preconditions:
   - nemo_setup_complete
   - workspace_exists
   - provider_registered
   - agents_plugin_available
   - agent_config_exists
-compatibility: nemo-helix >= 0.1.0; requires agents plugin and either a local agent YAML config or a running platform with a deployed agent; no destructive ops; safe under any sandbox.
+compatibility: nemo-helix >= 0.1.0; requires agents plugin and either a local agent YAML config or a running platform with a deployed agent; jq for response verification; no destructive ops; safe under any sandbox.
 maturity: active
 license: Apache-2.0
 user-invocable: true
-allowed-tools: Bash, Read
+allowed-tools: Bash Read
 metadata:
   author: NeMo Helix Team <nemo-helix@nvidia.com>
 ---
@@ -127,13 +106,26 @@ RC=$?
 
 ## Verification
 
-A "successful" invocation requires both: (a) the CLI returns exit code 0, and (b) the response body is non-empty. An empty body on a question the Ethos says the agent should handle is a quality signal, not a success.
+A "successful" invocation requires all of: (a) the CLI returns exit code 0, (b) a JSON body reports no `error` and no `status` other than `succeeded`, and (c) the answer itself (`choices[0].message.content` or `response`) is a non-blank string. A non-empty JSON body wrapping an empty answer is a quality signal, not a success. Unparseable or unexpectedly shaped JSON fails closed. Plain-text output from a legacy NAT config passes when it has non-blank content, so an empty workflow result surrounded by log text is not detected. Requires `jq`.
 
 ```bash
-if [ $RC -ne 0 ]; then
+CHECK='def verdict: if . == null or (type == "string" and (test("\\S") | not)) then "EMPTY_RESPONSE"
+    elif type == "string" then "OK"
+    elif type != "object" then "INVOKE_ERROR"
+    elif (.error != null) or (.status != null and .status != "succeeded") then "INVOKE_ERROR"
+    elif (.choices[0].message.content // .response // "") | (type == "string" and test("\\S")) then "OK"
+    else "EMPTY_RESPONSE" end;
+  [inputs | try verdict catch "INVOKE_ERROR"] | map(select(. != "OK")) | first // "OK"'
+if [ "$RC" -ne 0 ]; then
   echo "INVOKE_FAILED (exit $RC)"
-elif [ -z "$RESP" ]; then
+elif [ -z "${RESP//[[:space:]]/}" ]; then
   echo "EMPTY_RESPONSE"
+elif ! command -v jq >/dev/null 2>&1; then
+  echo "VERIFY_UNAVAILABLE (install jq)"
+elif printf '%s' "$RESP" | jq empty 2>/dev/null; then
+  printf '%s' "$RESP" | jq -nr "$CHECK" || echo "INVOKE_ERROR"
+elif [[ $RESP =~ ^[[:space:]]*(\{|\[[[:space:]]*(\{|\[|\")) ]]; then
+  echo "INVOKE_ERROR"
 else
   echo "OK"
 fi
@@ -141,7 +133,7 @@ fi
 
 Do not switch targets for verification.
 
-If `INVOKE_FAILED` or `EMPTY_RESPONSE`: surface that to the user and stop. Do not claim the invocation succeeded.
+If `INVOKE_FAILED`, `INVOKE_ERROR`, `EMPTY_RESPONSE`, or `VERIFY_UNAVAILABLE`: surface that to the user and stop. Do not claim the invocation succeeded.
 
 ## If verification fails
 
@@ -152,6 +144,8 @@ If `INVOKE_FAILED` or `EMPTY_RESPONSE`: surface that to the user and stop. Do no
 | Config validation error | Local YAML is invalid or references missing artifacts | Surface the validation details; route local YAML fixes or migrations to `nemo-agent-config`; use `nemo-build-agent` only when the user explicitly requests redeployment |
 | Adapter or runtime error | Required harness package or runtime dependency is unavailable | Surface the structured invocation error and required dependency; do not substitute model chat |
 | 5xx or platform error | Platform or deployed runtime is unhealthy | Route to `nemo-status` to surface the underlying error |
+| `INVOKE_ERROR` | Response JSON carries an `error`, a non-`succeeded` `status`, or an unexpected or truncated shape despite exit code 0 | Surface the `error` details from `RESP`; do not treat the call as an answer |
+| `VERIFY_UNAVAILABLE` | `jq` is not installed, so the answer cannot be checked | Install `jq` and rerun the verification on the same `RESP`; do not report success |
 | Empty response on a spec-handled question | Quality issue, not invocation issue | Stop and report; do not loop until the user decides next step |
 | "I cannot help" on every question | System prompt or tool wiring wrong in YAML | Route to `nemo-build-agent` to inspect and redeploy |
 | `agents plugin unavailable` | Plugin not installed | Route to `nemo-setup` Step 3 |

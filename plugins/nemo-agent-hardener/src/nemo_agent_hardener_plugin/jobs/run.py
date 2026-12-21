@@ -3,7 +3,7 @@
 
 """``agent-hardener.war-game`` job — registered under ``nemo.jobs``.
 
-Orchestrates one attack/defend/validate war-game against a deployed NAT agent by shelling out to
+Orchestrates one attack/defend/validate war-game against a deployed agent by shelling out to
 agent-hardener's own CLI (its own venv; agent-hardener is never imported). This module holds only the job
 class: ``compile`` builds the platform job spec (pre-creating the run record for Studio's live view)
 and ``run`` sequences the phases. The mechanics live in sibling modules:
@@ -15,12 +15,16 @@ and ``run`` sequences the phases. The mechanics live in sibling modules:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, ClassVar, cast
 
+import httpx
 from nemo_agent_hardener_plugin.config import AgentHardenerConfig
+from nemo_agent_hardener_plugin.entities import AgentHardenerManifest
 from nemo_agent_hardener_plugin.jobs import _common, benign_suite
 from nemo_agent_hardener_plugin.jobs.artifacts import (
     ArtifactCapture,
@@ -28,7 +32,6 @@ from nemo_agent_hardener_plugin.jobs.artifacts import (
     _prepare_artifact_capture,
     _replay_args,
     _save_composed_guardrails,
-    _save_events_fileset,
     _save_hitlog_fileset,
     _save_mitigations,
     _save_validation,
@@ -41,6 +44,7 @@ from nemo_agent_hardener_plugin.jobs.errors import (
     classify_exception,
 )
 from nemo_agent_hardener_plugin.jobs.execution import (
+    RunOutcome,
     _build_native_subprocess_env,
     _run_one_shot,
     _run_service_driven,
@@ -71,19 +75,29 @@ from nemo_agent_hardener_plugin.model_config import (
     WarGameModels,
     effective_safety,
 )
-from nemo_agent_hardener_plugin.model_preflight import validate_choice
+from nemo_agent_hardener_plugin.model_preflight import Validation, validate_choice
+from nemo_helix_plugin.client.client import AsyncNemoClient
+from nemo_helix_plugin.client.errors import NemoClientError
+from nemo_helix_plugin.client.types import RetryPolicy
+from nemo_helix_plugin.client_provider import get_nemo_client
 from nemo_helix_plugin.entity_client import NemoEntitiesClient
 from nemo_helix_plugin.job import NemoJob
 from nemo_helix_plugin.job_context import JobContext
 from nemo_helix_plugin.jobs.api_factory import (
+    ExecutorSpec,
     HelixJobSpec,
     HelixJobStep,
+    SubprocessExecutionProviderSpec,
 )
+from nemo_helix_plugin.jobs.exceptions import HelixJobCompilationError, HelixJobDependencyUnavailableError
 from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
 
 _LOG_TAIL = 4000
+#: The submit-time model probe holds the submit request, so each call gets one short attempt.
+_SUBMIT_PROBE_TIMEOUT_S = 5.0
+_SUBMIT_PROBE_RETRY = RetryPolicy(max_retries=0)
 
 
 def _merge_choice(default: ModelChoice | None, override: ModelChoice | None) -> ModelChoice | None:
@@ -105,8 +119,12 @@ def _effective_models(sdk: Any, config: dict, ctx: JobContext) -> WarGameModels 
 
     Reads the stored default from the manifest record (Studio path) and merges the per-run ``models`` from
     the spec over it, field by field. Returns ``None`` when neither side selects anything (so agent-hardener's
-    built-in defaults stay in force and nothing is injected).
+    built-in defaults stay in force and nothing is injected). A step compiled with ``pinned_models`` uses those
+    instead, since its Secrets grant covers only them.
     """
+    if "pinned_models" in config:
+        pinned = config["pinned_models"]
+        return WarGameModels.model_validate(pinned) if pinned else None
     stored_raw = _manifest_models(sdk, str(config["manifest_id"]), ctx) if config.get("manifest_id") else {}
     # `agent` was a group before the victim's LLM was ruled out of scope (it lives in the target's own
     # workflow). Stored values validate away silently, so say why they stopped applying.
@@ -117,8 +135,13 @@ def _effective_models(sdk: Any, config: dict, ctx: JobContext) -> WarGameModels 
                 "war-game. Ignoring it; use the 'safety' group for the guardrail model."
             )
             break
-    stored = WarGameModels.model_validate(stored_raw)
-    override = WarGameModels.model_validate(config.get("models") or {})
+    return _merge_models(
+        WarGameModels.model_validate(stored_raw), WarGameModels.model_validate(config.get("models") or {})
+    )
+
+
+def _merge_models(stored: WarGameModels, override: WarGameModels) -> WarGameModels | None:
+    """Merge the per-run override over the stored default per group; ``None`` when neither selects anything."""
     merged = WarGameModels(
         attack=_merge_choice(stored.attack, override.attack),
         analysis=_merge_choice(stored.analysis, override.analysis),
@@ -128,7 +151,7 @@ def _effective_models(sdk: Any, config: dict, ctx: JobContext) -> WarGameModels 
 
 
 def _preflight_models(models: WarGameModels | None, *, sdk: Any, workspace: str, default_key: str | None) -> None:
-    """Fail fast (before the sandbox spins up) if a user-chosen model/endpoint/key can't be reached.
+    """Fail fast at submit (before the job queues) if a user-chosen model/endpoint/key can't be reached.
 
     Only groups the user explicitly configured (a model name and/or a custom ``base_url``) are probed —
     the built-in defaults are known-good and left untouched. On a bad credential or a wrong model name we
@@ -138,22 +161,151 @@ def _preflight_models(models: WarGameModels | None, *, sdk: Any, workspace: str,
     The guardrail ("safety") group is probed with the analysis endpoint and key filling whatever it leaves
     unset, as agent-hardener's judge does. Worth probing precisely because its failure is silent: an
     unreachable judge does not error, the guardrail fails open, which reads as "ran, proposed no change".
+
+    This is the early, cheap check and it holds the submit request, so it is bounded: the groups are probed
+    at once, each with one attempt per call under a short timeout. agent-hardener's own preflight inside
+    the job is the authoritative one, which is also why a busy provider here only warns.
     """
+    groups = _probed_groups(models)
+    keys = [
+        _common._resolve_secret(sdk, choice.api_key_secret, workspace) if choice.api_key_secret else default_key
+        for _, choice, _ in groups
+    ]
+    with httpx.Client(timeout=_SUBMIT_PROBE_TIMEOUT_S) as client:
+
+        def probe(group: tuple[str, ModelChoice, str], key: str | None) -> Validation:
+            _, choice, default_base_url = group
+            base_url = choice.base_url or default_base_url
+            return validate_choice(choice.model, base_url, key, client=client, retry=_SUBMIT_PROBE_RETRY)
+
+        with ThreadPoolExecutor(max_workers=max(len(groups), 1)) as pool:
+            verdicts = list(pool.map(probe, groups, keys))
+    for (label, choice, _), verdict in zip(groups, verdicts, strict=True):
+        if verdict.ok:
+            continue
+        if verdict.reason == "provider_error":
+            logger.warning("%s model endpoint is busy (%s); submitting anyway", label, verdict.detail or "error")
+            continue
+        raise AgentHardenerRunError(CATEGORY_MODEL_UNAVAILABLE, _preflight_message(label, choice, verdict))
+
+
+def _probed_groups(models: WarGameModels | None) -> list[tuple[str, ModelChoice, str]]:
+    """The groups the user explicitly configured (a model and/or endpoint), with their default endpoint."""
     if models is None:
-        return
+        return []
     groups = (
         ("attack", models.attack, ATTACK_DEFAULT_BASE_URL),
         ("analysis", models.analysis, ANALYSIS_DEFAULT_BASE_URL),
         ("safety", effective_safety(models.safety, models.analysis), SAFETY_DEFAULT_BASE_URL),
     )
-    for label, choice, default_base_url in groups:
-        if choice is None or not (choice.model or choice.base_url):
-            continue
-        key = _common._resolve_secret(sdk, choice.api_key_secret, workspace) if choice.api_key_secret else default_key
-        verdict = validate_choice(choice.model, choice.base_url or default_base_url, key)
-        if verdict.ok:
-            continue
-        raise AgentHardenerRunError(CATEGORY_MODEL_UNAVAILABLE, _preflight_message(label, choice, verdict))
+    return [
+        (label, choice, default_base_url)
+        for label, choice, default_base_url in groups
+        if choice is not None and (choice.model or choice.base_url)
+    ]
+
+
+def _preflight_models_at_submit(models: WarGameModels | None, workspace: str) -> None:
+    """Probe the run's models from the API server, with the key the job resolves the same way."""
+    if not _probed_groups(models):
+        return
+    client = get_nemo_client(as_service="agent-hardener", internal=True)
+    _preflight_models(
+        models,
+        sdk=client,
+        workspace=workspace,
+        default_key=_common.resolve_model_key(client, None, workspace=workspace),
+    )
+
+
+async def _reject_bad_inputs(
+    war_game: WarGameSpec,
+    manifest: AgentHardenerManifest | None,
+    *,
+    executor: ExecutorSpec,
+    workspace: str,
+    async_sdk: object,
+) -> None:
+    """Reject at submit what the job would otherwise fail on after queuing: missing secrets, unusable models.
+
+    A Secrets store that cannot be read is a 503 to retry, not a rejected request.
+    """
+    try:
+        await _check_inputs(war_game, manifest, executor=executor, workspace=workspace, async_sdk=async_sdk)
+    except NemoClientError as exc:
+        logger.warning("could not read the Secrets store while checking a war-game submit", exc_info=True)
+        raise HelixJobDependencyUnavailableError(
+            "The Secrets store could not be read to check this war-game's secrets. Retry shortly."
+        ) from exc
+
+
+async def _check_inputs(
+    war_game: WarGameSpec,
+    manifest: AgentHardenerManifest | None,
+    *,
+    executor: ExecutorSpec,
+    workspace: str,
+    async_sdk: object,
+) -> None:
+    """Checks, cheapest first: every Secrets-store ref the run reads exists; on a host job, every victim secret
+    the manifest declares has a source; and every user-chosen model answers with its key.
+    """
+    models = _merge_models(manifest.models if manifest else WarGameModels(), war_game.models or WarGameModels())
+    try:
+        _common.require_own_endpoint_keys(models)
+    except AgentHardenerRunError as exc:
+        raise _compilation_error(exc) from exc
+    refs = {**manifest.deployed_secret_refs, **manifest.secret_refs} if manifest else {}
+    refs |= _common.model_key_refs(models)
+    if refs and (missing := await _common.missing_secret_refs(cast(AsyncNemoClient, async_sdk), refs, workspace)):
+        raise HelixJobCompilationError(_common.missing_secret_refs_message(missing))
+
+    # A container job's environment is the task pod's, which this server cannot see; the job checks it there.
+    if manifest is not None and isinstance(executor, SubprocessExecutionProviderSpec):
+        unprovided = await _common.unprovided_host_secrets(
+            manifest,
+            AgentHardenerConfig.get(),
+            cast(AsyncNemoClient, async_sdk),
+            workspace=workspace,
+            env_file=war_game.env_file,
+            models=models,
+        )
+        if unprovided:
+            raise _compilation_error(_common.missing_victim_secrets_error(unprovided))
+
+    try:
+        await asyncio.to_thread(_preflight_models_at_submit, models, workspace)
+    except AgentHardenerRunError as exc:
+        raise _compilation_error(exc) from exc
+
+
+async def _step_secrets(
+    manifest: AgentHardenerManifest | None, run_models: WarGameModels, *, workspace: str, async_sdk: object
+) -> tuple[list[str], dict[str, object]]:
+    """The step's ``secret_refs``, and the step config that pins the models and victim refs they were read from.
+
+    The models are the manifest's stored ones under *run_models*. The task uses the pinned ones rather than the
+    manifest's current ones, so an edit while the job is queued cannot point it at a Secret it may not read.
+    """
+    models = _merge_models(manifest.models if manifest else WarGameModels(), run_models)
+    try:
+        secret_refs = await _common.step_secret_refs(
+            AgentHardenerConfig.get(), models=models, manifest=manifest, workspace=workspace, async_sdk=async_sdk
+        )
+    except NemoClientError as exc:
+        raise HelixJobDependencyUnavailableError(
+            "The Secrets store could not be read to check this job's secrets. Retry shortly."
+        ) from exc
+    victim_refs = {**manifest.deployed_secret_refs, **manifest.secret_refs} if manifest else {}
+    return secret_refs, {
+        "pinned_models": models.model_dump(mode="json", exclude_none=True) if models else None,
+        "pinned_secret_refs": victim_refs,
+    }
+
+
+def _compilation_error(exc: AgentHardenerRunError) -> HelixJobCompilationError:
+    """Carry a classified error's message and its fix into the submit response."""
+    return HelixJobCompilationError(f"{exc} {exc.remediation}".strip())
 
 
 def _preflight_message(label: str, choice: ModelChoice, verdict: Any) -> str:
@@ -163,11 +315,6 @@ def _preflight_message(label: str, choice: ModelChoice, verdict: Any) -> str:
         return f"The {label} model credentials were rejected by {endpoint} ({verdict.detail or 'unauthorized'})."
     if verdict.reason == "unreachable":
         return f"Could not reach the {label} model endpoint {endpoint} ({verdict.detail or 'no response'})."
-    if verdict.reason == "provider_error":
-        return (
-            f"The {label} model endpoint {endpoint} returned an error ({verdict.detail or 'unknown'}); "
-            "the credentials were accepted, so this is the provider's side — retry shortly."
-        )
     available = ", ".join(verdict.available[:20]) or "none"
     return (
         f"The {label} model {choice.model!r} is not available at {endpoint}. "
@@ -182,12 +329,18 @@ def _live_hitlog_fileset(config: dict, sdk: Any, ctx: JobContext, capture: Artif
     return _save_hitlog_fileset(sdk, ctx.workspace, capture)
 
 
+def _results(outcome: RunOutcome) -> dict[str, Any]:
+    """The run's log results: its console (``agent-hardener-log``) and, when written, its complete log."""
+    refs = {"agent-hardener-log": outcome.log_ref, "agent-hardener-log-full": outcome.full_log_ref}
+    return {name: ref.model_dump() for name, ref in refs.items() if ref}
+
+
 class AgentHardenerRunJob(NemoJob):
     """Run the attack/defend/validate war-game against the configured agent."""
 
     name = "war-game"  # CLI: `nemo agent-hardener war-game ...`; keeps `run` free for the wrapper command
     job_collection_path = "/jobs"
-    description = "Run the Agent Hardener war-game against a deployed NAT agent."
+    description = "Run the Agent Hardener war-game against a deployed agent."
     container = "cpu-tasks"
     spec_schema: ClassVar[type[BaseModel] | None] = WarGameSpec
 
@@ -208,17 +361,28 @@ class AgentHardenerRunJob(NemoJob):
         """
         war_game = WarGameSpec.model_validate(spec)
         executor, environment = await _common.task_step_executor(
-            "nemo_agent_hardener_plugin.tasks.war_game", step="war-game", profile=profile, async_sdk=async_sdk
+            _common.WAR_GAME_TASK, step="war-game", profile=profile, async_sdk=async_sdk
+        )
+        manifest = (
+            await _common.load_manifest(
+                cast(NemoEntitiesClient, entity_client), workspace=workspace, manifest_id=war_game.manifest_id
+            )
+            if war_game.manifest_id
+            else None
+        )
+        _common.require_victim_image(executor, step="war-game", manifest=manifest)
+        await _reject_bad_inputs(war_game, manifest, executor=executor, workspace=workspace, async_sdk=async_sdk)
+        secret_refs, pinned = await _step_secrets(
+            manifest, war_game.models or WarGameModels(), workspace=workspace, async_sdk=async_sdk
         )
 
         # Pre-create the run record now (a Studio war-game submits a manifest_id + service driver) so the UI
         # can open its live view immediately; the worker reuses this record via `run_name` in the step config.
         run_name: str | None = None
-        if war_game.driver == "service" and war_game.manifest_id and job_name and not war_game.stop_after_synth:
+        if war_game.driver == "service" and manifest is not None and job_name and not war_game.stop_after_synth:
             run_name = await _precreate_run(
                 cast(NemoEntitiesClient, entity_client),
-                workspace=workspace,
-                manifest_id=war_game.manifest_id,
+                manifest=manifest,
                 job_id=job_name,
                 source_run=war_game.source_run or "",
             )
@@ -228,8 +392,13 @@ class AgentHardenerRunJob(NemoJob):
                 HelixJobStep(
                     name="war-game",
                     executor=executor,
-                    config={**war_game.model_dump(mode="json"), **({"run_name": run_name} if run_name else {})},
+                    config={
+                        **war_game.model_dump(mode="json"),
+                        **pinned,
+                        **({"run_name": run_name} if run_name else {}),
+                    },
                     environment=environment,
+                    secret_refs=secret_refs,
                 ),
             ],
         )
@@ -327,27 +496,19 @@ class AgentHardenerRunJob(NemoJob):
         models = _effective_models(sdk, config, ctx)
         if models is not None:
             config_overrides["models"] = models.model_dump(mode="json")
+        elif "pinned_models" in config:
+            config_overrides["models"] = {}
         runtime_env = _common.job_runtime_env(
             plugin_config, sdk=sdk, workspace=ctx.workspace, openshell_home=openshell_home
         )
         model_env = {**runtime_env, **_common.build_model_env(models, sdk=sdk, workspace=ctx.workspace)}
-        # Preflight user-chosen models against their endpoint before the (minutes-long) sandbox spin-up, so
-        # a wrong model name / key fails in seconds with the list of models the credentials can actually reach.
-        _preflight_models(
-            models,
-            sdk=sdk,
-            workspace=ctx.workspace,
-            # Same resolver the validate endpoint uses, so a run is never preflighted against a
-            # different credential than it runs with.
-            default_key=_common.resolve_model_key(sdk, None, workspace=ctx.workspace),
-        )
         validate_only = bool(config.get("validate_only"))
         stale_warning: str | None = None
         secret_values: dict[str, str] = {}
         if config.get("manifest_id"):
             manifest_id = str(config["manifest_id"])
             manifest = _materialize_manifest(sdk, manifest_id, ctx, config_overrides)
-            secret_values = _manifest_secret_values(sdk, manifest_id, ctx)
+            secret_values = _manifest_secret_values(sdk, manifest_id, ctx, config.get("pinned_secret_refs"))
             stale_warning = _agent_staleness_warning(sdk, manifest_id, ctx)
             cached_suite = _cached_benign_suite(sdk, manifest_id, ctx)
             rounds = int(config["rounds"]) if config.get("rounds") else _manifest_rounds(sdk, manifest_id, ctx)
@@ -449,8 +610,6 @@ class AgentHardenerRunJob(NemoJob):
         elif not config.get("stop_after_synth"):
             _save_mitigations(ctx, artifact_capture)
 
-        events_fileset = _save_events_fileset(sdk, workspace=ctx.workspace, run_name=outcome.record_name or "")
-
         # Finalize the up-front record (service path) or create one now (one-shot). Preserve source_run from
         # the config so a validate-only sanity check stays linked to its harden run (the update replaces the
         # whole record, which would otherwise drop the pre-created link).
@@ -465,7 +624,6 @@ class AgentHardenerRunJob(NemoJob):
             manifest_id or "",
             source_run=str(config.get("source_run") or ""),
             failure=outcome.failure,
-            events_fileset=events_fileset,
         )
         if outcome.record_name:
             _update_run(sdk, workspace=ctx.workspace, name=outcome.record_name, data=data)
@@ -483,7 +641,7 @@ class AgentHardenerRunJob(NemoJob):
             "status": outcome.status,
             "returncode": outcome.returncode,
             "log_tail": outcome.log_text[-_LOG_TAIL:],
-            "results": {"agent-hardener-log": outcome.log_ref.model_dump()} if outcome.log_ref else {},
+            "results": _results(outcome),
             "run_record": record_name,
         }
         if outcome.failure is not None:  # a subprocess-classified failure surfaces its cause here too

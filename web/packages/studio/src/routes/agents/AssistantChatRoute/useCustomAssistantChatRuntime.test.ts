@@ -2,12 +2,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { ThreadAssistantMessagePart, ThreadMessageLike } from '@assistant-ui/react';
+import { GENERIC_CHAT_ERROR } from '@nemo/common/src/components/AssistantChat/describeChatError';
 import { getMessageText } from '@nemo/common/src/components/AssistantChat/messageUtils';
 import {
   ASSISTANT_COLLAPSED_STUDIO_DETAILS_TOOL_NAME,
   ASSISTANT_COLLAPSED_THINKING_TOOL_NAME,
   ASSISTANT_SUBTLE_TOOL_GROUP_NAME,
 } from '@nemo/common/src/components/AssistantChat/toolParts';
+import {
+  ASSISTANT_RUN_INTERRUPTED_ERROR,
+  describeAssistantRunError,
+} from '@studio/routes/agents/AssistantChatRoute/describeAssistantRunError';
 import {
   STUDIO_MESSAGE_SUMMARY_END,
   STUDIO_MESSAGE_SUMMARY_START,
@@ -43,7 +48,9 @@ const getMockRuntime = (runtime: unknown): MockRuntime => {
 
 const getAssistantContent = (messages: readonly ThreadMessageLike[]) => {
   const content = messages[1]?.content;
-  if (!Array.isArray(content)) throw new Error('Expected assistant content parts');
+  if (!Array.isArray(content)) {
+    throw new Error('Expected assistant content parts');
+  }
   return content;
 };
 
@@ -53,6 +60,123 @@ const runContextOf = (onRun: ReturnType<typeof vi.fn>): CustomAssistantRunContex
 describe('useCustomAssistantChatRuntime', () => {
   beforeEach(() => {
     mocks.useExternalStoreRuntime.mockClear();
+  });
+
+  it.each([
+    ['the thread is reset', (runtime: { handleReset: () => void }) => runtime.handleReset()],
+    [
+      'another session is loaded',
+      (runtime: { replaceMessages: (messages: readonly ThreadMessageLike[]) => void }) =>
+        runtime.replaceMessages([]),
+    ],
+  ])('stops treating a run as current once %s', async (_label, supersede) => {
+    let finishRun!: () => void;
+    const onRun = vi.fn(async () => {
+      await new Promise<void>((resolve) => {
+        finishRun = resolve;
+      });
+    });
+    const { result } = renderHook(() => useCustomAssistantChatRuntime({ onRun }));
+
+    act(() => {
+      void result.current.submitPrompt('hello');
+    });
+    await waitFor(() => expect(onRun).toHaveBeenCalled());
+    const context = runContextOf(onRun);
+    expect(context?.isCurrentRun()).toBe(true);
+
+    act(() => supersede(result.current));
+
+    expect(context?.signal.aborted).toBe(true);
+    expect(context?.isCurrentRun()).toBe(false);
+    await act(async () => finishRun());
+  });
+
+  it('stops treating a run as current once the provider unmounts', async () => {
+    let finishRun!: () => void;
+    const onRun = vi.fn(async () => {
+      await new Promise<void>((resolve) => {
+        finishRun = resolve;
+      });
+    });
+    const { result, unmount } = renderHook(() => useCustomAssistantChatRuntime({ onRun }));
+
+    act(() => {
+      void result.current.submitPrompt('hello');
+    });
+    await waitFor(() => expect(onRun).toHaveBeenCalled());
+    const context = runContextOf(onRun);
+    expect(context?.isCurrentRun()).toBe(true);
+
+    unmount();
+
+    expect(context?.signal.aborted).toBe(true);
+    expect(context?.isCurrentRun()).toBe(false);
+    finishRun();
+  });
+
+  it('reports an active run from the moment a send claims it until it finishes', async () => {
+    let finishRun!: () => void;
+    const onRun = vi.fn(async () => {
+      await new Promise<void>((resolve) => {
+        finishRun = resolve;
+      });
+    });
+    const { result } = renderHook(() => useCustomAssistantChatRuntime({ onRun }));
+    expect(result.current.hasActiveRun()).toBe(false);
+
+    act(() => {
+      void result.current.submitPrompt('hello');
+    });
+    expect(result.current.hasActiveRun()).toBe(true);
+
+    await waitFor(() => expect(onRun).toHaveBeenCalled());
+    await act(async () => finishRun());
+    await waitFor(() => expect(result.current.hasActiveRun()).toBe(false));
+  });
+
+  it('claims the run while onBeforeRun is still pending, before isRunning is set', async () => {
+    let decide!: () => void;
+    const onBeforeRun = vi.fn(
+      () =>
+        new Promise<'continue'>((resolve) => {
+          decide = () => resolve('continue');
+        })
+    );
+    const onRun = vi.fn(async () => undefined);
+    const { result } = renderHook(() => useCustomAssistantChatRuntime({ onBeforeRun, onRun }));
+
+    act(() => {
+      void result.current.submitPrompt('hello');
+    });
+    await waitFor(() => expect(onBeforeRun).toHaveBeenCalled());
+
+    expect(result.current.isRunning).toBe(false);
+    expect(result.current.hasActiveRun()).toBe(true);
+    await act(async () => decide());
+  });
+
+  it('stops treating a run as current once the user stops it', async () => {
+    let finishRun!: () => void;
+    const onRun = vi.fn(async () => {
+      await new Promise<void>((resolve) => {
+        finishRun = resolve;
+      });
+    });
+    const { result } = renderHook(() => useCustomAssistantChatRuntime({ onRun }));
+
+    act(() => {
+      void result.current.submitPrompt('hello');
+    });
+    await waitFor(() => expect(onRun).toHaveBeenCalled());
+    const context = runContextOf(onRun);
+    expect(context?.isCurrentRun()).toBe(true);
+
+    await act(async () => getMockRuntime(result.current.runtime).onCancel());
+
+    expect(context?.signal.aborted).toBe(true);
+    expect(context?.isCurrentRun()).toBe(false);
+    await act(async () => finishRun());
   });
 
   it('pauses before running and resumes when the before-run hook continues', async () => {
@@ -126,10 +250,7 @@ describe('useCustomAssistantChatRuntime', () => {
     });
 
     const messages = getMockRuntime(result.current.runtime).messages;
-    expect(messages.map(getMessageText)).toEqual([
-      'Create a guardrail',
-      'NeMo Assistant stopped before completing: Connection to NeMo Assistant was interrupted.',
-    ]);
+    expect(messages.map(getMessageText)).toEqual(['Create a guardrail', GENERIC_CHAT_ERROR]);
     expect(messages[1]?.status).toEqual({
       type: 'incomplete',
       reason: 'error',
@@ -143,24 +264,25 @@ describe('useCustomAssistantChatRuntime', () => {
   it('preserves streamed assistant content when a run later fails', async () => {
     const onRun = vi.fn(async (context: CustomAssistantRunContext) => {
       context.appendAssistantText('I inspected the current configuration.');
-      throw new Error('Connection to NeMo Assistant was interrupted.');
+      throw new Error(ASSISTANT_RUN_INTERRUPTED_ERROR);
     });
-    const { result } = renderHook(() => useCustomAssistantChatRuntime({ onRun }));
+    const { result } = renderHook(() =>
+      useCustomAssistantChatRuntime({ describeError: describeAssistantRunError, onRun })
+    );
 
     await act(async () => {
       await result.current.submitPrompt('Create a guardrail');
     });
 
     const messages = getMockRuntime(result.current.runtime).messages;
-    expect(messages.map(getMessageText)).toEqual([
-      'Create a guardrail',
-      'I inspected the current configuration.\n\n' +
-        'NeMo Assistant stopped before completing: Connection to NeMo Assistant was interrupted.',
+    expect(messages[1]?.content).toEqual([
+      { type: 'text', text: 'I inspected the current configuration.' },
+      { type: 'text', text: ASSISTANT_RUN_INTERRUPTED_ERROR },
     ]);
     expect(messages[1]?.status).toEqual({
       type: 'incomplete',
       reason: 'error',
-      error: 'Connection to NeMo Assistant was interrupted.',
+      error: ASSISTANT_RUN_INTERRUPTED_ERROR,
     });
   });
 
@@ -638,5 +760,20 @@ describe('useCustomAssistantChatRuntime', () => {
       ]);
       expect(getMessageText(messages[3]!)).toBe('Anonymized 100 rows.');
     });
+  });
+
+  it('aborts the in-flight run on unmount', async () => {
+    const onRun = vi.fn(() => new Promise<void>(() => {}));
+    const { result, unmount } = renderHook(() => useCustomAssistantChatRuntime({ onRun }));
+
+    await act(async () => {
+      void result.current.submitPrompt('Open guardrails');
+    });
+    const signal = runContextOf(onRun)?.signal;
+    expect(signal?.aborted).toBe(false);
+
+    unmount();
+
+    expect(signal?.aborted).toBe(true);
   });
 });

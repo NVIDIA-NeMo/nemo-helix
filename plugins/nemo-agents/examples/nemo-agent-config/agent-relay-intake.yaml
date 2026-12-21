@@ -28,9 +28,9 @@ harnesses:
       base_url: https://integrate.api.nvidia.com/v1
       temperature: 0.0
     settings:
-      max_tokens: 512
+      max_tokens: 1024
       reasoning_config:
-        effort: none
+        effort: medium
   deepagents:
     kind: deepagents
     settings:

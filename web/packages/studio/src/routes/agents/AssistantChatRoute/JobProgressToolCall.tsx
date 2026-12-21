@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { AssistantToolArgs } from '@nemo/common/src/components/AssistantChat/toolParts';
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { StatusBadge } from '@nemo/common/src/components/StatusBadge';
 import { IconClipboard } from '@nemo/icons/icons';
 import { jobsGetJob } from '@nemo/sdk/generated/platform/jobs';
@@ -15,7 +16,6 @@ import {
 } from '@studio/routes/agents/AssistantChatRoute/utils/jobProgress';
 import { useQuery } from '@tanstack/react-query';
 import type { FC } from 'react';
-import { Link } from 'react-router';
 
 interface JobProgressToolCallProps {
   readonly args: AssistantToolArgs;
@@ -83,7 +83,7 @@ export const JobProgressToolCall: FC<JobProgressToolCallProps> = ({ args }) => {
 
         {isLoading ? (
           <Flex align="center" gap="density-sm">
-            <Spinner size="small" aria-label="Loading job..." />
+            <Spinner kind="ring" aria-label="Loading job..." />
             <Text className="text-secondary" kind="body/regular/sm">
               Loading job...
             </Text>

@@ -25,7 +25,7 @@ from types import ModuleType
 from typing import Any, Generator
 
 from nhx.customization_common.service.constants import SANDBOX_DATASET_PATH
-from nhx.rl.tasks.environment.allowlist import DEFAULT_ADAPTER_AGENT
+from nhx.rl.tasks.environment.allowlist import DEFAULT_ADAPTER_AGENT, IMAGE_ADAPTER_ALLOWLIST
 from nhx.rl.tasks.environment.package import (
     ConvertedPackage,
     dataset_row_from_verifiers,
@@ -34,6 +34,7 @@ from nhx.rl.tasks.environment.package import (
     write_adapter_wheels_package,
     write_dataset_jsonl,
 )
+from nhx.rl.tasks.environment.server_locks import LEGACY_AGENT_SERVER, vendor_server_wheels
 from nhx.rl.tasks.environment.validate import SANDBOX_VENV_DISTRIBUTIONS, validate_dataset_rows
 from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
@@ -140,9 +141,27 @@ def rl_dependency_policy(nemo_rl_root: Path) -> tuple[list[str], list[str]]:
             "host applies during the offline install."
         )
     return (
-        _keep_pkg_resources_setuptools(list(uv_config["override-dependencies"])),
-        list(uv_config["constraint-dependencies"]),
+        _keep_pkg_resources_setuptools(_requirement_strings(uv_config["override-dependencies"])),
+        _requirement_strings(uv_config["constraint-dependencies"]),
     )
+
+
+def _requirement_strings(items: list) -> list[str]:
+    """Keep requirement lines and drop package-scoped uv override tables.
+
+    ``override-dependencies`` may name one package and replace only its dependencies.
+    ``uv pip compile --override`` takes requirement strings. A scoped table is not a
+    requirement, and its inner dependencies must not become global overrides.
+    """
+    lines: list[str] = []
+    for item in items:
+        if isinstance(item, str):
+            lines.append(item)
+            continue
+        if isinstance(item, dict) and "package" in item:
+            continue
+        raise ValueError(f"unsupported uv dependency entry: {item!r}")
+    return lines
 
 
 def _keep_pkg_resources_setuptools(overrides: list[str]) -> list[str]:
@@ -197,6 +216,41 @@ def locked_package_versions(rl_root: Path) -> dict[str, str]:
         if len(chosen) == 1:
             pins[name] = next(iter(chosen))
     return pins
+
+
+def environment_lock_versions(rl_root: Path, requirements: list[str]) -> dict[str, str]:
+    """Keep image pins only for dependencies of the environment being packaged.
+
+    Gym builds isolated server venvs, not the entire NeMo-RL environment. In
+    particular, Gym's optional sandbox backends must not constrain a verifiers
+    environment that does not request them (e2b and prime-sandboxes use different
+    connectrpc releases). Explicit RL uv policy still applies separately.
+    """
+    packages = tomllib.loads((rl_root / "uv.lock").read_text(encoding="utf-8")).get("package", [])
+    by_name: dict[str, list[dict[str, Any]]] = {}
+    for package in packages:
+        by_name.setdefault(canonicalize_name(package["name"]), []).append(package)
+
+    parsed = [Requirement(line) for line in requirements]
+    pending = [(canonicalize_name(item.name), frozenset(item.extras)) for item in parsed]
+    visited: set[tuple[str, frozenset[str]]] = set()
+    needed: set[str] = set()
+    while pending:
+        name, extras = pending.pop()
+        if (name, extras) in visited:
+            continue
+        visited.add((name, extras))
+        needed.add(name)
+        for package in by_name.get(name, []):
+            dependencies = list(package.get("dependencies", []))
+            for extra in extras:
+                dependencies.extend(package.get("optional-dependencies", {}).get(extra, []))
+            pending.extend(
+                (canonicalize_name(dependency["name"]), frozenset(dependency.get("extra", [])))
+                for dependency in dependencies
+            )
+
+    return {name: version for name, version in locked_package_versions(rl_root).items() if name in needed}
 
 
 def lock_requirement_lines(
@@ -279,7 +333,9 @@ def _compile_pinned_requirements(
     ]
     if nemo_rl_root is not None:
         overrides, constraints = rl_dependency_policy(nemo_rl_root)
-        constraints.extend(lock_requirement_lines(locked_package_versions(nemo_rl_root), overrides))
+        constraints.extend(
+            lock_requirement_lines(environment_lock_versions(nemo_rl_root, requirement_lines), overrides)
+        )
         override = work_dir / "override.txt"
         constraint = work_dir / "constraint.txt"
         override.write_text("\n".join(overrides) + "\n", encoding="utf-8")
@@ -640,6 +696,22 @@ def download_hub_wheels(
     return wheels_dir
 
 
+def vendor_image_server_wheels(spec: ConvertEnvironmentSpec, wheels_dir: Path, *, work_dir: Path) -> Path | None:
+    """Vendor what the image servers' own ``uv.lock`` files pin that ``wheels_dir`` lacks.
+
+    The servers are the agent, the ``vllm_model`` policy model every adapter package defines, and the
+    ``legacy_agent`` relay Gym adds itself. Needs the Gym checkout.
+    """
+    gym_root, _, _ = _resolve_image_pins(spec)
+    if gym_root is None:
+        logger.warning("No --gym-root or --nemo-rl-root: not vendoring the image servers' locked wheels")
+        return None
+    servers = [Path(IMAGE_ADAPTER_ALLOWLIST[spec.adapter_agent]), Path("responses_api_models/vllm_model")]
+    return vendor_server_wheels(
+        work_dir / "server-wheels-out", wheels_dir, [gym_root / s for s in [*servers, LEGACY_AGENT_SERVER]], "x86_64"
+    )
+
+
 def _wheel_version(path: Path) -> Version:
     """Parse the version segment of a wheel filename (``name-version-...whl``)."""
     parts = path.name.split("-")
@@ -803,11 +875,11 @@ def _load_verifiers_environment(vf_env_id: str, vf_env_args: dict[str, Any]) -> 
         raise RuntimeError(
             "verifiers is required for pi-to-gym-conversion dataset generation; it lives in "
             "the optional `conversion` extra. Sync it into a dedicated environment, not the "
-            "repo .venv, which every `flox activate` prunes back to uv.lock: "
+            "repo .venv, which workspace syncs can prune back to uv.lock: "
             "`UV_PROJECT_ENVIRONMENT=.venv-conversion uv sync --frozen --package nhx-rl "
             "--extra conversion`, then run `.venv-conversion/bin/pi-to-gym-conversion`. "
             "Do not use the project .venv: this installs into sys.executable, and a mutated "
-            "project environment makes the next flox activate fail"
+            "project environment can break subsequent workspace commands"
         ) from exc
 
     return vf.load_environment(vf_env_id, **vf_env_args)
@@ -885,6 +957,7 @@ def convert_prime_environment(spec: ConvertEnvironmentSpec) -> ConvertedPackage:
 
     with tempfile.TemporaryDirectory(prefix="nhx-rl-convert-") as tmp:
         wheels_dir = download_hub_wheels(spec, work_dir=Path(tmp))
+        server_wheels_dir = vendor_image_server_wheels(spec, wheels_dir, work_dir=Path(tmp))
 
         if spec.dataset_size == 0:  # package layout only
             all_rows: list[dict[str, Any]] = []
@@ -923,6 +996,7 @@ def convert_prime_environment(spec: ConvertEnvironmentSpec) -> ConvertedPackage:
             vf_env_args=package_vf_env_args,
             adapter_agent=spec.adapter_agent,
             wheels_src=wheels_dir,
+            server_wheels_src=server_wheels_dir,
         )
 
     train_rows, val_rows = split_train_validation(all_rows, spec.validation_fraction)

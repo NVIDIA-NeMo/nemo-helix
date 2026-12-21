@@ -46,7 +46,9 @@ export const RecordDetailModal: FC<RecordDetailModalProps> = ({
     <Modal
       open={row !== null}
       onOpenChange={(open) => {
-        if (!open) onClose();
+        if (!open) {
+          onClose();
+        }
       }}
       slotHeading={
         <Flex align="center" className="w-full" gap="density-md" justify="between">

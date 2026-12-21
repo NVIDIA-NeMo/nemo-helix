@@ -14,6 +14,8 @@ import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
 import { DeleteConfirmationModal } from '@nemo/common/src/components/DeleteConfirmationModal';
 import type { ModelDeployment } from '@nemo/sdk/generated/platform/schema';
 import { Button, Flex, PageHeader, Stack } from '@nvidia/foundations-react-core';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
+import { CREATE_SHORTCUT } from '@studio/components/CommandPalette/shortcuts';
 import { DeploymentsDataView } from '@studio/components/dataViews/DeploymentsDataView';
 import { DocumentationButton } from '@studio/components/DocumentationButton';
 import { LINK_DOCS_DEPLOYMENTS } from '@studio/constants/links';
@@ -54,7 +56,9 @@ export const DeploymentsListRoute: FC = () => {
   }, [navigate, workspace]);
 
   const handleDeleteDeployment = useCallback(async () => {
-    if (!deploymentToDelete) return false;
+    if (!deploymentToDelete) {
+      return false;
+    }
     try {
       await deleteDeploymentAndConfig(deploymentToDelete);
       if (detailsPanelOpen && deploymentToDelete.name === deploymentNameFromPath) {
@@ -82,11 +86,20 @@ export const DeploymentsListRoute: FC = () => {
   useBreadcrumbs({
     items: [
       {
-        href: getWorkspaceDeploymentsRoute(workspace),
         slotLabel: 'Deployments',
       },
     ],
   });
+
+  usePageCommands([
+    {
+      id: 'create',
+      title: 'Create deployment',
+      keywords: ['new', 'deploy', 'add', 'nim'],
+      shortcut: CREATE_SHORTCUT,
+      perform: goToCreate,
+    },
+  ]);
 
   const docsButton = <DocumentationButton href={LINK_DOCS_DEPLOYMENTS} />;
   const createDeploymentButton = (
@@ -157,12 +170,11 @@ export const DeploymentsListRoute: FC = () => {
       {deploymentToDelete ? (
         <DeleteConfirmationModal
           open
-          simpleConfirm
+          entity="deployment"
+          ids={[deploymentToDelete.name]}
+          description="The deployment and its configuration are deleted, and its model stops being served until it's deployed again."
+          successText={`Started deleting deployment '${deploymentToDelete.name}'.`}
           onDelete={handleDeleteDeployment}
-          title={`Delete deployment: ${deploymentToDelete.name}`}
-          confirmationText={deploymentToDelete.name}
-          successText="Deployment deletion started."
-          errorText="Failed to start deleting the deployment. Please try again later."
           onClose={handleModalClose}
         />
       ) : null}

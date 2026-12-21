@@ -15,17 +15,28 @@ import asyncio
 import io
 import json
 import logging
+import math
+import os
 import re
+import signal
+import sys
 from collections import Counter, deque
+from collections.abc import Sequence
+from contextlib import suppress
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
+import httpx
+import psutil
 import pytest
 from nhx_evals_sdk.agent_eval.runtimes.gym import (
     GymAgentTaskRunner,
     GymRewardMetric,
     GymRuntimeConfig,
     discover_gym_tasks,
+    validate_gym_task_row,
 )
 from nhx_evals_sdk.agent_eval.runtimes.gym import process as gym_process
 from nhx_evals_sdk.agent_eval.runtimes.gym.config import (
@@ -54,7 +65,9 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.results import (
     _INPUT_TOKEN_KEYS,
     _TOKEN_USAGE_KEYS,
     AGENT_NEVER_RAN_ERROR_TYPE,
+    EMPTY_CAPTURE_ERROR_TYPE,
     GYM_FAILURE_RECORD,
+    SCORED_OUTSIDE_HELIX,
     _agent_never_ran,
     _aggregate_metrics_path_for,
     _usage_measurements,
@@ -62,14 +75,28 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.results import (
     ensure_fresh_output,
     read_run_aggregations,
     require_full_coverage,
+    rollout_failure,
     trials_from_rollouts,
 )
 from nhx_evals_sdk.agent_eval.runtimes.gym.runtime import FIRST_ERROR_CONTEXT_LINES, FIRST_ERROR_LINE_MAX_CHARS
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalTask
-from nhx_evals_sdk.agent_eval.trials import UNKNOWN_ERROR_TYPE, AgentEvalTrialStatus, TrialError, TrialMeasurements
+from nhx_evals_sdk.agent_eval.trials import (
+    UNKNOWN_ERROR_TYPE,
+    AgentEvalTrial,
+    AgentEvalTrialStatus,
+    TrialError,
+    TrialMeasurements,
+)
 from nhx_evals_sdk.metrics.protocol import CandidateOutput, DatasetRow, MetricInput
 from nhx_evals_sdk.values import SecretRef
+from nhx_evals_sdk.values.evidence import EVIDENCE_FORMAT_ATIF, EVIDENCE_FORMAT_OTLP, EVIDENCE_TRACE
+from nhx_evals_sdk.values.otlp import final_output_text
 from pydantic import ValidationError
+
+from packages.nhx_evals_sdk.tests.agent_eval._otlp_testkit import write_answer_trace
+
+_GYM_RESULTS_LOG = "nhx_evals_sdk.agent_eval.runtimes.gym.results"
+_PROJECTED_ANSWER = "The projected answer."
 
 FIXTURES = Path(__file__).parent / "fixtures"
 EXAMPLE = FIXTURES / "gym_mcqa_example.jsonl"
@@ -78,6 +105,11 @@ ROLLOUTS = FIXTURES / "gym_mcqa_rollouts.jsonl"
 
 def _rows(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def _trace(trial: AgentEvalTrial) -> object:
+    assert trial.evidence is not None
+    return trial.evidence.descriptors[EVIDENCE_TRACE].data
 
 
 def _index_map(tasks: list, tmp_path: Path) -> tuple[list[str], dict[int, str]]:
@@ -193,6 +225,26 @@ def test_discover_gym_tasks_still_requires_responses_create_params(row: dict, tm
         discover_gym_tasks(dataset)
 
 
+def test_native_gym_taskset_rows_are_refused_until_supported(tmp_path: Path) -> None:
+    # Gym routes a `task_id` mapping with `task_input` as a native episode, which the runner cannot score yet.
+    params = {"input": [{"role": "user", "content": "hi"}]}
+    native = {"responses_create_params": params, "task_id": {"taskset": "suite", "id": "t1"}, "task_input": {}}
+    dataset = tmp_path / "native.jsonl"
+    dataset.write_text(json.dumps(native) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"native\.jsonl:1: row is a native Gym taskset row"):
+        discover_gym_tasks(dataset)
+
+    # A stored or hand-built task is refused before submission and materialization too.
+    extras = {key: value for key, value in native.items() if key != "responses_create_params"}
+    with pytest.raises(ValueError, match=r"task 'stored' is a native Gym taskset row"):
+        validate_gym_task_row(task_id="stored", inputs={"gym_row": params}, metadata={"gym_row_extras": extras})
+
+    # A flat row's scalar task_id is ordinary data.
+    flat = tmp_path / "flat.jsonl"
+    flat.write_text(json.dumps({"responses_create_params": params, "task_id": "t1"}) + "\n", encoding="utf-8")
+    assert len(discover_gym_tasks(flat)) == 1
+
+
 def test_discover_gym_tasks_from_example_fixture() -> None:
     tasks = discover_gym_tasks(EXAMPLE)
     assert len(tasks) == len(_rows(EXAMPLE))
@@ -259,7 +311,7 @@ def test_materialize_dataset_overrides_preassigned_task_index(tmp_path: Path) ->
         + "\n",
         encoding="utf-8",
     )
-    trials = trials_from_rollouts(bundle, tasks, index_map)
+    trials = trials_from_rollouts(bundle, tasks, index_map, run_id="default-run")
     responses = {trial.task_id: (trial.output.response if trial.output else None) for trial in trials}
     rewards = {trial.task_id: trial.metadata["reward"] for trial in trials}
     assert responses[tasks[0].id] == "4"  # the math task got the math answer, not the capital task's
@@ -459,7 +511,7 @@ def test_trials_fan_out_one_per_attempt(tmp_path: Path) -> None:
     bundle = tmp_path / "rollouts.jsonl"
     bundle.write_text("\n".join(json.dumps(record) for record in records) + "\n", encoding="utf-8")
 
-    trials = trials_from_rollouts(bundle, tasks, index_map)
+    trials = trials_from_rollouts(bundle, tasks, index_map, run_id="default-run")
     assert len(trials) == 4  # 2 tasks x 2 attempts
     assert len({trial.id for trial in trials}) == 4  # distinct trial ids
     assert {trial.task_id for trial in trials} == {ordered[0], ordered[1]}  # attributed via _ng_task_index
@@ -475,7 +527,7 @@ def test_trials_raise_on_unstamped_task_index(tmp_path: Path) -> None:
     bundle = tmp_path / "rollouts.jsonl"
     bundle.write_text(json.dumps({NG_TASK_INDEX: 999, "reward": 1.0}) + "\n", encoding="utf-8")  # out of range
     with pytest.raises(ValueError):
-        trials_from_rollouts(bundle, tasks, index_map)
+        trials_from_rollouts(bundle, tasks, index_map, run_id="default-run")
 
 
 def test_failures_sidecar_yields_failed_trials(tmp_path: Path) -> None:
@@ -509,7 +561,7 @@ def test_failures_sidecar_yields_failed_trials(tmp_path: Path) -> None:
         + "\n",
         encoding="utf-8",
     )
-    trials = trials_from_rollouts(bundle, tasks, index_map)
+    trials = trials_from_rollouts(bundle, tasks, index_map, run_id="default-run")
     by_status = {trial.task_id: trial.status for trial in trials}
     assert by_status[ordered[0]] == AgentEvalTrialStatus.COMPLETED
     assert by_status[ordered[1]] == AgentEvalTrialStatus.FAILED
@@ -640,7 +692,7 @@ def test_a_failed_attempt_keeps_its_diagnostic_and_model_calls(
     captures.mkdir(parents=True)
     (captures / "0-0.capture.jsonl").write_text(json.dumps({"model_call_id": "c0"}) + "\n", encoding="utf-8")
 
-    (trial,) = trials_from_rollouts(bundle, tasks, index_map, capture_dir=captures)
+    (trial,) = trials_from_rollouts(bundle, tasks, index_map, capture_dir=captures, run_id="default-run")
 
     assert trial.error == error
     # The record keeps every diagnostic verbatim, including what the error drops or is too odd to hold.
@@ -726,7 +778,7 @@ async def test_a_rollout_carries_an_otlp_trace_the_sdk_can_read(tmp_path: Path) 
         encoding="utf-8",
     )
 
-    trial = trials_from_rollouts(bundle, tasks, index_map)[0]
+    trial = trials_from_rollouts(bundle, tasks, index_map, run_id="default-run")[0]
 
     assert trial.evidence is not None
     handle = await trial.evidence.trace(EVIDENCE_TRACE, format=EVIDENCE_FORMAT_OTLP)
@@ -744,6 +796,214 @@ async def test_a_rollout_carries_an_otlp_trace_the_sdk_can_read(tmp_path: Path) 
     assert kinds == ["AGENT", "LLM", "TOOL"]
 
 
+def _fabric_result(*artifacts: dict[str, Any]) -> dict[str, Any]:
+    """A Fabric ``RunResult.to_mapping()`` JSON declaring ``artifacts`` (name/kind/path entries)."""
+    return {"status": "succeeded", "artifacts": {"artifacts": list(artifacts)}}
+
+
+def _trial_declaring_fabric_artifacts(tmp_path: Path, artifacts: Sequence[dict[str, Any]]) -> AgentEvalTrial:
+    """One completed rollout whose ``fabric_result`` declares ``artifacts``."""
+    tasks = discover_gym_tasks(EXAMPLE)
+    _ordered, index_map = _index_map(tasks, tmp_path)
+    bundle = tmp_path / "rollouts.jsonl"
+    bundle.write_text(
+        json.dumps(
+            {
+                NG_TASK_INDEX: 0,
+                NG_ROLLOUT_INDEX: 0,
+                "reward": 1.0,
+                "response": {
+                    "usage": {"input_tokens": 4, "output_tokens": 1},
+                    "output": [{"type": "message", "content": [{"type": "output_text", "text": _PROJECTED_ANSWER}]}],
+                },
+                "fabric_result": _fabric_result(*artifacts),
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    capture_dir = model_call_capture_dir(tmp_path)
+    capture_dir.mkdir(parents=True)
+    (capture_dir / "0-0.capture.jsonl").write_text(json.dumps({"model_call_id": "c0"}) + "\n", encoding="utf-8")
+    (trial,) = trials_from_rollouts(bundle, tasks, index_map, capture_dir=capture_dir, run_id="default-run")
+    return trial
+
+
+async def _trace_answer(trial: AgentEvalTrial) -> str | None:
+    assert trial.evidence is not None
+    handle = await trial.evidence.trace(EVIDENCE_TRACE, format=EVIDENCE_FORMAT_OTLP)
+    return final_output_text(await handle.resource_spans())
+
+
+def _declared_warnings(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [
+        record
+        for record in caplog.records
+        if record.name == _GYM_RESULTS_LOG and record.message.startswith("Declared otlp")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_declared_otlp_artifact_supersedes_the_model_call_projection(tmp_path: Path) -> None:
+    trace = write_answer_trace(tmp_path, "The declared answer.")
+
+    trial = _trial_declaring_fabric_artifacts(tmp_path, [{"name": "trace", "kind": "otlp", "path": str(trace)}])
+
+    assert await _trace_answer(trial) == "The declared answer."
+    assert trial.evidence is not None
+    assert EVIDENCE_FORMAT_ATIF not in {descriptor.format for descriptor in trial.evidence.descriptors.values()}
+
+
+@pytest.mark.asyncio
+async def test_declared_otlp_artifact_registers_one_declared_atif_alongside(tmp_path: Path) -> None:
+    trace = write_answer_trace(tmp_path, "The declared answer.")
+    atif = tmp_path / "relay" / "trajectory-session.atif.json"
+    atif.parent.mkdir()
+    atif.write_text('{"trajectory": []}\n', encoding="utf-8")
+
+    trial = _trial_declaring_fabric_artifacts(
+        tmp_path,
+        [
+            {"name": "trace", "kind": "otlp", "path": str(trace)},
+            {"name": "trajectory", "kind": "atif", "path": str(atif)},
+        ],
+    )
+
+    assert await _trace_answer(trial) == "The declared answer."
+    assert trial.evidence is not None
+    assert f"{EVIDENCE_TRACE}:{EVIDENCE_FORMAT_ATIF}" in trial.evidence.descriptors
+
+
+@pytest.mark.asyncio
+async def test_two_declared_atif_artifacts_register_no_atif(tmp_path: Path) -> None:
+    trace = write_answer_trace(tmp_path, "The declared answer.")
+    atif_a = tmp_path / "relay" / "trajectory-a.atif.json"
+    atif_b = tmp_path / "relay" / "trajectory-b.atif.json"
+    atif_a.parent.mkdir()
+    atif_a.write_text('{"trajectory": []}\n', encoding="utf-8")
+    atif_b.write_text('{"trajectory": []}\n', encoding="utf-8")
+
+    trial = _trial_declaring_fabric_artifacts(
+        tmp_path,
+        [
+            {"name": "trace", "kind": "otlp", "path": str(trace)},
+            {"name": "trajectory-a", "kind": "atif", "path": str(atif_a)},
+            {"name": "trajectory-b", "kind": "atif", "path": str(atif_b)},
+        ],
+    )
+
+    assert await _trace_answer(trial) == "The declared answer."
+    assert trial.evidence is not None
+    assert f"{EVIDENCE_TRACE}:{EVIDENCE_FORMAT_ATIF}" not in trial.evidence.descriptors
+
+
+@pytest.mark.parametrize(
+    "artifacts",
+    [
+        pytest.param([], id="no-fabric-artifacts"),
+        pytest.param([{"name": "trajectory", "kind": "atif", "path": "relay/trajectory.atif.json"}], id="atif-alone"),
+        pytest.param(
+            [
+                {"name": "trace-a", "kind": "otlp", "path": "traces/relay-a.jsonl"},
+                {"name": "trace-b", "kind": "otlp", "path": "traces/relay-b.jsonl"},
+            ],
+            id="two-otlp-files",
+        ),
+        pytest.param([{"name": "trace", "kind": "otlp", "path": "traces/missing.jsonl"}], id="otlp-path-missing"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_trials_without_a_single_declared_trace_keep_the_projection(
+    tmp_path: Path, artifacts: list[dict[str, Any]], caplog: pytest.LogCaptureFixture
+) -> None:
+    (tmp_path / "traces").mkdir()
+    for name in ("relay-a.jsonl", "relay-b.jsonl"):
+        (tmp_path / "traces" / name).write_text('{"resourceSpans": []}\n', encoding="utf-8")
+    (tmp_path / "relay").mkdir()
+    declared = [{**artifact, "path": str(tmp_path / artifact["path"])} for artifact in artifacts]
+    otlp_count = sum(artifact["kind"] == "otlp" for artifact in artifacts)
+
+    with caplog.at_level(logging.WARNING, logger=_GYM_RESULTS_LOG):
+        trial = _trial_declaring_fabric_artifacts(tmp_path, declared)
+
+    assert await _trace_answer(trial) == _PROJECTED_ANSWER
+    warnings = _declared_warnings(caplog)
+    if otlp_count == 0:
+        assert warnings == []
+    elif otlp_count == 2:
+        assert getattr(warnings[-1], "declared_count") == 2
+        assert getattr(warnings[-1], "contained_count") == 2
+    else:
+        assert str(getattr(warnings[-1], "path")).endswith("missing.jsonl")
+
+
+@pytest.mark.asyncio
+async def test_non_mapping_fabric_result_keeps_the_projection(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    tasks = discover_gym_tasks(EXAMPLE)
+    _ordered, index_map = _index_map(tasks, tmp_path)
+    bundle = tmp_path / "rollouts.jsonl"
+    record = {
+        NG_TASK_INDEX: 0,
+        NG_ROLLOUT_INDEX: 0,
+        "reward": 1.0,
+        "response": {
+            "usage": {"input_tokens": 4, "output_tokens": 1},
+            "output": [{"type": "message", "content": [{"type": "output_text", "text": _PROJECTED_ANSWER}]}],
+        },
+        "fabric_result": "not-a-mapping",
+    }
+    bundle.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    captures = model_call_capture_dir(tmp_path)
+    captures.mkdir(parents=True)
+    (captures / "0-0.capture.jsonl").write_text(json.dumps({"model_call_id": "c0"}) + "\n", encoding="utf-8")
+    with caplog.at_level(logging.WARNING, logger=_GYM_RESULTS_LOG):
+        (trial,) = trials_from_rollouts(bundle, tasks, index_map, capture_dir=captures, run_id="default-run")
+
+    assert await _trace_answer(trial) == _PROJECTED_ANSWER
+    assert _declared_warnings(caplog) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("escape", ["absolute", "symlink"])
+async def test_declared_trace_outside_the_run_directory_keeps_the_projection(
+    tmp_path: Path, escape: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Both escapes are readable, non-empty files, so only the containment check can reject them.
+    outside = tmp_path.parent / "outside-relay.jsonl"
+    outside.write_text('{"resourceSpans": []}\n', encoding="utf-8")
+    try:
+        if escape == "absolute":
+            declared = str(outside)
+        else:
+            escape_link = tmp_path / "escape.jsonl"
+            escape_link.symlink_to(outside)
+            declared = str(escape_link)
+
+        with caplog.at_level(logging.WARNING, logger=_GYM_RESULTS_LOG):
+            trial = _trial_declaring_fabric_artifacts(tmp_path, [{"name": "trace", "kind": "otlp", "path": declared}])
+    finally:
+        outside.unlink(missing_ok=True)
+
+    assert await _trace_answer(trial) == _PROJECTED_ANSWER
+    warning = _declared_warnings(caplog)[-1]
+    assert getattr(warning, "declared_count") == 1
+    assert getattr(warning, "contained_count") == 0
+
+
+@pytest.mark.asyncio
+async def test_empty_declared_trace_keeps_the_projection(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    # An empty file means Relay never flushed.
+    trace = tmp_path / "traces" / "relay.jsonl"
+    trace.parent.mkdir()
+    trace.write_text("", encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING, logger=_GYM_RESULTS_LOG):
+        trial = _trial_declaring_fabric_artifacts(tmp_path, [{"name": "trace", "kind": "otlp", "path": str(trace)}])
+
+    assert await _trace_answer(trial) == _PROJECTED_ANSWER
+    assert getattr(_declared_warnings(caplog)[-1], "path") == str(trace)
+
+
 def test_success_records_without_rollout_index_get_distinct_ids(tmp_path: Path) -> None:
     # Mirror of the failure-path guard: two successful attempts for one task lacking _ng_rollout_index
     # must not collapse to a single trial id.
@@ -754,7 +1014,7 @@ def test_success_records_without_rollout_index_get_distinct_ids(tmp_path: Path) 
         json.dumps({NG_TASK_INDEX: 0, "reward": 1.0}) + "\n" + json.dumps({NG_TASK_INDEX: 0, "reward": 0.0}) + "\n",
         encoding="utf-8",
     )
-    trials = trials_from_rollouts(bundle, tasks, index_map)
+    trials = trials_from_rollouts(bundle, tasks, index_map, run_id="default-run")
     assert len(trials) == 2
     assert len({trial.id for trial in trials}) == 2  # distinct ids despite missing rollout index
     assert all(trial.task_id == ordered[0] for trial in trials)
@@ -776,7 +1036,7 @@ async def test_indexless_rollouts_of_one_task_get_distinct_trace_ids(tmp_path: P
         encoding="utf-8",
     )
 
-    trials = trials_from_rollouts(bundle, tasks, index_map)
+    trials = trials_from_rollouts(bundle, tasks, index_map, run_id="default-run")
 
     roots = []
     for trial in trials:
@@ -805,7 +1065,7 @@ async def test_retried_rollout_gets_ids_distinct_from_its_first_attempt(tmp_path
         encoding="utf-8",
     )
 
-    trials = trials_from_rollouts(bundle, tasks, index_map)
+    trials = trials_from_rollouts(bundle, tasks, index_map, run_id="default-run")
 
     assert len(trials) == 2
     assert len({trial.id for trial in trials}) == 2
@@ -819,6 +1079,82 @@ async def test_retried_rollout_gets_ids_distinct_from_its_first_attempt(tmp_path
         roots.append(spans[0].scope_spans[0].spans[0])
     assert len({root.trace_id for root in roots}) == 2
     assert len({root.span_id for root in roots}) == 2
+
+
+async def test_undispatched_rollouts_cannot_lower_pass_at_k_or_satisfy_coverage(tmp_path: Path) -> None:
+    from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
+
+    tasks, index_map = _two_tasks_and_map(tmp_path)
+    bundle = tmp_path / "rollouts.jsonl"
+    bundle.write_text(json.dumps({NG_TASK_INDEX: 0, NG_ROLLOUT_INDEX: 0, "response": {}, "reward": 1.0}) + "\n")
+    drained = {
+        "_ng_failure_class": "cancelled",
+        "_ng_dispatch_drained": True,
+        "_ng_omitted_rollout": True,
+        "_ng_no_persist": True,
+    }
+    (tmp_path / "rollouts_failures.jsonl").write_text(
+        "".join(
+            json.dumps({NG_TASK_INDEX: task, NG_ROLLOUT_INDEX: repeat, **drained}) + "\n"
+            for task, repeat in [(0, 1), (1, 0), (1, 1)]
+        )
+    )
+    trials = trials_from_rollouts(bundle, tasks, index_map, run_id="run")
+    assert [trial.task_id for trial in trials] == [tasks[0].id]
+    result = await AgentEvaluator().run(tasks=tasks[:1], trials=trials)
+    assert result.summary.score("gym_reward.reward.pass@1").mean == 1.0
+    with pytest.raises(RuntimeError, match="no rollout for 1 of 2"):
+        require_full_coverage(tasks, covered_task_ids={t.task_id for t in trials}, rollouts_path=bundle)
+
+
+async def test_explicit_gym_zero_only_counts_the_latest_unsuccessful_attempt(tmp_path: Path) -> None:
+    from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
+
+    tasks, index_map = _two_tasks_and_map(tmp_path)
+    bundle = tmp_path / "rollouts.jsonl"
+    bundle.write_text(
+        json.dumps({NG_TASK_INDEX: 0, NG_ROLLOUT_INDEX: 0, NG_ATTEMPT_INDEX: 1, "reward": 1.0})
+        + "\n"
+        + json.dumps({NG_TASK_INDEX: 0, NG_ROLLOUT_INDEX: 1, "reward": 0.0})
+        + "\n"
+    )
+    marked = {"_ng_failure_class": "model_timeout", "_ng_failure_counts_as_zero": True}
+    failures = [
+        {NG_TASK_INDEX: 0, NG_ROLLOUT_INDEX: 0, **marked},  # successful retry
+        {NG_TASK_INDEX: 1, NG_ROLLOUT_INDEX: 0, NG_ATTEMPT_INDEX: 1, **marked},  # counts once
+        {NG_TASK_INDEX: 1, NG_ROLLOUT_INDEX: 0, NG_ATTEMPT_INDEX: 0, **marked},
+        {NG_TASK_INDEX: 1, NG_ROLLOUT_INDEX: 1, **marked},
+        {NG_TASK_INDEX: 1, NG_ROLLOUT_INDEX: 1, NG_ATTEMPT_INDEX: 1, "error": "unavailable"},
+        {NG_TASK_INDEX: 1, NG_ROLLOUT_INDEX: 2, "_ng_failure_counts_as_zero": "true"},
+        {NG_TASK_INDEX: 1, NG_ROLLOUT_INDEX: 4, **marked},
+        {
+            NG_TASK_INDEX: 1,
+            NG_ROLLOUT_INDEX: 4,
+            NG_ATTEMPT_INDEX: 1,
+            **marked,
+            "_ng_failure_class": "skipped",
+            "_ng_omitted": True,
+        },
+        {NG_TASK_INDEX: 1, NG_ROLLOUT_INDEX: 3, **marked},
+        {NG_TASK_INDEX: 1, NG_ROLLOUT_INDEX: 3, NG_ATTEMPT_INDEX: 1, "_ng_omitted_rollout": True},
+        {
+            NG_TASK_INDEX: 1,
+            NG_ROLLOUT_INDEX: 0,
+            NG_ATTEMPT_INDEX: 2,
+            "_ng_omitted_rollout": True,
+            "_ng_dispatch_drained": True,
+        },
+    ]
+    (tmp_path / "rollouts_failures.jsonl").write_text("".join(json.dumps(row) + "\n" for row in failures))
+    trials = trials_from_rollouts(bundle, tasks, index_map, run_id="default")
+    # The final, undispatched retry leaves the previous attempt's explicit zero intact.
+    assert [trial.metadata["reward"] for trial in trials] == [1.0, 0.0] + [None] * (len(failures) - 1)
+    result = await AgentEvaluator().run(tasks=tasks, trials=trials)
+    scored = {score.trial_id: score.outputs[0].value for score in result.scores if score.outputs}
+    assert scored == {trials[0].id: 1.0, trials[1].id: 0.0, trials[3].id: 0.0}
+    aggregate = next(score for score in result.summary.scores.scores if score.name == "gym_reward.reward")
+    assert aggregate.count == 3
+    assert aggregate.mean == pytest.approx(1 / 3)
 
 
 def test_retry_in_rollouts_does_not_collide_with_its_failed_attempt(tmp_path: Path) -> None:
@@ -837,7 +1173,7 @@ def test_retry_in_rollouts_does_not_collide_with_its_failed_attempt(tmp_path: Pa
         encoding="utf-8",
     )
 
-    trials = trials_from_rollouts(bundle, tasks, index_map)
+    trials = trials_from_rollouts(bundle, tasks, index_map, run_id="default-run")
 
     assert len(trials) == 2
     assert len({trial.id for trial in trials}) == 2
@@ -858,7 +1194,7 @@ def test_indexless_failures_get_distinct_trial_ids(tmp_path: Path) -> None:
         + "\n",
         encoding="utf-8",
     )
-    trials = trials_from_rollouts(bundle, tasks, index_map)
+    trials = trials_from_rollouts(bundle, tasks, index_map, run_id="default-run")
     assert len(trials) == 2
     assert len({trial.id for trial in trials}) == 2  # distinct ids despite missing rollout index
     assert all(trial.status == AgentEvalTrialStatus.FAILED for trial in trials)
@@ -875,31 +1211,93 @@ def test_malformed_line_in_failures_sidecar_is_skipped(tmp_path: Path) -> None:
     failures.write_text(
         json.dumps({NG_TASK_INDEX: 1, NG_ROLLOUT_INDEX: 0, "error": "boom"}) + "\n{ truncated\n", encoding="utf-8"
     )
-    trials = trials_from_rollouts(bundle, tasks, index_map)  # must not raise
+    trials = trials_from_rollouts(bundle, tasks, index_map, run_id="default-run")  # must not raise
     statuses = Counter(trial.status for trial in trials)
     assert statuses[AgentEvalTrialStatus.COMPLETED] == 1
     assert statuses[AgentEvalTrialStatus.FAILED] == 1  # the valid failure survived; the bad line was skipped
 
 
-def test_malformed_reward_is_recorded_unscored_not_crashing(tmp_path: Path) -> None:
+@pytest.mark.parametrize("value", ["not-a-number", "0.8", True, None, float("inf"), float("nan"), 10**400])
+def test_malformed_reward_is_recorded_unscored_not_crashing(tmp_path: Path, value) -> None:
     # A non-numeric reward must not sink the whole batch; the trial is recorded PARTIAL / unscored.
     tasks = discover_gym_tasks(EXAMPLE)
     ordered, index_map = _index_map(tasks, tmp_path)
     bundle = tmp_path / "rollouts.jsonl"
-    bundle.write_text(
-        json.dumps({NG_TASK_INDEX: 0, NG_ROLLOUT_INDEX: 0, "reward": "not-a-number"}) + "\n", encoding="utf-8"
-    )
-    trials = trials_from_rollouts(bundle, tasks, index_map)
+    bundle.write_text(json.dumps({NG_TASK_INDEX: 0, NG_ROLLOUT_INDEX: 0, "reward": value}) + "\n", encoding="utf-8")
+    trials = trials_from_rollouts(bundle, tasks, index_map, run_id="default-run")
     assert len(trials) == 1
     assert trials[0].status == AgentEvalTrialStatus.PARTIAL
     assert trials[0].metadata["reward"] is None
+
+
+def test_a_masked_rollout_is_unscored_with_its_reason(tmp_path: Path) -> None:
+    tasks, index_map = _two_tasks_and_map(tmp_path)
+    masked = {"mask_sample": True, "failure_kind": "session_lost", "failure_reason": "worker lost"}
+    rows = [
+        {"reward": 0.0, "reward_components": {"exact": 1.0}, **masked},
+        {"reward": 0.0, "reward_components": {"exact": 0.0}, "mask_sample": False},
+    ]
+    (bundle := tmp_path / "rollouts.jsonl").write_text(
+        "".join(json.dumps({NG_TASK_INDEX: i, NG_ROLLOUT_INDEX: 0, **row}) + "\n" for i, row in enumerate(rows))
+    )
+    trials = trials_from_rollouts(bundle, tasks, index_map, run_id="default")
+    assert "reward_components" not in trials[0].metadata
+    assert trials[1].metadata["reward_components"] == {"exact": 0.0}
+    assert [(trial.status, trial.metadata["reward"], trial.error) for trial in trials] == [
+        (AgentEvalTrialStatus.PARTIAL, None, TrialError(type="session_lost", message="worker lost")),
+        (AgentEvalTrialStatus.COMPLETED, 0.0, None),
+    ]
+
+
+@pytest.mark.parametrize("failure_kind", [None, "", {"invalid": "kind"}, "session_lost", "agent_run_error"])
+def test_masked_rollout_records_available_failure_diagnostics(tmp_path: Path, failure_kind) -> None:
+    tasks, index_map = _two_tasks_and_map(tmp_path)
+    row = {
+        NG_TASK_INDEX: 0,
+        NG_ROLLOUT_INDEX: 0,
+        "reward": 0.0,
+        "mask_sample": True,
+        "failure_kind": failure_kind,
+        "failure_reason": "sample unusable",
+    }
+    (bundle := tmp_path / "rollouts.jsonl").write_text(json.dumps(row))
+    (trial,) = trials_from_rollouts(bundle, tasks, index_map, run_id="default")
+    assert trial.metadata["reward"] is None
+    assert trial.status == AgentEvalTrialStatus.PARTIAL
+    assert trial.error is not None
+    assert trial.error.message == "sample unusable"
+    assert trial.error.type == (failure_kind if isinstance(failure_kind, str) and failure_kind else UNKNOWN_ERROR_TYPE)
+
+
+async def test_masked_reward_uses_native_unscored_metric_path(tmp_path: Path) -> None:
+    from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
+
+    tasks, _ = _two_tasks_and_map(tmp_path)
+    tasks = tasks[:1]
+    index_map = {0: tasks[0].id}
+    rows = [{"reward": 0.0, "mask_sample": True, "failure_kind": "session_lost"}, {"reward": 1.0}]
+    (bundle := tmp_path / "rollouts.jsonl").write_text(
+        "".join(json.dumps({NG_TASK_INDEX: 0, NG_ROLLOUT_INDEX: i, **row}) + "\n" for i, row in enumerate(rows))
+    )
+    trials = trials_from_rollouts(bundle, tasks, index_map, run_id="default")
+    result = await AgentEvaluator().run(tasks=tasks, trials=trials)
+    by_trial = {score.trial_id: score for score in result.scores}
+    assert math.isnan(by_trial[trials[0].id].outputs[0].value)
+    assert by_trial[trials[1].id].outputs[0].value == 1.0
+    coverage = result.summary.model_dump()["metric_coverage"]["gym_reward"]["reward"]
+    assert coverage["failed"] == 0
+    scores = {score.name: score for score in result.summary.scores.scores}
+    assert scores["gym_reward.reward.pass@1"].mean == 1.0
+    assert scores["gym_reward.reward.pass@2"].nan_count == 1
+    aggregate = scores["gym_reward.reward"]
+    assert (aggregate.count, aggregate.nan_count, aggregate.mean) == (1, 1, 1.0)
 
 
 def test_trials_from_real_captured_bundle(tmp_path: Path) -> None:
     # End-to-end join against the real mcqa rollout bundle (--limit 2 --num-repeats 2 → 4 records).
     tasks = discover_gym_tasks(EXAMPLE)
     _ordered, index_map = _index_map(tasks, tmp_path)
-    trials = trials_from_rollouts(ROLLOUTS, tasks, index_map)
+    trials = trials_from_rollouts(ROLLOUTS, tasks, index_map, run_id="default-run")
     records = _rows(ROLLOUTS)
     assert len(trials) == len(records)  # one trial per rollout record
     assert set(Counter(trial.task_id for trial in trials).values()) == {2}  # 2 attempts per task
@@ -937,6 +1335,110 @@ async def test_pump_stream_tail_is_bounded(tmp_path: Path) -> None:
     assert len(tails["stdout"]) == LOG_TAIL_LINES
     assert tails["stdout"][-1] == f"line {LOG_TAIL_LINES * 3 - 1}"  # kept the *last* lines
     assert len((tmp_path / "out.log").read_text(encoding="utf-8").splitlines()) == LOG_TAIL_LINES * 3
+
+
+@pytest.mark.asyncio
+async def test_terminate_kills_stalled_component_in_its_own_session() -> None:
+    # Like Gym, the supervisor starts a component in a new session with the same stdout pipe.
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        "import signal, subprocess, time\n"
+        "signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+        "subprocess.Popen(['sh', '-c', 'sleep 30 & echo $$; wait'], start_new_session=True)\n"
+        "time.sleep(30)\n",
+        stdout=asyncio.subprocess.PIPE,
+        start_new_session=True,
+    )
+    assert proc.stdout is not None
+    component = int(await asyncio.wait_for(proc.stdout.readline(), timeout=5))
+    try:
+        await asyncio.wait_for(gym_process.terminate(proc, grace_s=0.1), timeout=3)
+        assert await asyncio.wait_for(proc.stdout.read(), timeout=1) == b""
+    finally:
+        with suppress(ProcessLookupError):
+            os.killpg(component, signal.SIGKILL)
+        if proc.returncode is None:
+            proc.kill()
+        await proc.wait()
+
+
+@pytest.mark.asyncio
+async def test_terminate_still_interrupts_gym_when_process_inspection_is_denied(monkeypatch, caplog) -> None:
+    # A sandboxed macOS host denies psutil's PID scan with a plain PermissionError, not AccessDenied.
+    class DeniedProcess:
+        def __init__(self, pid: int) -> None:
+            self.pid = pid
+
+        def children(self) -> list[Any]:
+            raise PermissionError(1, "Operation not permitted")
+
+    denied = SimpleNamespace(
+        Process=DeniedProcess, NoSuchProcess=psutil.NoSuchProcess, Error=psutil.Error, pid_exists=psutil.pid_exists
+    )
+    monkeypatch.setattr(gym_process, "psutil", denied)
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", "import time; time.sleep(30)", start_new_session=True
+    )
+    try:
+        with caplog.at_level(logging.WARNING):
+            await asyncio.wait_for(gym_process.terminate(proc, grace_s=5), timeout=10)
+        assert proc.returncode is not None
+        assert "Cannot inspect Gym component groups" in caplog.text
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+        await proc.wait()
+
+
+@pytest.mark.asyncio
+async def test_terminate_returns_when_an_uninspected_component_holds_stdout(monkeypatch) -> None:
+    # The uninspected component runs in its own session and inherits the supervisor's stdout.
+    monkeypatch.setattr(gym_process, "_component_groups", lambda pid: [])
+    monkeypatch.setattr(gym_process, "KILL_WAIT_S", 0.2)
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        "import signal, subprocess, time\n"
+        "signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+        "subprocess.Popen(['sh', '-c', 'sleep 30 & echo $$; wait'], start_new_session=True)\n"
+        "time.sleep(30)\n",
+        stdout=asyncio.subprocess.PIPE,
+        start_new_session=True,
+    )
+    assert proc.stdout is not None
+    component = int(await asyncio.wait_for(proc.stdout.readline(), timeout=5))
+    try:
+        await asyncio.wait_for(gym_process.terminate(proc, grace_s=0.1), timeout=3)
+        assert proc.returncode == -signal.SIGKILL
+        # Whether wait() also waits for EOF depends on the Python patch version.
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(proc.stdout.read(1), timeout=0.1)
+    finally:
+        with suppress(ProcessLookupError):
+            os.killpg(component, signal.SIGKILL)
+        if proc.returncode is None:
+            proc.kill()
+        await asyncio.wait_for(proc.communicate(), timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_terminate_warns_when_wait_stalls_after_sigkill(monkeypatch, caplog) -> None:
+    # Model older asyncio versions where a pipe held by a grandchild can keep wait() pending.
+    async def stuck_wait() -> int:
+        return await asyncio.Future()
+
+    proc = Mock(spec=asyncio.subprocess.Process, pid=123, returncode=None, wait=stuck_wait)
+    signals = []
+    monkeypatch.setattr(gym_process, "os", SimpleNamespace(getpgid=lambda pid: pid))
+    monkeypatch.setattr(gym_process, "_component_groups", lambda pid: [])
+    monkeypatch.setattr(gym_process, "_signal_group", lambda pgid, sig: signals.append(sig))
+    monkeypatch.setattr(gym_process, "KILL_WAIT_S", 0.01)
+
+    with caplog.at_level(logging.WARNING):
+        await asyncio.wait_for(gym_process.terminate(proc, grace_s=0.01), timeout=3)
+    assert signals == [signal.SIGINT, signal.SIGKILL]
+    assert "output pipe is still held open" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -983,7 +1485,7 @@ def test_trials_reject_index_map_disagreeing_with_tasks(tmp_path: Path) -> None:
     bundle = tmp_path / "rollouts.jsonl"
     bundle.write_text(json.dumps({NG_TASK_INDEX: 0, NG_ROLLOUT_INDEX: 0, "reward": 1.0}) + "\n", encoding="utf-8")
     with pytest.raises(ValueError, match="does not match"):
-        trials_from_rollouts(bundle, tasks[1:], index_map)  # map covers a task not in the list
+        trials_from_rollouts(bundle, tasks[1:], index_map, run_id="default-run")  # map covers a task not in the list
 
 
 def test_success_record_without_usable_index_is_counted_not_silently_dropped(tmp_path: Path, caplog) -> None:
@@ -1002,7 +1504,7 @@ def test_success_record_without_usable_index_is_counted_not_silently_dropped(tmp
         encoding="utf-8",
     )
     with caplog.at_level(logging.WARNING):
-        trials = trials_from_rollouts(bundle, tasks, index_map)
+        trials = trials_from_rollouts(bundle, tasks, index_map, run_id="default-run")
     assert len(trials) == 1  # the unattributable record is still skipped
     assert "1 Gym rollout record(s)" in caplog.text  # ...but reported, with the count
     assert NG_TASK_INDEX in caplog.text
@@ -1021,7 +1523,7 @@ def test_odd_sidecar_index_is_counted_not_fatal(tmp_path: Path) -> None:
     failures = tmp_path / "rollouts_failures.jsonl"
     failures.write_text(json.dumps({NG_TASK_INDEX: 999, "error": "boom"}) + "\n", encoding="utf-8")
 
-    trials = trials_from_rollouts(bundle, tasks, index_map)  # must not raise
+    trials = trials_from_rollouts(bundle, tasks, index_map, run_id="default-run")  # must not raise
     assert len(trials) == 1  # the good success survived
     assert trials[0].task_id == tasks[0].id
 
@@ -1034,7 +1536,7 @@ def test_odd_success_index_still_raises(tmp_path: Path) -> None:
     bundle = tmp_path / "rollouts.jsonl"
     bundle.write_text(json.dumps({NG_TASK_INDEX: 999, NG_ROLLOUT_INDEX: 0, "reward": 1.0}) + "\n", encoding="utf-8")
     with pytest.raises(ValueError, match="not one of"):
-        trials_from_rollouts(bundle, tasks, index_map)
+        trials_from_rollouts(bundle, tasks, index_map, run_id="default-run")
 
 
 def test_incomplete_collection_raises_with_pointers_to_the_evidence(tmp_path: Path) -> None:
@@ -1073,9 +1575,9 @@ async def test_reward_metric_missing_reward_is_unscored_not_zero() -> None:
         MetricInput(row=DatasetRow(data={}), candidate=CandidateOutput(metadata={"reward": 1.0}))
     )
     assert scored.outputs[0].value == 1.0
-    # A missing reward must be unscored (None -> nan, excluded from the mean), not a spurious 0.0.
+    # A missing reward must be unscored (NaN, excluded from the mean), not a spurious 0.0.
     unscored = await metric.compute_scores(MetricInput(row=DatasetRow(data={}), candidate=CandidateOutput(metadata={})))
-    assert unscored.outputs[0].value is None
+    assert math.isnan(unscored.outputs[0].value)
 
 
 def test_real_fixture_carries_the_schema_the_runner_reads() -> None:
@@ -1178,9 +1680,39 @@ def _config(**kwargs: Any) -> GymRuntimeConfig:
     return GymRuntimeConfig(agent="simple_agent", agent_config="cfg.yaml", resources_server="mcqa", **kwargs)
 
 
+@pytest.mark.parametrize(
+    ("key", "value"), [("count_failure_classes_as_zero", ["agent_error"]), ("count_missing_rollouts_as_zero", True)]
+)
+def test_rejects_aggregate_only_scoring_options(key, value) -> None:
+    with pytest.raises(ValueError, match=key):
+        _config(hydra_params={key: value})
+
+
+def test_allows_disabled_aggregate_options() -> None:
+    params = {"count_failure_classes_as_zero": [], "count_missing_rollouts_as_zero": False}
+    assert _config(hydra_params=params).hydra_params == params
+
+
+def test_selection_without_resources_server(tmp_path: Path) -> None:
+    config = GymRuntimeConfig(agent="self_scoring", agent_config="self_scoring.yaml")
+    args = selection_args(config, tmp_path)
+    assert "--resources-server" not in args
+    assert not any(".resources_server." in arg for arg in args)
+
+
+def test_legacy_empty_resources_server_is_equivalent_to_omission(tmp_path: Path) -> None:
+    config = GymRuntimeConfig(
+        agent="self_scoring", agent_config="cfg.yaml", resources_server="", bind_resources_server=False
+    )
+    assert config.resources_server is None
+    omitted = GymRuntimeConfig(agent="self_scoring", agent_config="cfg.yaml", bind_resources_server=False)
+    assert selection_args(config, tmp_path) == selection_args(omitted, tmp_path)
+
+
 def test_selection_binds_the_resources_server_by_default(tmp_path: Path) -> None:
     selection = selection_args(_config(), tmp_path)
     assert "--resources-server" in selection and "mcqa" in selection
+    assert "+simple_agent.responses_api_agents.simple_agent.resources_server.type=resources_servers" in selection
     assert "+simple_agent.responses_api_agents.simple_agent.resources_server.name=mcqa" in selection
 
 
@@ -1565,7 +2097,7 @@ def test_missing_results_file_names_the_logs_instead_of_raising_filenotfound(tmp
     assert not missing.exists()
 
     with pytest.raises(RuntimeError) as excinfo:
-        trials_from_rollouts(missing, tasks, index_map)
+        trials_from_rollouts(missing, tasks, index_map, run_id="default-run")
 
     message = str(excinfo.value)
     assert "wrote no results" in message
@@ -1590,7 +2122,7 @@ def test_all_rollouts_empty_fails_the_run_instead_of_reporting_zeros(tmp_path: P
     )
 
     with pytest.raises(RuntimeError) as excinfo:
-        trials_from_rollouts(bundle, tasks, index_map)
+        trials_from_rollouts(bundle, tasks, index_map, run_id="default-run")
 
     message = str(excinfo.value)
     assert "never called" in message
@@ -1623,7 +2155,7 @@ def test_an_unattributed_failure_prevents_the_all_empty_raise(tmp_path: Path) ->
         json.dumps({"error": "agent OOM-killed mid-episode"}) + "\n", encoding="utf-8"
     )
 
-    trials = trials_from_rollouts(bundle, tasks, index_map)
+    trials = trials_from_rollouts(bundle, tasks, index_map, run_id="default-run")
 
     assert [trial.status for trial in trials] == [AgentEvalTrialStatus.FAILED]
 
@@ -1643,7 +2175,7 @@ def test_an_unattributed_rollout_prevents_the_all_empty_raise(tmp_path: Path) ->
         encoding="utf-8",
     )
 
-    trials = trials_from_rollouts(bundle, tasks, index_map)
+    trials = trials_from_rollouts(bundle, tasks, index_map, run_id="default-run")
 
     assert [trial.status for trial in trials] == [AgentEvalTrialStatus.FAILED]
 
@@ -1674,7 +2206,7 @@ def test_empty_rollouts_alongside_a_sidecar_failure_do_not_raise(tmp_path: Path)
         encoding="utf-8",
     )
 
-    trials = trials_from_rollouts(bundle, tasks, index_map)
+    trials = trials_from_rollouts(bundle, tasks, index_map, run_id="default-run")
 
     assert {trial.task_id for trial in trials} == {tasks[0].id, tasks[1].id}
     assert all(trial.status is AgentEvalTrialStatus.FAILED for trial in trials)
@@ -1683,19 +2215,100 @@ def test_empty_rollouts_alongside_a_sidecar_failure_do_not_raise(tmp_path: Path)
     assert sidecar.metadata["gym_failure"] == "verifier timeout"
 
 
-def test_some_rollouts_empty_fails_only_those_trials(tmp_path: Path) -> None:
+def test_external_scoring_captures_masked_rollouts_and_reports_no_reward(tmp_path: Path) -> None:
+    tasks, index_map = _two_tasks_and_map(tmp_path)
+    rows = [
+        (0, 0, {"response": _REAL_RESPONSE, "reward": 0.0, "mask_sample": True}),
+        (0, 1, {"response": _REAL_RESPONSE, "reward": 0.0, "mask_sample": True, "failure_kind": "session_lost"}),
+        (1, 0, {"response": _EMPTY_RESPONSE, "reward": 0.0, "mask_sample": True}),
+        (1, 1, {"response": _REAL_RESPONSE, "reward": 1.0, "reward_components": {"exact": 1.0}}),
+        # An agent that swallowed its model error: an empty message, no usage, no failure named.
+        (
+            1,
+            2,
+            {
+                "response": {"output": [{"type": "message", "content": [{"text": ""}]}]},
+                "reward": 0.0,
+                "mask_sample": True,
+            },
+        ),
+    ]
+    (bundle := tmp_path / "rollouts.jsonl").write_text(
+        "".join(json.dumps({NG_TASK_INDEX: t, NG_ROLLOUT_INDEX: r, **row}) + "\n" for t, r, row in rows)
+    )
+
+    trials = trials_from_rollouts(bundle, tasks, index_map, run_id="default", scoring="external")
+
+    assert [(trial.status, trial.error.type if trial.error else None) for trial in trials] == [
+        (AgentEvalTrialStatus.COMPLETED, None),
+        (AgentEvalTrialStatus.PARTIAL, "session_lost"),
+        (AgentEvalTrialStatus.FAILED, AGENT_NEVER_RAN_ERROR_TYPE),
+        (AgentEvalTrialStatus.COMPLETED, None),
+        (AgentEvalTrialStatus.PARTIAL, EMPTY_CAPTURE_ERROR_TYPE),
+    ]
+    assert all(trial.metadata["reward"] is None for trial in trials)
+    assert "nemo.gym.reward" not in json.dumps(_trace(trials[0]))
+    assert all(trial.metadata[SCORED_OUTSIDE_HELIX] is True for trial in trials)
+    assert "reward_components" not in trials[3].metadata
+    assert [rollout_failure(json.loads(line), scoring="external") for line in bundle.read_text().splitlines()] == [
+        None,
+        "session_lost",
+        AGENT_NEVER_RAN_ERROR_TYPE,
+        None,
+        EMPTY_CAPTURE_ERROR_TYPE,
+    ]
+    # Without the setting, the same masked rollout is an error, as before.
+    default, *_, scored, _ = trials_from_rollouts(bundle, tasks, index_map, run_id="default")
+    assert default.error == TrialError(type=UNKNOWN_ERROR_TYPE, message=None)
+    assert SCORED_OUTSIDE_HELIX not in default.metadata
+    assert "nemo.gym.reward" in json.dumps(_trace(scored))
+
+
+@pytest.mark.parametrize(
+    ("response", "answered"),
+    [
+        pytest.param("Paris", True, id="string-response"),
+        pytest.param({"output": "Paris"}, True, id="string-output"),
+        pytest.param({"output": {"text": "Paris"}}, True, id="mapping-output"),
+        pytest.param({"output": {"type": "message", "content": "Paris"}}, True, id="message-output"),
+        pytest.param({"output": [], "output_text": "Paris"}, True, id="output-text"),
+        pytest.param(_REAL_RESPONSE, True, id="responses-list"),
+        pytest.param(None, False, id="null"),
+        pytest.param("", False, id="empty-string"),
+        pytest.param({}, False, id="no-output"),
+        pytest.param({"output": "  \n"}, False, id="blank-output"),
+        pytest.param({"output": [{"type": "message", "content": [{"text": " "}]}]}, False, id="blank-message"),
+        pytest.param({"output": [{"type": "function_call", "name": "search"}]}, False, id="tool-calls-only"),
+    ],
+)
+def test_external_scoring_captures_only_rollouts_with_an_answer(tmp_path: Path, response: Any, answered: bool) -> None:
+    tasks, index_map = _two_tasks_and_map(tmp_path)
+    record = {NG_TASK_INDEX: 0, NG_ROLLOUT_INDEX: 0, "reward": 0.0, "mask_sample": True, "response": response}
+    (bundle := tmp_path / "rollouts.jsonl").write_text(json.dumps(record) + "\n")
+
+    (trial,) = trials_from_rollouts(bundle, tasks, index_map, run_id="default", scoring="external")
+
+    expected = None if answered else EMPTY_CAPTURE_ERROR_TYPE
+    assert (trial.error.type if trial.error else None) == expected
+    assert rollout_failure(record, scoring="external") == expected
+
+
+@pytest.mark.parametrize("masked", [False, True])
+def test_some_rollouts_empty_fails_only_those_trials(tmp_path: Path, masked: bool) -> None:
     # A partially broken run still measured something; the trials that ran are worth keeping.
     tasks, index_map = _two_tasks_and_map(tmp_path)
     bundle = tmp_path / "rollouts.jsonl"
     bundle.write_text(
-        json.dumps({NG_TASK_INDEX: 0, NG_ROLLOUT_INDEX: 0, "response": _EMPTY_RESPONSE, "reward": 0.0})
+        json.dumps(
+            {NG_TASK_INDEX: 0, NG_ROLLOUT_INDEX: 0, "response": _EMPTY_RESPONSE, "reward": 0.0, "mask_sample": masked}
+        )
         + "\n"
         + json.dumps({NG_TASK_INDEX: 1, NG_ROLLOUT_INDEX: 0, "response": _REAL_RESPONSE, "reward": 1.0})
         + "\n",
         encoding="utf-8",
     )
 
-    trials = trials_from_rollouts(bundle, tasks, index_map)
+    trials = trials_from_rollouts(bundle, tasks, index_map, run_id="default-run")
 
     by_task = {trial.task_id: trial for trial in trials}
     empty = by_task[tasks[0].id]
@@ -1981,19 +2594,100 @@ async def test_collection_failure_points_at_the_server_log_too(tmp_path: Path) -
     assert str(tmp_path / "gym_eval.stdout.log") in message
 
 
+def test_bound_head_ignores_component_ports_and_incomplete_startup() -> None:
+    component = "(mcqa) INFO:     Uvicorn running on http://127.0.0.1:8123 (Press CTRL+C to quit)\n"
+    ready = "All 1 / 1 servers ready!\n"
+    head = "INFO:     Uvicorn running on http://0.0.0.0:14016 (Press CTRL+C to quit)\n"
+    assert gym_process.bound_head(head + component) is None
+    with pytest.raises(RuntimeError, match="head server address"):
+        gym_process.bound_head(component + ready)
+    assert gym_process.bound_head(head + component + ready) == ("127.0.0.1", 14016)
+
+
+@pytest.mark.parametrize(
+    ("bind", "probe"),
+    [
+        ("localhost", "localhost"),
+        ("[::]", "[::1]"),
+        ("[::ffff:127.0.0.1]", "[::ffff:127.0.0.1]"),
+        ("[fe80::1%en0]", "[fe80::1%en0]"),
+    ],
+)
+def test_bound_head_uses_the_last_supervisor_binding_before_readiness(bind: str, probe: str) -> None:
+    text = (
+        "INFO: Uvicorn running on http://127.0.0.1:5000\n"
+        f"INFO: Uvicorn running on http://{bind}:14016\n"
+        "(mcqa) INFO: Uvicorn running on http://127.0.0.1:8123\n"
+        "All 1 / 1 servers ready!\n"
+        "INFO: Uvicorn running on http://127.0.0.1:9000\n"
+    )
+    assert gym_process.bound_head(text) == (probe, 14016)
+
+
 @pytest.mark.asyncio
-async def test_two_step_uses_the_same_selection_for_all_commands(
+@pytest.mark.parametrize("status", [404, 405])
+async def test_head_probe_rejects_gym_without_readyz(monkeypatch: pytest.MonkeyPatch, status: int) -> None:
+    transport = httpx.MockTransport(lambda request: httpx.Response(status))
+    monkeypatch.setattr(gym_process, "AsyncClient", lambda **kw: httpx.AsyncClient(transport=transport, **kw))
+    with pytest.raises(RuntimeError, match="/readyz.*Upgrade NeMo Gym"):
+        await gym_process.head_ready("127.0.0.1", 14016)
+
+
+@pytest.mark.asyncio
+async def test_head_probe_is_bounded_by_startup_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from nhx_evals_sdk.agent_eval.runtimes.gym import runtime as gym_runtime
+
+    async def stalled_probe(host: str, port: int) -> bool:
+        await asyncio.sleep(10)
+        return True
+
+    monkeypatch.setattr(gym_runtime, "head_ready", stalled_probe)
+    env_log = tmp_path / "gym_env.log"
+    env_log.write_text(
+        "INFO:     Uvicorn running on http://127.0.0.1:14016 (Press CTRL+C to quit)\nAll 1 / 1 servers ready!\n"
+    )
+    runner = GymAgentTaskRunner(config=_config(startup_timeout_s=0.1))
+    proc = await asyncio.create_subprocess_exec("sleep", "30")
+    try:
+        with pytest.raises(TimeoutError, match="14016.*readyz"):
+            await runner._wait_for_servers(env_log, proc, asyncio.create_task(asyncio.sleep(0)))
+    finally:
+        proc.terminate()
+        await proc.wait()
+
+
+@pytest.mark.asyncio
+async def test_two_step_waits_for_model_readiness_and_collects_on_the_bound_port(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    config = _config(hydra_params={"mcqa": {"port": 8123}}, startup_timeout_s=10, shutdown_grace_s=1)
+    config = _config(
+        hydra_params={"mcqa": {"port": 8123}, "head_server": {"port": 11000}}, startup_timeout_s=10, shutdown_grace_s=1
+    )
     gym = tmp_path / "gym"
+    (tmp_path / "python").symlink_to(sys.executable)
     invocations = tmp_path / "invocations.jsonl"
+    # A previous startup can leave a complete readiness line without producing any rollouts.
+    (tmp_path / "gym_env.log").write_text(
+        "INFO:     Uvicorn running on http://127.0.0.1:13131 (Press CTRL+C to quit)\nAll 1 / 1 servers ready!\n"
+    )
+    responses = iter([httpx.Response(503, json={"status": "starting"}), httpx.Response(200, json={"status": "ok"})])
+
+    def probe(request: httpx.Request) -> httpx.Response:
+        with invocations.open("a") as log:
+            log.write(json.dumps(str(request.url)) + "\n")
+        return next(responses)
+
+    monkeypatch.setattr(
+        gym_process, "AsyncClient", lambda **kw: httpx.AsyncClient(transport=httpx.MockTransport(probe), **kw)
+    )
     gym.write_text(
         "#!/usr/bin/env python3\n"
         "import json, pathlib, sys, time\n"
         f"with pathlib.Path({str(invocations)!r}).open('a') as log:\n"
         "    log.write(json.dumps(sys.argv[1:]) + '\\n')\n"
         "if sys.argv[1:3] == ['env', 'start']:\n"
+        "    print('INFO:     Uvicorn running on http://127.0.0.1:14016 (Press CTRL+C to quit)')\n"
+        "    print('(mcqa) INFO:     Uvicorn running on http://127.0.0.1:8123 (Press CTRL+C to quit)')\n"
         "    print('All 1 / 1 servers ready!', flush=True)\n"
         "    time.sleep(60)\n",
         encoding="utf-8",
@@ -2003,12 +2697,18 @@ async def test_two_step_uses_the_same_selection_for_all_commands(
 
     await GymAgentTaskRunner(config=config)._run_two_step(tmp_path / "in.jsonl", tmp_path / "out.jsonl", tmp_path, {})
 
-    validate, start, collect = [json.loads(line) for line in invocations.read_text(encoding="utf-8").splitlines()]
+    validate, start, first, second, collect = [json.loads(line) for line in invocations.read_text().splitlines()]
+    assert not (tmp_path / "gym_verifiers.json").exists()
+    assert first == second == "http://127.0.0.1:14016/readyz"
     assert validate[:2] == ["env", "validate"]
     assert start[:2] == ["env", "start"]
     assert collect[:3] == ["eval", "run", "--no-serve"]
+    assert collect[collect.index("--agent") + 1] == config.agent
     selection = selection_args(config, tmp_path)
-    assert validate[2:] == start[2:] == collect[-len(selection) :] == selection
+    assert validate[2:] == start[2:] == selection
+    assert "++server_shutdown_timeout_seconds=0.5" in start
+    selection.remove("++head_server.port=11000")
+    assert collect[collect.index("--config") :] == [*selection, "++head_server.port=14016"]
 
 
 @pytest.mark.asyncio
@@ -2038,6 +2738,24 @@ async def test_collection_uses_the_authored_selection(tmp_path: Path) -> None:
     assert [arg for arg in argv if arg.startswith("hydra.run.dir=")] == [
         f"hydra.run.dir={hydra_scalar(str(tmp_path / 'gym_hydra'))}"
     ]
+
+
+@pytest.mark.asyncio
+async def test_collection_keeps_going_past_a_failed_rollout(tmp_path: Path) -> None:
+    # Gym's default raises on the first failed agent `/run` and ends every rollout still in flight. Routed, the
+    # failure lands in `<output>_failures.jsonl`, which `trials_from_rollouts` reads as a FAILED trial.
+    config = _config(hydra_params={"mcqa": {"port": 8123}})
+    gym = _stub_gym(tmp_path, exit_code=0, message="done")
+    selection = selection_args(config, tmp_path)
+
+    await GymAgentTaskRunner(config=config)._collect_rollouts(
+        gym, selection, tmp_path / "in.jsonl", tmp_path / "out.jsonl", tmp_path, {}
+    )
+
+    argv = (tmp_path / "argv.txt").read_text().splitlines()
+    assert "++route_failures_to_sidecar=true" in argv
+    # Ahead of the selection, so a `hydra_params` override of it would still win.
+    assert argv.index("++route_failures_to_sidecar=true") < len(argv) - len(selection)
 
 
 def test_leftover_captures_refuse_a_second_run_into_the_same_dir(tmp_path: Path) -> None:
@@ -2107,6 +2825,41 @@ def test_workspace_secret_prefers_prefixed_variable_then_bare_fallback(monkeypat
     with pytest.raises(RuntimeError, match="stop before start"):
         asyncio.run(runner.run_tasks(tasks))
     assert observed == ["workspace-value", "bare-value"]
+
+
+def test_gym_servers_get_an_output_dir_inside_the_run_work_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from nhx_evals_sdk.agent_eval.runtimes.gym import runtime as gym_runtime
+    from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig
+
+    monkeypatch.setattr(gym_runtime, "gym_executable", lambda: "gym")
+    runner = GymAgentTaskRunner(config=_config(env_vars={gym_runtime.OUTPUT_DIR_ENV: "/elsewhere"}))
+    observed: list[str] = []
+
+    async def capture_env(gym, selection, subprocess_env, work_dir):
+        observed.append(subprocess_env[gym_runtime.OUTPUT_DIR_ENV])
+        raise RuntimeError("stop before start")
+
+    monkeypatch.setattr(runner, "_validate_config", capture_env)
+    monkeypatch.chdir(tmp_path)
+    tasks = discover_gym_tasks(EXAMPLE)[:1]
+    with pytest.raises(RuntimeError, match="stop before start"):
+        asyncio.run(runner.run_tasks(tasks, AgentEvalRunConfig(work_dir=Path("run"))))
+
+    expected = tmp_path.resolve() / "run" / "gym_run" / gym_runtime.OUTPUT_SUBDIR
+    assert observed == [str(expected)]
+    assert expected.is_dir()
+
+    (expected / "video.mp4").write_text("from a failed run")
+    with pytest.raises(FileExistsError, match="already holds Gym output"):
+        asyncio.run(runner.run_tasks(tasks, AgentEvalRunConfig(work_dir=Path("run"))))
+
+    linked = tmp_path / "linked" / "gym_run"
+    linked.mkdir(parents=True)
+    (tmp_path / "elsewhere").mkdir()
+    (linked / gym_runtime.OUTPUT_SUBDIR).symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    with pytest.raises(FileExistsError, match="is a symlink"):
+        asyncio.run(runner.run_tasks(tasks, AgentEvalRunConfig(work_dir=Path("linked"))))
+    assert observed == [str(expected)]
 
 
 def test_custom_secret_resolver_supplies_gym_subprocess(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2196,3 +2949,94 @@ def test_named_gym_row_validator_matches_materialization(inputs, metadata) -> No
         assert str(caught.value) == str(error)
     else:
         assert validate_gym_task_row(task_id="task", inputs=inputs, metadata=metadata) is None
+
+
+@pytest.mark.parametrize("sandboxed", [False, True])
+@pytest.mark.parametrize("run_id", [None, "persisted-run"])
+def test_trace_identity_uses_one_run_id_per_runtime_invocation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sandboxed: bool, run_id: str | None
+) -> None:
+    from nhx_evals_sdk.agent_eval.runtimes.gym.sandboxed import (
+        SandboxedGymAgentTaskRunner,
+        SandboxedGymRuntimeConfig,
+    )
+    from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig
+
+    tasks = discover_gym_tasks(EXAMPLE)[:2]
+
+    def records():
+        return [
+            {NG_TASK_INDEX: index, NG_ROLLOUT_INDEX: 0, "reward": 1.0, "response": {"output_text": "answer"}}
+            for index in range(len(tasks))
+        ]
+
+    if sandboxed:
+
+        async def collect(examples):
+            return records()
+
+        runner = SandboxedGymAgentTaskRunner(
+            config=SandboxedGymRuntimeConfig(rollout_url="http://unused.example/rollouts/run"), collect=collect
+        )
+    else:
+        runner = GymAgentTaskRunner(config=_config())
+
+        async def collect_cli(input_path, rollouts_path, work_dir, resolved_env):
+            rollouts_path.write_text("\n".join(map(json.dumps, records())) + "\n", encoding="utf-8")
+
+        monkeypatch.setattr(runner, "_run_two_step", collect_cli)
+
+    runs = [
+        asyncio.run(runner.run_tasks(tasks, AgentEvalRunConfig(run_id=run_id, work_dir=tmp_path / str(index))))
+        for index in range(2)
+    ]
+    identities = [{trial.metadata["gym_run_id"] for trial in trials} for trials in runs]
+    assert all(len(identity) == 1 for identity in identities)
+    assert [trial.id for trial in runs[0]] == [trial.id for trial in runs[1]]
+    traces = []
+    for trials in runs:
+        evidence = trials[0].evidence
+        assert evidence is not None
+        traces.append(evidence.require("trace").data)
+    if run_id is None:
+        assert identities[0].isdisjoint(identities[1])
+        assert traces[0] != traces[1]
+    else:
+        assert identities == [{run_id}, {run_id}]
+        assert traces[0] == traces[1]
+
+
+def test_materialization_preserves_only_gym_inputs_in_reserved_namespaces(tmp_path, caplog):
+    inputs = {"_ng_model_sampling": {"temperature": 0}, "_ng_skip_token_capture": True, "_ng_taskset": "example"}
+    row = {
+        "responses_create_params": {"input": "question"},
+        **inputs,
+        "_ng_rollout_id": "1-0",
+        "_ng_omitted": True,
+        "_ng_failure_counts_as_zero": True,
+        "_ng_attempt_index": 3,
+        "_nhx_model_calls": [{"fake": True}],
+    }
+    tasks = discover_gym_tasks(_write_rows(tmp_path / "input.jsonl", json.dumps(row)))
+    dest = tmp_path / "materialized.jsonl"
+    materialize_dataset(tasks, dest)
+    assert _rows(dest) == [{"responses_create_params": row["responses_create_params"], **inputs, NG_TASK_INDEX: 0}]
+    assert not caplog.messages
+
+
+def test_materialization_warns_once_for_unknown_reserved_fields_without_logging_values(tmp_path, caplog):
+    rows = [
+        {"responses_create_params": {"input": "one"}, "_ng_new": "private", "_nhx_unknown": "sensitive"},
+        {"responses_create_params": {"input": "two"}, "_ng_new": "private"},
+    ]
+    tasks = discover_gym_tasks(_write_rows(tmp_path / "input.jsonl", *map(json.dumps, rows)))
+    dest = tmp_path / "materialized.jsonl"
+    materialize_dataset(tasks, dest)
+
+    (warning,) = caplog.records
+    assert warning.levelno == logging.WARNING
+    assert warning.message.count("_ng_new") == warning.message.count("_nhx_unknown") == 1
+    assert "private" not in warning.message and "sensitive" not in warning.message
+    assert _rows(dest) == [
+        {"responses_create_params": row["responses_create_params"], NG_TASK_INDEX: i} for i, row in enumerate(rows)
+    ]

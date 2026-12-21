@@ -12,7 +12,9 @@ from nemo_helix_plugin.evals.types import (
     BundledMetricOutputSpec,
     CreateMetricRequest,
     InlineMetricPayload,
+    RetrieveEvalInputSpec,
     SubmitEvaluateJobRequest,
+    SubmitRetrieveEvalJobRequest,
 )
 from pydantic import JsonValue
 
@@ -33,6 +35,59 @@ def _metric_create_request() -> CreateMetricRequest:
     )
 
 
+async def test_agent_results_and_logs_iterate_records_across_pages() -> None:
+    """Results use numbered pages and logs use cursors. Both yield typed records."""
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/agent-eval-results"):
+            page = int(request.url.params.get("page", "1"))
+            return httpx.Response(
+                200,
+                json={
+                    "data": [{"name": f"result-{page}"}],
+                    "pagination": {
+                        "page": page,
+                        "page_size": 1,
+                        "current_page_size": 1,
+                        "total_pages": 2,
+                        "total_results": 2,
+                    },
+                },
+            )
+        assert request.url.path.endswith("/agent-evaluate/jobs/job-1/logs")
+        cursor = request.url.params.get("page_cursor")
+        assert cursor in (None, "next")
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "timestamp": "2026-01-01T00:00:00Z",
+                        "job": "job-1",
+                        "job_step": "s",
+                        "job_task": "t",
+                        "message": "finished" if cursor else "started",
+                    }
+                ],
+                "total": 2,
+                "prev_page": None,
+                "next_page": None if cursor else "next",
+            },
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as http_client:
+        client = EvaluatorClient(base_url=BASE, workspace="default", http_client=http_client)
+        assert [r.name for r in client.list_agent_eval_results()] == ["result-1", "result-2"]
+        assert [log.message for log in client.list_agent_eval_job_logs(name="job-1")] == ["started", "finished"]
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as async_http_client:
+        async_client = AsyncEvaluatorClient(base_url=BASE, workspace="default", http_client=async_http_client)
+        results = await async_client.list_agent_eval_results()
+        logs = await async_client.list_agent_eval_job_logs(name="job-1")
+        assert [r.name async for r in results] == ["result-1", "result-2"]
+        assert [log.message async for log in logs] == ["started", "finished"]
+
+
 def test_sync_submit_evaluate_job_uses_typed_transport() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "POST"
@@ -49,6 +104,50 @@ def test_sync_submit_evaluate_job_uses_typed_transport() -> None:
     response = client.submit_evaluate_job(body=SubmitEvaluateJobRequest(spec={"metrics": [], "dataset": []}))
 
     assert response.data().name == "job-1"
+
+
+def test_retrieve_eval_submit_and_get_parse_resolved_server_fields() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path.startswith("/apis/evals/v2/workspaces/default/retrieve-eval/jobs")
+        if request.method == "POST":
+            assert json.loads(request.read())["spec"]["target"] == "default/embedder"
+        return httpx.Response(
+            201 if request.method == "POST" else 200,
+            request=request,
+            json={
+                "name": "retrieval",
+                "spec": {
+                    "dataset": "default/beir",
+                    "target": {
+                        "embeddings": {
+                            "url": "http://gateway/v1",
+                            "name": "embedder",
+                            "served_model_name": "default/embedder",
+                            "inference": None,
+                        },
+                        "embedding_in_flight": 2,
+                        "query_prefix": "query: ",
+                        "passage_prefix": "passage: ",
+                    },
+                },
+            },
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+        client = EvaluatorClient(base_url=BASE, workspace="default", http_client=http_client)
+        submitted = client.submit_retrieve_eval_job(
+            body=SubmitRetrieveEvalJobRequest(
+                spec=RetrieveEvalInputSpec.model_validate({"dataset": "default/beir", "target": "default/embedder"})
+            )
+        ).data()
+        fetched = client.get_retrieve_eval_job(name=submitted.name).data()
+
+    for job in (submitted, fetched):
+        assert job.spec.target.embeddings.served_model_name == "default/embedder"
+        assert job.spec.target.embeddings.inference is None
+        assert job.spec.target.embedding_in_flight == 2
+        assert job.spec.target.query_prefix == "query: "
+        assert job.spec.target.passage_prefix == "passage: "
 
 
 @pytest.mark.asyncio

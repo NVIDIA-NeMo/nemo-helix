@@ -178,6 +178,25 @@ constraint-dependencies = ["urllib3>=2.7.0"]
     assert overrides == ["setuptools<81,>=80.10.2"]
 
 
+def test_rl_dependency_policy_skips_package_scoped_overrides(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        """
+[tool.uv]
+override-dependencies = [
+  "setuptools>=80.10.2",
+  { package = { name = "vllm", version = "0.29.0" }, dependencies = ["flashinfer-python==0.6.18.post1"] },
+]
+constraint-dependencies = ["urllib3>=2.7.0"]
+""",
+        encoding="utf-8",
+    )
+
+    overrides, constraints = MODULE.rl_dependency_policy(tmp_path)
+
+    assert overrides == ["setuptools<81,>=80.10.2"]
+    assert constraints == ["urllib3>=2.7.0"]
+
+
 def test_rl_dependency_policy_rejects_a_checkout_without_uv_limits(tmp_path: Path) -> None:
     (tmp_path / "pyproject.toml").write_text("[tool.uv]\nmanaged = true\n", encoding="utf-8")
 
@@ -281,3 +300,25 @@ def test_external_server_dir_requires_an_install_marker(tmp_path: Path) -> None:
 
     with pytest.raises(SystemExit, match="requirements.txt"):
         MODULE.resolve_external_server(str(source))
+
+
+def test_locked_server_dirs_cover_every_server_the_job_starts(tmp_path: Path) -> None:
+    gym, custom = tmp_path / "Gym", tmp_path / "pkg" / "resources_servers" / "custom"
+    (gym / "resources_servers/math_with_judge").mkdir(parents=True)
+    (gym / "resources_servers/math_with_judge/uv.lock").write_text("", encoding="utf-8")
+    custom.mkdir(parents=True)
+    agent, policy = tmp_path / "agent.yaml", tmp_path / "policy.yaml"
+    agent.write_text("a:\n  responses_api_agents:\n    simple_agent:\n      entrypoint: app.py\n", encoding="utf-8")
+    policy.write_text("p:\n  responses_api_models:\n    vllm_model:\n      entrypoint: app.py\n", encoding="utf-8")
+
+    in_tree = MODULE.locked_server_dirs(gym, custom, Path("resources_servers/math_with_judge"), [agent, policy])
+    out_of_tree = MODULE.locked_server_dirs(gym, custom, Path("resources_servers/custom"), [policy])
+
+    # A selected server with a lock in the checkout is read there; Gym's relay joins although no config names it.
+    assert in_tree == [
+        gym / "resources_servers/math_with_judge",
+        gym / "responses_api_agents/simple_agent",
+        gym / "responses_api_models/vllm_model",
+        gym / "environment_servers/legacy_agent",
+    ]
+    assert out_of_tree == [custom, gym / "responses_api_models/vllm_model"]

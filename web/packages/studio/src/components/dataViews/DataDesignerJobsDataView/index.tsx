@@ -8,12 +8,13 @@ import {
   ROW_SELECTION_COLUMN_SIZE,
   StudioDataView,
 } from '@nemo/common/src/components/DataView/StudioDataView';
+import { DeleteConfirmationModal } from '@nemo/common/src/components/DeleteConfirmationModal';
 import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
 import { ErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import { StatusBadge } from '@nemo/common/src/components/StatusBadge';
 import { JOB_POLLING_INTERVAL_MS } from '@nemo/common/src/constants';
-import { useRowNavigation } from '@nemo/common/src/hooks/useRowNavigation';
+import { useRowLinks } from '@nemo/common/src/hooks/useRowNavigation';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import { getSortParam } from '@nemo/common/src/utils/query';
 import { Trash } from '@nemo/icons/icons';
@@ -28,9 +29,8 @@ import type {
   CreateJobsSortField as DataDesignerJobsSortField,
 } from '@nemo/sdk/generated/data-designer/schema';
 import { Button, Text } from '@nvidia/foundations-react-core';
-import { BulkDeleteModal } from '@studio/components/BulkDeleteModal';
 import { DataDesignerJobActionsMenu } from '@studio/components/DataDesignerJobActionsMenu';
-import { STATUS_FILTER_OPTIONS } from '@studio/constants/platformJobs';
+import { getDeleteJobsDescription, STATUS_FILTER_OPTIONS } from '@studio/constants/platformJobs';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { getDataDesignerJobDetailsRoute, getNewDataDesignerJobRoute } from '@studio/routes/utils';
 import { keepPreviousData, useQueryClient } from '@tanstack/react-query';
@@ -41,7 +41,9 @@ type DataDesignerJobWithId = DataDesignerJob & { id: string };
 
 export const DataDesignerJobsDataView: FC = () => {
   const navigate = useNavigate();
-  const openRow = useRowNavigation();
+  const rowLinks = useRowLinks((row: DataDesignerJobWithId) =>
+    getDataDesignerJobDetailsRoute(workspace, row.name)
+  );
   const workspace = useWorkspaceFromPath();
 
   const dataViewState = useStudioDataViewState({
@@ -62,15 +64,15 @@ export const DataDesignerJobsDataView: FC = () => {
     },
   });
 
-  const handleDeleteJobs = async (jobsToDelete: DataDesignerJob[]) => {
-    const invalid = jobsToDelete.filter((job) => !job.workspace || !job.name);
+  const handleDeleteJobs = async () => {
+    const invalid = deleteJobs.filter((job) => !job.workspace || !job.name);
     if (invalid.length > 0) {
       throw new Error(
         `Cannot delete ${invalid.length} job${invalid.length !== 1 ? 's' : ''}: missing workspace or name.`
       );
     }
     await Promise.all(
-      jobsToDelete.map(async (job) => {
+      deleteJobs.map(async (job) => {
         try {
           await deleteJobMutation.mutateAsync({ workspace: job.workspace!, name: job.name });
         } catch (error) {
@@ -80,6 +82,7 @@ export const DataDesignerJobsDataView: FC = () => {
         }
       })
     );
+    return true;
   };
 
   const {
@@ -122,7 +125,7 @@ export const DataDesignerJobsDataView: FC = () => {
   );
 
   const hasActiveFilters =
-    Boolean(dataViewState.debouncedSearchBar) || dataViewState.debouncedColumnFilters.length > 0;
+    Boolean(dataViewState.searchBar.state) || dataViewState.columnFiltering.state.length > 0;
 
   const resetFilters = useCallback(() => {
     dataViewState.resetFilters();
@@ -194,9 +197,7 @@ export const DataDesignerJobsDataView: FC = () => {
         dataViewState={dataViewState}
         searchField="name"
         makeColumns={makeColumns}
-        onRowClick={(row, _index, event) =>
-          openRow(event, getDataDesignerJobDetailsRoute(workspace, row.name))
-        }
+        {...rowLinks}
         renderBulkActions={({ selectedRows }) => (
           <Button
             kind="tertiary"
@@ -254,16 +255,19 @@ export const DataDesignerJobsDataView: FC = () => {
         }}
       />
 
-      <BulkDeleteModal
-        items={deleteJobs}
-        open={deleteJobs.length > 0}
-        onDelete={handleDeleteJobs}
-        title={(count) => `Delete ${count} Data Designer Job${count !== 1 ? 's' : ''}`}
-        onClose={() => {
-          setDeleteJobs([]);
-          dataViewState.rowSelection.set({});
-        }}
-      />
+      {deleteJobs.length > 0 && (
+        <DeleteConfirmationModal
+          open
+          entity="Data Designer job"
+          ids={deleteJobs.map((job) => job.name)}
+          description={getDeleteJobsDescription(deleteJobs.length)}
+          onDelete={handleDeleteJobs}
+          onClose={() => {
+            setDeleteJobs([]);
+            dataViewState.rowSelection.set({});
+          }}
+        />
+      )}
     </>
   );
 };

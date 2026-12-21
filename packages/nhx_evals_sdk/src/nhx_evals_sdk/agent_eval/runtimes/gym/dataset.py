@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from nhx_evals_sdk.agent_eval.runtimes.gym.records import (
+    NG_ATTEMPT_INDEX,
     NG_TASK_INDEX,
     RUNTIME_KEYS,
     iter_jsonl_objects,
@@ -29,6 +30,34 @@ from nhx_evals_sdk.metrics.protocol import Metric
 
 logger = logging.getLogger(__name__)
 
+# Review against nemo_gym.config.global_config when updating the host pin.
+GYM_INPUT_KEYS = frozenset({"_ng_model_sampling", "_ng_skip_token_capture", "_ng_taskset"})
+# Known bookkeeping is discarded quietly. Only GYM_INPUT_KEYS controls what reaches Gym.
+_KNOWN_RUNTIME_KEYS = RUNTIME_KEYS | {
+    NG_ATTEMPT_INDEX,
+    "_ng_rollout_id",
+    "_ng_run_id",
+    "_ng_environment_server",
+    "_ng_no_persist",
+    "_ng_omitted",
+    "_ng_omitted_rollout",
+    "_ng_dispatch_drained",
+    "_ng_unrouted_run_error",
+    "_nhx_model_calls",
+}
+
+
+#: Why a native Gym taskset row is refused, after the row or task it names.
+NATIVE_TASK_ROW_UNSUPPORTED = (
+    "is a native Gym taskset row (a `task_id` mapping with `task_input`); the Gym runner supports only rows "
+    "built from `responses_create_params` so far"
+)
+
+
+def is_native_task_row(row: Mapping[str, Any]) -> bool:
+    """Whether Gym would route ``row`` as a native taskset episode (its ``is_materialized_task_row`` shape)."""
+    return isinstance(row.get("task_id"), Mapping) and "task_input" in row
+
 
 def _canonical_row_hash(row: Mapping[str, Any]) -> str:
     """Stable ``sha256`` of a Gym dataset row, excluding runtime-injected fields.
@@ -37,6 +66,8 @@ def _canonical_row_hash(row: Mapping[str, Any]) -> str:
     rollups stay consistent), and a changed row becomes a new task. No
     dataset-revision component — identity is the row content alone.
     """
+    # Preserve existing task IDs. Source rows differing only in stale fields such as
+    # _ng_rollout_id still hash separately even though materialize_dataset strips them.
     payload = {key: value for key, value in row.items() if key not in RUNTIME_KEYS}
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
@@ -223,6 +254,8 @@ def discover_gym_tasks(
                 f"{label}:{line_no}: row has no 'responses_create_params' mapping; Gym requires that key "
                 "on every dataset row"
             )
+        if is_native_task_row(row):
+            raise ValueError(f"{label}:{line_no}: row {NATIVE_TASK_ROW_UNSUPPORTED}")
         if id_field is not None and id_prefix is not None:
             key = row.get(id_field)
             # A non-finite number is refused too: JSON's 1e400 and 2e400 both parse as infinity, so they
@@ -326,6 +359,8 @@ def gym_task_row(
             f"task {task_id!r} is missing inputs['gym_row'] and/or metadata['gym_row_extras']; build tasks "
             "with discover_gym_tasks so the Gym dataset can be re-materialized for the run"
         )
+    if is_native_task_row(extras):
+        raise ValueError(f"task {task_id!r} {NATIVE_TASK_ROW_UNSUPPORTED}")
     return params, extras
 
 
@@ -351,7 +386,8 @@ def materialize_dataset(tasks: Sequence[AgentEvalTask], dest: Path) -> dict[int,
 
     Algorithm:
         - Reassemble each source row from task inputs and metadata in task order.
-        - Remove source ``_ng_*`` fields and stamp the authoritative task index.
+        - Keep only :data:`GYM_INPUT_KEYS` (sampling, skip-token-capture and taskset) from
+          ``_ng_*`` and ``_nhx_*`` fields, then stamp the authoritative task index.
         - Write one JSON object per task and return the index-to-task-ID join map.
 
     The explicit index makes rollout matching order-independent and confines Gym to the requested
@@ -359,6 +395,7 @@ def materialize_dataset(tasks: Sequence[AgentEvalTask], dest: Path) -> dict[int,
     """
     index_to_task_id: dict[int, str] = {}
     seen_task_ids: set[str] = set()
+    unknown_keys: set[str] = set()
     lines: list[str] = []
     for index, task in enumerate(tasks):
         # The source row is split across inputs and metadata so the run bundle doesn't persist
@@ -370,7 +407,12 @@ def materialize_dataset(tasks: Sequence[AgentEvalTask], dest: Path) -> dict[int,
                 "attempts come from GymRuntimeConfig.num_repeats"
             )
         seen_task_ids.add(task.id)
-        payload = {key: value for key, value in extras.items() if key not in RUNTIME_KEYS}
+        payload = {}
+        for key, value in extras.items():
+            if not key.startswith(("_ng_", "_nhx_")) or key in GYM_INPUT_KEYS:
+                payload[key] = value
+            elif key not in _KNOWN_RUNTIME_KEYS and not key.startswith("_ng_failure_"):
+                unknown_keys.add(key)
         payload["responses_create_params"] = params
         payload[NG_TASK_INDEX] = index
         lines.append(json.dumps(payload, default=str))
@@ -378,4 +420,11 @@ def materialize_dataset(tasks: Sequence[AgentEvalTask], dest: Path) -> dict[int,
     if not index_to_task_id:
         raise ValueError("GymAgentTaskRunner was given no tasks to run")
     dest.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    if unknown_keys:
+        logger.warning(
+            "Dropped %d unrecognized reserved field(s) from the Gym dataset (showing up to 10): %r. "
+            "Use names outside _ng_ and _nhx_ for custom fields.",
+            len(unknown_keys),
+            sorted(unknown_keys)[:10],
+        )
     return index_to_task_id

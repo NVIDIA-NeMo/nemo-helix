@@ -23,6 +23,8 @@ export {
   groupAgentsByFormat,
   matchesAgentSearch,
 } from '@nemo/common/src/components/AgentSelect/utils';
+export { CancelConfirmationModal } from '@nemo/common/src/components/CancelConfirmationModal';
+export { CANCEL_JOB_DESCRIPTION } from '@nemo/common/src/components/CancelConfirmationModal/constants';
 // CancelJobButton is deliberately NOT exported
 export { ConfirmationModal } from '@nemo/common/src/components/ConfirmationModal';
 export { CreateSecretModal } from '@nemo/common/src/components/CreateSecretModal';
@@ -41,18 +43,68 @@ export type { FileUploadProps, RenderFileTagFn } from '@nemo/common/src/componen
 export { InputErrorText } from '@nemo/common/src/components/InputErrorText';
 export { QuickActionsMenuRoot } from '@nemo/common/src/components/QuickActionsMenu/QuickActionsMenuRoot';
 export type { QuickActionItem } from '@nemo/common/src/components/QuickActionsMenu/QuickActionsMenuRoot';
-export type { DeleteAction, DeleteActionLabel } from '@nemo/common/src/components/ActionsMenu';
+export type {
+  CancelAction,
+  CancelActionLabel,
+  DeleteAction,
+  DeleteActionLabel,
+} from '@nemo/common/src/components/ActionsMenu';
 
 export {
   StudioDataView,
   StudioDataViewToolbar,
 } from '@nemo/common/src/components/DataView/StudioDataView';
-export type { StudioDataViewToolbarProps } from '@nemo/common/src/components/DataView/StudioDataView';
+export type {
+  StudioDataViewTab,
+  StudioDataViewToolbarProps,
+} from '@nemo/common/src/components/DataView/StudioDataView';
 export {
   ROW_ACTIONS_COLUMN_SIZE,
   ROW_SELECTION_COLUMN_SIZE,
 } from '@nemo/common/src/components/DataView/StudioDataView';
 export * as DataView from '@nemo/common/src/components/DataView/internal';
+
+// Pass `host.sdk.platform.filesListFilesets` / `filesRetrieveFileset`; bind to forms with a `Controller`.
+export {
+  FilesetPickerCore as FilesetPicker,
+  type FilesetPickerCoreProps as FilesetPickerProps,
+} from '@nemo/common/src/components/FilesetPicker/FilesetPickerCore';
+// Also pass `host.sdk.platform.filesListFilesetFiles`, and `filesUploadFile` to offer uploads.
+export {
+  FilesetFilePickerCore as FilesetFilePicker,
+  type FilesetFilePickerCoreProps as FilesetFilePickerProps,
+} from '@nemo/common/src/components/FilesetPicker/FilesetFilePickerCore';
+// Pass `host.sdk.platform.filesListFilesetFiles` and `createFilePreviewDownload(host)`, which
+// downloads only the start of large files. Pass `filesUploadFile` for local filesets to offer uploads.
+export {
+  FilesetFileSummaryCore as FilesetFileSummary,
+  type FilesetFileSummaryCoreProps as FilesetFileSummaryProps,
+} from '@nemo/common/src/components/FilesetPicker/FilesetFileSummaryCore';
+export {
+  createFilePreviewDownload,
+  type FilePreviewDownloadAccess,
+} from '@nemo/common/src/components/FilesetPicker/createFilePreviewDownload';
+export type {
+  AssignFilesetFiles,
+  FilesetFileSection,
+  FilesetFileSectionUpload,
+  FilesetFileSelection,
+  FilesetFileValue,
+  FilesetPickerNoun,
+  FilesetPickerPurpose,
+} from '@nemo/common/src/components/FilesetPicker/types';
+export {
+  useFilesetSearchCore as useFilesetSearch,
+  type UseFilesetSearchCoreOptions as UseFilesetSearchOptions,
+  type UseFilesetSearchResult,
+} from '@nemo/common/src/api/filesets/useFilesetSearchCore';
+export type {
+  DownloadFilesetFile,
+  ListFilesetFiles,
+  ListFilesets,
+  RetrieveFileset,
+  UploadFilesetFile,
+} from '@nemo/common/src/api/filesets/filesetPages';
 
 export { FormModal } from '@nemo/common/src/components/FormModal';
 export type { FormModalProps } from '@nemo/common/src/components/FormModal';
@@ -98,7 +150,11 @@ export {
   type UseModelSearchCoreOptions as UseModelSearchOptions,
   type UseModelSearchResult,
 } from '@nemo/common/src/api/models/useModelSearchCore';
-export type { ListModels, ModelWorkspaceGroup } from '@nemo/common/src/api/models/modelPages';
+export type {
+  ListModels,
+  ListProviders,
+  ModelWorkspaceGroup,
+} from '@nemo/common/src/api/models/modelPages';
 
 export { fetchAllPages } from '@nemo/common/src/api/fetchAllPages';
 export type { FetchAllPagesOptions, PaginatedResponse } from '@nemo/common/src/api/fetchAllPages';

@@ -19,11 +19,14 @@ import {
 } from '@nemo/sdk/generated/platform/guardrails';
 import type { GuardrailConfig } from '@nemo/sdk/generated/platform/schema';
 import { Button, PageHeader, Stack } from '@nvidia/foundations-react-core';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
+import { CREATE_SHORTCUT } from '@studio/components/CommandPalette/shortcuts';
 import { GuardrailsDataView } from '@studio/components/dataViews/GuardrailsDataView';
+import { getDeleteGuardrailConfigsDescription } from '@studio/constants/guardrails';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
 import { CreateGuardrailModal } from '@studio/routes/guardrails/CreateGuardrailModal';
-import { getGuardrailDetailRoute, getGuardrailsRoute } from '@studio/routes/utils';
+import { getGuardrailDetailRoute } from '@studio/routes/utils';
 import { useQueryClient } from '@tanstack/react-query';
 import { type FC, useCallback, useState } from 'react';
 
@@ -40,14 +43,26 @@ export const GuardrailsRoute: FC = () => {
   const { mutateAsync: deleteConfig } = useGuardrailsDeleteConfig();
 
   useBreadcrumbs({
-    items: [{ href: getGuardrailsRoute(workspace), slotLabel: 'Guardrails' }],
+    items: [{ slotLabel: 'Guardrails' }],
   });
+
+  usePageCommands([
+    {
+      id: 'create',
+      title: 'Create guardrail',
+      keywords: ['new', 'add', 'config', 'rails'],
+      shortcut: CREATE_SHORTCUT,
+      perform: () => setIsCreateOpen(true),
+    },
+  ]);
 
   // Errors propagate deliberately — see the matching handler in GuardrailDetailActions. The
   // service's 409 for a config still applied by a VirtualModel names the routes blocking the
   // delete, and ConfirmationModal toasts a thrown error's message.
   const handleDelete = useCallback(async (): Promise<boolean> => {
-    if (!configToDelete?.name) return false;
+    if (!configToDelete?.name) {
+      return false;
+    }
     await deleteConfig({ workspace, name: configToDelete.name });
     // Invalidate by URL prefix — matches all pages/sorts for this workspace
     await queryClient.invalidateQueries({
@@ -57,8 +72,12 @@ export const GuardrailsRoute: FC = () => {
   }, [configToDelete, deleteConfig, queryClient, workspace]);
 
   const handleBulkDelete = useCallback(async (): Promise<boolean> => {
-    if (!configsToDelete.length) return false;
-    if (configsToDelete.some((c) => !c.name)) return false;
+    if (!configsToDelete.length) {
+      return false;
+    }
+    if (configsToDelete.some((c) => !c.name)) {
+      return false;
+    }
 
     const results = await Promise.allSettled(
       configsToDelete.map((c) => deleteConfig({ workspace, name: c.name! }))
@@ -89,13 +108,18 @@ export const GuardrailsRoute: FC = () => {
         <GuardrailsDataView
           workspace={workspace}
           onRowClick={(config, event) => {
-            if (!config.name) return;
+            if (!config.name) {
+              return;
+            }
             queryClient.setQueryData(
               getGuardrailsGetGuardrailConfigQueryKey(workspace, config.name),
               config
             );
             openRow(event, getGuardrailDetailRoute(workspace, config.name));
           }}
+          getRowHref={(config) =>
+            config.name ? getGuardrailDetailRoute(workspace, config.name) : undefined
+          }
           onRequestDuplicate={setConfigToDuplicate}
           onRequestDelete={setConfigToDelete}
           onCreate={() => setIsCreateOpen(true)}
@@ -116,9 +140,9 @@ export const GuardrailsRoute: FC = () => {
       {configToDelete ? (
         <DeleteConfirmationModal
           open
-          simpleConfirm
-          title={`Delete guardrail config: ${configToDelete.name}`}
-          successText="Guardrail config deleted successfully."
+          entity="guardrail config"
+          ids={[configToDelete.name ?? 'unnamed']}
+          description={getDeleteGuardrailConfigsDescription(1)}
           onDelete={handleDelete}
           onClose={() => setConfigToDelete(null)}
         />
@@ -127,11 +151,10 @@ export const GuardrailsRoute: FC = () => {
       {configsToDelete.length > 0 ? (
         <DeleteConfirmationModal
           open
-          simpleConfirm
-          title={`Delete ${configsToDelete.length} guardrail config${configsToDelete.length === 1 ? '' : 's'}?`}
-          description={`This will permanently delete ${configsToDelete.length} guardrail config${configsToDelete.length === 1 ? '' : 's'}. This action cannot be undone.`}
-          successText={`${configsToDelete.length} guardrail config${configsToDelete.length === 1 ? '' : 's'} deleted successfully.`}
-          errorText="Failed to delete some guardrail configs. Please try again."
+          entity="guardrail config"
+          ids={configsToDelete.map((config) => config.name ?? 'unnamed')}
+          description={getDeleteGuardrailConfigsDescription(configsToDelete.length)}
+          errorText="Some guardrail configs couldn't be deleted."
           onDelete={handleBulkDelete}
           onClose={() => setConfigsToDelete([])}
         />

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { ChatMulti, Warning, ChartFlow } from '@nemo/icons/icons';
-import { SpanStatus } from '@nemo/sdk/generated/platform/schema';
+import { SpanStatus } from '@nemo/sdk/generated/platform/schema/SpanStatus';
 import {
   TreeNavBranch,
   TreeNavBranchTrigger,
@@ -51,8 +51,12 @@ interface TraceSpanTreeProps {
 const ROW_CLASS = 'rounded-[var(--radius-md)] py-[2px]';
 
 const hierarchyTitle = (node: SpanTreeNode): string | undefined => {
-  if (node.hierarchyStatus === 'parent_outside_page') return 'Parent span is outside this page';
-  if (node.hierarchyStatus === 'cycle_or_unreachable') return 'Unresolved span hierarchy';
+  if (node.hierarchyStatus === 'parent_outside_page') {
+    return 'Parent span is outside this page';
+  }
+  if (node.hierarchyStatus === 'cycle_or_unreachable') {
+    return 'Unresolved span hierarchy';
+  }
   return undefined;
 };
 

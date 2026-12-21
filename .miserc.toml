@@ -1,0 +1,5 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Prevent a nested worktree from inheriting the enclosing checkout's config.
+ceiling_paths = ["{{ config_root }}/.."]

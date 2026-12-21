@@ -13,6 +13,7 @@ from datetime import datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
+from nemo_helix_plugin.intake.span_attributes import EVAL_SESSION_ATTRIBUTE
 from nhx.common.entities.client import EntityClient
 from nhx.common.service.dependencies import get_entity_client
 from nhx.intake.dependencies import IntakeConfigDep, IntakeServiceDep, get_atif_ingest_executor
@@ -32,8 +33,9 @@ from nhx.intake.spans.ingest.atif_mapping import AtifTrajectoryDepthError
 from nhx.intake.spans.ingest.atif_offload import PreparedAtifBatch, prepare_atif_batch
 from nhx.intake.spans.ingest.evaluation_context import EvaluationContext
 from nhx.intake.spans.ingest.evaluation_context_validation import validate_evaluation_context
+from nhx.intake.spans.ingest.metrics import record_ingest_records
 from nhx.intake.spans.storage import utc_now
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, model_validator
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +89,16 @@ class AtifIngestRequest(BaseModel):
     extra: dict[str, Any] | None = None
     steps: list[AtifStep] = Field(default_factory=list)
     subagent_trajectories: list[AtifTrajectory] | None = None
+    _evaluation_context_from_agent: bool = PrivateAttr(default=False)
+
+    @property
+    def evaluation_context_from_agent(self) -> bool:
+        """Whether the evaluation identity came only from ``agent.extra``, where the agent's exporter put it.
+
+        The agent takes that identity from the request that invoked it and cannot check it, so ingest
+        drops it, rather than the trace, when its Evaluation does not exist.
+        """
+        return self._evaluation_context_from_agent
 
     @model_validator(mode="after")
     def validate_steps(self) -> AtifIngestRequest:
@@ -106,23 +118,47 @@ class AtifIngestRequest(BaseModel):
         evaluation or test-case name, the normalized objects must be identical,
         including a name present on only one side. A null or empty copy on either
         side is ignored.
+
+        NeMo Relay writes its configured ATIF ``extra`` onto ``agent.extra``, so an
+        ``agent.extra.evaluation_context`` is honored too when the request states none of its own.
+        The agent copies it from the request that invoked it and cannot check it, and ``agent.extra``
+        is otherwise free-form, so a copy that is not a valid evaluation context or that disagrees with
+        the one the request states is dropped with a warning rather than failing the trace. The agent's
+        ``nemo.eval.session_id`` names the row of that copy, so it is dropped with it.
         """
         from_extra = _evaluation_context_from_extra(self.extra)
+        agent_context_dropped = False
+        try:
+            from_agent = _evaluation_context_from_extra(self.agent.extra)
+        except ValidationError:
+            logger.warning("Ignoring agent.extra.evaluation_context: it is not a valid evaluation context.")
+            from_agent = None
+            agent_context_dropped = True
         top_level = (
             self.evaluation_context
             if self.evaluation_context is not None and self.evaluation_context.has_values()
             else None
         )
-        if top_level is not None and from_extra is not None:
-            if top_level.model_dump() != from_extra.model_dump():
-                raise ValueError(
-                    "evaluation_context "
-                    f"({top_level.evaluation_name!r}, {top_level.test_case_name!r}) "
-                    "and extra.evaluation_context "
-                    f"({from_extra.evaluation_name!r}, {from_extra.test_case_name!r}) must match"
-                )
-        elif from_extra is not None:
-            self.evaluation_context = from_extra
+        if top_level is not None and from_extra is not None and top_level.model_dump() != from_extra.model_dump():
+            raise ValueError(
+                "evaluation_context "
+                f"({top_level.evaluation_name!r}, {top_level.test_case_name!r}) "
+                "and extra.evaluation_context "
+                f"({from_extra.evaluation_name!r}, {from_extra.test_case_name!r}) must match"
+            )
+        stated = top_level or from_extra
+        if stated is not None and from_agent is not None and stated.model_dump() != from_agent.model_dump():
+            logger.warning(
+                "Ignoring agent.extra.evaluation_context: it disagrees with the evaluation context the request states."
+            )
+            agent_context_dropped = True
+        if agent_context_dropped and self.agent.extra is not None:
+            self.agent.extra.pop(EVAL_SESSION_ATTRIBUTE, None)
+        if stated is not None:
+            self.evaluation_context = stated
+        elif from_agent is not None:
+            self.evaluation_context = from_agent
+            self._evaluation_context_from_agent = True
         return self
 
     def to_trajectory(self) -> AtifTrajectory:
@@ -177,12 +213,23 @@ async def ingest_atif(
     denormalizer: DenormalizerDep,
     intake: IntakeServiceDep,
 ) -> Response:
-    await validate_evaluation_context(
-        workspace=workspace,
-        context=body.evaluation_context,
-        entity_client=entity_client,
-    )
+    try:
+        await validate_evaluation_context(
+            workspace=workspace,
+            context=body.evaluation_context,
+            entity_client=entity_client,
+        )
+    except HTTPException as error:
+        if not body.evaluation_context_from_agent:
+            record_ingest_records(format="atif", outcome="rejected", reason="evaluation_context")
+            raise
+        session_id, reason = (
+            str(value).replace("\r", "").replace("\n", "") for value in (body.session_id, error.detail)
+        )
+        logger.warning("Ingesting ATIF session %s without its agent's evaluation tag: %s", session_id, reason)
+        body.evaluation_context = None
     if intake.atif_ingest_pending >= config.atif_ingest_max_pending:
+        record_ingest_records(format="atif", outcome="rejected", reason="capacity")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="ATIF ingest is at capacity; retry the request",
@@ -191,14 +238,20 @@ async def ingest_atif(
     ingested_at = utc_now()
     trajectory = body.to_trajectory()
     # Read the pool only now: the validation await above can outlast a rebuild or shutdown.
-    executor = get_atif_ingest_executor(intake)
+    try:
+        executor = get_atif_ingest_executor(intake)
+    except HTTPException:
+        record_ingest_records(format="atif", outcome="failed", reason="worker_unavailable")
+        raise
     intake.atif_ingest_pending += 1
     try:
         future = _submit_atif_batch(executor, workspace, trajectory, ingested_at, config.atif_max_subagent_depth)
         prepared = await asyncio.wrap_future(future)
     except AtifTrajectoryDepthError as error:
+        record_ingest_records(format="atif", outcome="rejected", reason="trajectory_validation")
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)) from error
     except BrokenProcessPool as error:
+        record_ingest_records(format="atif", outcome="failed", reason="worker_failure")
         # Nothing is stored yet, so the producer's retry of this 503 lands on the rebuilt pool.
         logger.error("ATIF ingest worker died; rebuilding the pool", exc_info=error)
         intake.rebuild_atif_ingest_executor(broken=executor)
@@ -206,14 +259,25 @@ async def ingest_atif(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="ATIF ingest worker failed; retry the request",
         ) from error
+    except HTTPException:
+        record_ingest_records(format="atif", outcome="failed", reason="worker_unavailable")
+        raise
+    except Exception:
+        record_ingest_records(format="atif", outcome="failed", reason="worker_failure")
+        raise
     finally:
         intake.atif_ingest_pending -= 1
     # The 201 and mark_dirty wait for both inserts. A failure between them leaves spans without
     # evaluator results; stable ids make the producer's retry converge.
-    await service.ingest_prepared_batch(
-        span_rows=prepared.span_rows,
-        evaluator_result_rows=prepared.evaluator_result_rows,
-    )
+    try:
+        await service.ingest_prepared_batch(
+            span_rows=prepared.span_rows,
+            evaluator_result_rows=prepared.evaluator_result_rows,
+        )
+    except Exception:
+        record_ingest_records(format="atif", outcome="failed", reason="storage_write")
+        raise
+    record_ingest_records(format="atif", outcome="accepted", reason="none")
     context = body.evaluation_context
     if denormalizer is not None and context is not None and context.evaluation_name:
         denormalizer.mark_dirty(workspace=workspace, evaluation_name=context.evaluation_name)

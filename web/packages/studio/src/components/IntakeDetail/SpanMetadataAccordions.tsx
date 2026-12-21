@@ -6,7 +6,8 @@ import {
   type IntakeAccordionItem,
 } from '@nemo/common/src/components/IntakeAccordion';
 import { KeyValueGrid } from '@nemo/common/src/components/KeyValueGrid';
-import { SpanStatus, type Span } from '@nemo/sdk/generated/platform/schema';
+import type { Span } from '@nemo/sdk/generated/platform/schema';
+import { SpanStatus } from '@nemo/sdk/generated/platform/schema/SpanStatus';
 import { Badge, Flex, Stack, Text } from '@nvidia/foundations-react-core';
 import { AnnotationsPanel } from '@studio/components/IntakeDetail/IntakeComponents/AnnotationsPanel';
 import { IntakeErrorBanner } from '@studio/components/IntakeDetail/IntakeComponents/IntakeErrorBanner';
@@ -292,7 +293,9 @@ export const SpanMetadataAccordions: FC<SpanMetadataAccordionsProps> = ({
   const annotationsValue = SECTIONS.annotations.value;
   const prevFocusNote = useRef<number | undefined>(undefined);
   useEffect(() => {
-    if (focusNoteNonce === undefined || focusNoteNonce === prevFocusNote.current) return;
+    if (focusNoteNonce === undefined || focusNoteNonce === prevFocusNote.current) {
+      return;
+    }
     prevFocusNote.current = focusNoteNonce;
     if (allValues.includes(annotationsValue)) {
       openSection(annotationsValue);

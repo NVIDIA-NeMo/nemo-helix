@@ -19,6 +19,7 @@ NullableInsightRating = Annotated[
     WithJsonSchema({"type": ["string", "null"], "enum": ["low", "med", "high", None]}),
 ]
 NullableInsightDate = Annotated[datetime | None, WithJsonSchema({"type": ["string", "null"], "format": "date-time"})]
+NullableCompassId = Annotated[str | None, WithJsonSchema({"type": ["string", "null"], "minLength": 1})]
 
 
 class InsightStatus(StrEnum):
@@ -35,10 +36,29 @@ class AnalysisConfigStatus(StrEnum):
     ERROR = "error"
 
 
+NullableResolutionText = Annotated[str | None, WithJsonSchema({"type": ["string", "null"]})]
+
+
+class InsightFields(EvidenceCompatibility):
+    resolved_by_evaluation: NullableResolutionText = Field(
+        default=None,
+        description="Workspace-local Intake evaluation name. Explicitly set it to record the current evaluation's identity.",
+    )
+    resolution_note: NullableResolutionText = Field(default=None, description="Optional explanation of the resolution.")
+
+
 # Keep entity_type identifiers stable so existing insights, runs, and schedules remain readable.
-class Insight(NemoEntity, EvidenceCompatibility, entity_type="insights_insight"):
+class Insight(NemoEntity, InsightFields, entity_type="insights_insight"):
     """A persistent problem, theme, or category of issues in the agent under test."""
 
+    resolved_by_evaluation_id: NullableResolutionText = Field(
+        default=None, description="Store-assigned ID of the resolving evaluation at the time it was attached."
+    )
+    compass_id: NullableCompassId = Field(
+        default=None,
+        min_length=1,
+        description="Original standalone Compass insight ID, scoped to this workspace and agent; not the platform ID.",
+    )
     title: str = Field(
         description=(
             "A short, human-readable sentence naming the core issue common to "
@@ -79,42 +99,6 @@ class Insight(NemoEntity, EvidenceCompatibility, entity_type="insights_insight")
     evidence: list[TraceEvidence] = Field(
         default_factory=list,
         description="Supporting traces, with optional source URLs and relevant spans. No spans means whole-trace evidence.",
-    )
-
-
-class AnalysisRun(NemoEntity, entity_type="insights_analysis_run"):
-    """One Compass analysis run — what was asked for, not how it went.
-
-    The record's ``name`` is also the name of the backing ``agents.execute``
-    job. Compass mints that name before submitting, so the link between a run
-    and its job is *derivable* rather than written back after the fact. That
-    removes the dual write, and with it the failure mode where a job exists
-    that no run points at: a run whose job name 404s simply never landed. There
-    is no resubmit-under-an-existing-name route yet, so such a run is a read
-    today, not something a caller can drive back to completion.
-
-    Progress is deliberately absent. Status, logs, and results belong to the
-    Job and are read from it; mirroring them here would go stale immediately.
-    Compass owns only what no lower layer knows: that this job was an analysis
-    run, over which agent and scope.
-    """
-
-    agent: str = Field(description="Agent whose telemetry this run analyzed.")
-    since: datetime | None = Field(
-        default=None,
-        description="Lower bound the run enforced on trace/span reads.",
-    )
-    evaluation_id: str = Field(
-        default="",
-        description="Run scope AND-pinned onto every span read, when one was requested.",
-    )
-    default_model: str = Field(
-        default="",
-        description="Workspace-qualified Model Entity the run used for analysis work.",
-    )
-    fast_model: str = Field(
-        default="",
-        description="Workspace-qualified Model Entity the run used for context summarization.",
     )
 
 

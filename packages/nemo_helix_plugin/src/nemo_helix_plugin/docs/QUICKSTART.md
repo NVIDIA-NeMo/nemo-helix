@@ -34,7 +34,7 @@ name = "nemo-my-plugin"
 version = "0.1.0"
 description = "My NeMo Helix plugin."
 requires-python = ">=3.12"
-dependencies = ["nemo-helix-plugin", "nemo-helix"]
+dependencies = ["nemo-helix-plugin"]
 
 [project.entry-points."nemo.services"]
 "my-plugin" = "nemo_my_plugin.service:MyService"
@@ -55,6 +55,8 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/nemo_my_plugin"]
 ```
+
+Declare `nemo-helix-plugin` as the plugin's only NeMo Helix dependency, and list any other packages the plugin imports alongside it. Do not add `nemo-helix` to `dependencies`. To get the `nemo` CLI and platform while developing in the plugin's own repository, add `nemo-helix[all]` to a `dev` dependency group.
 
 Normal third-party plugins only need `hatchling` in `build-system.requires`. `nhx-build-tools` is a first-party build helper for NeMo Helix packages that use `[tool.bundle-package]` to bundle workspace sources into their published wheels.
 
@@ -83,7 +85,8 @@ class MyService(NemoService):
 ```
 
 ```bash
-uv pip install -e .
+# nemo-helix[all] provides the `nemo` CLI and platform; it is not a plugin dependency.
+uv pip install -e . "nemo-helix[all]"
 nemo services run
 ```
 
@@ -308,5 +311,5 @@ Use `dependency_overrides` to inject a mock entity client — no platform requir
 ## Common pitfalls
 
 - **`name` mismatch:** `MyService.name = "my_plugin"` but entry-point key is `"my-plugin"` — routing breaks silently (only a warning is logged). They must be identical.
-- **Missing `nemo-helix`:** `get_entity_client` requires `nemo-helix` installed. Without it, entity injection at startup will fail.
+- **Running without the platform:** entity-client injection is wired up by the NeMo Helix runtime, so `get_entity_client` fails at startup unless the plugin runs inside a platform with `nemo-helix[all]` installed. Install it next to the plugin (Step 2) or in a `dev` group, not in the plugin's `dependencies`.
 - **Do not add `__init__.py`**: The package directory does not require one. Do not add it.

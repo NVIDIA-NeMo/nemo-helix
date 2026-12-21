@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import { FolderClosed, Upload as UploadIcon } from '@nemo/icons/icons'; // UploadIcon alias needed: Upload name conflicts with KUI Upload component above
 import type { FilesetFileOutput } from '@nemo/sdk/generated/platform/schema';
 import {
@@ -27,7 +26,9 @@ type FileUploadItem = NonNullable<Extract<UploadRootProps, { multiple: true }>['
 const ROOT_VALUE = '__root__';
 
 const normalizeFolderOption = (folder: string | undefined): string => {
-  if (!folder?.trim()) return ROOT_VALUE;
+  if (!folder?.trim()) {
+    return ROOT_VALUE;
+  }
   const t = folder.trim();
   return t.endsWith('/') ? t.slice(0, -1) : t;
 };
@@ -82,7 +83,9 @@ export const UploadToFolderModal: FC<UploadToFolderModalProps> = ({
   const destinationLabel = selectedFolder === ROOT_VALUE ? 'dataset root' : `${selectedFolder}/`;
 
   const handleConfirm = async () => {
-    if (uploadItems.length === 0 || submitLockRef.current) return;
+    if (uploadItems.length === 0 || submitLockRef.current) {
+      return;
+    }
     const folder = selectedFolder === ROOT_VALUE ? undefined : selectedFolder;
     submitLockRef.current = true;
     setIsSubmitting(true);
@@ -101,7 +104,9 @@ export const UploadToFolderModal: FC<UploadToFolderModalProps> = ({
     <Modal
       open={open}
       onOpenChange={(isOpen) => {
-        if (!isOpen) onClose();
+        if (!isOpen) {
+          onClose();
+        }
       }}
       slotHeading={
         <>
@@ -114,13 +119,14 @@ export const UploadToFolderModal: FC<UploadToFolderModalProps> = ({
           <Button kind="tertiary" color="neutral" onClick={onClose} disabled={isSubmitting}>
             Cancel
           </Button>
-          <LoadingButton
+          <Button
+            color="brand"
             onClick={handleConfirm}
-            disabled={uploadItems.length === 0}
+            disabled={uploadItems.length === 0 || isSubmitting}
             loading={isSubmitting}
           >
             Upload
-          </LoadingButton>
+          </Button>
         </Flex>
       }
     >

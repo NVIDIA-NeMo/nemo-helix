@@ -1,25 +1,24 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import {
-  SampleAgentStreamEventKind,
-  type CreateSampleAgentRequest,
-  type SampleAgentResponse,
-  type SampleAgentStreamEvent,
+import { agentsCreateSampleAgent } from '@nemo/sdk/generated/agents/sample-agent';
+import type {
+  CreateSampleAgentRequest,
+  SampleAgentResponse,
+  SampleAgentStreamEvent,
 } from '@nemo/sdk/generated/agents/schema';
-import { platformFetch } from '@nemo/sdk/src/utils/platformRequest';
-import { PLATFORM_BASE_URL } from '@studio/constants/environment';
+import { SampleAgentStreamEventKind } from '@nemo/sdk/generated/agents/schema/SampleAgentStreamEventKind';
 import { asRecord } from '@studio/util/guards';
 import { readLineDelimitedStream } from '@studio/util/lineStream';
-
-const SAMPLE_AGENT_PATH = '/apis/agents/v2/sample-agent';
 
 const FRAME_KINDS: readonly string[] = Object.values(SampleAgentStreamEventKind);
 
 /** Parses one NDJSON line; unrecognised lines are dropped. */
 export const parseSampleAgentFrame = (line: string): SampleAgentStreamEvent | undefined => {
   const trimmed = line.trim();
-  if (!trimmed) return undefined;
+  if (!trimmed) {
+    return undefined;
+  }
 
   let decoded: unknown;
   try {
@@ -44,8 +43,12 @@ const detailFromErrorBody = (body: string): string | undefined => {
     return undefined;
   }
   const detail = asRecord(decoded)?.detail;
-  if (typeof detail === 'string') return detail;
-  if (!Array.isArray(detail)) return undefined;
+  if (typeof detail === 'string') {
+    return detail;
+  }
+  if (!Array.isArray(detail)) {
+    return undefined;
+  }
   const messages = detail.flatMap((item) => {
     const msg = asRecord(item)?.msg;
     return typeof msg === 'string' ? [msg] : [];
@@ -66,17 +69,15 @@ export const streamCreateSampleAgent = async (
 ): Promise<SampleAgentResponse> => {
   let response: Response;
   try {
-    response = await platformFetch(`${PLATFORM_BASE_URL}${SAMPLE_AGENT_PATH}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
-      },
-      body: JSON.stringify(request),
-      signal,
-    });
+    response = await agentsCreateSampleAgent(
+      request,
+      accessToken ? { headers: { Authorization: `Bearer ${accessToken}` } } : undefined,
+      signal
+    );
   } catch (error) {
-    if (signal.aborted) throw error;
+    if (signal.aborted) {
+      throw error;
+    }
     throw new Error("Couldn't reach the platform. Check your connection and try again.");
   }
 
@@ -84,19 +85,29 @@ export const streamCreateSampleAgent = async (
     const body = await response.text();
     throw new Error(detailFromErrorBody(body) ?? messageForStatus(response.status));
   }
-  if (!response.body) throw new Error('The sample setup response was empty.');
+  if (!response.body) {
+    throw new Error('The sample setup response was empty.');
+  }
 
   let result: SampleAgentResponse | undefined;
   let failure: string | undefined;
   await readLineDelimitedStream(response.body, (line) => {
     const frame = parseSampleAgentFrame(line);
-    if (!frame || result || failure) return;
-    if (frame.kind === 'error') failure = frame.message ?? 'Sample setup failed.';
-    else if (frame.kind === 'done' && frame.result) result = frame.result;
+    if (!frame || result || failure) {
+      return;
+    }
+    if (frame.kind === 'error') {
+      failure = frame.message ?? 'Sample setup failed.';
+    } else if (frame.kind === 'done' && frame.result) {
+      result = frame.result;
+    }
   });
 
-  if (failure) throw new Error(failure);
-  if (!result)
+  if (failure) {
+    throw new Error(failure);
+  }
+  if (!result) {
     throw new Error('The connection closed before setup finished. Try again to finish it.');
+  }
   return result;
 };

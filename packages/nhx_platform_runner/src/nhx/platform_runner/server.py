@@ -21,6 +21,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from nhx.common.api.utils import QueryParamSchemaFastAPI
 from nhx.common.auth import AuthorizationMiddleware
+from nhx.common.auth.browser_session_origin import web_session_origins
 from nhx.common.config import get_auth_config, get_platform_config
 from nhx.common.http_clients import close_shared_http_clients
 from nhx.common.observability import initialize_obs, setup_fastapi_instrumentations, setup_global_instrumentations
@@ -49,14 +50,38 @@ from nhx.platform_runner.registry import (
     get_available_services,
     get_openapi_service_names,
 )
+from starlette.datastructures import Headers
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response
+from starlette.types import ASGIApp, Receive, Scope, Send
 from uvicorn import Config as UvicornConfig
 from uvicorn import Server as UvicornServer
 from uvicorn import run as uvicorn_run
 
 logger = logging.getLogger(__name__)
+
+
+class _BrowserSessionCORSMiddleware:
+    def __init__(self, app: ASGIApp, *, trusted_origins: frozenset[str]) -> None:
+        self._trusted_origins = trusted_origins
+        self._trusted = CORSMiddleware(
+            app,
+            allow_origins=sorted(trusted_origins),
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+            expose_headers=["*"],
+        )
+        self._untrusted = CORSMiddleware(
+            app, allow_origin_regex=".*", allow_methods=["*"], allow_headers=["*"], expose_headers=["*"]
+        )
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and Headers(scope=scope).get("origin") in self._trusted_origins:
+            await self._trusted(scope, receive, send)
+        else:
+            await self._untrusted(scope, receive, send)
 
 
 class _StartupReadinessState:
@@ -153,6 +178,8 @@ def create_app(
     http_client: httpx.AsyncClient | None = None,
     access_key_lifecycle_http_client: httpx.AsyncClient | None = None,
     sidecar_run_funcs: dict[str, ControllerRunFunc] | None = None,
+    *,
+    controllers_started: bool = False,
 ) -> FastAPI:
     """Create the FastAPI app from service instances."""
     services = services or []
@@ -274,21 +301,33 @@ def create_app(
         app.add_middleware(PyleakMiddleware, threshold=pyleak_threshold)
 
     auth_config = get_auth_config()
+    session_bearer = None
+    if auth_config.direct_bearer_ingress and auth_config.oidc.brokered_login_enabled:
+        from nhx.core.auth.direct_ingress import direct_session_bearer
+
+        session_bearer = direct_session_bearer
     logger.info("Adding AuthorizationMiddleware", extra={"auth_enabled": auth_config.enabled})
     app.add_middleware(
         AuthorizationMiddleware,
         service_name="platform",
         http_client=http_client,
         access_key_lifecycle_http_client=access_key_lifecycle_http_client,
+        session_bearer=session_bearer,
     )
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-        expose_headers=["*"],
-    )
+    if auth_config.oidc.brokered_login_enabled:
+        app.add_middleware(
+            _BrowserSessionCORSMiddleware,
+            trusted_origins=web_session_origins(auth_config, platform_config.effective_advertised_base_url),
+        )
+    else:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=["*"],
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+            expose_headers=["*"],
+        )
 
     app.state.service_configs = {}
     app.include_router(create_platform_health_router(services, readiness_checks=readiness_checks))
@@ -322,6 +361,16 @@ def create_app(
         if service_instance._service_config is not None:
             app.state.service_configs[type(service_instance._service_config)] = service_instance._service_config
 
+    # Register last so even service-contributed middleware and public routes see sanitized input.
+    if auth_config.direct_bearer_ingress:
+        # A separate controller pod serves runner health, not service APIs. Keep
+        # the ingress guard even there; do not require it to embed Auth to start.
+        controller_only = (bool(controller_run_funcs) or controllers_started) and not services
+        if not controller_only and not any(service.name == "auth" for service in services):
+            raise ValueError("auth.direct_bearer_ingress requires the embedded auth service on the API listener")
+        from nhx.core.auth.direct_ingress import DirectBearerIngressMiddleware
+
+        app.add_middleware(DirectBearerIngressMiddleware)
     app.add_exception_handler(Exception, platform_global_exception_handler)
     return app
 
@@ -390,13 +439,18 @@ def run_server(
     port: int = 8080,
     socket_path: str | None = None,
     keep_alive_timeout_seconds: int = DEFAULT_UVICORN_KEEP_ALIVE_TIMEOUT_SECONDS,
+    *,
+    controllers_started: bool = False,
 ) -> None:
     """Run the platform API server."""
-    preflight_embedded_auth_policy_wasm(get_auth_config())
-    app = create_app(services or [])
-    setup_fastapi_instrumentations(app)
+    auth_config = get_auth_config()
+    preflight_embedded_auth_policy_wasm(auth_config)
+    app = create_app(services or [], controllers_started=controllers_started)
+    # Keep the logger outside the guard so it also records rejected requests, but
+    # never classify direct-listener traffic using a caller-supplied marker.
+    setup_fastapi_instrumentations(app, trust_internal_header=not auth_config.direct_bearer_ingress)
     docker_host = docker_listener_host(host)
-    if socket_path or docker_host:
+    if socket_path or docker_host or ":" in host:
         _run_server_on_bound_sockets(
             app,
             host=host,
@@ -462,7 +516,7 @@ def run_server_with_reload(
     ]
     logger.warning("Hot reload is enabled. Controllers will restart with each reload.")
     docker_host = docker_listener_host(host)
-    if docker_host:
+    if docker_host or ":" in host:
         from uvicorn.supervisors import ChangeReload
 
         config = UvicornConfig(

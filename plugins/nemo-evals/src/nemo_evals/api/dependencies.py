@@ -10,13 +10,14 @@ from contextlib import asynccontextmanager
 from urllib.parse import quote
 
 from fastapi import Depends
+from nemo_evals.api.sandbox_profile_access import RestrictedProfileAccess, get_restricted_profile_access
 from nemo_evals.api.service.metric_service import MetricService
 from nemo_evals.api.service.result_service import ResultService
 from nemo_evals.api.service.task_service import TaskService
 from nemo_evals.api.service.taskset_run_service import TasksetRunService, normalize_run_caller
 from nemo_evals.api.service.taskset_service import TasksetService
 from nemo_evals.config import get_config
-from nemo_evals.image_builds.service import ImageBuildService, JobsServiceBuildJobs, builder_authorizer
+from nemo_evals.image_builds.service import CallerScopedBuildJobs, ImageBuildService, builder_authorizer
 from nemo_evals.taskset_runs.store import TasksetRunStore
 from nemo_helix_plugin.auth import current_auth_context
 from nemo_helix_plugin.client.adapter import AsyncHelixClient
@@ -40,12 +41,14 @@ _EVALS_SERVICE = "evals"
 async def get_taskset_run_service(
     caller: str = Depends(get_effective_principal_id),
     authorize: RequestAuthorizer = Depends(get_request_authorizer),
+    restricted_profiles: RestrictedProfileAccess = Depends(get_restricted_profile_access),
 ) -> AsyncGenerator[TasksetRunService, None]:
     """Bind run acceptance to one caller-delegated platform client per request.
 
     Args:
         caller: Effective principal ID, normalized when empty in development mode.
         authorize: Request-scoped caller source-read authorizer.
+        restricted_profiles: Whether the caller may submit with a restricted sandbox profile.
 
     Yields:
         A service using raw acceptance clients and the existing entity resolver.
@@ -68,6 +71,7 @@ async def get_taskset_run_service(
             authorize,
             get_config(),
             auth_context=principal,
+            restricted_profiles=restricted_profiles,
         )
 
 
@@ -86,8 +90,14 @@ def get_metric_service(
     entity_client: NemoEntitiesClient = Depends(get_entity_client),
     async_client: AsyncNemoClient = Depends(get_nemo_client),
 ) -> MetricService:
-    """Provide a MetricService wired to the Entity Store and Files service."""
+    """Provide metric operations with caller-authorized Entity and Files clients."""
     return MetricService(entity_client, AsyncFilesClient.from_client(async_client))
+
+
+async def get_metric_files_metadata_client() -> AsyncGenerator[AsyncFilesClient, None]:
+    """Provide service-authorized Files metadata lookup for metric deletion."""
+    async with get_async_nemo_client(as_service="evals", internal=True) as metadata_client:
+        yield AsyncFilesClient.from_client(metadata_client)
 
 
 def get_result_service(
@@ -129,10 +139,10 @@ def get_image_build_service(
     async_client: AsyncNemoClient = Depends(get_nemo_client),
     authorize: RequestAuthorizer = Depends(get_request_authorizer),
 ) -> ImageBuildService:
-    """Provide an ImageBuildService whose task-builder Jobs are created as the caller."""
+    """Provide an ImageBuildService whose task-builder Jobs carry their grant (``CallerScopedBuildJobs``)."""
     return ImageBuildService(
         entity_client,
-        JobsServiceBuildJobs(AsyncJobsClient.from_client(async_client), workspace=workspace),
+        CallerScopedBuildJobs(AsyncJobsClient.from_client(async_client), workspace=workspace, authorize=authorize),
         builder_authorizer(authorize),
     )
 

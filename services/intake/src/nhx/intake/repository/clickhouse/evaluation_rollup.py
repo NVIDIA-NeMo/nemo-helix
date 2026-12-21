@@ -8,17 +8,26 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from nhx.intake.repository.clickhouse.evaluation_lifetime import (
+    RESULT_INGESTED_AFTER,
+    SPAN_INGESTED_AFTER,
+    attributed_lifetime_sql,
+    created_after_bound_sql,
+    evaluation_name_parameters,
+    joined_lifetime_sql,
+    require_created_after_entries,
+)
+from nhx.intake.repository.clickhouse.evaluation_session import EVAL_SESSION_JOIN_CTES_SQL
 from nhx.intake.repository.clickhouse.executor import ClickHouseExecutor, ClickHouseQuery
 from nhx.intake.repository.clickhouse.tables import ClickHouseTable
 from nhx.intake.repository.evaluation_rollup import (
     EvaluationRollup,
     EvaluationRollupRepository,
-    MissingCreatedAfterError,
     ScoreRollup,
 )
 from nhx.intake.spans.span_attribute_catalog import COST_SCALE, SpanAttributeField, spec_for_field
 from nhx.intake.spans.span_rollups import USAGE_SUPERSEDED_EXPRESSION, USAGE_TIER_EXPRESSION, session_total, usage_sql
-from nhx.intake.spans.storage import float_or_none, to_unix_micros
+from nhx.intake.spans.storage import float_or_none
 
 
 class ClickHouseEvaluationRollupRepository(EvaluationRollupRepository):
@@ -33,17 +42,19 @@ class ClickHouseEvaluationRollupRepository(EvaluationRollupRepository):
         created_after_by_name: dict[str, datetime | None],
     ) -> dict[str, EvaluationRollup]:
         evaluation_names = list(dict.fromkeys(evaluation_names))
-        _require_created_after_entries(evaluation_names, created_after_by_name)
+        require_created_after_entries(evaluation_names, created_after_by_name)
         rollups = {
             evaluation_name: EvaluationRollup(evaluation_name=evaluation_name) for evaluation_name in evaluation_names
         }
         if not evaluation_names:
             return rollups
 
-        evaluation_names_sql, evaluation_parameters = _evaluation_name_parameters(evaluation_names)
-        created_after_sql, created_after_parameters = _created_after_bound_sql(evaluation_names, created_after_by_name)
-        span_after_sql = _joined_lifetime_sql(_SPAN_INGESTED_AFTER, evaluation_names, created_after_by_name)
-        result_after_sql = _joined_lifetime_sql(_RESULT_INGESTED_AFTER, evaluation_names, created_after_by_name)
+        evaluation_names_sql, evaluation_parameters = evaluation_name_parameters(evaluation_names)
+        created_after_sql, created_after_parameters = created_after_bound_sql(evaluation_names, created_after_by_name)
+        span_after_sql = joined_lifetime_sql(SPAN_INGESTED_AFTER, evaluation_names, created_after_by_name)
+        result_after_sql = attributed_lifetime_sql(
+            f"results.{RESULT_INGESTED_AFTER}", "sessions.evaluation_name", evaluation_names, created_after_by_name
+        )
         parameters = {"workspace": workspace, **evaluation_parameters, **created_after_parameters}
         trace_index_table = self._executor.table(ClickHouseTable.TRACE_INDEX)
 
@@ -65,7 +76,7 @@ class ClickHouseEvaluationRollupRepository(EvaluationRollupRepository):
                     evaluator_results_table=self._executor.table(ClickHouseTable.EVALUATOR_RESULTS),
                     evaluation_names_sql=evaluation_names_sql,
                     created_after_sql=created_after_sql,
-                    joined_after_sql=result_after_sql,
+                    result_after_sql=result_after_sql,
                 ),
                 parameters=parameters,
             )
@@ -113,74 +124,6 @@ class ClickHouseEvaluationRollupRepository(EvaluationRollupRepository):
         return rollups
 
 
-def _evaluation_name_parameters(evaluation_names: list[str]) -> tuple[str, dict[str, str]]:
-    parameters = {f"evaluation_name_{index}": evaluation_name for index, evaluation_name in enumerate(evaluation_names)}
-    return ", ".join(f"%({name})s" for name in parameters), parameters
-
-
-def _require_created_after_entries(
-    evaluation_names: list[str],
-    created_after_by_name: dict[str, datetime | None],
-) -> None:
-    missing = [evaluation_name for evaluation_name in evaluation_names if evaluation_name not in created_after_by_name]
-    if missing:
-        raise MissingCreatedAfterError(f"created_after_by_name is missing entries for: {', '.join(missing)}")
-
-
-def _created_after_bound_sql(
-    evaluation_names: list[str],
-    created_after_by_name: dict[str, datetime | None],
-) -> tuple[str, dict[str, int]]:
-    """Per-name ``event_ts`` lower bounds; a deleted Evaluation's name can be reused by a new one."""
-    bounded: list[tuple[int, datetime]] = []
-    for index, name in enumerate(evaluation_names):
-        created_after = created_after_by_name[name]
-        if created_after is not None:
-            bounded.append((index, created_after))
-    if not bounded:
-        return "", {}
-    parameters = {f"created_after_{index}": to_unix_micros(created_after) for index, created_after in bounded}
-    if len(bounded) == 1 and len(evaluation_names) == 1:
-        clauses = ["event_ts >= fromUnixTimestamp64Micro(%(created_after_0)s)"]
-    else:
-        clauses = [
-            f"(evaluation_name != %(evaluation_name_{index})s"
-            f" OR event_ts >= fromUnixTimestamp64Micro(%(created_after_{index})s))"
-            for index, _created_after in bounded
-        ]
-    return "".join(f" AND {clause}" for clause in clauses), parameters
-
-
-# Spans store ingest time at microseconds; evaluator results store it at milliseconds.
-_SPAN_INGESTED_AFTER = "event_ts >= fromUnixTimestamp64Micro(%(created_after_{index})s)"
-_RESULT_INGESTED_AFTER = "ingested_at >= toDateTime64(fromUnixTimestamp64Micro(%(created_after_{index})s), 3)"
-
-
-def _joined_lifetime_sql(
-    time_expr: str,
-    evaluation_names: list[str],
-    created_after_by_name: dict[str, datetime | None],
-) -> str:
-    """Restrict rows joined by session id to the session's own Evaluation lifetime.
-
-    A reused session id would otherwise pull in spans and scores ingested for the deleted namesake.
-    A name without a bound keeps every row.
-    """
-    bounded = [index for index, name in enumerate(evaluation_names) if created_after_by_name[name] is not None]
-    if not bounded:
-        return ""
-    parts = [
-        "(session_id IN (SELECT session_id FROM scoped_sessions"
-        f" WHERE evaluation_name = %(evaluation_name_{index})s) AND {time_expr.format(index=index)})"
-        for index in bounded
-    ]
-    unbounded = [index for index in range(len(evaluation_names)) if index not in bounded]
-    if unbounded:
-        names = ", ".join(f"%(evaluation_name_{index})s" for index in unbounded)
-        parts.append(f"session_id IN (SELECT session_id FROM scoped_sessions WHERE evaluation_name IN ({names}))")
-    return " AND (" + " OR ".join(parts) + ")"
-
-
 def _scoped_sessions_sql(trace_index_table: str, evaluation_names_sql: str, created_after_sql: str) -> str:
     return f"""
         SELECT
@@ -188,7 +131,9 @@ def _scoped_sessions_sql(trace_index_table: str, evaluation_names_sql: str, crea
             evaluation_name,
             session_id,
             test_case_name,
-            latency_ms
+            latency_ms,
+            eval_session_id,
+            root_started_at AS start_time
         FROM {trace_index_table} FINAL
         WHERE workspace = %(workspace)s
             AND is_deleted = 0
@@ -205,12 +150,13 @@ def _run_counts_sql(trace_index_table: str, evaluation_names_sql: str, created_a
     return f"""
         WITH scoped_sessions AS (
             {_scoped_sessions_sql(trace_index_table, evaluation_names_sql, created_after_sql)}
-        )
+        ),
+        {EVAL_SESSION_JOIN_CTES_SQL}
         SELECT
             evaluation_name,
             count() AS run_count,
             uniqExactIf(test_case_name, test_case_name != '') AS test_case_count
-        FROM scoped_sessions
+        FROM displayed_sessions
         GROUP BY evaluation_name
         ORDER BY evaluation_name ASC
     """
@@ -260,12 +206,13 @@ def _score_rollups_sql(
     evaluator_results_table: str,
     evaluation_names_sql: str,
     created_after_sql: str,
-    joined_after_sql: str = "",
+    result_after_sql: str = "",
 ) -> str:
     """Test-case-weighted score distribution per (evaluation, evaluator).
 
     A pipeline of CTEs, each built by its own helper below — read top to bottom:
       scoped_sessions    — the in-scope sessions (deduped)
+      session_owners     — each session's owner; displayed_sessions keeps the owners (EVAL_SESSION_JOIN_CTES_SQL)
       session_scores     — stage 1: one value per (session, evaluator)
       test_case_sessions — attempts per test case (the fixed denominator)
       evaluators         — the evaluator axis of the per-test-case grid
@@ -279,14 +226,15 @@ def _score_rollups_sql(
         scoped_sessions AS (
             {_scoped_sessions_sql(trace_index_table, evaluation_names_sql, created_after_sql)}
         ),
+        {EVAL_SESSION_JOIN_CTES_SQL},
         session_scores AS (
-            {_session_scores_cte(evaluator_results_table, joined_after_sql)}
+            {_session_scores_cte(evaluator_results_table, result_after_sql)}
         ),
         test_case_sessions AS (
             {_test_case_sessions_cte()}
         ),
         evaluators AS (
-            {_evaluators_cte(evaluator_results_table, joined_after_sql)}
+            {_evaluators_cte(evaluator_results_table, result_after_sql)}
         ),
         test_case_scores AS (
             {_test_case_scores_cte()}
@@ -307,36 +255,40 @@ _FAILED_RESULT_PREDICATE = "status = 'FAILED'"
 
 
 def _sessions_join_scored_results(
-    evaluator_results_table: str, *, columns: str, include_failed: bool = False, joined_after_sql: str = ""
+    evaluator_results_table: str, *, columns: str, include_failed: bool = False, result_after_sql: str = ""
 ) -> str:
-    """Join scoped ``sessions`` to their scored evaluator_results (NUMERIC/BOOLEAN, non-null values).
+    """Join displayed ``sessions`` to the scored evaluator_results of the sessions they own (NUMERIC/BOOLEAN, non-null values).
 
     ``columns`` is the projection taken from evaluator_results ("name, value" or "name"). The inner
     subquery pre-filters to scoped sessions so ClickHouse prunes evaluator_results before the join, and
-    the trailing WHERE keeps only sessions that carry a test_case_name — the ones the rollup is over.
+    the trailing WHERE keeps only sessions that carry a test_case_name — the ones the rollup is over — and,
+    through ``result_after_sql``, only results ingested since the displayed session's Evaluation was created.
     ``include_failed`` also admits FAILED results, which carry no value, so a session whose evaluator
     only failed still joins: as a zero in the score pipeline and as a counted failure.
     """
     predicate = (
         f"(({_SCORED_RESULT_PREDICATE}) OR {_FAILED_RESULT_PREDICATE})" if include_failed else _SCORED_RESULT_PREDICATE
     )
-    return f"""FROM scoped_sessions AS sessions
+    return f"""FROM displayed_sessions AS sessions
+            INNER JOIN session_owners AS owners
+                ON sessions.evaluation_name = owners.evaluation_name
+                AND sessions.session_id = owners.owner_session_id
             INNER JOIN (
-                SELECT workspace, session_id, {columns}
+                SELECT workspace, session_id, ingested_at, {columns}
                 FROM {evaluator_results_table} FINAL
                 WHERE workspace = %(workspace)s
                     AND (workspace, session_id) IN (
                         SELECT DISTINCT workspace, session_id
                         FROM scoped_sessions
-                    ){joined_after_sql}
+                    )
                     AND {predicate}
             ) AS results
                 ON sessions.workspace = results.workspace
-                AND sessions.session_id = results.session_id
-            WHERE sessions.test_case_name != ''"""
+                AND owners.session_id = results.session_id
+            WHERE sessions.test_case_name != ''{result_after_sql}"""
 
 
-def _session_scores_cte(evaluator_results_table: str, joined_after_sql: str = "") -> str:
+def _session_scores_cte(evaluator_results_table: str, result_after_sql: str = "") -> str:
     """Stage 1 — reduce each (session, evaluator) to one value by averaging its result rows.
 
     Averaging first means a session that emitted the same evaluator more than once counts once, so it
@@ -351,7 +303,7 @@ def _session_scores_cte(evaluator_results_table: str, joined_after_sql: str = ""
                 results.name AS evaluator_name,
                 avg(results.value) AS value,
                 max(results.status = 'FAILED') AS failed
-            {_sessions_join_scored_results(evaluator_results_table, columns="name, value, status", include_failed=True, joined_after_sql=joined_after_sql)}
+            {_sessions_join_scored_results(evaluator_results_table, columns="name, value, status", include_failed=True, result_after_sql=result_after_sql)}
             GROUP BY sessions.evaluation_name, sessions.session_id, sessions.test_case_name, results.name"""
 
 
@@ -366,12 +318,12 @@ def _test_case_sessions_cte() -> str:
                 evaluation_name,
                 test_case_name AS test_case_key,
                 count(DISTINCT session_id) AS session_count
-            FROM scoped_sessions
+            FROM displayed_sessions
             WHERE test_case_name != ''
             GROUP BY evaluation_name, test_case_name"""
 
 
-def _evaluators_cte(evaluator_results_table: str, joined_after_sql: str = "") -> str:
+def _evaluators_cte(evaluator_results_table: str, result_after_sql: str = "") -> str:
     """Distinct (evaluation, evaluator) pairs — the evaluator axis of the per-test-case grid.
 
     Sourced from evaluator_results rather than ``FROM session_scores``: ClickHouse re-executes a CTE on
@@ -382,7 +334,7 @@ def _evaluators_cte(evaluator_results_table: str, joined_after_sql: str = "") ->
             SELECT DISTINCT
                 sessions.evaluation_name AS evaluation_name,
                 results.name AS evaluator_name
-            {_sessions_join_scored_results(evaluator_results_table, columns="name", include_failed=True, joined_after_sql=joined_after_sql)}"""
+            {_sessions_join_scored_results(evaluator_results_table, columns="name", include_failed=True, result_after_sql=result_after_sql)}"""
 
 
 def _test_case_scores_cte() -> str:
@@ -431,7 +383,7 @@ def _current_session_span_metrics_sql(spans_table: str, joined_after_sql: str = 
                 workspace,
                 source_format,
                 trace_id,
-                argMax(session_id, (event_ts, is_deleted)) AS dedup_session_id,
+                session_id AS dedup_session_id,
                 argMax({USAGE_TIER_EXPRESSION}, (event_ts, is_deleted)) AS usage_tier,
                 argMax({USAGE_SUPERSEDED_EXPRESSION}, (event_ts, is_deleted)) AS usage_superseded,
                 argMax(attributes_number[%(cost_key)s], (event_ts, is_deleted)) AS cost_value,
@@ -447,7 +399,7 @@ def _current_session_span_metrics_sql(spans_table: str, joined_after_sql: str = 
             FROM {spans_table}
             WHERE workspace = %(workspace)s
                 AND (workspace, session_id) IN (SELECT DISTINCT workspace, session_id FROM scoped_sessions){joined_after_sql}
-            GROUP BY workspace, source_format, trace_id, external_span_id, id
+            GROUP BY workspace, session_id, source_format, trace_id, external_span_id, id
         )
     """
 
@@ -463,12 +415,15 @@ def _metric_rollups_sql(
     # Two-level rollup: per-attempt cost/latency, then averaged per test case (avg per attempt — the
     # number must not scale with k), then the distribution across test cases (test-case-weighted).
     # Attempts with no cost/latency are excluded from a test case's average rather than counted as zero;
-    # sessions with no test_case_name aren't attributable to a test case, so they're dropped.
+    # sessions with no test_case_name aren't attributable to a test case, so they're dropped. Metrics follow the
+    # displayed sessions; agent/model names cover every session that ran, so the stored name facets don't depend on
+    # which session of a row is displayed.
     return f"""
         WITH
         scoped_sessions AS (
             {_scoped_sessions_sql(trace_index_table, evaluation_names_sql, created_after_sql)}
         ),
+        {EVAL_SESSION_JOIN_CTES_SQL},
         current_session_spans AS {_current_session_span_metrics_sql(spans_table, joined_after_sql)},
         span_tiers AS (
             SELECT
@@ -516,7 +471,10 @@ def _metric_rollups_sql(
                 ) AS tokens,
                 arrayDistinct(arrayFlatten(groupArray(spans.model_names))) AS model_names,
                 arrayDistinct(arrayFlatten(groupArray(spans.agent_names))) AS agent_names,
-                arrayDistinct(arrayFlatten(groupArray(spans.agent_versions))) AS agent_versions
+                arrayDistinct(arrayFlatten(groupArray(spans.agent_versions))) AS agent_versions,
+                (sessions.evaluation_name, sessions.session_id) IN (
+                    SELECT evaluation_name, session_id FROM displayed_sessions
+                ) AS displayed
             FROM scoped_sessions AS sessions
             LEFT JOIN trace_usage AS spans
                 ON sessions.workspace = spans.workspace
@@ -528,9 +486,11 @@ def _metric_rollups_sql(
             SELECT
                 evaluation_name,
                 test_case_key,
-                if(countIf(isNotNull(cost_usd)) = 0, NULL, avgIf(cost_usd, isNotNull(cost_usd))) AS cost_usd,
-                if(countIf(isNotNull(latency_ms)) = 0, NULL, avgIf(latency_ms, isNotNull(latency_ms))) AS latency_ms,
-                if(countIf(isNotNull(tokens)) = 0, NULL, avgIf(tokens, isNotNull(tokens))) AS tokens,
+                if(countIf(displayed AND isNotNull(cost_usd)) = 0, NULL, avgIf(cost_usd, displayed AND isNotNull(cost_usd))) AS cost_usd,
+                if(
+                    countIf(displayed AND isNotNull(latency_ms)) = 0, NULL, avgIf(latency_ms, displayed AND isNotNull(latency_ms))
+                ) AS latency_ms,
+                if(countIf(displayed AND isNotNull(tokens)) = 0, NULL, avgIf(tokens, displayed AND isNotNull(tokens))) AS tokens,
                 arrayDistinct(arrayFlatten(groupArray(model_names))) AS model_names,
                 arrayDistinct(arrayFlatten(groupArray(agent_names))) AS agent_names,
                 arrayDistinct(arrayFlatten(groupArray(agent_versions))) AS agent_versions

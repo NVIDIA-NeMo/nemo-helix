@@ -2,14 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { ThreadAssistantMessagePart } from '@assistant-ui/react';
-import {
-  appendCompletionDeltaParts,
-  getWorkDetailsMessageParts,
-} from '@nemo/common/src/components/AssistantChat/completionSections';
-import {
-  ASSISTANT_COLLAPSED_STUDIO_DETAILS_TOOL_NAME,
-  ASSISTANT_WORK_DETAILS_LABEL,
-} from '@nemo/common/src/components/AssistantChat/toolParts';
+import { appendCompletionDeltaParts } from '@nemo/common/src/components/AssistantChat/completionSections';
 
 const fold = (
   deltas: readonly Parameters<typeof appendCompletionDeltaParts>[1][]
@@ -63,39 +56,76 @@ describe('appendCompletionDeltaParts', () => {
 
     expect(part).toEqual(expect.objectContaining({ args: {}, argsText: '{"a' }));
   });
-});
 
-describe('getWorkDetailsMessageParts', () => {
-  it('groups reasoning and tool calls into work details and keeps the final answer', () => {
-    const parts = getWorkDetailsMessageParts(
-      fold([
-        { reasoning: 'Plan.' },
-        { text: 'Looking it up.' },
-        { toolCalls: [{ index: 0, id: 'call_a', function: { name: 'search', arguments: '{}' } }] },
-        { text: 'It is sunny.' },
-      ])
-    );
-
-    expect(parts).toHaveLength(2);
-    expect(parts[0]).toEqual(
-      expect.objectContaining({
-        toolName: ASSISTANT_COLLAPSED_STUDIO_DETAILS_TOOL_NAME,
-        args: {
-          label: ASSISTANT_WORK_DETAILS_LABEL,
-          parts: [
-            { type: 'reasoning', text: 'Plan.' },
-            { type: 'text', text: 'Looking it up.' },
-            expect.objectContaining({ type: 'tool-call', toolName: 'search' }),
-          ],
+  it('folds model and tool steps into parts, keeping each subagent’s parts together', () => {
+    const a = { agent: 'researcher', agent_id: 'a' };
+    const parts = fold([
+      { step: { id: 'm1', kind: 'model', name: 'nemotron', status: 'running' } },
+      {
+        step: { id: 'm1', kind: 'model', name: 'nemotron', status: 'succeeded', duration_ms: 900 },
+      },
+      { reasoning: 'Delegating.' },
+      {
+        step: {
+          id: 't1',
+          kind: 'tool',
+          name: 'lookup',
+          status: 'running',
+          ...a,
         },
-      })
-    );
-    expect(parts[1]).toEqual({ type: 'text', text: 'It is sunny.' });
-  });
+      },
+      {
+        step: {
+          id: 't2',
+          kind: 'tool',
+          name: 'lookup',
+          status: 'running',
+          agent: '',
+          agent_id: 'b',
+        },
+      },
+      {
+        step: {
+          id: 'm2',
+          kind: 'model',
+          name: 'nemotron',
+          status: 'succeeded',
+          ...a,
+        },
+      },
+      {
+        step: {
+          id: 't1',
+          kind: 'tool',
+          name: 'lookup',
+          status: 'failed',
+          error_type: 'HTTPStatusError',
+          http_status: 404,
+          ...a,
+        },
+      },
+    ]);
 
-  it('returns replies without tool calls unchanged', () => {
-    const parts = fold([{ reasoning: 'Hmm.' }, { text: 'Answer.' }]);
-
-    expect(getWorkDetailsMessageParts(parts)).toBe(parts);
+    expect(parts).toEqual([
+      expect.objectContaining({
+        toolCallId: 'm1',
+        result: '',
+        artifact: { stepKind: 'model', durationMs: 900 },
+      }),
+      { type: 'reasoning', text: 'Delegating.' },
+      {
+        type: 'tool-call',
+        toolCallId: 't1',
+        toolName: 'lookup',
+        args: {},
+        argsText: '',
+        artifact: { stepKind: 'tool', errorType: 'HTTPStatusError', httpStatus: 404 },
+        parentId: 'a:researcher',
+        result: '',
+        isError: true,
+      },
+      expect.objectContaining({ toolCallId: 'm2', parentId: 'a:researcher', isError: false }),
+      expect.objectContaining({ toolCallId: 't2', parentId: 'b:subagent' }),
+    ]);
   });
 });

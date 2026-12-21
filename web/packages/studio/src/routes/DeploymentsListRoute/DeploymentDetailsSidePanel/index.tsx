@@ -18,7 +18,8 @@ import { useLiveSeconds } from '@nemo/common/src/hooks/useLiveSeconds';
 import { formatTimeInSeconds, utcToLocalDate } from '@nemo/common/src/utils/date';
 import { useModelsGetDeploymentConfigVersion } from '@nemo/sdk/generated/platform/model-deployment-configs';
 import { useModelsGetLatestDeployment } from '@nemo/sdk/generated/platform/model-deployments';
-import { type ModelDeployment, ModelDeploymentStatus } from '@nemo/sdk/generated/platform/schema';
+import type { ModelDeployment } from '@nemo/sdk/generated/platform/schema';
+import { ModelDeploymentStatus } from '@nemo/sdk/generated/platform/schema/ModelDeploymentStatus';
 import { Banner, Button, Flex, SidePanel, Stack, Text } from '@nvidia/foundations-react-core';
 import { ErrorMessageWithRetry } from '@studio/components/ErrorMessageWithRetry';
 import { Loading } from '@studio/components/Layouts/Loading';
@@ -38,7 +39,9 @@ function isStatusMessageError(status: ModelDeploymentStatus | undefined): boolea
 
 /** Statuses where deployment work has finished (show fixed duration, not a live timer). */
 function isDeploymentTerminalStatus(status: ModelDeploymentStatus | undefined): boolean {
-  if (!status) return false;
+  if (!status) {
+    return false;
+  }
   return (
     status === ModelDeploymentStatus.READY ||
     status === ModelDeploymentStatus.ERROR ||
@@ -97,7 +100,9 @@ export const DeploymentDetailsSidePanel: FC<DeploymentDetailsSidePanelProps> = (
     });
 
   const displayDeployment = useMemo((): DeploymentDetailsSidePanelDeployment | null => {
-    if (!data) return null;
+    if (!data) {
+      return null;
+    }
     const description = deploymentConfig?.description;
     return {
       ...data,

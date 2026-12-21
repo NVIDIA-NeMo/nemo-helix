@@ -45,13 +45,10 @@ from nhx.core.jobs.app.constants import (  # noqa: E402
 )
 from nhx.core.jobs.app.providers import ContainerSpec, CPUExecutionProvider  # noqa: E402
 from nhx.core.jobs.app.schemas import HelixJobStepSpec  # noqa: E402
-from nhx.core.jobs.controllers.backends.openshell import (  # noqa: E402
-    OpenShellJobBackend,
-    OpenShellJobExecutionProfileConfig,
-)
-from nhx.core.jobs.controllers.backends.openshell.backend import _sandbox_name  # noqa: E402
+from nhx.core.jobs.controllers.backends.openshell import OpenShellJobExecutionProfileConfig  # noqa: E402
+from nhx.core.jobs.controllers.backends.openshell.backend import OpenShellJobBackend, _sandbox_name  # noqa: E402
 from nhx.core.jobs.controllers.backends.openshell.policy import PLATFORM_EGRESS_KEY  # noqa: E402
-from nhx.core.jobs.controllers.backends.registry import BackendKey, backend_registry  # noqa: E402
+from nhx.core.jobs.controllers.backends.registry import BACKEND_LOADERS, BackendKey  # noqa: E402
 from openshell._proto import openshell_pb2 as pb  # noqa: E402  ty: ignore[unresolved-import]
 
 GATEWAY = os.environ.get("OPENSHELL_GATEWAY_ENDPOINT", "http://127.0.0.1:17670")
@@ -87,7 +84,7 @@ def _gateway_reachable(endpoint: str) -> bool:
 
 pytestmark = [
     pytest.mark.skipif(
-        backend_registry.get(BackendKey("cpu", "openshell")) is not OpenShellJobBackend,
+        BACKEND_LOADERS[BackendKey("cpu", "openshell")]() is not OpenShellJobBackend,
         reason="OpenShell backend not registered",
     ),
     pytest.mark.skipif(not _gateway_reachable(GATEWAY), reason=f"OpenShell gateway not reachable at {GATEWAY}"),
@@ -254,6 +251,17 @@ def test_cleanup_reclaims_completed_sandbox_for_terminal_step(backend: OpenShell
     backend.cleanup_steps()
 
     assert _sandbox_gone(backend, name), f"completed sandbox {name} not reclaimed by cleanup"
+
+
+def test_default_policy_allows_reading_cgroup_limits(backend: OpenShellJobBackend) -> None:
+    # Runtimes size themselves from these cgroup v2 limit files; DuckDB aborts when
+    # Landlock denies the open. cat exits nonzero if either cannot be read.
+    step = _step()
+    _create_sandbox(backend, step, ["/bin/cat", "/sys/fs/cgroup/cpu.max", "/sys/fs/cgroup/memory.max"])
+
+    update = _sync_until(backend, step, {HelixJobStatus.COMPLETED, HelixJobStatus.ERROR})
+
+    assert update.status == HelixJobStatus.COMPLETED, update.status_details
 
 
 # Fetches EGRESS_TEST_HOST over HTTPS; exits 0 only when the request goes through.

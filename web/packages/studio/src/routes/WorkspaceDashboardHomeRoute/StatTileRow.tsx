@@ -3,20 +3,19 @@
 
 import { StatTile } from '@nemo/common/src/components/StatTile';
 import { ENTITY_ICONS } from '@nemo/common/src/constants/entityIcons';
-import { Grid } from '@nvidia/foundations-react-core';
+import { Grid, Stack } from '@nvidia/foundations-react-core';
 import {
   CUSTOMIZER_ENABLED,
   EVALS_ENABLED,
   EXPERIMENT_ENABLED,
-  OPTIMIZER_ENABLED,
 } from '@studio/constants/environment';
 import {
   getAgentsListRoute,
   getCustomizationJobListRoute,
   getEvaluationResultsRoute,
   getExperimentRoute,
-  getOptimizerRoute,
 } from '@studio/routes/utils';
+import { ServicesDegradedBanner } from '@studio/routes/WorkspaceDashboardHomeRoute/ServicesDegradedBanner';
 import {
   useDashboardStatCounts,
   type DashboardStatCount,
@@ -30,7 +29,6 @@ export interface StatTileRowProps {
    * how the row degrades as individual sections are disabled.
    */
   agentsEnabled?: boolean;
-  optimizerEnabled?: boolean;
   evalsEnabled?: boolean;
   experimentEnabled?: boolean;
   customizerEnabled?: boolean;
@@ -45,8 +43,6 @@ interface StatTileConfig {
   readonly count: DashboardStatCount;
 }
 
-// A failed fetch must never look like a confirmed "0" — both show the same
-// placeholder, and StatTile's border tints red for the error case.
 const formatCount = ({ isLoading, isError, value }: DashboardStatCount) =>
   isLoading || isError ? '—' : String(value ?? 0);
 
@@ -58,14 +54,12 @@ const TILE_MIN_WIDTH = '200px';
 export const StatTileRow: FC<StatTileRowProps> = ({
   workspace,
   agentsEnabled = true,
-  optimizerEnabled = OPTIMIZER_ENABLED,
   evalsEnabled = EVALS_ENABLED,
   experimentEnabled = EXPERIMENT_ENABLED,
   customizerEnabled = CUSTOMIZER_ENABLED,
 }) => {
   const counts = useDashboardStatCounts(workspace, {
     agents: agentsEnabled,
-    insights: optimizerEnabled,
     testCases: evalsEnabled,
     experiments: experimentEnabled,
     customModels: customizerEnabled,
@@ -79,14 +73,6 @@ export const StatTileRow: FC<StatTileRowProps> = ({
       icon: <ENTITY_ICONS.agents className="size-4" />,
       to: getAgentsListRoute(workspace),
       count: counts.agents,
-    },
-    {
-      key: 'insights',
-      enabled: optimizerEnabled,
-      label: 'Insights',
-      icon: <ENTITY_ICONS.optimizerInsights className="size-4" />,
-      to: getOptimizerRoute(workspace),
-      count: counts.insights,
     },
     {
       key: 'test-cases',
@@ -120,18 +106,20 @@ export const StatTileRow: FC<StatTileRowProps> = ({
   }
 
   return (
-    <Grid colMinWidth={TILE_MIN_WIDTH} gap="density-md">
-      {visibleTiles.map((tile) => (
-        <StatTile
-          key={tile.key}
-          variant="actionable"
-          label={tile.label}
-          value={formatCount(tile.count)}
-          icon={tile.icon}
-          to={tile.to}
-          status={tile.count.isError ? 'error' : undefined}
-        />
-      ))}
-    </Grid>
+    <Stack gap="density-md">
+      {visibleTiles.some((tile) => tile.count.isError) && <ServicesDegradedBanner />}
+      <Grid colMinWidth={TILE_MIN_WIDTH} gap="density-md">
+        {visibleTiles.map((tile) => (
+          <StatTile
+            key={tile.key}
+            variant="actionable"
+            label={tile.label}
+            value={formatCount(tile.count)}
+            icon={tile.icon}
+            to={tile.to}
+          />
+        ))}
+      </Grid>
+    </Stack>
   );
 };

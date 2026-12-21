@@ -16,7 +16,9 @@ interface ReconChecklistProps {
 // The benign-suite recon steps as a checklist. agent-hardener emits one event per finished recon node, so every
 // received step is complete; a trailing spinner shows while more work is still in flight.
 export const ReconChecklist: FC<ReconChecklistProps> = ({ steps, busy, activity }) => {
-  if (steps.length === 0 && !busy) return null;
+  if (steps.length === 0 && !busy) {
+    return null;
+  }
   return (
     <Stack gap="2">
       <Text kind="body/semibold/sm" className="uppercase tracking-wide text-subtle">

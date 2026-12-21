@@ -10,8 +10,10 @@ dependencies (sqlalchemy, etc.) or internal platform logic.
 
 from __future__ import annotations
 
+import warnings
 from pathlib import Path
 from typing import Annotated, ClassVar, Literal, Self
+from urllib.parse import urlsplit
 
 from nemo_helix_plugin.config import LOOPBACK_ADDRESSES as LOOPBACK_ADDRESSES
 from nemo_helix_plugin.config import NHX_CONFIG_FILE_PATH_DEFAULT as NHX_CONFIG_FILE_PATH_DEFAULT
@@ -36,8 +38,8 @@ from nemo_helix_plugin.config import get_service_config_prefix as get_service_co
 from nemo_helix_plugin.config import internal_field as internal_field
 from nemo_helix_plugin.config import register_platform_config_class as register_platform_config_class
 from nhx.common.config.paths import nhx_user_data_dir
-from pydantic import Field, field_validator, model_validator
-from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
+from pydantic_settings import NoDecode, SettingsConfigDict
 from sqlalchemy.engine import URL
 
 # Kept here for backward compat (used by services and tests)
@@ -68,23 +70,57 @@ class HelixConfig(_PluginHelixConfig):
 Configuration.register_platform_config_class(HelixConfig)
 
 
-class OIDCPublicClientConfig(BaseSettings):
+OIDCTokenSource = Literal["access_token", "id_token"]
+
+
+class _NestedAuthConfig(BaseModel):
+    """Base for settings nested under AuthConfig.
+
+    Plain models, not BaseSettings: AuthConfig reads their values from YAML or NHX_AUTH_<SECTION>__<FIELD>, and a
+    nested BaseSettings would also read bare variables such as ENABLED or CLIENT_ID from the environment.
+    The config keeps BaseSettings' strictness: unknown keys are refused and defaults are validated.
+    """
+
+    model_config = ConfigDict(extra="forbid", validate_default=True)
+
+
+class OIDCPublicClientConfig(_NestedAuthConfig):
     """Public OIDC client used by browser and device-based applications."""
 
     client_id: str
     server_side_sessions: bool = False
+    token_exchange: bool = Field(
+        default=False,
+        description="Enable provider token exchange using this public client ID and its configured bearer token source.",
+    )
     authorization_endpoint: str | None = None
     token_endpoint: str | None = None
     device_authorization_endpoint: str | None = None
-    bearer_token_source: Literal["access_token"] = "access_token"
+    bearer_token_source: OIDCTokenSource = "access_token"
     default_scopes: str = "openid profile email offline_access"
     scope_prefix: str | None = None
     device_authorization_requires_device_id: bool = False
     device_authorization_display_name: str | None = None
     device_token_request_includes_scope: bool = True
+    refresh_token_includes_scope: bool = Field(
+        default=False,
+        description=(
+            "Include the scope parameter on brokered provider refresh_token requests. "
+            "Disabled by default per RFC 6749 section 6; enable for multi-resource v2.0 "
+            "providers such as Microsoft Entra ID that require scope on refresh."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def validate_broker_token_endpoint(self) -> Self:
+        if self.server_side_sessions and self.token_endpoint is not None:
+            endpoint = urlsplit(self.token_endpoint)
+            if endpoint.scheme != "https" or not endpoint.hostname:
+                raise ValueError("Brokered public OIDC token_endpoint must be an HTTPS URL")
+        return self
 
 
-class OIDCConfidentialClientConfig(BaseSettings):
+class OIDCConfidentialClientConfig(_NestedAuthConfig):
     """Confidential OIDC client whose secret is held by the auth service."""
 
     client_id: str
@@ -92,9 +128,26 @@ class OIDCConfidentialClientConfig(BaseSettings):
     login_redirect_uri: str
     authorization_endpoint: str | None = None
     token_endpoint: str | None = None
-    bearer_token_source: Literal["access_token"] = "access_token"
+    bearer_token_source: OIDCTokenSource = "access_token"
     default_scopes: str = "openid profile email offline_access"
     scope_prefix: str | None = None
+    refresh_token_includes_scope: bool = Field(
+        default=False,
+        description=(
+            "Include the scope parameter on brokered provider refresh_token requests. "
+            "Disabled by default per RFC 6749 section 6; enable for multi-resource v2.0 "
+            "providers such as Microsoft Entra ID that require scope on refresh."
+        ),
+    )
+
+    @field_validator("token_endpoint")
+    @classmethod
+    def require_https_token_endpoint(cls, value: str | None) -> str | None:
+        if value is not None:
+            endpoint = urlsplit(value)
+            if endpoint.scheme != "https" or not endpoint.hostname:
+                raise ValueError("Confidential OIDC token_endpoint must be an HTTPS URL")
+        return value
 
     @model_validator(mode="before")
     @classmethod
@@ -107,13 +160,45 @@ class OIDCConfidentialClientConfig(BaseSettings):
         return values
 
 
-class OIDCServerSessionsConfig(BaseSettings):
-    """Shared encryption configuration for server-managed OIDC sessions."""
+class OIDCServerSessionsConfig(_NestedAuthConfig):
+    """Configuration for server-managed OIDC sessions."""
 
     encryption_key_env_var: str
+    web_session_ttl_seconds: int = Field(
+        default=30 * 24 * 60 * 60,
+        ge=1,
+        description="Maximum lifetime of a Studio browser session after sign-in.",
+    )
+    broker_refresh_ttl_seconds: int = Field(
+        default=30 * 24 * 60 * 60,
+        ge=1,
+        description="Lifetime of each Helix CLI refresh handle after issuance.",
+    )
+    web_session_allowed_origins: list[str] = Field(
+        default_factory=list,
+        description="Additional exact Studio origins trusted to use server-side session cookies.",
+    )
+
+    @field_validator("web_session_allowed_origins")
+    @classmethod
+    def validate_web_session_origins(cls, origins: list[str]) -> list[str]:
+        for origin in origins:
+            parts = urlsplit(origin)
+            if (
+                parts.scheme not in ("http", "https")
+                or not parts.hostname
+                or "*" in parts.netloc
+                or parts.username is not None
+                or parts.password is not None
+                or parts.path not in ("", "/")
+                or parts.query
+                or parts.fragment
+            ):
+                raise ValueError("Studio session origins must be exact HTTP or HTTPS origins")
+        return origins
 
 
-class OIDCWorkloadConfig(BaseSettings):
+class OIDCWorkloadConfig(_NestedAuthConfig):
     """OIDC workload identity token-exchange client."""
 
     client_id: str
@@ -128,10 +213,24 @@ class OIDCWorkloadConfig(BaseSettings):
     subject_jwks_uri: str | None = None
     subject_issuers: list[str] = Field(default_factory=list)
     subject_jwks_cache_ttl_seconds: int = Field(default=3600, ge=0)
-    kubernetes_token_review_enabled: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def discard_deprecated_token_review_toggle(cls, values: object) -> object:
+        if not isinstance(values, dict) or "kubernetes_token_review_enabled" not in values:
+            return values
+        values = dict(values)
+        TypeAdapter(bool).validate_python(values.pop("kubernetes_token_review_enabled"))
+        warnings.warn(
+            "auth.oidc.workload.kubernetes_token_review_enabled is deprecated and ignored. "
+            "Delete this key. Kubernetes workload token exchange uses signed pod tokens and namespaced pod reads.",
+            FutureWarning,
+            stacklevel=2,
+        )
+        return values
 
 
-class OIDCConfig(BaseSettings):
+class OIDCConfig(_NestedAuthConfig):
     """OIDC identity-provider and client-profile configuration."""
 
     _REMOVED_CLIENT_FIELDS: ClassVar[dict[str, str]] = {
@@ -164,7 +263,7 @@ class OIDCConfig(BaseSettings):
         "workload_subject_jwks_uri": "workload.subject_jwks_uri",
         "workload_subject_issuers": "workload.subject_issuers",
         "workload_subject_jwks_cache_ttl_seconds": "workload.subject_jwks_cache_ttl_seconds",
-        "workload_kubernetes_token_review_enabled": "workload.kubernetes_token_review_enabled",
+        "workload_kubernetes_token_review_enabled": "workload",
     }
 
     enabled: bool = Field(
@@ -189,6 +288,33 @@ class OIDCConfig(BaseSettings):
     confidential_client: OIDCConfidentialClientConfig | None = None
     server_sessions: OIDCServerSessionsConfig | None = None
     workload: OIDCWorkloadConfig | None = None
+
+    @property
+    def token_exchange_client_id(self) -> str | None:
+        public_client = self.public_client
+        if public_client is not None and public_client.token_exchange:
+            return public_client.client_id
+        return None
+
+    @property
+    def user_token_signing_enabled(self) -> bool:
+        return self.brokered_login_enabled or self.token_exchange_client_id is not None
+
+    @property
+    def brokered_login_enabled(self) -> bool:
+        return self.confidential_client is not None or (
+            self.public_client is not None and self.public_client.server_side_sessions
+        )
+
+    @property
+    def broker_id_token_client_ids(self) -> frozenset[str]:
+        return frozenset(
+            client.client_id
+            for client in (self.public_client, self.confidential_client)
+            if client is not None
+            and client.bearer_token_source == "id_token"
+            and (isinstance(client, OIDCConfidentialClientConfig) or client.server_side_sessions)
+        )
 
     jwks_uri: str | None = Field(
         default=None,
@@ -238,10 +364,19 @@ class OIDCConfig(BaseSettings):
 
     @model_validator(mode="after")
     def validate_interactive_clients(self) -> Self:
-        sessions_required = self.confidential_client is not None or (
-            self.public_client is not None and self.public_client.server_side_sessions
-        )
-        if sessions_required and self.server_sessions is None:
+        for client in (self.public_client, self.confidential_client):
+            if (
+                client is not None
+                and client.bearer_token_source == "id_token"
+                and "openid" not in client.default_scopes.split()
+            ):
+                raise ValueError("bearer_token_source=id_token requires the openid scope")
+        if any(
+            client is not None and client.bearer_token_source == "id_token"
+            for client in (self.public_client, self.confidential_client)
+        ) and (not self.enabled or not self.issuer):
+            raise ValueError("bearer_token_source=id_token requires an enabled OIDC issuer")
+        if self.brokered_login_enabled and self.server_sessions is None:
             raise ValueError(
                 "auth.oidc.server_sessions.encryption_key_env_var is required for server-side OIDC sessions"
             )
@@ -258,6 +393,17 @@ class OIDCConfig(BaseSettings):
         }
         if len(prefixes) > 1:
             raise ValueError("auth.oidc public_client and confidential_client must use the same scope_prefix")
+        return self
+
+    @model_validator(mode="after")
+    def validate_token_exchange(self) -> Self:
+        client_id = self.token_exchange_client_id
+        if client_id is None:
+            return self
+        if not self.enabled or not self.issuer.strip():
+            raise ValueError("auth.oidc.public_client.token_exchange requires an enabled OIDC issuer")
+        if self.workload is not None and self.workload.client_id == client_id:
+            raise ValueError("OIDC and workload token exchange require different client_id values")
         return self
 
     @model_validator(mode="after")
@@ -313,13 +459,22 @@ class OIDCConfig(BaseSettings):
         default_factory=list,
         description="Extra audiences accepted alongside audience, for identity providers that set 'aud' to "
         "the issuing client's ID so tokens from several clients carry different values. A token is accepted "
-        "when its 'aud' claim includes audience or any of these.",
+        "when its 'aud' claim includes audience or any of these. For direct ID-token authentication "
+        "(public_client.server_side_sessions=false), Helix also accepts ID tokens for the clients listed here.",
     )
 
     email_claim: str = Field(
         default="email",
         description="JWT claim containing the principal email (maps to X-NHX-Principal-Email). "
         "Set explicitly for your IdP.",
+    )
+
+    require_verified_email: bool = Field(
+        default=True,
+        description="Trust the email claim (principal email and role-binding alias) only when the token also "
+        "carries `email_verified: true`. Otherwise the email is dropped; a token whose `subject_claim` is the "
+        "email is rejected. Set to false only if the IdP guarantees verified, immutable emails but does not "
+        "emit `email_verified`.",
     )
 
     groups_claim: str = Field(
@@ -340,8 +495,19 @@ class OIDCConfig(BaseSettings):
         "Set to 0 to disable caching.",
     )
 
+    clock_skew_leeway_seconds: int = Field(
+        default=30,
+        ge=0,
+        le=300,
+        description=(
+            "Seconds of clock difference allowed when checking a token's iat, nbf and exp claims. "
+            "Without it, a token issued a moment ago by an identity provider whose clock is slightly "
+            "ahead is rejected as not yet valid. Workload tokens and access keys use the same allowance."
+        ),
+    )
 
-class TokenSigningConfig(BaseSettings):
+
+class TokenSigningConfig(_NestedAuthConfig):
     """Shared NeMo auth-service token signing configuration."""
 
     issuer: str | None = Field(
@@ -368,7 +534,7 @@ def _default_access_key_accepted_formats() -> list[Literal["jwt"]]:
 AccessKeyAcceptedFormat = Literal["jwt"]
 
 
-class AccessKeyConfig(BaseSettings):
+class AccessKeyConfig(_NestedAuthConfig):
     """NeMo Helix Scoped Access Key configuration."""
 
     enabled: bool = Field(
@@ -479,6 +645,12 @@ class AuthConfig(create_service_config_class("auth")):  # ty: ignore[unsupported
         description="Master switch for authorization. If False, all requests are allowed.",
     )
 
+    direct_bearer_ingress: bool = Field(
+        default=False,
+        description="Use the platform API monolith as the bearer ingress. Reject unsigned identity headers "
+        "and disable gateway callouts. Requires workload token exchange; configured OIDC web sessions are resolved in-process.",
+    )
+
     policy_decision_point_base_url: str = Field(
         default="http://localhost:8080",
         description="Base URL for the Policy Decision Point (auth service or external OPA).",
@@ -542,9 +714,22 @@ class AuthConfig(create_service_config_class("auth")):  # ty: ignore[unsupported
     )
 
     @model_validator(mode="after")
+    def validate_direct_bearer_ingress(self) -> Self:
+        if self.direct_bearer_ingress:
+            if not self.enabled or self.allow_unsigned_jwt or not self.oidc.enabled or self.oidc.workload is None:
+                raise ValueError(
+                    "auth.direct_bearer_ingress requires enabled auth, signed tokens and OIDC workload exchange"
+                )
+            if self.oidc.brokered_login_enabled and not self.token_signing.private_key_file:
+                raise ValueError(
+                    "auth.direct_bearer_ingress with web sessions requires auth.token_signing.private_key_file"
+                )
+        return self
+
+    @model_validator(mode="after")
     def validate_workload_token_signing_config(self) -> Self:
         workload = self.oidc.workload
-        if workload is None:
+        if not self.enabled or workload is None:
             return self
 
         key_id = workload.token_key_id or self.token_signing.key_id
@@ -554,23 +739,23 @@ class AuthConfig(create_service_config_class("auth")):  # ty: ignore[unsupported
                 "when auth.oidc.workload is configured"
             )
         workload_private_key_file = self._normalized_private_key_file(workload.token_private_key_file)
-        access_key_private_key_file = self._normalized_private_key_file(self.token_signing.private_key_file)
-        if not workload_private_key_file and not access_key_private_key_file:
+        platform_private_key_file = self._normalized_private_key_file(self.token_signing.private_key_file)
+        if not workload_private_key_file and not platform_private_key_file:
             raise ValueError(
                 "auth.oidc.workload.token_private_key_file or auth.token_signing.private_key_file must be "
                 "configured when auth.oidc.workload is configured"
             )
         if (
-            self.access_keys.enabled
+            (self.access_keys.enabled or self.oidc.user_token_signing_enabled)
             and workload_private_key_file
-            and access_key_private_key_file
-            and workload_private_key_file != access_key_private_key_file
+            and platform_private_key_file
+            and workload_private_key_file != platform_private_key_file
             and key_id.strip() == self.token_signing.key_id.strip()
         ):
             raise ValueError(
                 "auth.oidc.workload.token_key_id must be distinct from auth.token_signing.key_id "
                 "when auth.oidc.workload.token_private_key_file differs from "
-                "auth.token_signing.private_key_file and Scoped Access Keys are enabled"
+                "auth.token_signing.private_key_file and Scoped Access Keys or OIDC user token signing are enabled"
             )
         return self
 
@@ -653,6 +838,19 @@ class DatabaseConfig(EnvironmentFirstSettings):
     connect_timeout_seconds: int = Field(
         default=30,
         description="Connection timeout in seconds. For PostgreSQL (asyncpg) and SQLite, how long to wait when connecting or acquiring a lock.",
+    )
+    pool_pre_ping: bool = Field(
+        default=False,
+        description="Test each pooled connection with a round trip before handing it out. Costs about three "
+        "database round trips per checkout; leave off unless connections are dropped without the pool noticing. "
+        "With it off, the first query on a connection the server closed fails once and the pool replaces it.",
+    )
+    pool_recycle_seconds: int = Field(
+        default=300,
+        ge=0,
+        description="Close and replace pooled PostgreSQL connections this many seconds after they were opened. "
+        "Keep it below the idle timeout of any proxy or load balancer in front of the database, so a connection "
+        "the proxy has dropped is never reused. 0 disables recycling.",
     )
     echo: bool = Field(default=False, description="Enable SQLAlchemy echo for the database connection")
 

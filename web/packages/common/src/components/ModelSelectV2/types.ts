@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import type { ModelFilterControls } from '@nemo/common/src/api/models/modelFilters';
 import type { ModelWorkspaceGroup } from '@nemo/common/src/api/models/useModels';
 import type { InferenceParametersProps } from '@nemo/common/src/components/ModelSelectV2/InferenceParameters';
+import type { ReasoningSelectProps } from '@nemo/common/src/components/ReasoningSelect';
 import type { InferenceParams, ModelEntity } from '@nemo/sdk/generated/platform/schema';
 
 export interface ModelSelection {
@@ -37,6 +39,8 @@ export interface ModelSelectParamsProps {
   paramsFields?: InferenceParametersProps['fields'];
   /** Show only the icon on the params button, for tight layouts. */
   paramsIconOnly?: boolean;
+  /** Add a reasoning choice to the params control. Omit to leave it out. */
+  paramsReasoning?: Omit<ReasoningSelectProps, 'disabled'>;
 }
 
 export interface ModelSelectProps extends ModelSelectParamsProps {
@@ -68,6 +72,8 @@ export interface ModelSelectProps extends ModelSelectParamsProps {
   doneLoadingMessage?: string;
   /** Copy shown when no models match. */
   emptyMessage?: string;
+  /** The failed model request, if any. Shown in place of the empty message. */
+  error?: Error | null;
   /** Whether the first page of models is still loading */
   loading?: boolean;
   /** Whether the component is disabled */
@@ -83,6 +89,8 @@ export interface ModelSelectProps extends ModelSelectParamsProps {
    * the caller owns the filter and the dropdown stops applying it to {@link groups}.
    */
   onModelTypeChange?: (modelType: ModelType) => void;
+  /** Provider, capability, input and size filters. Spread from `useModelSearch`; omit to hide the filter bar. */
+  modelFilters?: ModelFilterControls;
   /**
    * Hide each model's adapter sub-list. When true, models render as flat,
    * directly-selectable items even if they have adapters.

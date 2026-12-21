@@ -2,9 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { AppendMessage, ThreadMessageLike } from '@assistant-ui/react';
+import {
+  CANCELLED_STATUS,
+  TRUNCATED_STATUS,
+} from '@nemo/common/src/components/AssistantChat/constants';
 import { describeChatError } from '@nemo/common/src/components/AssistantChat/describeChatError';
 import {
   getFailedReply,
+  getFailedReplyExplanation,
   getOpenAIMessages,
   getUserMessageContent,
   modelSupportsImageAttachments,
@@ -74,6 +79,44 @@ describe('getOpenAIMessages', () => {
       { role: 'user', content: [{ type: 'image_url', image_url: { url: DATA_URL } }] },
     ]);
   });
+
+  it('leaves out a failed reply and the message it answered, so a resend is sent once', () => {
+    const failed = getFailedReply(
+      "409 Session ID 'agent-session-1' has expired and cannot be invoked.",
+      describeChatError
+    );
+    const messages: ThreadMessageLike[] = [
+      createMessage('user', 'What is my secret word?'),
+      createMessage('assistant', 'UNKNOWN'),
+      createMessage('user', 'Reply with the single word PING.'),
+      { id: 'failed', role: 'assistant', content: failed.parts, status: failed.status },
+      createMessage('user', 'Reply with the single word PING.'),
+    ];
+
+    expect(getOpenAIMessages(messages)).toEqual([
+      { role: 'user', content: 'What is my secret word?' },
+      { role: 'assistant', content: 'UNKNOWN' },
+      { role: 'user', content: 'Reply with the single word PING.' },
+    ]);
+  });
+
+  it('keeps replies that stopped early or were cancelled', () => {
+    const messages: ThreadMessageLike[] = [
+      createMessage('user', 'Write a poem.'),
+      { ...createMessage('assistant', 'Roses are'), status: CANCELLED_STATUS },
+      createMessage('user', 'Write a longer poem.'),
+      { ...createMessage('assistant', 'Violets are'), status: TRUNCATED_STATUS },
+      createMessage('user', 'Go on.'),
+    ];
+
+    expect(getOpenAIMessages(messages)).toEqual([
+      { role: 'user', content: 'Write a poem.' },
+      { role: 'assistant', content: 'Roses are' },
+      { role: 'user', content: 'Write a longer poem.' },
+      { role: 'assistant', content: 'Violets are' },
+      { role: 'user', content: 'Go on.' },
+    ]);
+  });
 });
 
 describe('getUserMessageContent', () => {
@@ -138,5 +181,29 @@ describe('getFailedReply', () => {
 
     expect(parts[0].text).toBe('There was an error generating a response.');
     expect(status).toMatchObject({ error: 'Something nobody mapped' });
+  });
+});
+
+describe('getFailedReplyExplanation', () => {
+  it('reads the explanation from a failed reply built by getFailedReply', () => {
+    const { parts } = getFailedReply('Something nobody mapped');
+
+    expect(getFailedReplyExplanation(parts)).toBe('There was an error generating a response.');
+  });
+
+  it('takes the last text part, after the partial answer and before trailing images', () => {
+    const parts = [
+      { type: 'text', text: '## Partial answer' },
+      { type: 'tool-call', toolCallId: 'call_a', toolName: 'search', args: {} },
+      { type: 'text', text: 'NeMo Assistant stopped before completing.' },
+      { type: 'image', image: DATA_URL },
+    ];
+
+    expect(getFailedReplyExplanation(parts)).toBe('NeMo Assistant stopped before completing.');
+  });
+
+  it('returns undefined when no text part has content', () => {
+    expect(getFailedReplyExplanation([{ type: 'text', text: '  ' }])).toBeUndefined();
+    expect(getFailedReplyExplanation([])).toBeUndefined();
   });
 });

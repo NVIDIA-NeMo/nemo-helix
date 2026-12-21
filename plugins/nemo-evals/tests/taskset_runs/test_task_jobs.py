@@ -4,8 +4,9 @@
 """A task Job's create request matches the Jobs API contract."""
 
 from nemo_agents_plugin.config import AgentsConfig, DeploymentsRunnerConfig
+from nemo_evals.job_grants import ResultPublishGrant, ResultType, encode
+from nemo_evals.job_sources import TASK_JOB_SOURCE
 from nemo_evals.jobs.gateway_models import GATEWAY_URL_OVERRIDE_ENVVAR
-from nemo_evals.jobs.harbor_task_dispatch import TASK_JOB_SOURCE
 from nemo_evals.jobs.harbor_task_spec import HarborTaskJobSpec, PreparedHarborEnvironment, PreparedImage
 from nemo_evals.taskset_runs.specs import TasksetRunPlan
 from nemo_evals.taskset_runs.task_jobs import task_job_request
@@ -23,6 +24,11 @@ async def test_request_matches_the_jobs_api_contract(harbor_plan, harbor_run):
     assert request.source == TASK_JOB_SOURCE and request.name == NAMES[0]
     assert HarborTaskJobSpec.model_validate(request.spec).task_index == 0
     assert request.platform_spec.steps[-1].config == request.spec
+
+
+async def test_a_task_job_carries_the_grant_to_publish_its_agent_eval_record(harbor_plan, harbor_run):
+    request = await task_job_request(harbor_plan, harbor_run, 0, ENVIRONMENT)
+    assert request.service_attributes == encode(ResultPublishGrant(result_type=ResultType.AGENT_EVAL))
 
 
 async def test_a_task_job_reaches_the_gateway_the_run_was_submitted_with(harbor_plan, harbor_run, monkeypatch):

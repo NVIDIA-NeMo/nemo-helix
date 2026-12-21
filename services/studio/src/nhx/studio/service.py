@@ -9,14 +9,17 @@ import logging
 from collections.abc import Mapping
 from html import escape
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, Literal
 
-from fastapi import FastAPI, HTTPException, Request, status
+import httpx
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, status
 from fastapi.responses import FileResponse, HTMLResponse
-from nemo_helix_plugin.authz import Permission
+from nemo_helix_plugin.authz import CallerKind, Permission, path_rule
+from nhx.common.auth.dependencies import get_auth_client
 from nhx.common.http_clients import shared_async_http_client
 from nhx.common.service import RouterConfig, Service
 from nhx.common.service.dependencies import service_instance_dependency
+from nhx.studio.authz import scope
 from nhx.studio.config import StudioConfig
 from nhx.studio.plugins import build_plugins_router, discover_plugins
 from nhx.studio.static_files import SPAStaticFiles, build_csp
@@ -24,9 +27,6 @@ from starlette.responses import Response
 
 logger = logging.getLogger(__name__)
 
-TELEMETRY_ALLOWED_HEADERS = "Accept,Accept-Language,Content-Encoding,Content-Language,Content-Type"
-TELEMETRY_ALLOWED_METHODS = "POST, OPTIONS"
-TELEMETRY_MAX_AGE_SECONDS = "1728000"
 TELEMETRY_FORWARD_HEADERS = {
     "accept",
     "content-encoding",
@@ -84,7 +84,7 @@ class StudioService(Service[StudioConfig]):
 
     Configuration is managed through StudioConfig, which provides:
     - static_files_path: Path to the built UI assets
-    - env_replacements: Runtime values to inject into the UI bundle (cached)
+    - runtime_config: Runtime settings written into the UI's index.html (cached)
     """
 
     dependencies: ClassVar[list[str]] = ["entities", "auth"]
@@ -129,7 +129,8 @@ class StudioService(Service[StudioConfig]):
                 assistant.router,
                 tag="NeMo Assistant",
                 description="Local assistant bridge endpoints",
-            )
+            ),
+            RouterConfig(self._telemetry_router(), tag="Studio telemetry", description="Browser OTLP ingestion"),
         ]
 
     def configure_app(self, app: FastAPI) -> None:
@@ -141,7 +142,6 @@ class StudioService(Service[StudioConfig]):
         Args:
             app: The platform's FastAPI application
         """
-        self._mount_telemetry_proxy(app)
         self._mount_assistant_mcp(app)
         self._mount_static_files(app)
         self._configure_plugins(app)
@@ -162,17 +162,17 @@ class StudioService(Service[StudioConfig]):
             return self.service_config
         return StudioConfig()
 
-    def _mount_telemetry_proxy(self, app: FastAPI) -> None:
-        """Mount OTLP/HTTP telemetry proxy routes that replace the old nginx behavior."""
+    def _telemetry_router(self) -> APIRouter:
+        # Use the authenticated API namespace, not the public Studio static mount.
+        router = APIRouter(prefix="/v2/telemetry", dependencies=[Depends(get_auth_client)])
 
-        async def proxy_telemetry(request: Request, telemetry_path: str = "") -> Response:
-            return await self._proxy_telemetry(request, telemetry_path)
+        @router.post("/v1/{signal}", include_in_schema=False)
+        @scope.write
+        @path_rule(callers=[CallerKind.PRINCIPAL], permissions=[])
+        async def proxy_telemetry(request: Request, signal: Literal["traces", "logs", "metrics"]) -> Response:
+            return await self._proxy_telemetry(request, f"v1/{signal}")
 
-        for route in ("/telemetry", "/telemetry/{telemetry_path:path}"):
-            app.add_api_route(route, proxy_telemetry, methods=["POST", "OPTIONS"], include_in_schema=False)
-
-        for route in ("/studio/telemetry", "/studio/telemetry/{telemetry_path:path}"):
-            app.add_api_route(route, proxy_telemetry, methods=["POST", "OPTIONS"], include_in_schema=False)
+        return router
 
     async def _proxy_telemetry(self, request: Request, telemetry_path: str = "") -> Response:
         """Proxy browser OTLP/HTTP telemetry to the configured collector."""
@@ -181,20 +181,14 @@ class StudioService(Service[StudioConfig]):
             return Response(status_code=404)
 
         origin = request.headers.get("origin", "")
-        same_origin = self._same_origin(request)
+        same_origin = self._advertised_origin()
         if not config.otel.is_origin_allowed(origin, same_origin=same_origin):
             return Response(status_code=403)
-
-        cors_headers = self._telemetry_cors_headers(origin)
-        if request.method == "OPTIONS":
-            return Response(
-                status_code=204, headers={**cors_headers, "Access-Control-Max-Age": TELEMETRY_MAX_AGE_SECONDS}
-            )
 
         collector_url = self._collector_url(config)
         if not collector_url:
             logger.error("Studio telemetry proxy requested, but studio.otel.collector_url is not configured")
-            return Response(status_code=500, headers=cors_headers)
+            return Response(status_code=500)
 
         target_url = self._build_telemetry_target_url(collector_url, telemetry_path, request.url.query)
         try:
@@ -206,10 +200,9 @@ class StudioService(Service[StudioConfig]):
             )
         except Exception as e:
             logger.warning(f"Failed to proxy Studio telemetry request: {e}")
-            return Response(status_code=502, headers=cors_headers)
+            return Response(status_code=502)
 
         response_headers = self._response_headers(upstream_response.headers)
-        response_headers.update(cors_headers)
         return Response(
             content=upstream_response.content,
             status_code=upstream_response.status_code,
@@ -229,23 +222,15 @@ class StudioService(Service[StudioConfig]):
             return config.otel.collector_url
         return config._resolve_config_path("studio.otel.collector_url") or ""
 
-    def _same_origin(self, request: Request) -> str | None:
-        """Return the externally visible request origin when it can be inferred."""
-        host = request.headers.get("host")
-        if not host:
+    def _advertised_origin(self) -> str | None:
+        """Trust only configured origins, including behind a reverse proxy."""
+        try:
+            url = httpx.URL(self.platform_config.effective_advertised_base_url)
+        except (ValueError, httpx.InvalidURL):
+            # A Unix socket has no browser origin. Only explicit allowlist entries apply.
             return None
-        scheme = request.headers.get("x-forwarded-proto", request.url.scheme).split(",", 1)[0].strip()
-        return f"{scheme}://{host}"
-
-    @staticmethod
-    def _telemetry_cors_headers(origin: str) -> dict[str, str]:
-        """CORS headers matching the previous nginx telemetry endpoint."""
-        return {
-            "Access-Control-Allow-Origin": origin,
-            "Access-Control-Allow-Headers": TELEMETRY_ALLOWED_HEADERS,
-            "Access-Control-Allow-Methods": TELEMETRY_ALLOWED_METHODS,
-            "Access-Control-Allow-Credentials": "true",
-        }
+        # HTTPX serializes the host and non-default port as browsers do for Origin.
+        return f"{url.scheme}://{url.netloc.decode('ascii')}"
 
     @staticmethod
     def _build_telemetry_target_url(collector_url: str, telemetry_path: str, query: str) -> str:
@@ -279,16 +264,16 @@ class StudioService(Service[StudioConfig]):
 
     def _build_csp_header(self) -> str:
         """CSP extended with the cross-origin endpoints the SPA is configured to reach."""
-        replacements = self._get_config().env_replacements
-        issuer = replacements.get("STUDIO_UI_VITE_AUTH_AUTHORITY", "")
-        platform_base_url = replacements.get("STUDIO_UI_VITE_PLATFORM_BASE_URL", "")
+        runtime_config = self._get_config().runtime_config
+        issuer = runtime_config.get("VITE_AUTH_AUTHORITY", "")
+        platform_base_url = runtime_config.get("VITE_PLATFORM_BASE_URL", "")
         return build_csp(
             connect_src_urls=(
                 issuer,
                 platform_base_url,
-                replacements.get("STUDIO_UI_VITE_DATA_STORE_MICROSERVICE_URL", ""),
-                replacements.get("STUDIO_UI_VITE_NIM_PROXY_MICROSERVICE_URL", ""),
-                replacements.get("STUDIO_UI_VITE_NIM_PROXY_MICROSERVICE_INTERNAL_URL", ""),
+                runtime_config.get("VITE_DATA_STORE_MICROSERVICE_URL", ""),
+                runtime_config.get("VITE_NIM_PROXY_MICROSERVICE_URL", ""),
+                runtime_config.get("VITE_NIM_PROXY_MICROSERVICE_INTERNAL_URL", ""),
             ),
             frame_src_urls=(issuer,),  # oidc-client-ts silent-renew iframe
             script_src_urls=(platform_base_url,),  # dynamic import() of plugin bundles
@@ -307,7 +292,7 @@ class StudioService(Service[StudioConfig]):
                 SPAStaticFiles(
                     directory=str(static_path),
                     html=True,
-                    env_replacements=self._get_config().env_replacements,
+                    runtime_config=self._get_config().browser_runtime_config,
                     csp_header=self._build_csp_header(),
                 ),
                 name="studio-static",
@@ -336,12 +321,12 @@ class StudioService(Service[StudioConfig]):
 <html lang="en">
   <head>
     <meta charset="utf-8">
-    <title>NeMo Studio assets were not found</title>
+    <title>NeMo Helix Studio assets were not found</title>
   </head>
   <body>
     <main>
-      <h1>NeMo Studio assets were not found</h1>
-      <p>The platform is running, but Studio cannot be served because the built web assets were not found.</p>
+      <h1>NeMo Helix Studio assets were not found</h1>
+      <p>NeMo Helix is running, but Studio cannot be served because the built web assets were not found.</p>
       <p>Requested path: <code>{escape(route)}</code></p>
       <p>Expected assets at: <code>{escape(str(static_path))}</code></p>
 {recovery_html}

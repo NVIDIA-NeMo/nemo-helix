@@ -35,9 +35,9 @@ platform:
   sandbox_api_key_secret:
   # Key inside sandbox_api_key_secret that stores the OpenSandbox API key. | default: 'api-key'
   sandbox_api_key_secret_key: api-key
-  # Docker registry for NeMo Helix images (e.g., 'nvcr.io/nvidia/nemo-helix'). | default: 'my-registry'
+  # Docker registry for NeMo Helix images (e.g., 'nvcr.io/nvidia/nemo-helix'). Published wheels default to their release's registry; source checkouts default to 'my-registry'. | default: 'my-registry'
   image_registry: my-registry
-  # Default tag for NeMo Helix images. | default: 'local'
+  # Default tag for NeMo Helix images. Published wheels default to their release's tag; source checkouts default to 'local'. | default: 'local'
   image_tag: local
   # Shared Docker configuration for services using Docker backends.
   docker:
@@ -77,6 +77,8 @@ Configuration for the Auth Service.
 auth:
   # Master switch for authorization. If False, all requests are allowed. | default: False
   enabled: false
+  # Use the platform API monolith as the bearer ingress. Reject unsigned identity headers and disable gateway callouts. Requires workload token exchange; configured OIDC web sessions are resolved in-process. | default: False
+  direct_bearer_ingress: false
   # Base URL for the Policy Decision Point (auth service or external OPA). | default: 'http://localhost:8080'
   policy_decision_point_base_url: http://localhost:8080
   # Policy Decision Point provider: 'embedded' for auth service's built-in WASM engine, 'opa' for external OPA sidecar. | default: 'embedded' | values: 'embedded' | 'opa'
@@ -117,16 +119,20 @@ auth:
     userinfo_endpoint:
     # Expected token audience. Required when OIDC is enabled; tokens must include this value in their 'aud' claim.
     audience:
-    # Extra audiences accepted alongside audience, for identity providers that set 'aud' to the issuing client's ID so tokens from several clients carry different values. A token is accepted when its 'aud' claim includes audience or any of these.
+    # Extra audiences accepted alongside audience, for identity providers that set 'aud' to the issuing client's ID so tokens from several clients carry different values. A token is accepted when its 'aud' claim includes audience or any of these. For direct ID-token authentication (public_client.server_side_sessions=false), Helix also accepts ID tokens for the clients listed here.
     additional_audiences: []
     # JWT claim containing the principal email (maps to X-NHX-Principal-Email). Set explicitly for your IdP. | default: 'email'
     email_claim: email
+    # Trust the email claim (principal email and role-binding alias) only when the token also carries `email_verified: true`. Otherwise the email is dropped; a token whose `subject_claim` is the email is rejected. Set to false only if the IdP guarantees verified, immutable emails but does not emit `email_verified`. | default: True
+    require_verified_email: true
     # JWT claim containing user groups. Supports 'groups' (standard) and 'cognito:groups' (AWS Cognito). | default: 'groups'
     groups_claim: groups
     # JWT claim to use as principal ID (maps to X-NHX-Principal-Id). Set explicitly for your IdP. | default: 'sub'
     subject_claim: sub
     # TTL in seconds for caching IdP discovery document responses. Used by the discovery endpoint to avoid per-request IdP calls. Set to 0 to disable caching. | default: 300
     discovery_cache_ttl: 300
+    # Seconds of clock difference allowed when checking a token's iat, nbf and exp claims. Without it, a token issued a moment ago by an identity provider whose clock is slightly ahead is rejected as not yet valid. Workload tokens and access keys use the same allowance. | default: 30
+    clock_skew_leeway_seconds: 30
   # Shared token signing configuration for NeMo Helix-minted JWTs.
   token_signing:
     # Shared issuer for NeMo Helix-minted JWTs. Defaults to <platform.base_url>/apis/auth.
@@ -160,6 +166,10 @@ auth:
   policy_data_refresh_interval: 30.0
   # Seconds to cache the OPA bundle | default: 5
   bundle_cache_seconds: 5.0
+  # When a workspace-scoped authorization check is denied, reload that workspace's role bindings from the database and evaluate once more. Lets a replica honor a role binding written by another replica before its next policy data refresh. | default: True
+  deny_refresh_enabled: true
+  # Minimum seconds between deny-triggered role binding reloads for one workspace on one replica. Denials inside the interval are answered from the current policy data. | default: 1.0
+  deny_refresh_min_interval_seconds: 1.0
   # Bootstrap admin email for platform setup
   admin_email:
   # Name of the default workspace where all authenticated users get Editor role | default: 'default'
@@ -203,6 +213,10 @@ entities:
     connections_limit: 10
     # Connection timeout in seconds. For PostgreSQL (asyncpg) and SQLite, how long to wait when connecting or acquiring a lock. | default: 30
     connect_timeout_seconds: 30
+    # Test each pooled connection with a round trip before handing it out. Costs about three database round trips per checkout; leave off unless connections are dropped without the pool noticing. With it off, the first query on a connection the server closed fails once and the pool replaces it. | default: False
+    pool_pre_ping: false
+    # Close and replace pooled PostgreSQL connections this many seconds after they were opened. Keep it below the idle timeout of any proxy or load balancer in front of the database, so a connection the proxy has dropped is never reused. 0 disables recycling. | default: 300
+    pool_recycle_seconds: 300
     # Enable SQLAlchemy echo for the database connection | default: False
     echo: false
   # Interval in seconds to run the workspace cleanup routine. | default: 10
@@ -215,6 +229,12 @@ entities:
   principal_bindings_cache_ttl_sec: 60.0
   # Max distinct principal keys in the role-binding cache before LRU eviction (NHX_ENTITIES_PRINCIPAL_BINDINGS_CACHE_MAX_SIZE). | default: 256
   principal_bindings_cache_max_size: 256
+  # Enable in-process caching of resolved (issuer, subject) account identities, so each authorization does not query the database. Only active identities are cached. A deactivated account stays authorized on a given replica for up to the TTL. Set via NHX_ENTITIES_ACCOUNT_IDENTITY_CACHE_ENABLED. | default: True
+  account_identity_cache_enabled: true
+  # TTL in seconds for cached account identities, at most 60 so a deactivated identity cannot stay cached for long (NHX_ENTITIES_ACCOUNT_IDENTITY_CACHE_TTL_SEC). | default: 30.0
+  account_identity_cache_ttl_sec: 30.0
+  # Max distinct (issuer, subject) pairs in the account identity cache before LRU eviction (NHX_ENTITIES_ACCOUNT_IDENTITY_CACHE_MAX_SIZE). | default: 4096
+  account_identity_cache_max_size: 4096
 ```
 
 ### `files`
@@ -231,6 +251,10 @@ files:
     path: /data/files_storage
     # How many bytes to buffer before flushing to disk | default: 16777216
     write_buffer_size: 16777216
+  # Retained Files byte telemetry for local or S3 storage. Use 'off' to disable the inventory, 'aggregate' for total bytes and inventory freshness gauges, or 'per-job' to also emit Job snapshots when OTLP log export is enabled. | default: 'off' | values: 'off' | 'aggregate' | 'per-job'
+  retained_bytes_mode: 'off'
+  # Seconds to wait after each retained-byte inventory scan finishes before starting the next. | default: 60
+  retained_bytes_refresh_seconds: 60
   # Comma-separated list of external hosts the Files service is allowed to access. | default: 'https://api.ngc.nvidia.com,https://huggingface.co,https://api.github.com'
   allowed_external_hosts: https://api.ngc.nvidia.com,https://huggingface.co,https://api.github.com
   # Allow users to explicitly create filesets with local storage config. Security-sensitive: enable only in trusted deployments. | default: False
@@ -239,6 +263,10 @@ files:
   file_lock_ttl_seconds: 300
   # Maximum concurrent downloads during cache warming | default: 3
   cache_warming_max_concurrent: 3
+  # Seconds to reuse S3 object metadata before checking freshness with HEAD. 0 checks every request. API mutations invalidate this process's metadata immediately; direct bucket changes and writes through other processes may remain stale until expiry. | default: 10.0
+  s3_metadata_cache_ttl_seconds: 10.0
+  # Maximum completed versions retained per S3 object in the local content cache. Superseded versions are pruned after a successful cache write. | default: 2
+  s3_cache_max_versions_per_object: 2
   # Maximum Hugging Face request attempts for transient failures. | default: 4
   hf_retry_attempts: 4
   # Initial Hugging Face retry delay in seconds before exponential backoff. | default: 0.5
@@ -281,8 +309,10 @@ jobs:
       ttl_seconds_after_finished: 3600
       # default: True
       cleanup_completed_jobs_immediately: true
-      # Path to the jobs launcher tool | default: '/tools/jobs-launcher'
+      # Path of the jobs-launcher binary in launcher_image. The Docker backend first looks for it at this path on the platform's own filesystem. | default: '/tools/jobs-launcher'
       launcher_tool_path: /tools/jobs-launcher
+      # Container image that contains the jobs-launcher binary at launcher_tool_path. When unset, the platform API image (platform.image_registry/nhx-api:platform.image_tag), which ships it.
+      launcher_image:
       # Default container image for job task pods. Used when a job step omits container.image. When unset, falls back to the platform CPU tasks image (platform.image_registry/nhx-tasks:platform.image_tag).
       default_task_image:
       # Optional env vars applied to all jobs (e.g. HOME=/tmp). Keys must not conflict with platform-reserved names. Job steps may override these variables.
@@ -311,8 +341,10 @@ jobs:
       ttl_seconds_after_finished: 3600
       # default: True
       cleanup_completed_jobs_immediately: true
-      # Path to the jobs launcher tool | default: '/tools/jobs-launcher'
+      # Path of the jobs-launcher binary in launcher_image. The Docker backend first looks for it at this path on the platform's own filesystem. | default: '/tools/jobs-launcher'
       launcher_tool_path: /tools/jobs-launcher
+      # Container image that contains the jobs-launcher binary at launcher_tool_path. When unset, the platform API image (platform.image_registry/nhx-api:platform.image_tag), which ships it.
+      launcher_image:
       # Default container image for job task pods. Used when a job step omits container.image. When unset, falls back to the platform CPU tasks image (platform.image_registry/nhx-tasks:platform.image_tag).
       default_task_image:
       # Optional env vars applied to all jobs (e.g. HOME=/tmp). Keys must not conflict with platform-reserved names. Job steps may override these variables.
@@ -339,12 +371,16 @@ jobs:
           cpu:
           # Memory specification (e.g., '128Mi', '1Gi', '512M').
           memory:
+          # Ephemeral storage specification (e.g., '10Gi').
+          ephemeral-storage:
         # Maximum resources the container can use.
         limits:
           # CPU specification (e.g., '250m', '1', '2.5').
           cpu:
           # Memory specification (e.g., '128Mi', '1Gi', '512M').
           memory:
+          # Ephemeral storage specification (e.g., '10Gi').
+          ephemeral-storage:
         # Number of nodes to use. | default: 1
         num_nodes: 1
         # Step requesting number of GPUs.
@@ -379,14 +415,24 @@ jobs:
       num_gpus: 1
       # The scheduler name to use for the pod spec. When non-empty, this value is applied to the pod's schedulerName field, enabling custom schedulers such as KAI Scheduler. Empty string omits schedulerName so the cluster default scheduler is used. | default: ''
       scheduler_name: ''
-      # Container image that contains the jobs-launcher binary. | default: 'nvcr.io/nvidia/nemo-microservices/jobs-launcher:latest'
-      launcher_image: nvcr.io/nvidia/nemo-microservices/jobs-launcher:latest
       # Kubernetes workload identity configuration.
       workload_identity:
         # Requested expirationSeconds for the projected service account token used as the workload identity subject token. | default: 600
         token_expiration_seconds: 600
         # Audience for the projected service account token. Defaults to auth.oidc.workload.client_id, then 'nemo-helix'.
         token_audience:
+      # KAI Scheduler queue the job runs in, set as a label (key `queue_label_key`) on the Job and its pods. Unset adds no label. The Helm chart sets it from `scheduling.kai.queue`.
+      queue:
+      # Label key that carries `queue`. NVIDIA Run:ai reads `runai/queue`. | default: 'kai.scheduler/queue'
+      queue_label_key: kai.scheduler/queue
+      # Priority class, set as the `priorityClassName` label on the Job and its pods. KAI ignores it unless a PriorityClass of that name exists. Unset adds no label.
+      priority_class_name:
+      # Seconds a step may stay pending once its pods exist, for example while a node autoscaler adds nodes. Replaces `ttl_seconds_before_active` when longer. Unset keeps `ttl_seconds_before_active`.
+      ttl_seconds_waiting_for_capacity:
+      # How many times a preempted step resumes automatically before it fails. 0 turns it off. | default: 5
+      max_preemptions: 5
+      # Annotate multi-node job pods so the Kyverno policies from the Helm chart inject the multi-node networking resources, such as EFA or RDMA devices. Needs the `multinodeNetworking` policies installed; see the Multinode Networking page of the Helm setup docs. | default: False
+      enable_multi_node_networking: false
     # Default Volcano execution profile configuration
     volcano_job:
       # default: 1800
@@ -397,8 +443,10 @@ jobs:
       ttl_seconds_after_finished: 3600
       # default: True
       cleanup_completed_jobs_immediately: true
-      # Path to the jobs launcher tool | default: '/tools/jobs-launcher'
+      # Path of the jobs-launcher binary in launcher_image. The Docker backend first looks for it at this path on the platform's own filesystem. | default: '/tools/jobs-launcher'
       launcher_tool_path: /tools/jobs-launcher
+      # Container image that contains the jobs-launcher binary at launcher_tool_path. When unset, the platform API image (platform.image_registry/nhx-api:platform.image_tag), which ships it.
+      launcher_image:
       # Default container image for job task pods. Used when a job step omits container.image. When unset, falls back to the platform CPU tasks image (platform.image_registry/nhx-tasks:platform.image_tag).
       default_task_image:
       # Optional env vars applied to all jobs (e.g. HOME=/tmp). Keys must not conflict with platform-reserved names. Job steps may override these variables.
@@ -425,12 +473,16 @@ jobs:
           cpu:
           # Memory specification (e.g., '128Mi', '1Gi', '512M').
           memory:
+          # Ephemeral storage specification (e.g., '10Gi').
+          ephemeral-storage:
         # Maximum resources the container can use.
         limits:
           # CPU specification (e.g., '250m', '1', '2.5').
           cpu:
           # Memory specification (e.g., '128Mi', '1Gi', '512M').
           memory:
+          # Ephemeral storage specification (e.g., '10Gi').
+          ephemeral-storage:
         # Number of nodes to use. | default: 1
         num_nodes: 1
         # Step requesting number of GPUs.
@@ -465,8 +517,6 @@ jobs:
       num_gpus: 1
       # The scheduler name to use for the Volcano job. | default: 'volcano'
       scheduler_name: volcano
-      # Container image that contains the jobs-launcher binary. | default: 'nvcr.io/nvidia/nemo-microservices/jobs-launcher:latest'
-      launcher_image: nvcr.io/nvidia/nemo-microservices/jobs-launcher:latest
       # Kubernetes workload identity configuration.
       workload_identity:
         # Requested expirationSeconds for the projected service account token used as the workload identity subject token. | default: 600
@@ -491,8 +541,10 @@ jobs:
       ttl_seconds_after_finished: 3600
       # Keep subprocess working directories by default so runs remain inspectable. | default: False
       cleanup_completed_jobs_immediately: false
-      # Path to the jobs launcher tool | default: '/tools/jobs-launcher'
+      # Path of the jobs-launcher binary in launcher_image. The Docker backend first looks for it at this path on the platform's own filesystem. | default: '/tools/jobs-launcher'
       launcher_tool_path: /tools/jobs-launcher
+      # Container image that contains the jobs-launcher binary at launcher_tool_path. When unset, the platform API image (platform.image_registry/nhx-api:platform.image_tag), which ships it.
+      launcher_image:
       # Default container image for job task pods. Used when a job step omits container.image. When unset, falls back to the platform CPU tasks image (platform.image_registry/nhx-tasks:platform.image_tag).
       default_task_image:
       # Optional env vars applied to all jobs (e.g. HOME=/tmp). Keys must not conflict with platform-reserved names. Job steps may override these variables.
@@ -503,8 +555,16 @@ jobs:
       working_directory: /tmp/nhx-subprocess-jobs
       # How long to wait after SIGTERM before force killing the process group. | default: 10
       graceful_shutdown_timeout_seconds: 10
+  # Scheduler for the default multi-node (gpu_distributed) profile: Volcano Jobs, or an indexed Kubernetes Job scheduled by KAI Scheduler. 'kai' needs 'executor_defaults.kubernetes_job.scheduler_name'. | default: 'volcano' | values: 'volcano' | 'kai'
+  distributed_scheduler: volcano
   # Interval in seconds for the job reconciler to run | default: 2
   reconcile_interval_seconds: 2
+  # Interval in seconds for the independent JobGroup reconciliation loop. | default: 2
+  group_reconcile_interval_seconds: 2.0
+  # Time budget for listing and reconciling one page of JobGroups. At most 16 groups run concurrently; interrupted groups get up to 5 additional seconds to report acknowledged work. | default: 10
+  group_reconcile_budget_seconds: 10.0
+  # Minimum seconds between reconciler housekeeping scans (unstarted-rerun recovery and delegation grant sweep). Set to 0 to run on every reconcile tick. | default: 30
+  housekeeping_interval_seconds: 30
   # Interval in seconds for the job scheduler to run | default: 5
   schedule_interval_seconds: 5
   # Default maximum number of jobs a single user may have admitted concurrently. | default: 50
@@ -521,6 +581,8 @@ jobs:
     maximum_pause_ttl_seconds: 2592000
     # How long storage is kept after a job fails, measured from the failed step's stopped_at. 0 reclaims on the next retention pass. | default: 14400
     failed_storage_ttl_seconds: 14400
+    # Grace before the controller abandons a CREATION_PENDING Job; accepted deletion does not wait. | default: 900
+    creation_timeout_seconds: 900
     # How often the jobs controller checks paused, failed and cancelled jobs for storage to reclaim. Storage of deleted jobs is reclaimed on every reconcile tick instead. | default: 300
     retention_interval_seconds: 300
   # Include raw job log lines in controller diagnostics snapshots. Disabled by default because job logs may contain secrets or PII. Enable only for local debugging or test environments. | default: False
@@ -533,8 +595,6 @@ Consolidated configuration for the Models service.
 
 ```yaml wordWrap
 models:
-  # Image used to pull model weights. Its entrypoint is overridden to the Hugging Face CLI ('hf download ...'), so any image with the 'hf' CLI on PATH works. Defaults to the platform's nhx-api image (registry/tag from platform config); override to use a different puller image.
-  huggingface_model_puller: my-registry/nhx-api:local
   # Controller service configuration
   controller:
     # Interval in seconds for the Models Controller to run its control loop | default: 5
@@ -612,6 +672,14 @@ models:
     provider_discovery_timeout_seconds: 180
     # Client retry count for provider autodiscovery requests. The controller loop already retries on each cycle; disabling client retries avoids multi-minute retry storms on slow upstreams. | default: 0
     provider_discovery_max_retries: 0
+  # Model metadata controller configuration
+  metadata:
+    # Seconds between metadata reconcile cycles. | default: 300.0
+    interval_seconds: 300.0
+    # Seconds before a model's metadata, or a lookup that found nothing, is fetched again. | default: 86400.0
+    refresh_interval_seconds: 86400.0
+    # Timeout for each metadata request. | default: 15.0
+    request_timeout_seconds: 15.0
   # Parallelism estimation heuristics (model size thresholds, TP/PP/DP/CP/EP costs, balance bonuses)
   parallelism:
     # Standard node configuration (e.g., DGX H100) | default: 8
@@ -848,6 +916,8 @@ automodel:
   training_staleness_timeout_seconds: 3600
   # How long a paused training step may take to finish its current step, save a checkpoint, and exit. Past this, the step is stopped and fails. 0 means training cannot be paused. | default: 1800
   training_pause_deadline_seconds: 1800
+  # Extra environment variables for the GPU training step, set by the operator, e.g. {'PYTORCH_CUDA_ALLOC_CONF': 'expandable_segments:True'}. Applied after the platform's own.
+  training_extra_env: {}
   # Default GPU execution profile when the job spec omits training.execution_profile. | default: 'gpu'
   default_training_execution_profile: gpu
 ```
@@ -910,10 +980,14 @@ safe_synthesizer:
 
 ### `builder`
 
-Configuration for in-cluster container image builds.
+Configuration for container image builds, in this cluster or by a remote build service.
 
 ```yaml wordWrap
 builder:
+  # Where images are built: `in-cluster`, in sandboxes in this cluster; or `remote`, by the build service that `builder.remote` names. | default: 'in-cluster' | values: 'in-cluster' | 'remote'
+  backend: in-cluster
+  # The build service `backend: remote` uses. Unset refuses every remote submit.
+  remote:
   sandbox:
     # The kaniko image the sandbox runs. Unset, the release's own `nhx-kaniko`, from `platform.image_registry` at `platform.image_tag`. Another needs `/kaniko/executor` and a shell at `/busybox/sh`, and must take the osscontainertools fork's `--credential-helpers` flag, which Chainguard's fork doesn't have.
     image:
@@ -933,7 +1007,7 @@ builder:
   control_profile: build-control
   # The one the push step runs on, the only step that holds the registry credential and signing key. | default: 'build-push'
   push_profile: build-push
-  # Most build jobs running at once, across every workspace. Set, every submit returns its images `queued`, and the `builder-queue` controller starts each job, oldest first, while fewer than this many run. Size it to the build namespace's ResourceQuota: each running build holds a sandbox plus a step pod. Null skips the queue and creates every job as it is submitted; jobs the ResourceQuota then rejects fail without a retry.
+  # Deprecated and ignored since 0.11: Jobs caps builds now. Set the build profiles' `max_active_jobs` instead, which the Helm chart's `builder.maxConcurrentBuilds` does.
   max_concurrent_builds:
   # Host of the registry every image is published to, with an optional port; prefix it with `http://` for plain HTTP. Unset refuses every submit.
   registry:
@@ -965,8 +1039,12 @@ studio:
   static_files_path:
   # Base URL of the platform. This is used by the Studio UI to make API calls. | default: ''
   platform_base_url: ''
+  # OIDC client ID for Studio. Defaults to the public profile if configured, then the confidential profile.
+  oidc_client_id:
   # Enable Studio UI browser telemetry export. | default: False
   telemetry_enabled: false
+  # Model Studio preselects when a registered agent config uses ${NEMO_DEFAULT_MODEL}, as a `workspace/name` model reference. Defaults to the NEMO_DEFAULT_MODEL environment variable.
+  default_model: ''
   # Studio UI OpenTelemetry settings.
   otel:
     # Internal OTLP/HTTP collector base URL used by the Studio telemetry proxy. | default: ''

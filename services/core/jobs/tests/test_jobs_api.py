@@ -10,19 +10,23 @@ from pathlib import Path
 from typing import Any, Dict
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
-from fastapi import HTTPException
-from httpx import AsyncClient
+from fastapi import FastAPI, HTTPException, Request
+from httpx import ASGITransport, AsyncClient
 from nemo_helix_plugin.client.client import AsyncNemoClient
+from nemo_helix_plugin.client.errors import NotFoundError as ClientNotFoundError
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.jobs.client import AsyncJobsClient
 from nemo_helix_plugin.jobs.file_manager import TmpDirPath
 from nemo_helix_plugin.jobs.schemas import FileStorageType, HelixJobResultCreateRequest
 from nemo_helix_plugin.jobs.types import HelixJobStatusUpdateRequest, HelixJobTaskUpdate, UpdateHelixJobRequest
+from nhx.common.api.parsed_filter import make_filter_dep
 from nhx.common.auth.models import Principal
-from nhx.common.entities import ALL_WORKSPACES, DEFAULT_WORKSPACE
+from nhx.common.entities import ALL_WORKSPACES, DEFAULT_WORKSPACE, SYSTEM_WORKSPACE, EntityClient
 from nhx.common.entities.client import EntityConflictError, EntityValidationError
 from nhx.common.jobs.schemas import HelixJobStatus
+from nhx.core.jobs.api.dependencies import dep_dispatcher
 from nhx.core.jobs.api.v2.jobs import endpoints
 from nhx.core.jobs.api.v2.jobs.endpoints import (
     _format_create_job_conflict,
@@ -33,26 +37,32 @@ from nhx.core.jobs.api.v2.jobs.schemas import (
     CreateHelixJobRequest,
     HelixJobAttemptResponse,
     HelixJobResponse,
+    HelixJobsListFilter,
     HelixJobSortField,
     HelixJobStepsListFilter,
 )
 from nhx.core.jobs.app.dispatcher import (
+    InlineJobSecretError,
     JobAlreadyExistsError,
     JobDispatcher,
+    JobEnvironmentValidationError,
     JobHasNoAttemptError,
     JobOutputLocationError,
     JobSecretValidationError,
+    JobSetupFailedError,
     JobStatusUpdateSkippedError,
     StateTransitionConflictError,
 )
 from nhx.core.jobs.app.providers import ContainerSpec, GPUExecutionProvider, SubprocessExecutionProvider
 from nhx.core.jobs.app.schemas import (
+    HelixJobEnvironmentVariable,
     HelixJobSecret,
+    HelixJobSecretEnvironmentVariableRef,
     HelixJobSpec,
     HelixJobStepSpec,
 )
 from nhx.core.jobs.app.test_helpers import TestConstants
-from nhx.core.jobs.entities import HelixJobResult
+from nhx.core.jobs.entities import HelixJob, HelixJobAttempt, HelixJobResult
 from pydantic import ValidationError
 from starlette.datastructures import QueryParams
 
@@ -423,55 +433,127 @@ def test_step_name_validation(step_name: str, should_pass: bool):
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip("This is an integration test that requires secrets service.")
-async def test_create_job_with_secrets(async_client: AsyncNemoClient):
-    jobs = AsyncJobsClient.from_client(async_client)
-    request = CreateHelixJobRequest(
-        name="test-job",
-        source="testing",
-        spec={},
-        platform_spec=HelixJobSpec.model_validate(
-            {
-                "steps": [
-                    {
-                        "name": "basic",
-                        "executor": {
-                            "provider": "cpu",
-                            "profile": "default",
-                            "container": {
-                                "image": "test-image",
-                                "entrypoint": ["python", "-m"],
-                                "command": ["nhx.testing.fake_task"],
-                            },
-                        },
-                        "environment": [
-                            {"name": "MY_SECRET_ENV", "from_secret": {"name": "secret_name_1"}},
-                        ],
-                    }
-                ],
-                "secrets": [HelixJobSecret(name="secret_name_1", value="secret_value_1")],
-            }
-        ),
+@pytest.mark.parametrize("value", ["synthetic-secret", ""])
+async def test_create_job_rejects_inline_secrets(
+    test_client: AsyncClient,
+    mock_store: EntityClient,
+    sample_platform_job_request: CreateHelixJobRequest,
+    value: str,
+):
+    request = sample_platform_job_request.model_copy(deep=True)
+    request.platform_spec.secrets = [HelixJobSecret(name="api-token", value=value)]
+    response = await test_client.post(
+        f"/apis/jobs/v2/workspaces/{DEFAULT_WORKSPACE}/jobs",
+        json=request.model_dump(mode="json"),
     )
-    job = (await jobs.create_job(workspace=DEFAULT_WORKSPACE, body=request)).data()
-    assert job.id
-    response = await jobs.list_jobs(workspace=DEFAULT_WORKSPACE)
-    page = response.page()
-    assert len(page.items) == 1
-    job_item = page.items[0]
-    assert job_item.name == "test-job"
-    assert len(job_item.platform_spec.steps) == 1
 
-    # Assert that when created, we still got a secret reference back
-    secrets = job_item.platform_spec.secrets
-    assert secrets is not None
-    assert len(secrets) == 1
-    assert secrets[0].name == "secret_name_1"
-    # We should not be returning the actual secret value in the job spec
-    assert secrets[0].value is None
-    # The secret should have a ref_id (used for in-memory secret storage)
-    assert secrets[0].ref_id is not None
-    assert secrets[0].ref_id.startswith("job-")
+    assert response.status_code == 422, response.text
+    assert "from_secret" in response.json()["detail"]
+    assert "synthetic-secret" not in response.text
+    assert not (await mock_store.list(HelixJob, workspace=DEFAULT_WORKSPACE)).data
+    assert not (await mock_store.list(HelixJobAttempt, workspace=DEFAULT_WORKSPACE)).data
+
+
+@pytest.mark.asyncio
+async def test_job_named_secret_persists_as_reference_and_inline_update_is_rejected(
+    test_client: AsyncClient,
+    mock_store: EntityClient,
+    mock_secrets_client: AsyncMock,
+    sample_platform_job_request: CreateHelixJobRequest,
+):
+    request = sample_platform_job_request.model_copy(deep=True)
+    platform_spec = request.platform_spec
+    platform_spec.steps[0].environment = [
+        HelixJobEnvironmentVariable(
+            name="API_TOKEN", from_secret=HelixJobSecretEnvironmentVariableRef(name="api-token")
+        )
+    ]
+    url = f"/apis/jobs/v2/workspaces/{DEFAULT_WORKSPACE}/jobs"
+    response = await test_client.post(url, json=request.model_dump(mode="json"))
+    assert response.status_code == 201, response.text
+    created = HelixJobResponse.model_validate(response.json())
+    assert created.attempt_id is not None
+    mock_secrets_client.get_secret.assert_awaited_once_with(name="api-token", workspace=DEFAULT_WORKSPACE)
+
+    platform_spec.secrets = [HelixJobSecret(name="api-token", value="synthetic-secret")]
+    response = await test_client.patch(
+        f"{url}/{created.name}",
+        json={"spec": {}, "platform_spec": platform_spec.model_dump(mode="json")},
+    )
+    assert response.status_code == 422, response.text
+    assert "synthetic-secret" not in response.text
+
+    job = await mock_store.get_by_id(HelixJob, created.id)
+    attempt = await mock_store.get_by_id(HelixJobAttempt, created.attempt_id)
+    for entity in (job, attempt):
+        assert entity.platform_spec.secrets is None
+        assert entity.platform_spec.steps[0].environment == platform_spec.steps[0].environment
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", ["synthetic-secret", ""])
+async def test_rerun_drops_legacy_inline_secret(
+    test_client: AsyncClient,
+    mock_store: EntityClient,
+    mock_dispatcher: JobDispatcher,
+    sample_platform_job_request: CreateHelixJobRequest,
+    value: str,
+):
+    request = sample_platform_job_request.model_copy(deep=True)
+    environment = [
+        HelixJobEnvironmentVariable(
+            name="API_TOKEN", from_secret=HelixJobSecretEnvironmentVariableRef(name="api-token")
+        )
+    ]
+    request.platform_spec.steps[0].environment = environment
+    created = await mock_dispatcher.create_job(request, DEFAULT_WORKSPACE)
+    assert created.attempt_id is not None
+    legacy_secrets = [
+        HelixJobSecret(name="api-token", value=value),
+        HelixJobSecret(name="other-secret", ref_id="stored-ref"),
+    ]
+    attempt = await mock_store.get_by_id(HelixJobAttempt, created.attempt_id)
+    attempt.status = HelixJobStatus.ERROR
+    attempt.platform_spec.secrets = legacy_secrets
+    await mock_store.update(attempt)
+    owner = await mock_store.get_by_id(HelixJob, created.id)
+    owner.platform_spec.secrets = legacy_secrets
+    await mock_store.update(owner)
+
+    response = await test_client.post(f"/apis/jobs/v2/workspaces/{DEFAULT_WORKSPACE}/jobs/{created.name}/rerun")
+
+    assert response.status_code == 200, response.text
+    assert "synthetic-secret" not in response.text
+    rerun = HelixJobResponse.model_validate(response.json())
+    assert rerun.attempt_id is not None and rerun.attempt_id != created.attempt_id
+    owner = await mock_store.get_by_id(HelixJob, created.id)
+    next_attempt = await mock_store.get_by_id(HelixJobAttempt, rerun.attempt_id)
+    old_attempt = await mock_store.get_by_id(HelixJobAttempt, created.attempt_id)
+    assert owner.current_attempt_id == next_attempt.id
+    for entity in (owner, next_attempt):
+        assert entity.platform_spec.secrets == [
+            HelixJobSecret(name="api-token"),
+            HelixJobSecret(name="other-secret", ref_id="stored-ref"),
+        ]
+        assert entity.platform_spec.steps[0].environment == environment
+    assert old_attempt.platform_spec.secrets == legacy_secrets
+
+
+@pytest.mark.asyncio
+async def test_create_job_maps_dispatcher_inline_secret_error_to_422(
+    test_client: AsyncClient,
+    mock_dispatcher: JobDispatcher,
+    sample_platform_job_request: CreateHelixJobRequest,
+):
+    detail = "Inline secrets in secrets[].value are not accepted."
+    with patch.object(mock_dispatcher, "create_job", new=AsyncMock(side_effect=InlineJobSecretError(detail))):
+        response = await test_client.post(
+            f"/apis/jobs/v2/workspaces/{DEFAULT_WORKSPACE}/jobs",
+            json=sample_platform_job_request.model_dump(mode="json"),
+        )
+
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"] == detail
 
 
 @pytest.mark.asyncio
@@ -605,6 +687,46 @@ async def test_create_job_missing_output_location_returns_422(
     assert "ghost" in response.json()["detail"]
 
 
+def _raise_setup_failed(cause: Exception) -> JobSetupFailedError:
+    try:
+        raise JobSetupFailedError("eval-job", "default") from cause
+    except JobSetupFailedError as exc:
+        return exc
+
+
+@pytest.mark.asyncio
+async def test_create_job_setup_failure_returns_500_that_must_not_be_retried(
+    test_client: AsyncClient,
+    mock_dispatcher: JobDispatcher,
+):
+    """A failure after the Job was stored tells clients not to resend, and hides the raw exception."""
+    err = _raise_setup_failed(RuntimeError("Local storage path /vol/files is not writable."))
+    with patch.object(mock_dispatcher, "create_job", new=AsyncMock(side_effect=err)):
+        response = await test_client.post(
+            "/apis/jobs/v2/workspaces/default/jobs",
+            json={
+                "source": "test-source",
+                "spec": {},
+                "platform_spec": {
+                    "steps": [
+                        {
+                            "name": "valid-step",
+                            "executor": TestConstants.TEST_EXECUTOR.model_dump(mode="json"),
+                            "config": {},
+                        }
+                    ]
+                },
+            },
+        )
+
+    assert response.status_code == 500
+    assert response.headers["x-should-retry"] == "false"
+    detail = response.json()["detail"]
+    assert "Job 'eval-job'" in detail
+    assert "an unexpected error occurred" in detail
+    assert "/vol/files" not in detail
+
+
 def test_create_job_conflict_does_not_classify_generic_message():
     raw_error = "unrelated secret already exists; internal=db_version"
     detail = _format_create_job_conflict(ValueError(raw_error), job_name="test-job", workspace="default")
@@ -622,6 +744,38 @@ def test_create_job_secret_validation_error_returns_safe_guidance():
     assert "referenced secrets were not found or are not accessible" in detail
     assert "api-key" not in detail
     assert "db_version" not in detail
+
+
+@pytest.mark.asyncio
+async def test_create_job_environment_validation_error_returns_422_naming_rejected_key(
+    test_client: AsyncClient,
+    mock_dispatcher: JobDispatcher,
+):
+    """Same status as update; ordered before ``except ValueError``, which would turn it into a 409."""
+    raw_error = "Job step environment keys must not use platform-reserved managed environment keys: ['NHX_PRINCIPAL']"
+    with patch.object(
+        mock_dispatcher, "create_job", new=AsyncMock(side_effect=JobEnvironmentValidationError(raw_error))
+    ):
+        response = await test_client.post(
+            "/apis/jobs/v2/workspaces/default/jobs",
+            json={
+                "name": "env-job",
+                "source": "test-source",
+                "spec": {},
+                "platform_spec": {
+                    "steps": [
+                        {
+                            "name": "valid-step",
+                            "executor": TestConstants.TEST_EXECUTOR.model_dump(mode="json"),
+                            "config": {},
+                        }
+                    ]
+                },
+            },
+        )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == raw_error
 
 
 @pytest.mark.asyncio
@@ -1893,8 +2047,10 @@ async def test_job_steps_list_global_vs_workspaced(sample_platform_job_request: 
     projects = ["default/test-project", "other-workspace/test-project"]
     with create_test_client(client_type=EntityClient, projects=projects) as mock_store:
         mock_files = AsyncMock()
+        mock_files.with_retry = MagicMock(return_value=mock_files)
         mock_fileset_obj = MagicMock()
         mock_fileset_obj.name = "test-fileset-id"
+        mock_fileset_obj.id = "fileset-owned-allocation"
         mock_resp = MagicMock()
         mock_resp.data.return_value = mock_fileset_obj
         mock_files.create_fileset.return_value = mock_resp
@@ -2120,3 +2276,150 @@ async def test_create_job_with_full_length_name_submits_without_output_location(
     assert body["name"] == name
     # The derived artifact fileset name stays within the entity-name limit.
     assert len(body["fileset"]) <= 63
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("suffix", ["", "/status"])
+@pytest.mark.parametrize("reference", ["absent", "missing", "job_mismatch", "workspace_mismatch"])
+async def test_job_reads_report_invalid_attempt_references_without_repair(
+    mock_dispatcher: JobDispatcher,
+    mock_store: EntityClient,
+    sample_platform_job_request: CreateHelixJobRequest,
+    caplog: pytest.LogCaptureFixture,
+    suffix: str,
+    reference: str,
+):
+    created = await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE)
+    owner = await mock_store.get_by_id(HelixJob, created.id)
+    if reference == "absent":
+        owner.current_attempt_id = None
+    elif reference == "missing":
+        owner.current_attempt_id = "platform-job-attempt-missing"
+    else:
+        other_workspace = SYSTEM_WORKSPACE if reference == "workspace_mismatch" else DEFAULT_WORKSPACE
+        other_job = await mock_store.create(
+            HelixJob(
+                name="other-job",
+                workspace=other_workspace,
+                source="test",
+                platform_spec=owner.platform_spec,
+                fileset="other-artifacts",
+            )
+        )
+        other_attempt = await mock_store.create(
+            HelixJobAttempt(
+                name="other-attempt", workspace=other_workspace, job=other_job.id, platform_spec=owner.platform_spec
+            )
+        )
+        owner.current_attempt_id = other_attempt.id
+    owner = await mock_store.update(owner)
+    app = FastAPI()
+    app.dependency_overrides[dep_dispatcher] = lambda: mock_dispatcher
+    app.include_router(endpoints.router, prefix="/apis/jobs")
+
+    with (
+        caplog.at_level(logging.ERROR, logger="nhx.core.jobs.app.dispatcher"),
+        patch.object(mock_dispatcher, "get_attempt", wraps=mock_dispatcher.get_attempt) as lookup,
+    ):
+        async with AsyncClient(
+            transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test"
+        ) as client:
+            response = await client.get(f"/apis/jobs/v2/workspaces/{DEFAULT_WORKSPACE}/jobs/{owner.id}{suffix}")
+    assert lookup.await_count == (0 if reference == "absent" else 1)
+    diagnostics = [record for record in caplog.records if record.getMessage() == "Invalid current Attempt reference"]
+    if reference == "absent":
+        assert response.status_code == 200
+        assert not diagnostics
+        if suffix:
+            assert response.json()["steps"] == []
+        else:
+            assert response.json().get("attempt_id") is None
+    else:
+        assert response.status_code == 500 and response.text == "Internal Server Error"
+        assert len(diagnostics) == 1
+        # Logging adds structured context to LogRecord's framework-managed dictionary.
+        context = diagnostics[0].__dict__
+        assert context["job"] == owner.id
+        assert context["workspace"] == DEFAULT_WORKSPACE
+        assert context["attempt"] == owner.current_attempt_id
+        assert context["reason"] == reference
+        with pytest.raises(JobHasNoAttemptError):
+            await mock_dispatcher.update_job(owner.id, DEFAULT_WORKSPACE, UpdateHelixJobRequest(description="changed"))
+    current = await mock_store.get_by_id(HelixJob, owner.id)
+    assert current.current_attempt_id == owner.current_attempt_id
+    assert current.db_version == owner.db_version
+    assert current.description == owner.description
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("suffix", ["", "/status"])
+async def test_job_reads_preserve_attempt_lookup_failures(
+    mock_dispatcher: JobDispatcher,
+    mock_store: EntityClient,
+    sample_platform_job_request: CreateHelixJobRequest,
+    caplog: pytest.LogCaptureFixture,
+    suffix: str,
+):
+    created = await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE)
+    owner = await mock_store.get_by_id(HelixJob, created.id)
+    app = FastAPI()
+    app.dependency_overrides[dep_dispatcher] = lambda: mock_dispatcher
+    app.include_router(endpoints.router, prefix="/apis/jobs")
+    with (
+        caplog.at_level(logging.ERROR, logger="nhx.core.jobs.app.dispatcher"),
+        patch.object(mock_dispatcher, "get_attempt", side_effect=RuntimeError("Attempt store unavailable")) as lookup,
+    ):
+        async with AsyncClient(
+            transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test"
+        ) as client:
+            response = await client.get(f"/apis/jobs/v2/workspaces/{DEFAULT_WORKSPACE}/jobs/{owner.id}{suffix}")
+    assert response.status_code == 500 and response.text == "Internal Server Error"
+    lookup.assert_awaited_once_with(owner.current_attempt_id, reader=None)
+    assert not any(record.getMessage() == "Invalid current Attempt reference" for record in caplog.records)
+    current = await mock_store.get_by_id(HelixJob, owner.id)
+    assert current.current_attempt_id == owner.current_attempt_id and current.db_version == owner.db_version
+
+
+@pytest.mark.asyncio
+async def test_rerun_refuses_a_secret_the_caller_can_no_longer_read(
+    test_client: AsyncClient,
+    mock_store: EntityClient,
+    mock_dispatcher: JobDispatcher,
+    mock_secrets_client: AsyncMock,
+    sample_platform_job_request: CreateHelixJobRequest,
+):
+    request = sample_platform_job_request.model_copy(deep=True)
+    request.platform_spec.steps[0].environment = [
+        HelixJobEnvironmentVariable(
+            name="API_TOKEN", from_secret=HelixJobSecretEnvironmentVariableRef(name="api-token")
+        )
+    ]
+    created = await mock_dispatcher.create_job(request, DEFAULT_WORKSPACE)
+    assert created.attempt_id is not None
+    attempt = await mock_store.get_by_id(HelixJobAttempt, created.attempt_id)
+    attempt.status = HelixJobStatus.ERROR
+    await mock_store.update(attempt)
+    mock_secrets_client.get_secret.side_effect = ClientNotFoundError(
+        httpx.Response(404, request=httpx.Request("GET", "http://x"))
+    )
+
+    response = await test_client.post(f"/apis/jobs/v2/workspaces/{DEFAULT_WORKSPACE}/jobs/{created.name}/rerun")
+
+    assert response.status_code == 409, response.text
+    assert f"{DEFAULT_WORKSPACE}/api-token" in response.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        b"filter[created_by]=alice@example.com",
+        b"filter[created_by][$eq]=alice@example.com",
+    ],
+)
+async def test_creator_filter_targets_entity_metadata(query):
+    request = Request({"type": "http", "query_string": query})
+
+    parsed = await make_filter_dep(HelixJobsListFilter)(request)
+
+    assert parsed.operation.field == "created_by"
+    assert parsed.operation.value == "alice@example.com"

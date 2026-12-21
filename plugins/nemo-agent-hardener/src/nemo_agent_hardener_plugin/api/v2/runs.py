@@ -1,16 +1,17 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Read-only routes over the ``AgentHardenerRun`` entity.
+"""Routes over the ``AgentHardenerRun`` entity.
 
-Mounted by the plugin service at ``/apis/agent-hardener/v2/workspaces/{workspace}``. War-game
-runs are created by the job through the typed entity client, so the plugin only exposes reads:
-list the agent's runs (Studio's Hardening tab) and fetch one. The entity is the same shape
-on the wire as at rest, so it is returned directly.
+Mounted by the plugin service at ``/apis/agent-hardener/v2/workspaces/{workspace}``. List the agent's runs
+(Studio's Hardening tab) and fetch one; the entity is the same shape on the wire as at rest, so it is returned
+directly. The run's Job records itself through ``POST /runs`` and ``PUT /runs/{name}``: under workload token
+exchange a Job cannot call the Entity Store, so these routes write for the submitter the Job acts for.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import tomllib
 from typing import Any
@@ -26,6 +27,7 @@ from nemo_agent_hardener_plugin.api.v2.schemas import (
     ComposeDefenseRequest,
     ComposeDefenseResponse,
     RunFilter,
+    RunRecord,
 )
 from nemo_agent_hardener_plugin.authz import scope
 from nemo_agent_hardener_plugin.entities import AgentHardenerManifest, AgentHardenerRun
@@ -33,12 +35,14 @@ from nemo_agent_hardener_plugin.jobs.defenses import compose_defense
 from nemo_agents_plugin.entities import Agent
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
 from nemo_helix_plugin.authz import CallerKind, path_rule
+from nemo_helix_plugin.client_provider import get_async_nemo_client
 from nemo_helix_plugin.entity_client import (
     NemoEntitiesClient,
     NemoEntityConflictError,
     NemoEntityNotFoundError,
     get_entity_client,
 )
+from nemo_helix_plugin.jobs.client import AsyncJobsClient
 from nemo_helix_plugin.jobs.openapi_utils import generate_openapi_extra_params
 from nemo_helix_plugin.log_utils import sanitize_for_log
 
@@ -51,6 +55,41 @@ _PLUGIN_KIND = "agent_hardener.pre_tool_verifier"
 router = APIRouter()
 
 _run_filter_dep = make_filter_dep(RunFilter)
+
+# Run reads must not wait out the client's 60 s default when Jobs hangs.
+_JOB_STATUS_TIMEOUT_S = 5.0
+
+
+async def _reconcile_run(run: AgentHardenerRun, entity_client: NemoEntitiesClient) -> AgentHardenerRun:
+    """Repair cancelled runs even when the worker never started or was killed.
+
+    Cancellation uses the existing failed terminal state. Never replace a real
+    worker outcome; optimistic locking also protects concurrent finalization.
+    """
+    if run.status != "running" or not run.job_id:
+        return run
+    try:
+        # Bound only the lookup: a lookup that times out never reaches the update below.
+        async with asyncio.timeout(_JOB_STATUS_TIMEOUT_S):
+            async with get_async_nemo_client(as_service="agent-hardener", internal=True) as async_client:
+                jobs_client = AsyncJobsClient.from_client(async_client)
+                response = await jobs_client.get_job_status(name=run.job_id, workspace=run.workspace)
+        if response.data().status != "cancelled":
+            return run
+        updated = run.model_copy(
+            update={"status": "failed", "error_message": "Run job cancelled.", "summary": "Run job cancelled."}
+        )
+        return await entity_client.update(updated)
+    except NemoEntityConflictError:
+        try:
+            return await entity_client.get(AgentHardenerRun, name=run.name, workspace=run.workspace)
+        except Exception:
+            logger.warning("Failed to refresh agent-hardener run '%s'", sanitize_for_log(run.name), exc_info=True)
+            return run
+    except Exception:
+        # A transient Jobs outage must not make existing run results unreadable.
+        logger.warning("Failed to reconcile agent-hardener run '%s'", sanitize_for_log(run.name), exc_info=True)
+        return run
 
 
 @router.get(
@@ -81,8 +120,18 @@ async def list_runs(
     except Exception as exc:
         logger.exception("Failed to list agent-hardener runs in workspace '%s'", sanitize_for_log(workspace))
         raise HTTPException(status_code=500, detail="Failed to list agent-hardener runs.") from exc
+    # Bound Jobs traffic while avoiding one network round trip at a time for
+    # pages with many active runs. Filtering/pagination describe the store
+    # snapshot selected above; a repaired row can leave that filter on the next poll.
+    semaphore = asyncio.Semaphore(5)
+
+    async def reconcile(run: AgentHardenerRun) -> AgentHardenerRun:
+        async with semaphore:
+            return await _reconcile_run(run, entity_client)
+
+    reconciled = await asyncio.gather(*(reconcile(run) for run in result.data))
     return {
-        "data": [run.model_dump(mode="json") for run in result.data],
+        "data": [run.model_dump(mode="json") for run in reconciled],
         "pagination": result.pagination.model_dump() if result.pagination else None,
         "sort": sort,
         "filter": filter or None,
@@ -99,7 +148,8 @@ async def get_run(
 ) -> AgentHardenerRun:
     """Get a single war-game run by name."""
     try:
-        return await entity_client.get(AgentHardenerRun, name=name, workspace=workspace)
+        run = await entity_client.get(AgentHardenerRun, name=name, workspace=workspace)
+        return await _reconcile_run(run, entity_client)
     except NemoEntityNotFoundError as exc:
         raise HTTPException(
             status_code=404,
@@ -108,6 +158,42 @@ async def get_run(
     except Exception as exc:
         logger.exception("Failed to get agent-hardener run '%s'", sanitize_for_log(name))
         raise HTTPException(status_code=500, detail="Failed to get agent-hardener run.") from exc
+
+
+@router.post("/runs", response_model=AgentHardenerRun, status_code=201, tags=["Agent Hardener Runs"])
+@scope.write
+# The run's Job records itself here: under workload token exchange it cannot call the Entity Store, so this route
+# does it for the submitter the Job acts for. Principals only: a real ``service:*`` caller would make the delegated
+# Entity Store client undelegated and skip the submitter's workspace check.
+@path_rule(callers=[CallerKind.PRINCIPAL], permissions=[AgentHardenerRunPerms.WRITE])
+async def create_run(
+    workspace: str,
+    body: RunRecord,
+    entity_client: NemoEntitiesClient = Depends(get_entity_client),
+) -> AgentHardenerRun:
+    """Record a new war-game run."""
+    return await entity_client.create(AgentHardenerRun(workspace=workspace, **body.model_dump()))
+
+
+@router.put("/runs/{name}", response_model=AgentHardenerRun, tags=["Agent Hardener Runs"])
+@scope.write
+@path_rule(callers=[CallerKind.PRINCIPAL], permissions=[AgentHardenerRunPerms.WRITE])
+async def update_run(
+    workspace: str,
+    name: str,
+    body: RunRecord,
+    entity_client: NemoEntitiesClient = Depends(get_entity_client),
+) -> AgentHardenerRun:
+    """Replace a run record's fields (e.g. running -> completed)."""
+    try:
+        existing = await entity_client.get(AgentHardenerRun, name=name, workspace=workspace)
+        return await entity_client.update(existing.model_copy(update=body.model_dump()))
+    except NemoEntityNotFoundError as exc:
+        raise HTTPException(
+            status_code=404, detail=f"AgentHardenerRun '{name}' not found in workspace '{workspace}'."
+        ) from exc
+    except NemoEntityConflictError as exc:
+        raise HTTPException(status_code=409, detail=f"Run '{name}' was modified concurrently.") from exc
 
 
 @router.post(
@@ -294,7 +380,7 @@ async def delete_run(
     name: str,
     entity_client: NemoEntitiesClient = Depends(get_entity_client),
 ) -> None:
-    """Delete a war-game run record. The underlying platform job is cancelled/deleted separately."""
+    """Delete a war-game run record and, by cascade, its events. The platform job is cancelled/deleted separately."""
     try:
         _delete_target = await entity_client.get(AgentHardenerRun, name=name, workspace=workspace)
         await entity_client.delete_by_id(

@@ -7,7 +7,6 @@ set -xeo pipefail
 
 HELM_FOLDER=${HELM_FOLDER:-k8s/helm}
 HELM_RELEASE_NAME=${HELM_RELEASE_NAME:-nemo-helix}
-HELM_ENVOY_IMAGE=${HELM_ENVOY_IMAGE:-docker.io/envoyproxy/envoy:v1.37.0}
 OPENSHIFT_VERSION=${OPENSHIFT_VERSION:-4.1.0}
 
 # Cache dir for kubeconform so schemas are downloaded once per run instead of per file
@@ -18,52 +17,93 @@ mkdir -p "${KUBECONFORM_CACHE}"
 lint_tmp=$(mktemp -d)
 trap 'rm -rf "${lint_tmp}"' EXIT
 
-validate_rendered_envoy_config() {
-  if ! command -v docker >/dev/null 2>&1; then
-    echo "Docker is unavailable; skipping Envoy config validation" >&2
-    return
-  fi
-
-  docker pull "${HELM_ENVOY_IMAGE}"
-
-  local envoy_config_map="${lint_tmp}/envoy-configmap.yaml"
-  local envoy_config="${lint_tmp}/envoy.yaml"
-
-  helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
-    --set platformConfig.auth.enabled=true \
-    --show-only templates/proxy/envoy-configmap.yaml \
-    > "${envoy_config_map}"
-
-  awk '
-    $0 == "  envoy.yaml: |" { in_block = 1; next }
-    in_block && /^  [^[:space:]][^:]*:/ { exit }
-    in_block {
-      if ($0 == "") {
-        print ""
-        next
-      }
-      if (substr($0, 1, 4) != "    ") {
-        print "unexpected indentation while extracting envoy.yaml: " $0 > "/dev/stderr"
-        exit 1
-      }
-      print substr($0, 5)
-    }
-  ' "${envoy_config_map}" > "${envoy_config}"
-  test -s "${envoy_config}"
-
-  docker run --rm \
-    -v "${envoy_config}:/etc/envoy/envoy.yaml:ro" \
-    "${HELM_ENVOY_IMAGE}" \
-    --mode validate \
-    -c /etc/envoy/envoy.yaml
-}
-
 # Fetch chart dependencies so subchart templates (e.g. postgresql) are available during lint/template
 helm dependency update "${HELM_FOLDER}"
 
 # Lint the Helm chart
 helm lint --strict "${HELM_FOLDER}"
-validate_rendered_envoy_config
+
+# PostgreSQL rendering cases use the same CI values files as schema validation.
+# Secret lookup reuse is covered separately: offline renders cannot query a cluster.
+reject_postgres_output() {
+  if grep -Fq "$1" <<<"$2"; then
+    echo "Unexpected PostgreSQL render content: $1" >&2
+    exit 1
+  fi
+}
+postgres_secret=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
+  --show-only templates/postgres/postgres-secret.yaml)
+grep -Eq '^  password: "[[:alnum:]]{32}"$' <<<"${postgres_secret}"
+test "${postgres_secret}" != "$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
+  --show-only templates/postgres/postgres-secret.yaml)"
+postgres_upgrade_error=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
+  --is-upgrade --set envFromSecret=test-api-env 2>&1) && {
+  echo "PostgreSQL accepted missing upgrade credentials" >&2
+  exit 1
+}
+grep -Fq "PostgreSQL Secret not found on upgrade" <<<"${postgres_upgrade_error}"
+
+postgres_explicit=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
+  -f "${HELM_FOLDER}/ci/33-postgres-explicit-password.yaml" \
+  --is-upgrade --set envFromSecret=test-api-env \
+  --show-only templates/postgres/postgres-secret.yaml)
+grep -Fq 'password: "postgres-render-test-password"' <<<"${postgres_explicit}"
+postgres_existing=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
+  -f "${HELM_FOLDER}/ci/32-postgres-existing-secret.yaml" \
+  --is-upgrade --set envFromSecret=test-api-env)
+reject_postgres_output '# Source: nemo-helix/templates/postgres/postgres-secret.yaml' "${postgres_existing}"
+test "$(grep -c 'name: custom-db' <<<"${postgres_existing}")" = 3
+test "$(grep -c 'key: db-password' <<<"${postgres_existing}")" = 3
+
+postgres_policy=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
+  -f "${HELM_FOLDER}/ci/32-postgres-existing-secret.yaml" \
+  --show-only templates/networking/postgres-networkpolicy.yaml)
+grep -Fq 'app.kubernetes.io/component: postgres' <<<"${postgres_policy}"
+grep -Fq 'app.kubernetes.io/component: "legacy-api"' <<<"${postgres_policy}"
+grep -Fq 'app.kubernetes.io/component: "legacy-controller"' <<<"${postgres_policy}"
+# Ingress matches the pod port, even when the Service exposes 15432.
+grep -Fq 'port: 5432' <<<"${postgres_policy}"
+reject_postgres_output 'port: 15432' "${postgres_policy}"
+reject_postgres_output 'namespaceSelector:' "${postgres_policy}"
+test "$(grep -c "app.kubernetes.io/instance: ${HELM_RELEASE_NAME}" <<<"${postgres_policy}")" = 4
+postgres_extra=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
+  -f "${HELM_FOLDER}/ci/33-postgres-explicit-password.yaml" \
+  --show-only templates/networking/postgres-networkpolicy.yaml)
+grep -Fq 'app: backup' <<<"${postgres_extra}"
+reject_postgres_output 'app.kubernetes.io/component: "nhx-core-controller"' "${postgres_extra}"
+
+for postgres_case in default disabled external; do
+  postgres_args=()
+  case "${postgres_case}" in
+    disabled) postgres_args=(--set networkPolicies.enabled=true --set networkPolicies.postgresql.enabled=false) ;;
+    external) postgres_args=(-f "${HELM_FOLDER}/ci/34-postgres-external.yaml") ;;
+  esac
+  postgres_output=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" "${postgres_args[@]}")
+  reject_postgres_output '# Source: nemo-helix/templates/networking/postgres-networkpolicy.yaml' "${postgres_output}"
+done
+
+# LoRA API ingress stays limited to adapter-serving pods in the release namespace.
+model_adapters_policy=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
+  -f "${HELM_FOLDER}/ci/37-api-model-adapters.yaml" \
+  --show-only templates/networking/api-networkpolicy.yaml)
+grep -Fq 'nhx.nvidia.com/managed-by: models-controller' <<<"${model_adapters_policy}"
+grep -Fq 'nhx.nvidia.com/models-role: server' <<<"${model_adapters_policy}"
+grep -Fq 'nhx.nvidia.com/lora-adapters: "true"' <<<"${model_adapters_policy}"
+grep -Fq 'port: 9443' <<<"${model_adapters_policy}"
+if grep -Fq 'namespaceSelector:' <<<"${model_adapters_policy}"; then
+  echo "LoRA API ingress unexpectedly allows other namespaces" >&2
+  exit 1
+fi
+model_adapters_disabled=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
+  -f "${HELM_FOLDER}/ci/37-api-model-adapters.yaml" \
+  --set networkPolicies.api.modelAdapters.enabled=false \
+  --show-only templates/networking/api-networkpolicy.yaml)
+if grep -Fq 'ingress:' <<<"${model_adapters_disabled}"; then
+  echo "API ingress remains allowed with every ingress source disabled" >&2
+  exit 1
+fi
+
+HELM_FOLDER="$HELM_FOLDER" HELM_RELEASE_NAME="$HELM_RELEASE_NAME" bash "$SCRIPT_DIR/helm/test-envoy.sh"
 
 # StatefulSet volumeClaimTemplates are immutable, so chart metadata must not change them.
 postgres_claim_tmp="${lint_tmp}/postgres-claim"
@@ -90,6 +130,16 @@ done
 
 diff -u "${postgres_claim_tmp}/claim-1.yaml" "${postgres_claim_tmp}/claim-2.yaml"
 diff -u "${postgres_claim_tmp}/claim-custom-1.yaml" "${postgres_claim_tmp}/claim-custom-2.yaml"
+
+# Even explicit null retains the removed key; migration requires omitting it.
+for puller in legacy-image null; do
+  if output=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
+    --set "platformConfig.models.huggingface_model_puller=${puller}" 2>&1); then
+    echo "Helm accepted the removed models.huggingface_model_puller key" >&2
+    exit 1
+  fi
+  grep -Fq "models.huggingface_model_puller was removed. Delete it to use the platform's nhx-api image." <<<"${output}"
+done
 
 # Utilization-based autoscaling must reject missing CPU requests.
 api_autoscaling_output=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
@@ -219,6 +269,71 @@ opensandbox_ext_no_capable=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER
   exit 1
 }
 grep -Fq "opensandbox.composeServices.enabled needs sandboxClusterCapable" <<<"${opensandbox_ext_no_capable}"
+
+# Workload exchange grants pod reads in the release namespace.
+for workload_values in 35-workload-pod-reader.yaml 36-workload-pod-reader-existing-account.yaml; do
+  for token_review_compat in omitted true false; do
+    legacy_settings=()
+    if [ "${token_review_compat}" != omitted ]; then
+      legacy_settings=(--set "platformConfig.auth.oidc.workload.kubernetes_token_review_enabled=${token_review_compat}")
+    fi
+    workload_rbac=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
+      -f "${HELM_FOLDER}/ci/${workload_values}" "${legacy_settings[@]}" \
+      --namespace workload-ci --show-only templates/api/workload-pod-reader-rbac.yaml)
+    grep -Fxq 'kind: Role' <<<"${workload_rbac}"
+    grep -Fxq 'kind: RoleBinding' <<<"${workload_rbac}"
+    grep -Fxq '    resources: ["pods"]' <<<"${workload_rbac}"
+    grep -Fxq '    verbs: ["get"]' <<<"${workload_rbac}"
+    test "$(grep -c '^  namespace: "workload-ci"$' <<<"${workload_rbac}")" = 2
+    if [ "${workload_values}" = 36-workload-pod-reader-existing-account.yaml ]; then
+      grep -Fq 'name: "existing-helix-api"' <<<"${workload_rbac}"
+    fi
+  done
+done
+
+for disabled_setting in platformConfig.auth.enabled=false api.enabled=false platformConfig.auth.oidc.workload=null; do
+  workload_output=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
+    -f "${HELM_FOLDER}/ci/35-workload-pod-reader.yaml" --set "${disabled_setting}")
+  if grep -Fq '# Source: nemo-helix/templates/api/workload-pod-reader-rbac.yaml' <<<"${workload_output}"; then
+    echo "Unexpected workload pod-reader RBAC with ${disabled_setting}" >&2
+    exit 1
+  fi
+done
+
+# Workload identity auth auto-generates an RSA signing key Secret, protects upgrades,
+# and supports mounting a pre-existing Secret without generating one.
+token_signing_secret=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
+  -f "${HELM_FOLDER}/ci/35-workload-pod-reader.yaml" \
+  --show-only templates/token-signing-secret.yaml)
+grep -Fq 'name: nemo-helix-token-signing' <<<"${token_signing_secret}"
+grep -Eq '^  private-key\.pem: "[A-Za-z0-9+/=]+"$' <<<"${token_signing_secret}"
+
+token_signing_upgrade_error=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
+  -f "${HELM_FOLDER}/ci/35-workload-pod-reader.yaml" \
+  --is-upgrade --set envFromSecret=test-api-env \
+  --set postgresql.auth.existingSecret=test-pg 2>&1) && {
+  echo "Token signing accepted missing Secret on upgrade" >&2
+  exit 1
+}
+grep -Fq "token signing Secret" <<<"${token_signing_upgrade_error}"
+
+token_signing_existing=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
+  -f "${HELM_FOLDER}/ci/38-token-signing-existing-secret.yaml" \
+  --is-upgrade --set envFromSecret=test-api-env \
+  --set postgresql.auth.existingSecret=test-pg)
+if grep -Fq '# Source: nemo-helix/templates/token-signing-secret.yaml' <<<"${token_signing_existing}"; then
+  echo "Unexpected generated token signing Secret with secrets.tokenSigning.existingSecret.name" >&2
+  exit 1
+fi
+test "$(grep -c 'secretName: "pre-existing-token-signing"' <<<"${token_signing_existing}")" = 3
+test "$(grep -c 'key: "signing.pem"' <<<"${token_signing_existing}")" = 3
+
+token_signing_manual=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
+  -f "${HELM_FOLDER}/ci/21-api-extra-volumes.yaml")
+if grep -Fq '# Source: nemo-helix/templates/token-signing-secret.yaml' <<<"${token_signing_manual}"; then
+  echo "Unexpected generated token signing Secret when workload.token_private_key_file is manually configured" >&2
+  exit 1
+fi
 
 # Validate the Helm chart by rendering templates with all values files in ci/ directory
 VAP_API_VERSION=admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy

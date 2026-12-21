@@ -8,7 +8,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main, "release/*"]
-    types: [labeled]
+    types: [labeled, synchronize]
   workflow_dispatch:
     inputs:
       image_tag:
@@ -75,11 +75,7 @@ jobs:
         # Test failures must fail CI status, not block consumers of a valid WASM.
         continue-on-error: true
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        uses: flox/activate-action@410568008895a0f2e09a34bbd9523f8ef1f2d292 # v1.1.0
-        with:
-          dir: ./tools/open-policy-agent
-          command: |
-            opa test services/core/auth/src/nhx/core/auth/app/policies services/core/auth/src/nhx/core/auth/app/policy_tests services/core/auth/src/nhx/core/auth/assets/static-authz.yaml -v
+        run: mise exec -- make test-policy
 
   python-auth-idp-static-test:
     name: Python auth-idp static tests
@@ -99,6 +95,12 @@ jobs:
           python-version: "3.13"
           enable-cache: true
           cache-dependency-glob: uv.lock
+      - name: Log in to Docker Hub
+        if: vars.AIRE_DOCKERHUB_USERNAME != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
+        with:
+          username: ${{ vars.AIRE_DOCKERHUB_USERNAME }}
+          password: ${{ secrets.AIRE_DOCKERHUB_ACCESS_TOKEN }}
       - name: Run auth-idp static tests
         run: |
           set -euo pipefail
@@ -122,167 +124,61 @@ jobs:
             coverage.xml
             coverage.json
 
-  build-cpu-smoke-images:
-    name: Build CPU smoke images
+  build-api-images:
+    name: Build API images
     needs: [eligibility]
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    permissions:
+    permissions: &cpu-image-permissions
       contents: read
       packages: write
-    outputs:
-      image_registry: ${{ steps.bake-vars.outputs.image_registry }}
-      image_tag: ${{ steps.bake-vars.outputs.image_tag }}
-      publish_images: ${{ steps.bake-vars.outputs.publish_images }}
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-        with:
-          persist-credentials: false
+    uses: ./.github/workflows/build-cpu-smoke-images.yaml
+    with:
+      family: api
+      source_sha: ${{ github.event.pull_request.head.sha || github.sha }}
+      image_tag: ${{ github.event_name == 'workflow_dispatch' && inputs.image_tag || '' }}
+      publish: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+    secrets: &cpu-image-secrets
+      AIRE_DOCKERHUB_ACCESS_TOKEN: ${{ secrets.AIRE_DOCKERHUB_ACCESS_TOKEN }}
 
-      - name: Free disk space
-        uses: ./.github/actions/free-disk-space
-        with:
-          disable_swap: "true"
-          remove_haskell: "true"
-          remove_java: "true"
-          remove_ruby: "true"
-          remove_swift: "true"
-          prune_docker: "true"
+  build-task-images:
+    name: Build task images
+    needs: [eligibility]
+    permissions: *cpu-image-permissions
+    uses: ./.github/workflows/build-cpu-smoke-images.yaml
+    with:
+      family: tasks
+      source_sha: ${{ github.event.pull_request.head.sha || github.sha }}
+      image_tag: ${{ github.event_name == 'workflow_dispatch' && inputs.image_tag || '' }}
+      publish: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+    secrets: *cpu-image-secrets
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
-        with:
-          name: nhx-builder
-          driver: docker-container
-          cleanup: true
+  build-tooling-images:
+    name: Build tooling images
+    needs: [eligibility]
+    permissions: *cpu-image-permissions
+    uses: ./.github/workflows/build-cpu-smoke-images.yaml
+    with:
+      family: build-tools
+      source_sha: ${{ github.event.pull_request.head.sha || github.sha }}
+      image_tag: ${{ github.event_name == 'workflow_dispatch' && inputs.image_tag || '' }}
+      publish: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+    secrets: *cpu-image-secrets
 
-      - name: Configure bake variables
-        id: bake-vars
-        shell: bash
-        env:
-          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
-          INPUT_IMAGE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.image_tag || '' }}
-          INPUT_PUBLISH: ${{ inputs.publish }}
-          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: |
-          set -euo pipefail
-
-          image_registry="ghcr.io/${GITHUB_REPOSITORY,,}"
-          source_sha="${SOURCE_SHA:-$GITHUB_SHA}"
-          bake_tag="${INPUT_IMAGE_TAG:-$source_sha}"
-          fastembed_cache_dir="${RUNNER_TEMP}/fastembed-cache"
-          publish_images="false"
-
-          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF" = "refs/heads/main" ]; then
-            publish_images="true"
-          fi
-
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$HEAD_REPOSITORY" = "$GITHUB_REPOSITORY" ]; then
-            publish_images="true"
-          fi
-
-          if [ "$GITHUB_EVENT_NAME" = "merge_group" ]; then
-            publish_images="true"
-          fi
-
-          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_PUBLISH" = "true" ]; then
-            publish_images="true"
-          fi
-
-          {
-            printf 'IMAGE_REGISTRY=%s\n' "$image_registry"
-            printf 'BASE_REGISTRY=%s\n' "$image_registry"
-            printf 'CACHE_REGISTRY=%s\n' "$image_registry"
-            printf 'BAKE_TAG=%s\n' "$bake_tag"
-            printf 'CI_COMMIT_SHA=%s\n' "$source_sha"
-            printf 'FASTEMBED_CACHE_CONTEXT=%s\n' "$fastembed_cache_dir"
-            printf 'FASTEMBED_CACHE_DIR=%s\n' "$fastembed_cache_dir"
-            printf 'DOCKER_BAKE_ALLOW_FS_READ=%s\n' "$fastembed_cache_dir"
-            printf 'FASTEMBED_MODEL_REPO=%s\n' "qdrant/all-MiniLM-L6-v2-onnx"
-            printf 'FASTEMBED_MODEL_REVISION=%s\n' "main"
-            printf 'PUBLISH_IMAGES=%s\n' "$publish_images"
-          } >> "$GITHUB_ENV"
-          {
-            printf 'image_registry=%s\n' "$image_registry"
-            printf 'image_tag=%s\n' "$bake_tag"
-            printf 'publish_images=%s\n' "$publish_images"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Prepare fastembed model cache directory
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "${FASTEMBED_CACHE_DIR}"
-          touch "${FASTEMBED_CACHE_DIR}/.cache-context"
-
-      - name: Restore fastembed model cache
-        id: fastembed-cache
-        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
-        with:
-          path: ${{ runner.temp }}/fastembed-cache
-          key: fastembed-qdrant-all-MiniLM-L6-v2-onnx-main-v1
-
-      - name: Install uv for fastembed model cache
-        if: steps.fastembed-cache.outputs.cache-hit != 'true'
-        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
-        with:
-          version: ${{ env.UV_VERSION }}
-          cache-dependency-glob: uv.lock
-
-      - name: Populate fastembed model cache
-        if: steps.fastembed-cache.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          HF_HUB_DISABLE_UPDATE_CHECK=1 uv run --no-project --with 'huggingface-hub>=1.0.1,<2.0.0' hf download \
-            "${FASTEMBED_MODEL_REPO}" \
-            --revision "${FASTEMBED_MODEL_REVISION}" \
-            --cache-dir "${FASTEMBED_CACHE_DIR}" \
-            --format quiet
-          find "${FASTEMBED_CACHE_DIR}/models--qdrant--all-MiniLM-L6-v2-onnx/snapshots" \
-            -mindepth 1 -maxdepth 1 -type d -print -quit | grep -q .
-
-      - name: Log in to GHCR
-        if: env.PUBLISH_IMAGES == 'true'
-        shell: bash
-        env:
-          GHCR_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-
-      - name: Print Docker bake graph
-        shell: bash
-        run: |
-          target=docker-cpu
-          if [ "${PUBLISH_IMAGES}" = "true" ]; then
-            target=docker-cpu-ci
-          fi
-          make docker-print TARGET="${target}"
-
-      - name: Build CPU images
-        if: env.PUBLISH_IMAGES != 'true'
-        shell: bash
-        run: make docker-load TARGET=docker-cpu
-
-      - name: Build and publish CPU images
-        if: env.PUBLISH_IMAGES == 'true'
-        shell: bash
-        run: make docker-push TARGET=docker-cpu-ci
-
-      - name: Save fastembed model cache
-        if: steps.fastembed-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
-        continue-on-error: true
-        with:
-          path: ${{ runner.temp }}/fastembed-cache
-          key: fastembed-qdrant-all-MiniLM-L6-v2-onnx-main-v1
+  build-gym-host-image:
+    name: Build Gym host image
+    needs: [eligibility]
+    permissions: *cpu-image-permissions
+    uses: ./.github/workflows/build-cpu-smoke-images.yaml
+    with:
+      family: gym-host
+      source_sha: ${{ github.event.pull_request.head.sha || github.sha }}
+      image_tag: ${{ github.event_name == 'workflow_dispatch' && inputs.image_tag || '' }}
+      publish: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+    secrets: *cpu-image-secrets
 
   kind-cpu-e2e:
     name: Kind CPU e2e
-    needs: [eligibility, build-cpu-smoke-images]
-    if: needs.build-cpu-smoke-images.outputs.publish_images == 'true'
+    needs: [eligibility, build-api-images, build-task-images, build-tooling-images, build-gym-host-image]
+    if: needs.build-api-images.outputs.publish_images == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -300,18 +196,20 @@ jobs:
         uses: ./.github/actions/setup-kind-cluster
         with:
           kind-cluster-name: ${{ env.KIND_CLUSTER_NAME }}
-          image-registry: ${{ needs.build-cpu-smoke-images.outputs.image_registry }}
-          image-tag: ${{ needs.build-cpu-smoke-images.outputs.image_tag }}
+          image-registry: ${{ needs.build-api-images.outputs.image_registry }}
+          image-tag: ${{ needs.build-api-images.outputs.image_tag }}
           kind-image-pull-token: ${{ github.token }}
           kind-image-pull-user: ${{ github.actor }}
+          dockerhub-username: ${{ vars.AIRE_DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.AIRE_DOCKERHUB_ACCESS_TOKEN }}
 
       - name: Pre-pull agent E2E image into Kind
         shell: bash
         env:
           KIND_IMAGE_PULL_TOKEN: ${{ github.token }}
           KIND_IMAGE_PULL_USER: ${{ github.actor }}
-          NHX_E2E_IMAGE_REGISTRY: ${{ needs.build-cpu-smoke-images.outputs.image_registry }}
-          NHX_E2E_IMAGE_TAG: ${{ needs.build-cpu-smoke-images.outputs.image_tag }}
+          NHX_E2E_IMAGE_REGISTRY: ${{ needs.build-api-images.outputs.image_registry }}
+          NHX_E2E_IMAGE_TAG: ${{ needs.build-api-images.outputs.image_tag }}
         run: |
           e2e/k8s/scripts/prepull_kind_images.sh \
             "${NHX_E2E_IMAGE_REGISTRY}/nhx-agents-deepagents-e2e:${NHX_E2E_IMAGE_TAG}"
@@ -329,8 +227,8 @@ jobs:
           # deployments executor (e2e/k8s/values/kind.yaml) and this same
           # nhx-agents-deepagents-e2e image is pre-pulled into the kind nodes, so the agent pod
           # resolves it node-locally under IfNotPresent.
-          NHX_E2E_IMAGE_REGISTRY: ${{ needs.build-cpu-smoke-images.outputs.image_registry }}
-          NHX_E2E_IMAGE_TAG: ${{ needs.build-cpu-smoke-images.outputs.image_tag }}
+          NHX_E2E_IMAGE_REGISTRY: ${{ needs.build-api-images.outputs.image_registry }}
+          NHX_E2E_IMAGE_TAG: ${{ needs.build-api-images.outputs.image_tag }}
         run: |
           test -n "${NHX_E2E_CLUSTER_URL}"
           export NHX_BASE_URL="${NHX_E2E_CLUSTER_URL}"
@@ -353,8 +251,8 @@ jobs:
 
   kind-gym-e2e:
     name: Kind Gym agent-evaluate e2e
-    needs: [eligibility, build-cpu-smoke-images]
-    if: needs.build-cpu-smoke-images.outputs.publish_images == 'true'
+    needs: [eligibility, build-api-images, build-task-images, build-gym-host-image]
+    if: needs.build-api-images.outputs.publish_images == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -372,18 +270,20 @@ jobs:
         uses: ./.github/actions/setup-kind-cluster
         with:
           kind-cluster-name: ${{ env.KIND_CLUSTER_NAME }}
-          image-registry: ${{ needs.build-cpu-smoke-images.outputs.image_registry }}
-          image-tag: ${{ needs.build-cpu-smoke-images.outputs.image_tag }}
+          image-registry: ${{ needs.build-api-images.outputs.image_registry }}
+          image-tag: ${{ needs.build-api-images.outputs.image_tag }}
           kind-image-pull-token: ${{ github.token }}
           kind-image-pull-user: ${{ github.actor }}
+          dockerhub-username: ${{ vars.AIRE_DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.AIRE_DOCKERHUB_ACCESS_TOKEN }}
 
       - name: Pre-pull Gym task image
         shell: bash
         env:
           KIND_IMAGE_PULL_TOKEN: ${{ github.token }}
           KIND_IMAGE_PULL_USER: ${{ github.actor }}
-          IMAGE_REGISTRY: ${{ needs.build-cpu-smoke-images.outputs.image_registry }}
-          IMAGE_TAG: ${{ needs.build-cpu-smoke-images.outputs.image_tag }}
+          IMAGE_REGISTRY: ${{ needs.build-api-images.outputs.image_registry }}
+          IMAGE_TAG: ${{ needs.build-api-images.outputs.image_tag }}
         run: e2e/k8s/scripts/prepull_kind_images.sh "${IMAGE_REGISTRY}/nhx-gym-tasks:${IMAGE_TAG}"
 
       - name: Run GRPO sandbox workspace permissions regression
@@ -406,13 +306,19 @@ jobs:
         run: |
           test -n "${NHX_E2E_CLUSTER_URL}"
           export NHX_BASE_URL="${NHX_E2E_CLUSTER_URL}"
+          # The sandboxed Gym tests need OpenSandbox, which only kind-gym-sandbox-e2e's cluster has.
           uv run --frozen pytest \
             e2e/test_evaluator_plugin.py \
             -v \
-            -m gym_e2e \
+            -m "gym_e2e and not gym_sandbox_e2e" \
             --run-e2e \
             --no-cov \
             --junitxml=report-kubernetes-gym-e2e.xml
+
+          # A sandboxed test missing its gym_sandbox_e2e marker is selected here and skips on its gate,
+          # so a skip fails the job rather than passing as green.
+          uv run --no-cache .github/scripts/check_junit_no_skips.py \
+            report-kubernetes-gym-e2e.xml --label "Gym e2e"
 
       - name: Finalize Kind Gym e2e
         if: always()
@@ -423,10 +329,97 @@ jobs:
           junit-report: report-kubernetes-gym-*.xml
           services-log-dir: ${{ runner.temp }}/e2e-services-logs
 
+  # Its own cluster: e2e/k8s/values/gym-sandbox.yaml sandboxes every Gym target, so the colocated
+  # tests in kind-gym-e2e cannot share it.
+  kind-gym-sandbox-e2e:
+    name: Kind sandboxed Gym agent-evaluate e2e
+    needs: [eligibility, build-api-images, build-task-images, build-gym-host-image]
+    if: needs.build-api-images.outputs.publish_images == 'true'
+    runs-on: ubuntu-latest
+    # Each test may take up to 35 minutes. This covers cluster setup and one test
+    # running to its own timeout, so a single hung test ends with pytest's diagnostics and not on
+    # this limit. Two hung tests would reach it first.
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      packages: read
+    env:
+      KIND_CLUSTER_NAME: gha-${{ github.run_id }}-${{ github.run_attempt }}-kind-gym-sandbox
+      # Set once because three things must agree on it: the action installs the release there, the
+      # tests look for Gym hosts there, and gym-sandbox.yaml builds the one URL a host may reach from it.
+      RELEASE_NAMESPACE: nemo-helix
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: Setup Kind cluster with OpenSandbox for sandboxed Gym evaluation
+        uses: ./.github/actions/setup-kind-cluster
+        with:
+          kind-cluster-name: ${{ env.KIND_CLUSTER_NAME }}
+          kube-namespace: ${{ env.RELEASE_NAMESPACE }}
+          image-registry: ${{ needs.build-api-images.outputs.image_registry }}
+          image-tag: ${{ needs.build-api-images.outputs.image_tag }}
+          kind-image-pull-token: ${{ github.token }}
+          kind-image-pull-user: ${{ github.actor }}
+          dockerhub-username: ${{ vars.AIRE_DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.AIRE_DOCKERHUB_ACCESS_TOKEN }}
+          install-opensandbox: "true"
+          helm-extra-args: -f e2e/k8s/values/gym-sandbox.yaml
+
+      # OpenSandbox starts the Gym host with IfNotPresent. Pulling the image here keeps that pull
+      # out of the sandbox create wait, where a slow one would fail the job.
+      - name: Pre-pull Gym host image
+        shell: bash
+        env:
+          KIND_IMAGE_PULL_TOKEN: ${{ github.token }}
+          KIND_IMAGE_PULL_USER: ${{ github.actor }}
+          IMAGE_REGISTRY: ${{ needs.build-gym-host-image.outputs.image_registry }}
+          IMAGE_TAG: ${{ needs.build-gym-host-image.outputs.image_tag }}
+        run: e2e/k8s/scripts/prepull_kind_images.sh "${IMAGE_REGISTRY}/nhx-gym-host:${IMAGE_TAG}"
+
+      - name: Run sandboxed Gym agent-evaluate e2e tests
+        shell: bash
+        env:
+          _TYPER_FORCE_DISABLE_TERMINAL: "1"
+          E2E_SERVICES_LOG_DIR: ${{ runner.temp }}/e2e-services-logs
+          NHX_E2E_SANDBOXED_GYM: "1"
+          NHX_E2E_KUBE_CONTEXT: kind-${{ env.KIND_CLUSTER_NAME }}
+          NHX_E2E_KUBE_NAMESPACE: ${{ env.RELEASE_NAMESPACE }}
+          # The one model endpoint e2e/k8s/values/gym-sandbox.yaml lets a Gym host reach, by the name it allows.
+          NHX_E2E_INTERNAL_BASE_URL: http://nemo-helix-api.${{ env.RELEASE_NAMESPACE }}.svc.cluster.local:8080
+        run: |
+          set -euo pipefail
+          test -n "${NHX_E2E_CLUSTER_URL}"
+          export NHX_BASE_URL="${NHX_E2E_CLUSTER_URL}"
+          uv run --frozen pytest \
+            e2e/test_evaluator_plugin.py \
+            -v -rs \
+            -m "gym_sandbox_e2e and not gym_docker_e2e" \
+            --run-e2e \
+            --no-cov \
+            --junitxml=report-kubernetes-gym-sandbox-e2e.xml
+
+          # This lane exists to run these tests, so one that skips fails the job rather than passing as
+          # green. A test that loses its gym_sandbox_e2e marker is deselected, not skipped, so the count
+          # is pinned too: change it when a sandboxed test is added or removed.
+          uv run --no-cache .github/scripts/check_junit_no_skips.py \
+            report-kubernetes-gym-sandbox-e2e.xml --label "sandboxed Gym e2e" --expect-tests 3
+
+      - name: Finalize Kind sandboxed Gym e2e
+        if: always()
+        uses: ./.github/actions/finalize-kind-e2e
+        with:
+          kind-cluster-name: ${{ env.KIND_CLUSTER_NAME }}
+          artifact-name: kind-gym-sandbox-e2e-kubernetes-artifacts
+          junit-report: report-kubernetes-gym-sandbox-e2e.xml
+          services-log-dir: ${{ runner.temp }}/e2e-services-logs
+
   kind-customizer-auth-e2e:
     name: Kind customizer auth e2e
-    needs: [eligibility, build-cpu-smoke-images]
-    if: needs.build-cpu-smoke-images.outputs.publish_images == 'true'
+    needs: [eligibility, build-api-images, build-task-images]
+    if: needs.build-api-images.outputs.publish_images == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -444,10 +437,12 @@ jobs:
         uses: ./.github/actions/setup-kind-cluster
         with:
           kind-cluster-name: ${{ env.KIND_CLUSTER_NAME }}
-          image-registry: ${{ needs.build-cpu-smoke-images.outputs.image_registry }}
-          image-tag: ${{ needs.build-cpu-smoke-images.outputs.image_tag }}
+          image-registry: ${{ needs.build-api-images.outputs.image_registry }}
+          image-tag: ${{ needs.build-api-images.outputs.image_tag }}
           kind-image-pull-token: ${{ github.token }}
           kind-image-pull-user: ${{ github.actor }}
+          dockerhub-username: ${{ vars.AIRE_DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.AIRE_DOCKERHUB_ACCESS_TOKEN }}
           helm-extra-args: -f e2e/k8s/values/auth-overlay.yaml
 
       - name: Run customizer auth e2e tests
@@ -477,8 +472,8 @@ jobs:
 
   kind-builder-e2e:
     name: Kind builder e2e (auth ${{ matrix.auth }})
-    needs: [eligibility, build-cpu-smoke-images]
-    if: needs.build-cpu-smoke-images.outputs.publish_images == 'true'
+    needs: [eligibility, build-api-images, build-task-images, build-tooling-images]
+    if: needs.build-api-images.outputs.publish_images == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -508,10 +503,12 @@ jobs:
         uses: ./.github/actions/setup-kind-cluster
         with:
           kind-cluster-name: ${{ env.KIND_CLUSTER_NAME }}
-          image-registry: ${{ needs.build-cpu-smoke-images.outputs.image_registry }}
-          image-tag: ${{ needs.build-cpu-smoke-images.outputs.image_tag }}
+          image-registry: ${{ needs.build-api-images.outputs.image_registry }}
+          image-tag: ${{ needs.build-api-images.outputs.image_tag }}
           kind-image-pull-token: ${{ github.token }}
           kind-image-pull-user: ${{ github.actor }}
+          dockerhub-username: ${{ vars.AIRE_DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.AIRE_DOCKERHUB_ACCESS_TOKEN }}
           helm-extra-args: >-
             -f e2e/k8s/values/builder.yaml
             --set-file builder.devRegistry.password=${{ runner.temp }}/builder-registry-password
@@ -522,8 +519,8 @@ jobs:
         env:
           KIND_IMAGE_PULL_TOKEN: ${{ github.token }}
           KIND_IMAGE_PULL_USER: ${{ github.actor }}
-          NHX_E2E_IMAGE_REGISTRY: ${{ needs.build-cpu-smoke-images.outputs.image_registry }}
-          NHX_E2E_IMAGE_TAG: ${{ needs.build-cpu-smoke-images.outputs.image_tag }}
+          NHX_E2E_IMAGE_REGISTRY: ${{ needs.build-api-images.outputs.image_registry }}
+          NHX_E2E_IMAGE_TAG: ${{ needs.build-api-images.outputs.image_tag }}
         run: |
           e2e/k8s/scripts/prepull_kind_images.sh \
             "${NHX_E2E_IMAGE_REGISTRY}/nhx-builder-tasks:${NHX_E2E_IMAGE_TAG}" \
@@ -537,8 +534,8 @@ jobs:
           AUTH: ${{ matrix.auth }}
           NHX_E2E_KUBE_CONTEXT: kind-${{ env.KIND_CLUSTER_NAME }}
           NHX_E2E_KUBE_NAMESPACE: nemo-helix
-          NHX_E2E_IMAGE_REGISTRY: ${{ needs.build-cpu-smoke-images.outputs.image_registry }}
-          NHX_E2E_IMAGE_TAG: ${{ needs.build-cpu-smoke-images.outputs.image_tag }}
+          NHX_E2E_IMAGE_REGISTRY: ${{ needs.build-api-images.outputs.image_registry }}
+          NHX_E2E_IMAGE_TAG: ${{ needs.build-api-images.outputs.image_tag }}
         run: |
           set -euo pipefail
           test -n "${NHX_E2E_CLUSTER_URL}"
@@ -563,17 +560,8 @@ jobs:
             --junitxml=report-kubernetes-builder-e2e.xml
 
           # A skipped test here means a marker or feature selected the wrong tests, so it fails the job.
-          python3 - <<'EOF'
-          import xml.etree.ElementTree as ET
-
-          root = ET.parse("report-kubernetes-builder-e2e.xml").getroot()
-          suites = [root] if root.tag == "testsuite" else list(root)
-          tests = sum(int(suite.get("tests", 0)) for suite in suites)
-          skipped = sum(int(suite.get("skipped", 0)) for suite in suites)
-          if tests == 0 or skipped:
-              raise SystemExit(f"builder e2e ran {tests} tests and skipped {skipped}: expected none skipped")
-          print(f"builder e2e: {tests} tests, none skipped")
-          EOF
+          uv run --no-cache .github/scripts/check_junit_no_skips.py \
+            report-kubernetes-builder-e2e.xml --label "builder e2e"
 
       - name: Finalize Kind builder e2e
         if: always()
@@ -584,10 +572,154 @@ jobs:
           junit-report: report-kubernetes-builder-e2e.xml
           services-log-dir: ${{ runner.temp }}/e2e-services-logs
 
+  kind-ip-family-e2e:
+    name: Kind IP family (${{ matrix.family }})
+    needs: [eligibility, build-api-images, build-task-images]
+    if: needs.build-api-images.outputs.publish_images == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        family: [ipv4, ipv6]
+    permissions:
+      contents: read
+      packages: read
+    env:
+      KIND_CLUSTER_NAME: gha-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.family }}
+      KIND_IP_FAMILY: ${{ matrix.family }}
+      KUBE_CONTEXT: kind-gha-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.family }}
+      NHX_E2E_REGISTRY: ${{ needs.build-api-images.outputs.image_registry }}
+      NHX_E2E_TAG: ${{ needs.build-api-images.outputs.image_tag }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: Set up kind with auth, Envoy and network policies
+        uses: ./.github/actions/setup-kind-cluster
+        with:
+          kind-cluster-name: ${{ env.KIND_CLUSTER_NAME }}
+          kind-ip-family: ${{ matrix.family }}
+          image-registry: ${{ env.NHX_E2E_REGISTRY }}
+          image-tag: ${{ env.NHX_E2E_TAG }}
+          kind-image-pull-token: ${{ github.token }}
+          kind-image-pull-user: ${{ github.actor }}
+          dockerhub-username: ${{ vars.AIRE_DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.AIRE_DOCKERHUB_ACCESS_TOKEN }}
+          kind-enable-gateway: "false"
+          kind-enable-network-policies: "true"
+          wait-for-api: "false"
+          helm-extra-args: >-
+            -f e2e/k8s/values/network-policies.yaml
+            -f e2e/k8s/values/ip-family-${{ matrix.family }}.yaml
+            -f e2e/k8s/values/ip-family-probe.yaml
+            -f e2e/k8s/values/auth-overlay.yaml
+            --set envoyProxy.enabled=true
+            --set platformConfig.jobs.executor_defaults.kubernetes_job.default_task_image=${{ env.NHX_E2E_REGISTRY }}/nhx-tasks:${{ env.NHX_E2E_TAG }}
+            --set platformConfig.jobs.executor_defaults.kubernetes_job.launcher_image=${{ env.NHX_E2E_REGISTRY }}/nhx-api:${{ env.NHX_E2E_TAG }}
+
+      - name: Run IP family and job lifecycle tests
+        shell: bash
+        env:
+          E2E_SERVICES_LOG_DIR: ${{ runner.temp }}/e2e-services-logs
+        run: |
+          # The job client uses principal headers against the API; pytest checks Envoy separately.
+          kubectl -n nemo-helix port-forward --address 127.0.0.1 svc/nemo-helix-api :8080 > "$RUNNER_TEMP/api-forward.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          for _ in {1..60}; do
+            kill -0 "$pid" || { cat "$RUNNER_TEMP/api-forward.log"; exit 1; }
+            port=$(awk '/^Forwarding from 127\.0\.0\.1:[0-9]+ -> / {sub(/.*:/, "", $3); print $3; exit}' "$RUNNER_TEMP/api-forward.log")
+            [[ -z "$port" ]] || break
+            sleep 1
+          done
+          uv run --frozen pytest --kubernetes --cluster-url "http://127.0.0.1:${port:?port-forward failed}" \
+            --config e2e/quickstart/auth.yaml --no-cov --junitxml=report-ip-family.xml \
+            e2e/test_kubernetes_ip_families.py e2e/test_jobs.py::test_basic_platform_job_lifecycle
+          uv run --frozen python .github/scripts/check_junit_no_skips.py report-ip-family.xml --expect-tests 4
+
+      - name: Finalize Kind e2e
+        if: always()
+        uses: ./.github/actions/finalize-kind-e2e
+        with:
+          kind-cluster-name: ${{ env.KIND_CLUSTER_NAME }}
+          artifact-name: kind-ip-family-${{ matrix.family }}-artifacts
+          junit-report: report-ip-family.xml
+          services-log-dir: ${{ runner.temp }}/e2e-services-logs
+
+  kind-kai-e2e:
+    name: Kind KAI Scheduler e2e
+    needs: [eligibility, build-api-images, build-task-images]
+    if: needs.build-api-images.outputs.publish_images == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
+    env:
+      KIND_CLUSTER_NAME: gha-${{ github.run_id }}-${{ github.run_attempt }}-kind-kai
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: Setup Kind cluster with KAI Scheduler and NeMo Helix
+        uses: ./.github/actions/setup-kind-cluster
+        with:
+          kind-cluster-name: ${{ env.KIND_CLUSTER_NAME }}
+          image-registry: ${{ needs.build-api-images.outputs.image_registry }}
+          image-tag: ${{ needs.build-api-images.outputs.image_tag }}
+          kind-image-pull-token: ${{ github.token }}
+          kind-image-pull-user: ${{ github.actor }}
+          dockerhub-username: ${{ vars.AIRE_DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.AIRE_DOCKERHUB_ACCESS_TOKEN }}
+          kind-worker-nodes: "2"
+          install-kai-scheduler: "true"
+          helm-extra-args: -f e2e/k8s/values/kai-scheduler.yaml
+
+      - name: Run KAI Scheduler e2e tests
+        shell: bash
+        env:
+          _TYPER_FORCE_DISABLE_TERMINAL: "1"
+          E2E_SERVICES_LOG_DIR: ${{ runner.temp }}/e2e-services-logs
+          NHX_E2E_KUBE_CONTEXT: kind-${{ env.KIND_CLUSTER_NAME }}
+          NHX_E2E_KUBE_NAMESPACE: nemo-helix
+          # The tests run nhx-tasks, which the setup action already pre-pulled into the kind nodes.
+          NHX_E2E_IMAGE_REGISTRY: ${{ needs.build-api-images.outputs.image_registry }}
+          NHX_E2E_IMAGE_TAG: ${{ needs.build-api-images.outputs.image_tag }}
+        run: |
+          set -euo pipefail
+          test -n "${NHX_E2E_CLUSTER_URL}"
+          export NHX_BASE_URL="${NHX_E2E_CLUSTER_URL}"
+          uv run --frozen pytest \
+            e2e/test_jobs_kai_scheduler.py \
+            --deselect e2e/test_jobs_kai_scheduler.py::test_multi_node_job_waits_for_nodes_and_runs_when_they_arrive \
+            -v \
+            --feature kai-scheduler \
+            --run-e2e \
+            --no-cov \
+            --junitxml=report-kubernetes-kai-e2e.xml
+
+          # A skipped test here means a marker or feature selected the wrong tests, so it fails the job.
+          uv run --no-cache .github/scripts/check_junit_no_skips.py \
+            report-kubernetes-kai-e2e.xml --label "KAI Scheduler e2e"
+
+      - name: Finalize Kind KAI e2e
+        if: always()
+        uses: ./.github/actions/finalize-kind-e2e
+        with:
+          kind-cluster-name: ${{ env.KIND_CLUSTER_NAME }}
+          artifact-name: kind-kai-e2e-kubernetes-artifacts
+          junit-report: report-kubernetes-kai-e2e.xml
+          services-log-dir: ${{ runner.temp }}/e2e-services-logs
+
   kind-network-policy-smoke:
     name: Kind NetworkPolicy smoke
-    needs: [eligibility, build-cpu-smoke-images]
-    if: needs.build-cpu-smoke-images.outputs.publish_images == 'true'
+    needs: [eligibility, build-api-images, build-task-images]
+    if: needs.build-api-images.outputs.publish_images == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -605,10 +737,12 @@ jobs:
         uses: ./.github/actions/setup-kind-cluster
         with:
           kind-cluster-name: ${{ env.KIND_CLUSTER_NAME }}
-          image-registry: ${{ needs.build-cpu-smoke-images.outputs.image_registry }}
-          image-tag: ${{ needs.build-cpu-smoke-images.outputs.image_tag }}
+          image-registry: ${{ needs.build-api-images.outputs.image_registry }}
+          image-tag: ${{ needs.build-api-images.outputs.image_tag }}
           kind-image-pull-token: ${{ github.token }}
           kind-image-pull-user: ${{ github.actor }}
+          dockerhub-username: ${{ vars.AIRE_DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.AIRE_DOCKERHUB_ACCESS_TOKEN }}
           kind-enable-gateway: "false"
           kind-enable-network-policies: "true"
           helm-extra-args: -f e2e/k8s/values/network-policies.yaml
@@ -651,8 +785,8 @@ jobs:
 
   python-auth-idp-e2e-test:
     name: Python auth-idp ${{ matrix.runtime }} tests
-    needs: [eligibility, build-cpu-smoke-images, policy-wasm, python-auth-idp-static-test]
-    if: needs.build-cpu-smoke-images.outputs.publish_images == 'true'
+    needs: [eligibility, build-api-images, build-task-images, policy-wasm, python-auth-idp-static-test]
+    if: needs.build-api-images.outputs.publish_images == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -715,12 +849,20 @@ jobs:
           kind-cluster-name: ${{ env.AUTH_IDP_K8S_CLUSTER_NAME }}
           install-nemo-helix: "false"
           kube-namespace: ${{ env.AUTH_IDP_K8S_NAMESPACE }}
-          image-registry: ${{ needs.build-cpu-smoke-images.outputs.image_registry }}
-          image-tag: ${{ needs.build-cpu-smoke-images.outputs.image_tag }}
+          image-registry: ${{ needs.build-api-images.outputs.image_registry }}
+          image-tag: ${{ needs.build-api-images.outputs.image_tag }}
           kind-image-pull-token: ${{ github.token }}
           kind-image-pull-user: ${{ github.actor }}
+          dockerhub-username: ${{ vars.AIRE_DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.AIRE_DOCKERHUB_ACCESS_TOKEN }}
+      - name: Log in to Docker Hub
+        if: matrix.backend == 'compose' && vars.AIRE_DOCKERHUB_USERNAME != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
+        with:
+          username: ${{ vars.AIRE_DOCKERHUB_USERNAME }}
+          password: ${{ secrets.AIRE_DOCKERHUB_ACCESS_TOKEN }}
       - name: Log in to GHCR
-        if: matrix.backend == 'compose' && needs.build-cpu-smoke-images.outputs.publish_images == 'true'
+        if: matrix.backend == 'compose' && needs.build-api-images.outputs.publish_images == 'true'
         uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
         with:
           registry: ghcr.io
@@ -754,7 +896,7 @@ jobs:
         if: matrix.provider == 'zitadel' && matrix.backend == 'kubernetes'
         shell: bash
         run: |
-          helm show chart zitadel --repo https://charts.zitadel.com --version 10.0.6
+          helm show chart zitadel --repo https://charts.zitadel.com --version 10.2.0
       - name: Download policy WASM
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -768,14 +910,14 @@ jobs:
         env:
           _TYPER_FORCE_DISABLE_TERMINAL: "1"
           E2E_SERVICES_LOG_DIR: ${{ runner.temp }}/e2e-services-logs
-          IMAGE_REGISTRY: ${{ needs.build-cpu-smoke-images.outputs.image_registry }}
-          BAKE_TAG: ${{ needs.build-cpu-smoke-images.outputs.image_tag }}
+          IMAGE_REGISTRY: ${{ needs.build-api-images.outputs.image_registry }}
+          BAKE_TAG: ${{ needs.build-api-images.outputs.image_tag }}
           NHX_AUTHENTIK_K8S_JUNIT_XML: report-auth-idp-${{ matrix.runtime }}.xml
           NHX_AUTHENTIK_K8S_IMAGE_PULL_SECRET: ${{ env.NHX_AUTHENTIK_K8S_IMAGE_PULL_SECRET }}
-          NHX_AUTHENTIK_K8S_SKIP_IMAGE_LOAD: ${{ needs.build-cpu-smoke-images.outputs.publish_images == 'true' && '1' || '0' }}
+          NHX_AUTHENTIK_K8S_SKIP_IMAGE_LOAD: ${{ needs.build-api-images.outputs.publish_images == 'true' && '1' || '0' }}
           NHX_ZITADEL_K8S_JUNIT_XML: report-auth-idp-${{ matrix.runtime }}.xml
           NHX_ZITADEL_K8S_IMAGE_PULL_SECRET: ${{ env.NHX_ZITADEL_K8S_IMAGE_PULL_SECRET }}
-          NHX_ZITADEL_K8S_SKIP_IMAGE_LOAD: ${{ needs.build-cpu-smoke-images.outputs.publish_images == 'true' && '1' || '0' }}
+          NHX_ZITADEL_K8S_SKIP_IMAGE_LOAD: ${{ needs.build-api-images.outputs.publish_images == 'true' && '1' || '0' }}
       # run.sh writes cluster diagnostics into E2E_SERVICES_LOG_DIR before it deletes the cluster.
       - name: Upload test artifacts
         if: always()
@@ -820,6 +962,12 @@ jobs:
           python-version: "3.13"
           enable-cache: true
           cache-dependency-glob: uv.lock
+      - name: Log in to Docker Hub
+        if: vars.AIRE_DOCKERHUB_USERNAME != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
+        with:
+          username: ${{ vars.AIRE_DOCKERHUB_USERNAME }}
+          password: ${{ secrets.AIRE_DOCKERHUB_ACCESS_TOKEN }}
       - name: Run e2e tests
         # Two workers, one services pool per worker (see register_services_pool_items).
         run: make test-e2e PYTEST_EXTRA='-m "not full_e2e" -n 2 --dist loadgroup --durations=25'
@@ -855,16 +1003,16 @@ jobs:
   # NHX_E2E_IMAGE_REGISTRY / NHX_E2E_IMAGE_TAG are unset there.
   python-e2e-image-test:
     name: Python e2e tests (prebuilt image)
-    needs: [eligibility, build-cpu-smoke-images, policy-wasm]
-    if: needs.build-cpu-smoke-images.outputs.publish_images == 'true'
+    needs: [eligibility, build-api-images, policy-wasm]
+    if: needs.build-api-images.outputs.publish_images == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read
       packages: read
     env:
-      NHX_E2E_IMAGE_REGISTRY: ${{ needs.build-cpu-smoke-images.outputs.image_registry }}
-      NHX_E2E_IMAGE_TAG: ${{ needs.build-cpu-smoke-images.outputs.image_tag }}
+      NHX_E2E_IMAGE_REGISTRY: ${{ needs.build-api-images.outputs.image_registry }}
+      NHX_E2E_IMAGE_TAG: ${{ needs.build-api-images.outputs.image_tag }}
     steps:
       - name: Checkout code
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -882,6 +1030,12 @@ jobs:
           python-version: "3.13"
           enable-cache: true
           cache-dependency-glob: uv.lock
+      - name: Log in to Docker Hub
+        if: vars.AIRE_DOCKERHUB_USERNAME != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
+        with:
+          username: ${{ vars.AIRE_DOCKERHUB_USERNAME }}
+          password: ${{ secrets.AIRE_DOCKERHUB_ACCESS_TOKEN }}
       - name: Log in to GHCR
         shell: bash
         env:
@@ -924,12 +1078,18 @@ jobs:
       - eligibility
       - policy-wasm
       - python-auth-idp-static-test
-      - build-cpu-smoke-images
+      - build-api-images
+      - build-task-images
+      - build-tooling-images
+      - build-gym-host-image
       - kind-cpu-e2e
       - kind-gym-e2e
+      - kind-gym-sandbox-e2e
       - kind-customizer-auth-e2e
       - kind-builder-e2e
+      - kind-kai-e2e
       - kind-network-policy-smoke
+      - kind-ip-family-e2e
       - python-auth-idp-e2e-test
       - python-e2e-test
       - python-e2e-image-test

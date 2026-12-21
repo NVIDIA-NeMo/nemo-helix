@@ -5,25 +5,27 @@ import {
   INFERENCE_PARAMETER_FIELDS,
   type InferenceParameterField,
 } from '@nemo/common/src/components/ModelSelectV2/InferenceParameters';
+import type { ReasoningSetting } from '@nemo/common/src/components/ReasoningSelect';
 import { generateDefaultName } from '@nemo/common/src/utils/generateDefaultName';
 import type {
-  AnonymizerConfig,
+  AnonymizerConfigInput,
   ModelConfig,
   PreviewRequest,
   Rewrite,
   RunJobRequest,
   SelectedModelsOverrides,
 } from '@nemo/sdk/generated/anonymizer/schema';
+import type { InferenceParams } from '@nemo/sdk/generated/platform/schema';
 import {
   activeRolesForStrategy,
   ANNOTATE_DEFAULT_TEMPLATE,
   BUILTIN_DETECTOR_VALUE,
   DETECTION_ROLES,
   DETECTOR_ROLE,
-  DEFAULT_MODEL_MAX_TOKENS,
   DEFAULT_MODEL_TEMPERATURE,
   DEFAULT_MODEL_TIMEOUT_SECONDS,
   DEFAULT_MODEL_TOP_P,
+  defaultMaxTokens,
   DEFAULT_PREVIEW_ROWS,
   MAX_PREVIEW_ROWS,
   ENTITY_MODE_AUTO,
@@ -53,11 +55,34 @@ import { trimToUndefined } from '@studio/util/strings';
 import { z } from 'zod';
 
 export const roleModelSchema = z.object({
-  modelId: z.string(),
-  model: z.string(),
-  provider: z.string(),
-  params: z.record(z.string(), z.unknown()).optional(),
+  modelId: z.string().default(''),
+  model: z.string().default(''),
+  provider: z.string().default(''),
+  params: z.custom<Partial<InferenceParams>>().optional(),
+  reasoning: z.custom<ReasoningSetting>().optional(),
+  maxOutputTokens: z.number().optional(),
 });
+
+export type RoleModel = z.infer<typeof roleModelSchema>;
+
+export interface RoleModelsFormData {
+  roleModels: Record<string, RoleModel>;
+}
+
+export const requireRoleModel = (
+  roleModels: Record<string, RoleModel>,
+  role: string,
+  ctx: z.RefinementCtx
+) => {
+  const roleModel = roleModels[role];
+  if (!roleModel?.model || !roleModel?.provider) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['roleModels', role, 'modelId'],
+      message: 'Select a model',
+    });
+  }
+};
 
 export const anonymizerFormSchema = z
   .object({
@@ -90,15 +115,10 @@ export const anonymizerFormSchema = z
     for (const role of activeRolesForStrategy(data.strategy)) {
       // The entity detector may be the UI-only built-in sentinel, which needs no model/provider
       // (the request simply omits entity_detector so the service runs its in-process GLiNER2).
-      if (role === DETECTOR_ROLE && usesBuiltinDetector(data)) continue;
-      const roleModel = data.roleModels[role];
-      if (!roleModel?.model || !roleModel?.provider) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ['roleModels', role, 'modelId'],
-          message: 'Select a model',
-        });
+      if (role === DETECTOR_ROLE && usesBuiltinDetector(data)) {
+        continue;
       }
+      requireRoleModel(data.roleModels, role, ctx);
     }
 
     // Without this the request would carry no detect config and the server would fall back to
@@ -158,7 +178,7 @@ const withTemplate = <T extends object>(base: T, template: string): T => {
   return trimmed ? { ...base, format_template: trimmed } : base;
 };
 
-const buildReplaceConfig = (form: AnonymizerFormData): AnonymizerConfig['replace'] => {
+const buildReplaceConfig = (form: AnonymizerFormData): AnonymizerConfigInput['replace'] => {
   const replace = ((): object => {
     switch (form.strategy) {
       case STRATEGY_REDACT:
@@ -181,7 +201,7 @@ const buildReplaceConfig = (form: AnonymizerFormData): AnonymizerConfig['replace
         return { kind: STRATEGY_SUBSTITUTE };
     }
   })();
-  return replace as AnonymizerConfig['replace'];
+  return replace as AnonymizerConfigInput['replace'];
 };
 
 const buildRewriteConfig = (form: AnonymizerFormData): Rewrite => {
@@ -213,14 +233,18 @@ const buildRewriteConfig = (form: AnonymizerFormData): Rewrite => {
 const buildDetectConfig = (
   form: AnonymizerFormData,
   defaultEntityLabels: string[]
-): AnonymizerConfig['detect'] => {
-  if (form.entityMode !== ENTITY_MODE_CUSTOM) return undefined;
+): AnonymizerConfigInput['detect'] => {
+  if (form.entityMode !== ENTITY_MODE_CUSTOM) {
+    return undefined;
+  }
 
   const labels = form.includeDefaultEntities
     ? [...new Set([...defaultEntityLabels, ...form.entityLabels])]
     : form.entityLabels;
 
-  if (!labels.length) return undefined;
+  if (!labels.length) {
+    return undefined;
+  }
   if (form.includeDefaultEntities && labels.length === new Set(defaultEntityLabels).size) {
     return undefined;
   }
@@ -234,29 +258,54 @@ const buildDetectConfig = (
  */
 const buildRoleParams = (
   role: string,
-  overrides: Record<string, unknown> = {}
+  overrides: Partial<InferenceParams> = {},
+  reasoning: ReasoningSetting | undefined,
+  maxOutputTokens: number | undefined,
+  includeDefaultTimeout = true
 ): Record<string, unknown> => {
+  const defaultTimeout = includeDefaultTimeout ? { timeout: DEFAULT_MODEL_TIMEOUT_SECONDS } : {};
   if (!supportsSamplingParams(role)) {
     const kept = Object.entries(overrides).filter(
       ([key]) => !INFERENCE_PARAMETER_FIELDS.includes(key as InferenceParameterField)
     );
-    return { timeout: DEFAULT_MODEL_TIMEOUT_SECONDS, ...Object.fromEntries(kept) };
+    return { ...defaultTimeout, ...Object.fromEntries(kept) };
   }
 
+  // Data Designer rejects unknown inference parameters and sends extra_body keys at the top level.
+  const reasoningBody = reasoning ? { extra_body: { reasoning } } : {};
+  const maxTokens = overrides.max_tokens ?? defaultMaxTokens(maxOutputTokens);
   return {
-    timeout: DEFAULT_MODEL_TIMEOUT_SECONDS,
-    max_tokens: DEFAULT_MODEL_MAX_TOKENS,
+    ...defaultTimeout,
     temperature: DEFAULT_MODEL_TEMPERATURE,
     top_p: DEFAULT_MODEL_TOP_P,
     ...overrides,
+    max_tokens: Math.min(maxTokens, maxOutputTokens ?? maxTokens),
+    ...reasoningBody,
   };
 };
 
+export const buildRoleModelConfig = (
+  role: string,
+  roleModel: RoleModel | undefined,
+  includeDefaultTimeout = true
+): Omit<ModelConfig, 'alias'> => ({
+  model: roleModel?.model.trim() ?? '',
+  provider: roleModel?.provider.trim() ?? '',
+  inference_parameters: buildRoleParams(
+    role,
+    roleModel?.params,
+    roleModel?.reasoning,
+    roleModel?.maxOutputTokens,
+    includeDefaultTimeout
+  ) as ModelConfig['inference_parameters'],
+});
+
 export const buildAnonymizerJobRequest = (
   form: AnonymizerFormData,
-  defaultEntityLabels: string[] = []
+  defaultEntityLabels: string[] = [],
+  { includeDefaultModelTimeout = true }: { includeDefaultModelTimeout?: boolean } = {}
 ): RunJobRequest => {
-  const config: AnonymizerConfig =
+  const config: AnonymizerConfigInput =
     form.strategy === STRATEGY_REWRITE
       ? { rewrite: buildRewriteConfig(form) }
       : { replace: buildReplaceConfig(form) };
@@ -275,22 +324,20 @@ export const buildAnonymizerJobRequest = (
   for (const role of activeRolesForStrategy(form.strategy)) {
     // The built-in detector carries no model: skip it so no ModelConfig/alias is emitted and
     // entity_detector is omitted from selected_models (how the service picks its in-process path).
-    if (role === DETECTOR_ROLE && builtinDetector) continue;
-    const roleModel = form.roleModels[role];
-    const model = roleModel?.model.trim() ?? '';
-    const provider = roleModel?.provider.trim() ?? '';
-    const params = buildRoleParams(role, roleModel?.params);
-    const key = `${provider}::${model}::${JSON.stringify(params)}`;
+    if (role === DETECTOR_ROLE && builtinDetector) {
+      continue;
+    }
+    const modelConfig = buildRoleModelConfig(
+      role,
+      form.roleModels[role],
+      includeDefaultModelTimeout
+    );
+    const key = `${modelConfig.provider}::${modelConfig.model}::${JSON.stringify(modelConfig.inference_parameters)}`;
     let alias = aliasByModel.get(key);
     if (!alias) {
       alias = `model-${aliasByModel.size + 1}`;
       aliasByModel.set(key, alias);
-      modelConfigs.push({
-        alias,
-        model,
-        provider,
-        inference_parameters: params as ModelConfig['inference_parameters'],
-      });
+      modelConfigs.push({ alias, ...modelConfig });
     }
     aliasForRole[role] = alias;
   }
@@ -327,6 +374,7 @@ export const buildAnonymizerPreviewRequest = (
   form: AnonymizerFormData,
   defaultEntityLabels: string[] = []
 ): PreviewRequest => ({
-  ...buildAnonymizerJobRequest(form, defaultEntityLabels).spec,
+  ...buildAnonymizerJobRequest(form, defaultEntityLabels, { includeDefaultModelTimeout: false })
+    .spec,
   num_records: form.previewRows,
 });

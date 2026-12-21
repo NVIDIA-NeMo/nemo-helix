@@ -5,6 +5,7 @@
 
 import logging
 import os
+import secrets
 import time
 
 import httpx
@@ -38,6 +39,10 @@ __all__ = [
 
 class UnsignedJWTRejectedError(Exception):
     """Raised when an unsigned JWT is rejected by configuration."""
+
+
+def _is_access_token_header_type(value: object) -> bool:
+    return isinstance(value, str) and value.lower() in ("at+jwt", "application/at+jwt")
 
 
 class JWTValidator:
@@ -189,27 +194,134 @@ class JWTValidator:
         self._jwks_client = AsyncJWKSClient(jwks_uri, lifespan=_JWKS_CACHE_LIFESPAN)
         return self._jwks_client
 
-    async def validate_token(self, token: str) -> token_claims.TokenClaims | None:
+    async def validate_login_id_token(
+        self, token: str, *, client_id: str, nonce: str
+    ) -> token_claims.TokenClaims | None:
+        """Validate an ID token against the broker's one-time authorization request."""
+        claims = await self._verified_client_id_token(token, client_id=client_id, issuers=(self.config.oidc.issuer,))
+        if claims is None:
+            return None
+        token_nonce = claims.get("nonce")
+        if not isinstance(token_nonce, str) or not secrets.compare_digest(token_nonce.encode(), nonce.encode()):
+            return None
+        return self._claims_extractor.extract(claims)
+
+    async def validate_direct_id_token(self, token: str, *, client_id: str) -> token_claims.TokenClaims | None:
+        """Validate a signed ID token for the direct public client or a client listed in additional_audiences."""
+        oidc = self.config.oidc
+        login_client = self._direct_id_token_client(token, client_id)
+        if login_client is None:
+            return None
+        accepted = frozenset(
+            audience for audience in (client_id, oidc.audience, *oidc.additional_audiences) if audience
+        )
+        claims = await self._verified_client_id_token(
+            token,
+            client_id=login_client,
+            issuers=(oidc.issuer, *oidc.additional_issuers),
+            other_audiences=accepted,
+        )
+        # Delegated scopes identify an access grant even when the provider uses a generic JWT type.
+        if claims is None or "scope" in claims or "scp" in claims:
+            return None
+        return self._claims_extractor.extract(claims)
+
+    def _direct_id_token_client(self, token: str, public_client_id: str) -> str | None:
+        """Return the accepted client an ID token was issued to: its azp, or the client its aud names."""
+        clients = [public_client_id, *self.config.oidc.additional_audiences]
+        try:
+            unverified = decode(token, options={"verify_signature": False})
+        except jwt.PyJWTError:
+            return None
+        for name in ("azp", "client_id", "appid"):
+            if name in unverified:
+                party = unverified[name]
+                return party if isinstance(party, str) and party in clients else None
+        audience = unverified.get("aud")
+        audiences = audience if isinstance(audience, list) else [audience]
+        return next((client for client in clients if client in audiences), None)
+
+    async def _verified_client_id_token(
+        self,
+        token: str,
+        *,
+        client_id: str,
+        issuers: tuple[str, ...],
+        other_audiences: frozenset[str] | None = None,
+    ) -> JsonObject | None:
+        try:
+            if _is_access_token_header_type(get_unverified_header(token).get("typ")):
+                return None
+            jwks_client = await self._get_jwks_client()
+            signing_key = await jwks_client.get_signing_key_from_jwt(token)
+            claims = decode(
+                token,
+                signing_key.key,
+                algorithms=["RS256", "ES256"],
+                issuer=issuers,
+                audience=client_id,
+                options={"require": ["exp", "iat", "sub"]},
+                leeway=self.config.oidc.clock_skew_leeway_seconds,
+            )
+        except (jwt.PyJWTError, httpx.HTTPError, ValueError) as exc:
+            logger.warning("OIDC login ID token validation failed (%s)", type(exc).__name__)
+            return None
+
+        if claims.get("token_use") == "access" or claims.get("typ") == "Bearer":
+            return None
+        allowed_audiences = (
+            other_audiences if other_audiences is not None else frozenset({self.config.oidc.audience})
+        ) | {client_id}
+        audiences = claims["aud"]
+        if isinstance(audiences, list) and any(audience not in allowed_audiences for audience in audiences):
+            return None
+        for claim in ("azp", "client_id", "appid"):
+            if claim in claims and claims[claim] != client_id:
+                return None
+        return claims if claims["sub"] else None
+
+    def _is_broker_login_id_token(self, token: str) -> bool:
+        client_ids = self.config.oidc.broker_id_token_client_ids
+        if not client_ids:
+            return False
+        try:
+            unverified = decode(token, options={"verify_signature": False})
+        except jwt.PyJWTError:
+            return False
+        # Identify potential broker login ID tokens before any introspection fallback.
+        return "nonce" in unverified and any(
+            self._introspected_audience_matches(unverified.get("aud"), client_id) for client_id in client_ids
+        )
+
+    async def validate_token(self, token: str, *, allow_introspection: bool = True) -> token_claims.TokenClaims | None:
         """Validate a JWT token and extract claims.
 
         Args:
             token: The JWT token string to validate.
+            allow_introspection: Allow fallback to provider introspection when JWT validation fails.
 
         Returns:
             TokenClaims if valid, None if invalid or validation fails.
         """
+        possible_broker_id_token = self._is_broker_login_id_token(token)
         try:
             token_alg = ""
+            has_access_token_header = False
             try:
                 token_header = get_unverified_header(token)
                 token_alg = str(token_header.get("alg", "")).lower()
+                has_access_token_header = _is_access_token_header_type(token_header.get("typ"))
             except jwt.PyJWTError:
-                token_alg = ""
+                if possible_broker_id_token or not allow_introspection:
+                    return None
                 opaque_claims = await self._resolve_opaque_token(token)
                 if opaque_claims is not None:
                     return opaque_claims
                 if self._opaque_resolution_enabled() or token.count(".") != 2:
                     return None
+
+            if possible_broker_id_token and token_alg == "none":
+                return None
 
             if token_alg == "none":
                 if not self.config.allow_unsigned_jwt:
@@ -230,6 +342,7 @@ class JWTValidator:
                         "verify_iss": False,
                         "require": ["sub", "exp", "iat"],
                     },
+                    leeway=self.config.oidc.clock_skew_leeway_seconds,
                 )
                 return self._claims_extractor.extract(claims)
 
@@ -251,6 +364,7 @@ class JWTValidator:
                     algorithms=["RS256", "ES256"],
                     audience=audience,
                     options=decode_options,
+                    leeway=self.config.oidc.clock_skew_leeway_seconds,
                 )
 
                 # Validate issuer manually (PyJWT only supports single issuer)
@@ -268,12 +382,26 @@ class JWTValidator:
                 logger.warning("Invalid token issuer")
                 return None
             except jwt.PyJWTError as e:
+                if possible_broker_id_token or not allow_introspection:
+                    return None
                 logger.warning(f"JWT validation failed; trying opaque token resolution if configured: {e}")
                 return await self._resolve_opaque_token(token)
             except httpx.HTTPError as e:
+                if possible_broker_id_token or not allow_introspection:
+                    return None
                 logger.error(f"Failed to fetch JWKS; trying opaque token resolution if configured: {e}")
                 return await self._resolve_opaque_token(token)
-            return self._claims_extractor.extract(claims)
+            if possible_broker_id_token:
+                token_use = claims.get("token_use")
+                token_type = claims.get("typ")
+                if token_use == "id" or token_type == "ID":
+                    return None
+                if not (has_access_token_header or token_use == "access" or token_type == "Bearer"):
+                    return None
+            extracted = self._claims_extractor.extract(claims)
+            if extracted is not None:
+                extracted.verified_access_token_header = has_access_token_header
+            return extracted
 
         except jwt.ExpiredSignatureError:
             logger.warning("Token has expired")

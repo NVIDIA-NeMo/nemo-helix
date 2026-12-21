@@ -113,7 +113,19 @@ America/Los_Angeles.
    registration work to the configured internal release repository. Stable
    registration includes `source_team: nemo-helix-dev` and
    `container_version: <source-sha>` so containers are copied from the selected
-   SHA tag to the requested public release version.
+   SHA tag to the requested public release version. Creating a Git tag does not
+   rebuild or modify that image. For a `release/X.Y` branch build, dispatch uses
+   the stable tag in that series pointing at the source SHA, if there is exactly
+   one; otherwise an untagged SHA gets the next patch by the RC rule above.
+   Multiple matching tags are ambiguous and stop dispatch. CI passes the result
+   to Bake as `NHX_PACKAGE_VERSION`, so the image's installed `nemo-helix` wheel
+   carries that version. Stable registration checks the staged
+   API and CPU task images before promotion; a mismatch requires building the
+   intended source with the correct package version, not merely retagging it.
+   To reproduce a candidate after tags advance, replay the downstream build
+   request with the original source SHA and explicit `release_version`, rather
+   than rerunning the upstream tag lookup. For direct Bake builds use
+   `NHX_PACKAGE_VERSION=X.Y.Z` with the original source and staging tag.
 5. Packages the Helm chart with the planned chart version. An RC chart uses
    the same base version and timestamp as its wheels and containers:
    `X.Y.Z-rc-YYYYMMDDHHMMSS`. A stable chart uses the stable release version
@@ -128,11 +140,20 @@ America/Los_Angeles.
    already match, creates the missing release when only the matching tag
    exists, and fails when the version tag points to a different SHA or a draft
    release exists. GitHub generates the release notes from the previous numeric
-   SemVer tag.
+   SemVer tag. Notes longer than GitHub's 125,000-character release body limit
+   are shortened at a line boundary with a link to the full compare view.
 8. After polling succeeds, releases that include the Helm chart dispatch a
    deployment signal to the configured internal release repository. The
    downstream workflow creates a pending GitHub Deployment, and the deployment
    controller completes it independently. Releases without Helm skip this step.
+9. A full stable or RC release runs the post-release smoke checks
+   (`release-smoke.yaml`): it installs the published wheel on macOS and checks
+   its default job images, and installs the published chart and images in Kind.
+   It also dispatches a GPU smoke check (`release-smoke-gpu`) to the internal
+   release repository. On a GPU runner, that check installs the same published wheel
+   with no image overrides, starts the platform from it, and trains, serves and
+   queries an Automodel LoRA adapter for a few steps. It reports its result on
+   its own run and does not block the release yet.
 
 ## Publication destinations
 
@@ -168,7 +189,7 @@ Dry-runs do not poll or send the delayed or final notification.
 | Secret | Used for |
 | --- | --- |
 | `CI_DISPATCH_REPO` | `owner/repo` of the internal release repository that receives release dispatches. |
-| `CI_DISPATCH_TOKEN` | Authenticating those cross-repository dispatches. |
+| `CI_DISPATCH_TOKEN` | Authenticating those cross-repository dispatches, including the GPU smoke check. |
 | `AIRE_NVCR_GITHUB` | Staging stable Helm charts in NGC. |
 | `AIRE_NGC_GITHUB_PLATFORM_RW` | Optional NGC metadata synchronization. |
 | `SLACK_ALERTS_WEBHOOK` | Release starts, delay alerts, and failed final statuses. |

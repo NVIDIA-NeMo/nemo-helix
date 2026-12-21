@@ -5,10 +5,17 @@
 
 from typing import Self
 
-from nhx.common.config import Runtime, create_service_config_class, get_platform_config, get_service_config
+from nhx.common.config import (
+    Runtime,
+    create_service_config_class,
+    get_platform_config,
+    get_service_config,
+    internal_field,
+)
 from nhx.core.jobs.app.profiles import ExecutionProfileT
 from nhx.core.jobs.controllers.backends.config import (
     DefaultExecutionProfileConfig,
+    DistributedScheduler,
     get_default_executor_profiles_for_runtime,
     merge_executor_profiles,
 )
@@ -43,6 +50,11 @@ class JobsStorageConfig(BaseModel):
         description="How long storage is kept after a job fails, measured from the failed step's stopped_at. "
         "0 reclaims on the next retention pass.",
     )
+    creation_timeout_seconds: int = Field(
+        default=900,
+        ge=1,
+        description="Grace before the controller abandons a CREATION_PENDING Job; accepted deletion does not wait.",
+    )
     retention_interval_seconds: int = Field(
         default=300,
         ge=1,
@@ -64,7 +76,39 @@ class JobsServiceConfig(create_service_config_class("jobs")):  # type: ignore
     executor_defaults: DefaultExecutionProfileConfig = Field(
         default_factory=DefaultExecutionProfileConfig, description="Default executor profile configurations"
     )
+    distributed_scheduler: DistributedScheduler = Field(
+        default="volcano",
+        description=(
+            "Scheduler for the default multi-node (gpu_distributed) profile: Volcano Jobs, or an indexed "
+            "Kubernetes Job scheduled by KAI Scheduler. 'kai' needs 'executor_defaults.kubernetes_job.scheduler_name'."
+        ),
+    )
     reconcile_interval_seconds: int = Field(default=2, description="Interval in seconds for the job reconciler to run")
+    group_reconcile_interval_seconds: float = Field(
+        default=2,
+        gt=0,
+        description="Interval in seconds for the independent JobGroup reconciliation loop.",
+    )
+    group_reconcile_budget_seconds: float = Field(
+        default=10,
+        gt=0,
+        description="Time budget for listing and reconciling one page of JobGroups. At most 16 groups run "
+        "concurrently; interrupted groups get up to 5 additional seconds to report acknowledged work.",
+    )
+    housekeeping_interval_seconds: int = Field(
+        default=30,
+        ge=0,
+        description=(
+            "Minimum seconds between reconciler housekeeping scans (unstarted-rerun recovery and "
+            "delegation grant sweep). Set to 0 to run on every reconcile tick."
+        ),
+    )
+    max_concurrent_step_syncs: int = internal_field(
+        default=1,
+        ge=1,
+        le=16,
+        description="Maximum job steps the reconciler syncs concurrently per tick (1 keeps serial sync).",
+    )
     schedule_interval_seconds: int = Field(default=5, description="Interval in seconds for the job scheduler to run")
     max_active_jobs_per_user: int = Field(
         default=50,
@@ -102,6 +146,13 @@ class JobsServiceConfig(create_service_config_class("jobs")):  # type: ignore
         return get_platform_config().runtime != Runtime.KUBERNETES
 
     @model_validator(mode="after")
+    def validate_distributed_scheduler(self) -> Self:
+        """KAI gangs a Job's pods only when the Job names its scheduler."""
+        if self.distributed_scheduler == "kai" and not self.executor_defaults.kubernetes_job.scheduler_name:
+            raise ValueError("distributed_scheduler 'kai' requires executor_defaults.kubernetes_job.scheduler_name")
+        return self
+
+    @model_validator(mode="after")
     def validate_executors(self) -> Self:
         """
         Validates that executor profiles have unique (provider, profile) combinations.
@@ -131,6 +182,7 @@ profiles = merge_executor_profiles(
         runtime=platform_runtime,
         defaults=config.executor_defaults,
         enable_subprocess_executor=config.resolved_enable_subprocess_executor(),
+        distributed_scheduler=config.distributed_scheduler,
     ),
     runtime=platform_runtime,
 )

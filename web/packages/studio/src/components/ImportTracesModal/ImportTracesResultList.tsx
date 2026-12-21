@@ -39,12 +39,16 @@ const errorIcon = <CloseCircle className="size-4 shrink-0 text-status-error" ari
 const infoIcon = <InfoCircle className="size-4 shrink-0 text-status-info" aria-hidden />;
 
 const insightsIcon = (status: InsightsTriggerResult['status']) => {
-  if (status === 'started') return successIcon;
+  if (status === 'started') {
+    return successIcon;
+  }
   return status === 'not-enabled' ? infoIcon : errorIcon;
 };
 
 const insightsTitle = ({ agent, status, jobName }: InsightsTriggerResult) => {
-  if (status === 'started') return `${agent} — analysis queued${jobName ? ` (${jobName})` : ''}`;
+  if (status === 'started') {
+    return `${agent} — analysis queued${jobName ? ` (${jobName})` : ''}`;
+  }
   return status === 'not-enabled'
     ? `${agent} — analysis not enabled`
     : `${agent} — analysis failed`;
@@ -57,14 +61,16 @@ export const ImportTracesResultList: FC<ImportTracesResultListProps> = ({
   <Stack gap="density-lg" role="status" aria-label="Import results">
     <Stack gap="density-md">
       <Text kind="body/semibold/sm">Results</Text>
-      {results.map(({ label, status, message }, index) => (
-        <ResultRow
-          key={`${label}-${status}-${index}`}
-          slotIcon={status === 'success' ? successIcon : errorIcon}
-          title={label}
-          message={message}
-        />
-      ))}
+      <Stack gap="density-md" className="max-h-48 overflow-y-auto">
+        {results.map(({ label, status, message }, index) => (
+          <ResultRow
+            key={`${label}-${status}-${index}`}
+            slotIcon={status === 'success' ? successIcon : errorIcon}
+            title={label}
+            message={message}
+          />
+        ))}
+      </Stack>
     </Stack>
 
     {insightsResults && insightsResults.length > 0 && (

@@ -1,107 +1,114 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { CancelJobModal } from '@nemo/common/src/components/CancelJobModal';
-import {
-  type QuickActionItem,
-  QuickActionsMenuRoot,
-} from '@nemo/common/src/components/QuickActionsMenu/QuickActionsMenuRoot';
-import { CJobCancellableStatuses } from '@nemo/common/src/constants/query';
+import type { QuickActionItem } from '@nemo/common/src/components/QuickActionsMenu/QuickActionsMenuRoot';
 import { useAnnounceCancellation } from '@nemo/common/src/hooks/useAnnounceCancellation';
 import {
   getAnonymizerListRunJobsQueryKey,
   useAnonymizerCancelRunJob,
+  useAnonymizerDeleteRunJob,
 } from '@nemo/sdk/generated/anonymizer/anonymizer';
 import type { RunJob as AnonymizerJob } from '@nemo/sdk/generated/anonymizer/schema';
-import { DeleteJobModal } from '@studio/components/dataViews/AnonymizerJobsDataView/DeleteJobModal';
+import { HelixJobStatus } from '@nemo/sdk/generated/anonymizer/schema/HelixJobStatus';
+import { Button } from '@nvidia/foundations-react-core';
+import { JobActionsMenu } from '@studio/components/AnonymizerJobActionsMenu/JobActionsMenu';
+import { RunAnonymizerEvaluationModal } from '@studio/components/RunAnonymizerEvaluationModal';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { getAnonymizerJobRoute } from '@studio/routes/utils';
 import { useQueryClient } from '@tanstack/react-query';
-import { type FC, useCallback, useState } from 'react';
+import { type FC, useState } from 'react';
 import { useNavigate } from 'react-router';
 
 interface AnonymizerJobActionsMenuProps {
   job: AnonymizerJob;
   includeViewDetails?: boolean;
+  includeRunEvaluation?: boolean;
   onDeleted?: () => void;
+  pageCommands?: boolean;
 }
 
 export const AnonymizerJobActionsMenu: FC<AnonymizerJobActionsMenuProps> = ({
   job,
   includeViewDetails = false,
+  includeRunEvaluation = false,
   onDeleted,
+  pageCommands = false,
 }) => {
   const navigate = useNavigate();
   const workspace = useWorkspaceFromPath();
   const queryClient = useQueryClient();
-  const [showDeleteModal, setShowDeleteModal] = useState(false);
-  const [showCancelModal, setShowCancelModal] = useState(false);
+  const [showEvaluateModal, setShowEvaluateModal] = useState(false);
   const announceCancellation = useAnnounceCancellation();
+  const jobWorkspace = job.workspace ?? workspace;
 
-  const cancelJobMutation = useAnonymizerCancelRunJob({
+  const { mutateAsync: cancelJob } = useAnonymizerCancelRunJob({
     mutation: {
-      onSuccess: (job, variables) => {
+      onSuccess: (cancelled, variables) => {
         queryClient.resetQueries({
           queryKey: getAnonymizerListRunJobsQueryKey(workspace),
         });
-        announceCancellation(variables.workspace, { name: variables.name, status: job.status });
+        announceCancellation(variables.workspace, {
+          name: variables.name,
+          status: cancelled.status,
+        });
       },
     },
   });
 
-  const { mutateAsync: cancelJob } = cancelJobMutation;
+  const { mutateAsync: deleteJob } = useAnonymizerDeleteRunJob({
+    mutation: {
+      onSuccess: () =>
+        queryClient.resetQueries({
+          queryKey: getAnonymizerListRunJobsQueryKey(workspace),
+        }),
+    },
+  });
 
-  const handleCancel = useCallback(async () => {
-    if (!job.workspace || !job.name) return;
-    await cancelJob({ workspace: job.workspace, name: job.name });
-  }, [job.workspace, job.name, cancelJob]);
+  const canRunEvaluation = includeRunEvaluation && job.status === HelixJobStatus.completed;
 
-  const isCancellable = job.status != null && CJobCancellableStatuses.includes(job.status);
-
-  const actions: QuickActionItem[] = [
-    ...(includeViewDetails
-      ? [
-          {
-            label: 'View details',
-            onSelect: () => {
-              if (job.name) {
-                navigate(getAnonymizerJobRoute(workspace, job.name));
-              }
-            },
-          },
-        ]
-      : []),
-    ...(isCancellable
-      ? [
-          {
-            label: 'Cancel',
-            onSelect: () => setShowCancelModal(true),
-          },
-        ]
-      : []),
-  ];
+  const actions: QuickActionItem[] = includeViewDetails
+    ? [
+        {
+          label: 'View details',
+          onSelect: () => navigate(getAnonymizerJobRoute(workspace, job.name)),
+        },
+      ]
+    : [];
 
   return (
     <>
-      <QuickActionsMenuRoot
+      <JobActionsMenu
+        job={job}
+        entity="Anonymizer job"
+        cancelJob={() => cancelJob({ workspace: jobWorkspace, name: job.name })}
+        deleteJob={() => deleteJob({ workspace: jobWorkspace, name: job.name })}
+        onDeleted={onDeleted}
         actions={actions}
-        deleteAction={{ onSelect: () => setShowDeleteModal(true) }}
+        pageCommands={pageCommands}
+        pageActions={[
+          {
+            id: 'job.evaluate',
+            title: 'Run evaluation',
+            keywords: ['judge', 'evaluate'],
+            enabled: canRunEvaluation,
+            perform: () => setShowEvaluateModal(true),
+          },
+        ]}
+        slotPrimaryAction={
+          canRunEvaluation ? (
+            <Button color="brand" onClick={() => setShowEvaluateModal(true)}>
+              Run Evaluation
+            </Button>
+          ) : null
+        }
       />
-      {showCancelModal && (
-        <CancelJobModal
-          open
-          jobName={job.name ?? ''}
-          onClose={() => setShowCancelModal(false)}
-          onConfirm={handleCancel}
+      {showEvaluateModal ? (
+        <RunAnonymizerEvaluationModal
+          workspace={workspace}
+          runJob={job}
+          onClose={() => setShowEvaluateModal(false)}
         />
-      )}
-      {showDeleteModal && (
-        <DeleteJobModal
-          jobs={[job]}
-          onClose={() => setShowDeleteModal(false)}
-          onDeleted={onDeleted}
-        />
-      )}
+      ) : null}
     </>
   );
 };

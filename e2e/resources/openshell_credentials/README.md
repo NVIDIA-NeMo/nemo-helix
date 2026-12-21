@@ -3,7 +3,7 @@
 
 # OpenShell credential flow E2E
 
-`e2e/test_openshell_credentials.py` sends synthetic credentials through real Helix Secrets, workload controllers, the credential driver and OpenShell 0.1.6. The receiver checks the Authorization header it receives. The sandbox probe keeps its original placeholder in one process throughout renewal and rotation.
+`e2e/test_openshell_credentials.py` sends synthetic credentials through real Helix Secrets, workload controllers, the credential driver and OpenShell 0.1.12. The receiver checks the Authorization header it receives. The sandbox probe keeps its original placeholder in one process throughout renewal and rotation.
 
 The scenarios exercise auth-disabled Jobs and Deployments: uninterrupted requests beyond two credential lifetimes, rotation, blocked direct Secrets access, preserved external-service rules, provider removal after secret deletion, and continued denial when the secret is recreated. A heartbeat over the allowed health route confirms the original probe remains active. Before recreating the secret, the test requires a completed denied request within the credential lifetime plus ten seconds for request completion.
 
@@ -14,6 +14,8 @@ The profile endpoint allows only `POST /probe`. An authored sandbox rule allows 
 `receiver.py` hosts those endpoints outside the sandbox. It runs in Helix's Python environment, which includes FastAPI and Uvicorn; a separate receiver image needs those dependencies too. For the example configuration below, start it with `uv run python e2e/resources/openshell_credentials/receiver.py --port 18081`. The optional `--cert-file` and `--key-file` arguments enable TLS together.
 
 `probe.py` runs at `/app/credential_probe.py` in an image containing Python 3.13, `/tools/jobs-launcher`, curl and the configured sandbox user. The deployment executor's `platform_egress.binaries` must include `/usr/local/bin/python3.13`, the probe interpreter. This lets its Helix request reach the HTTP policy so the test can distinguish a denied Secrets route from a binary that cannot contact Helix at all.
+
+When the probe runs as a job it also saves a result from inside the sandbox: it uploads the artifact into the job's fileset and registers the result record, using the storage context the backend injects. The test requires that save to succeed and the platform to record the result, which keeps the result route of the restricted platform policy under test alongside the credential checks.
 
 Point the existing E2E client at that installation and provide its test settings:
 
@@ -37,7 +39,7 @@ uv run --frozen pytest e2e/test_openshell_credentials.py --run-e2e -v
   "deployment_executor": "credential-e2e",
   "provider_profile": "credential-e2e-service",
   "cache_lifetime_seconds": 30,
-  "version": "0.1.6",
+  "version": "0.1.12",
   "auth_enabled": false
 }
 ```

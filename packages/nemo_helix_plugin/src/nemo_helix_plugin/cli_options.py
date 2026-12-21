@@ -33,7 +33,9 @@ drift apart.
 
 from typing import Annotated, Any, Literal, Optional
 
+import click
 import typer
+from click.core import ParameterSource
 
 # Kept as its own constant so per-command help can lead with a
 # command-specific sentence and still document one resolution order.
@@ -178,11 +180,89 @@ YesOption = Annotated[
     typer.Option("--yes", "-y", help="Skip the confirmation prompt. Required when not running interactively."),
 ]
 
+# Pagination. Every list command shows ``--page``, ``--page-size`` and
+# ``--all-pages`` together in one help panel; build them from the definitions
+# below so they cannot drift apart. A command with its own pagination flags
+# (``--limit``, ``--page-cursor``) puts them in :data:`PAGINATION_PANEL` too.
+PAGINATION_PANEL = "Pagination Options"
+
+# ``--all-pages`` always starts from the first page, so an explicit
+# ``--page`` alongside it would make the listing skip every earlier page while
+# still looking complete. Both options share one callback that refuses the pair
+# while Click parses the command line -- before any request or ``-f code``
+# snippet. The check sits on both options because Click processes options in
+# the order the user typed them: whichever comes second sees the other.
+#
+# The callback finds the pair by parameter name, so a command must declare them
+# as ``page`` and ``all_pages``.
+PAGE_PARAM = "page"
+ALL_PAGES_PARAM = "all_pages"
+
+_DEFAULT_SOURCES = (ParameterSource.DEFAULT, ParameterSource.DEFAULT_MAP)
+
+
+def _reject_page_with_all_pages(ctx: typer.Context, param: typer.CallbackParam, value: Any) -> Any:
+    """Refuse an explicit ``--page`` combined with ``--all-pages`` as a usage error."""
+    values = {**ctx.params, param.name: value}
+    if PAGE_PARAM not in values or not values.get(ALL_PAGES_PARAM):
+        return value
+    # A command may default ``--page`` to 1; only a page the user asked for conflicts.
+    if ctx.get_parameter_source(PAGE_PARAM) in (None, *_DEFAULT_SOURCES):
+        return value
+    raise click.BadParameter(
+        "can't be combined with --all-pages, which always fetches every page from the first one.",
+        ctx=ctx,
+        param_hint="'--page'",
+    )
+
+
+# Every list route takes ``page >= 1`` and ``page_size >= 1``
+# (``nemo_helix_plugin.api.pagination.make_page_dep``), so the CLI checks the
+# same lower bound up front. The upper bound on ``page_size`` differs per route
+# and only the server knows it, so the CLI leaves that check to the server.
+_PAGE_MIN = 1
+
+
+def _with_note(help: str, note: str | None) -> str:
+    return f"{help} {note}" if note else help
+
+
+def page_option(*, note: str | None = None) -> Any:
+    """Build the ``--page`` option, for a command that adds a note to its help or defaults to a page number.
+
+    *note* follows the standard help, e.g. ``page_option(note="Ignored with --agent.")``.
+    Use inside ``Annotated`` (``page: Annotated[int | None, page_option(note=...)] = None``).
+    """
+    return typer.Option(
+        "--page",
+        help=_with_note("Page number.", note),
+        min=_PAGE_MIN,
+        rich_help_panel=PAGINATION_PANEL,
+        callback=_reject_page_with_all_pages,
+    )
+
+
+def page_size_option(*, note: str | None = None) -> Any:
+    """Build the ``--page-size`` option, for a command that adds a note to its help or defaults to a page size.
+
+    *note* follows the standard help. A default page size is the command's own choice; leave
+    it out (``None``) to get the route's default.
+    """
+    return typer.Option(
+        "--page-size", help=_with_note("Page size.", note), min=_PAGE_MIN, rich_help_panel=PAGINATION_PANEL
+    )
+
+
+# ``page: PageOption = None``, ``page_size: PageSizeOption = None``, ``all_pages: AllPagesOption = False``.
+PageOption = Annotated[Optional[int], page_option()]
+PageSizeOption = Annotated[Optional[int], page_size_option()]
+
 AllPagesOption = Annotated[
     bool,
     typer.Option(
         "--all-pages",
-        help="Fetch all pages",
-        rich_help_panel="Pagination Options",
+        help="Fetch all pages.",
+        rich_help_panel=PAGINATION_PANEL,
+        callback=_reject_page_with_all_pages,
     ),
 ]

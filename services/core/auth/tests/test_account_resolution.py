@@ -1,11 +1,15 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import sys
 from collections.abc import Iterable, Iterator
 from importlib.metadata import EntryPoint
 
 import pytest
+from fastapi.routing import APIRoute
 from nemo_helix_plugin import discovery as plugin_discovery
+from nhx.common.controller.registry import BUILT_IN_CONTROLLERS, MODEL_METADATA_CONTROLLER_NAME, ControllerRegistration
+from nhx.core.auth.api.v2.access_keys import endpoints as access_key_endpoints
 from nhx.core.auth.app import account_resolution
 from nhx.core.auth.app.account_resolution import (
     AccountResolver,
@@ -187,6 +191,32 @@ async def test_platform_controller_service_principal_is_allowed(fake_store: _Fak
     }
     assert fake_store.calls[0]["subject"] == service_name
     assert fake_store.calls[0]["account_type"] == "service"
+
+
+@pytest.mark.asyncio
+async def test_controller_identity_registration_without_platform_runner(
+    fake_store: _FakeStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(sys.modules, "nhx.platform_runner.registry", None)
+    monkeypatch.setitem(BUILT_IN_CONTROLLERS, "with-service-identity", ControllerRegistration("test:run", True))
+    monkeypatch.setitem(BUILT_IN_CONTROLLERS, "without-service-identity", ControllerRegistration("test:run"))
+    resolver = AccountResolver(AuthServiceConfig(allowed_service_principals=["configured-service"]))
+
+    for name in (
+        MODEL_METADATA_CONTROLLER_NAME,
+        "with-service-identity",
+        "jobs",
+        "models",
+        "entities",
+        "configured-service",
+    ):
+        context = await resolver.resolve_authz_input({"principal_id": f"service:{name}"})
+        assert context.caller_kind == "service_principal"
+
+    with pytest.raises(ServicePrincipalNotAllowedError):
+        await resolver.resolve_authz_input({"principal_id": "service:without-service-identity"})
+
+    assert len(fake_store.calls) == 6
 
 
 @pytest.mark.asyncio
@@ -374,3 +404,60 @@ async def test_delegated_fallback_does_not_assign_subject_email_to_actor(fake_st
     assert fake_store.calls[0]["display_name"] == "actor-subject"
     assert fake_store.calls[1]["subject"] == "delegated-subject"
     assert fake_store.calls[1]["primary_email"] == "delegated@example.com"
+
+
+_ACTOR_AND_DELEGATE_INPUT = {
+    "principal_id": "actor-subject",
+    "on_behalf_of_principal_id": "delegated-subject",
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "path", "reads_cache"),
+    [
+        ("POST", "/apis/auth/v2/access-keys", False),
+        ("post", "/apis/auth/v2/access-keys", False),
+        ("POST", "/apis/auth/v2/access-keys/ak_123/rotate", False),
+        ("POST", "/apis/auth/v2/access-keys/", False),
+        ("POST", "/apis/auth/v2/access-keys/ak_123/rotate/", False),
+        ("GET", "/apis/auth/v2/access-keys", True),
+        ("POST", "/apis/auth/v2/access-keys/ak_123/suspend", True),
+        ("POST", "/apis/auth/v2/access-keys/ak_123/unsuspend", True),
+        ("DELETE", "/apis/auth/v2/access-keys/ak_123", True),
+        ("POST", "/apis/jobs/v2/workspaces/default/jobs", True),
+    ],
+)
+async def test_access_key_issuance_resolves_identities_from_the_database(
+    fake_store: _FakeStore, method: str, path: str, reads_cache: bool
+):
+    """Issuing a key checks the caller's and the delegate's current identity status, not a cached copy."""
+    await AccountResolver(AuthServiceConfig()).resolve_authz_input(
+        {**_ACTOR_AND_DELEGATE_INPUT, "method": method, "path": path}
+    )
+
+    assert [call["use_cache"] for call in fake_store.calls] == [reads_cache, reads_cache]
+
+
+@pytest.mark.asyncio
+async def test_input_without_a_method_and_path_reads_the_cache(fake_store: _FakeStore):
+    await AccountResolver(AuthServiceConfig()).resolve_authz_input(_ACTOR_AND_DELEGATE_INPUT)
+
+    assert [call["use_cache"] for call in fake_store.calls] == [True, True]
+
+
+def test_every_access_key_post_route_is_classified_as_issuing_or_not():
+    """A new POST route under access keys must be classified, so a new way to mint a key skips the cache."""
+    issuing = {"/v2/access-keys", "/v2/access-keys/{jti}/rotate"}
+    not_issuing = {"/v2/access-keys/{jti}/suspend", "/v2/access-keys/{jti}/unsuspend"}
+
+    post_routes = {
+        route.path
+        for route in access_key_endpoints.router.routes
+        if isinstance(route, APIRoute) and "POST" in (route.methods or set())
+    }
+
+    assert post_routes == issuing | not_issuing
+    for route_path in post_routes:
+        concrete = "/apis/auth" + route_path.replace("{jti}", "ak_123")
+        assert account_resolution._issues_access_key({"method": "POST", "path": concrete}) == (route_path in issuing)

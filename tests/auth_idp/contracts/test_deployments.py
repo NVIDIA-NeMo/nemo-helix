@@ -4,13 +4,17 @@
 import contextlib
 import time
 import uuid
+from collections.abc import Iterator
+from pathlib import Path
 
 import httpx
 import pytest
+from nemo_helix_plugin.workspaces.client import WorkspacesClient
+from nemo_helix_plugin.workspaces.types import CreateWorkspaceQueryParams, CreateWorkspaceRequest
 from nhx.testing import grant_workspace_role
 
 from tests.auth_idp.common import (
-    managed_workload_workspace_get_command,
+    DeploymentDiagnosticsProvider,
     nhx_api_image,
     require_capability,
     runtime_tls_config,
@@ -28,6 +32,20 @@ DEPLOYMENTS_WAIT_TIMEOUT_SECONDS = 240.0
 DEPLOYMENTS_DELETE_TIMEOUT_SECONDS = 30.0
 DEPLOYMENTS_WAIT_SLEEP_SECONDS = 2.0
 DEPLOYMENT_FAILURE_STATUSES = {"FAILED", "LOST"}
+
+
+@pytest.fixture
+def unbound_workspace(auth_idp_runtime: AuthIdpRuntime) -> Iterator[str]:
+    name = f"unbound-ws-{uuid.uuid4().hex[:8]}"
+    workspaces = WorkspacesClient.from_client(auth_idp_runtime.e2e_setup_client())
+    workspaces.create_workspace(
+        query_params=CreateWorkspaceQueryParams(wait_role_propagation=True),
+        body=CreateWorkspaceRequest(name=name),
+    ).data()
+    try:
+        yield name
+    finally:
+        workspaces.delete_workspace(name=name).data()
 
 
 def _deployment_api_base(auth_idp_runtime: AuthIdpRuntime, workspace: str) -> str:
@@ -159,6 +177,7 @@ def test_provider_workload_deployment_runs_with_managed_obo(
     auth_idp_case,
     auth_idp_runtime,
     auth_idp_workspace,
+    unbound_workspace,
 ):
     require_capability(auth_idp_case, "workspace_rbac")
     require_capability(auth_idp_case, "workload_deployment")
@@ -179,6 +198,14 @@ def test_provider_workload_deployment_runs_with_managed_obo(
     base = _deployment_api_base(auth_idp_runtime, auth_idp_workspace)
     workload_provider_token = auth_idp_runtime.workload_platform_token().access_token
     setup_token = auth_idp_runtime.e2e_setup_token().access_token
+    caller = _request_json(
+        "GET",
+        f"{auth_idp_runtime.gateway_base_url}/apis/auth/authenticate",
+        token=workload_provider_token,
+        auth_idp_runtime=auth_idp_runtime,
+    ).json()
+    creator = caller.get("on_behalf_of") or caller["principal"]
+    probe = Path("tests/auth_idp/deployment_probe.py").read_text(encoding="utf-8")
     runtime_config = auth_idp_runtime.deployment_workload_runtime_config()
     deployment_config_body: JsonObject = {
         "name": config_name,
@@ -187,8 +214,8 @@ def test_provider_workload_deployment_runs_with_managed_obo(
             {
                 "name": "workload-workspace-get",
                 "image": nhx_api_image(),
-                "command": ["sh", "-c"],
-                "args": [managed_workload_workspace_get_command(task_config={"workspace": auth_idp_workspace})],
+                "command": ["python", "-c"],
+                "args": [probe, "http://127.0.0.1:8090", auth_idp_workspace, unbound_workspace, creator],
                 "env": [dict(item) for item in runtime_config.env],
             }
         ],
@@ -231,6 +258,11 @@ def test_provider_workload_deployment_runs_with_managed_obo(
 
         assert completed["status"] == "SUCCEEDED"
         assert completed["exit_code"] == 0
+    except Exception:
+        if isinstance(auth_idp_runtime, DeploymentDiagnosticsProvider):
+            with contextlib.suppress(Exception):
+                auth_idp_runtime.collect_deployment_diagnostics(workspace=auth_idp_workspace, name=deployment_name)
+        raise
     finally:
         _delete_best_effort(auth_idp_runtime, f"{base}/deployments/{deployment_name}", token=setup_token)
         _wait_for_deployment_deleted(

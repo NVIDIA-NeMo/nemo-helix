@@ -38,35 +38,162 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
 {{/*
-Calculate the config from structured and unrendered base platform, with overrides.
-
-The chart's own Jobs execution profiles (nemo-helix.chartExecutors) are added after the merge, which replaces lists:
-merged, a user's jobs.executors would drop them. A user's profile with the same provider and profile replaces the chart's.
+Merge the base platform config, chart executors, and platformConfig overrides before
+chart-managed token signing wiring.
 */}}
-{{- define "nemo-helix.calculatedConfig" -}}
-{{- $config := mergeOverwrite (include "nemo-helix.unstructuredConfig" . | fromYaml) (include "nemo-helix.builder.platformConfig" . | fromYaml) (deepCopy .Values.platformConfig) -}}
+{{- define "nemo-helix.mergedConfig" -}}
+{{- $platformConfig := default (dict) .Values.platformConfig -}}
+{{- $config := mergeOverwrite (include "nemo-helix.unstructuredConfig" . | fromYaml) (include "nemo-helix.builder.platformConfig" . | fromYaml) (deepCopy $platformConfig) -}}
+{{- if and (kindIs "map" $config.models) (hasKey $config.models "huggingface_model_puller") -}}
+{{- fail "models.huggingface_model_puller was removed. Delete it to use the platform's nhx-api image." -}}
+{{- end -}}
 {{- $chartExecutors := include "nemo-helix.chartExecutors" . | fromYamlArray -}}
 {{- if $chartExecutors }}
 {{- $jobs := default (dict) $config.jobs -}}
-{{- $executors := default (list) $jobs.executors -}}
-{{- $taken := dict -}}
-{{- range $executors }}
-{{- $_ := set $taken (printf "%s/%s" .provider .profile) true -}}
-{{- end }}
-{{- range $chartExecutors }}
-{{- if not (hasKey $taken (printf "%s/%s" .provider .profile)) }}
-{{- $executors = append $executors . -}}
-{{- end }}
-{{- end }}
-{{- $_ := set $jobs "executors" $executors -}}
+{{- $merge := dict "items" (default (list) $jobs.executors) "extra" $chartExecutors "keys" (list "provider" "profile") -}}
+{{- $_ := set $jobs "executors" (include "nemo-helix.appendMissing" $merge | fromYamlArray) -}}
 {{- $_ := set $config "jobs" $jobs -}}
 {{- end -}}
+{{- with .Values.evals.gymProfile }}{{ if .enabled }}
+{{- /* Copied from executor_defaults: a profile the config adds doesn't inherit them. */ -}}
+{{- $gymConfig := deepCopy (dig "jobs" "executor_defaults" "kubernetes_job" dict $config) -}}
+{{- $_ := set $gymConfig "resources" (deepCopy .resources) -}}
+{{- $gym := dict "provider" "cpu" "profile" "gym" "backend" "kubernetes_job" "config" $gymConfig -}}
+{{- $jobs := default (dict) $config.jobs -}}
+{{- $merge := dict "items" (default (list) $jobs.executors) "extra" (list $gym) "keys" (list "provider" "profile") -}}
+{{- $_ := set $jobs "executors" (include "nemo-helix.appendMissing" $merge | fromYamlArray) -}}
+{{- $_ := set $config "jobs" $jobs -}}
+{{- end }}{{ end -}}
+{{- $deploymentExecutors := include "nemo-helix.openshell.deploymentExecutors" . | fromYamlArray -}}
+{{- if $deploymentExecutors }}
+{{- $deployments := default (dict) $config.deployments -}}
+{{- $merge := dict "items" (default (list) $deployments.executors) "extra" $deploymentExecutors "keys" (list "name") -}}
+{{- $_ := set $deployments "executors" (include "nemo-helix.appendMissing" $merge | fromYamlArray) -}}
+{{- $_ := set $config "deployments" $deployments -}}
+{{- end -}}
 {{- $auth := default (dict) $config.auth -}}
+{{- if include "nemo-helix.sessionEncryptionSecretName" . -}}
+{{- $env := "NHX_AUTH_SESSION_ENCRYPTION_KEY" -}}
+{{- $oidc := default (dict) $auth.oidc -}}
+{{- $sessions := default (dict) $oidc.server_sessions -}}
+{{- if and $sessions.encryption_key_env_var (ne $sessions.encryption_key_env_var $env) -}}
+{{- fail "auth.oidc.server_sessions.encryption_key_env_var conflicts with secrets.sessionEncryptionKey" -}}
+{{- end -}}
+{{- range $vars := list .Values.env .Values.api.env -}}
+{{- range $k, $v := $vars -}}
+{{- if or (eq (toString $k) $env) (and (kindIs "slice" $vars) (eq $v.name $env)) -}}
+{{- fail "remove the manual NHX_AUTH_SESSION_ENCRYPTION_KEY env entry before using secrets.sessionEncryptionKey" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $_ := set $sessions "encryption_key_env_var" $env -}}
+{{- $_ := set $oidc "server_sessions" $sessions -}}
+{{- $_ := set $auth "oidc" $oidc -}}
+{{- $_ := set $config "auth" $auth -}}
+{{- end -}}
+{{- /* Each role supplied in platformConfig replaces that role's entire base definition. */ -}}
+{{- $roleOverrides := get (default (dict) $platformConfig.auth) "roles" -}}
+{{- if kindIs "map" $roleOverrides -}}
+{{- $roles := default (dict) $auth.roles -}}
+{{- range $name, $definition := $roleOverrides -}}
+{{- $_ := set $roles $name $definition -}}
+{{- end -}}
+{{- $_ := set $auth "roles" $roles -}}
+{{- end -}}
 {{- if empty (get $auth "policy_decision_point_base_url") -}}
 {{- $_ := set $auth "policy_decision_point_base_url" (get $config.platform "base_url") -}}
 {{- $_ := set $config "auth" $auth -}}
 {{- end -}}
 {{ tpl ($config | toYaml) . }}
+{{- end -}}
+
+{{/* --reuse-values may supply defaults from before this feature existed. */}}
+{{- define "nemo-helix.sessionEncryptionKeyConfig" -}}
+{{- $key := (default dict .Values.secrets).sessionEncryptionKey | default dict -}}
+{{- if and (hasKey $key "generate") (not (kindIs "bool" $key.generate)) -}}
+{{- fail "secrets.sessionEncryptionKey.generate must be a boolean" -}}
+{{- end -}}
+{{- toYaml (mergeOverwrite (dict "generate" false "existingSecret" (dict "name" "" "key" "session-encryption-key")) $key) -}}
+{{- end -}}
+
+{{- define "nemo-helix.sessionEncryptionSecretName" -}}
+{{- $key := include "nemo-helix.sessionEncryptionKeyConfig" . | fromYaml -}}
+{{- if and $key.generate $key.existingSecret.name -}}
+{{- fail "set only one of secrets.sessionEncryptionKey.generate and secrets.sessionEncryptionKey.existingSecret.name" -}}
+{{- else if and $key.generate .Values.api.enabled -}}
+{{- printf "%s-web-key" .Release.Name -}}
+{{- else -}}
+{{- $key.existingSecret.name -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Calculate the config from structured and unrendered base platform, with overrides.
+
+The chart's own executors are added after the merge, which replaces lists: merged, a user's list would drop them.
+That covers its Jobs execution profiles (nemo-helix.chartExecutors and `cpu/gym`) and its OpenShell deployment executor
+(nemo-helix.openshell.deploymentExecutors). A user's entry with the same key replaces the chart's.
+
+When chart-managed token signing is active, auth.token_signing.private_key_file is wired to the mounted Secret path.
+*/}}
+{{- define "nemo-helix.calculatedConfig" -}}
+{{- $mergedYaml := include "nemo-helix.mergedConfig" . -}}
+{{- if include "nemo-helix.tokenSigningMountEnabled" . -}}
+{{- $config := $mergedYaml | fromYaml -}}
+{{- $auth := default (dict) $config.auth -}}
+{{- $tokenSigning := default (dict) (get $auth "token_signing") -}}
+{{- if empty (get $tokenSigning "private_key_file") -}}
+{{- $_ := set $tokenSigning "private_key_file" (include "nemo-helix.tokenSigningPrivateKeyFile" .) -}}
+{{- $_ := set $auth "token_signing" $tokenSigning -}}
+{{- $_ := set $config "auth" $auth -}}
+{{- end -}}
+{{ $config | toYaml }}
+{{- else -}}
+{{ $mergedYaml }}
+{{- end -}}
+{{- end -}}
+
+{{/*
+`items` plus each entry of `extra` whose key, the values of `keys` joined, no item already has. A YAML list.
+*/}}
+{{- define "nemo-helix.appendMissing" -}}
+{{- $items := .items -}}
+{{- $keys := .keys -}}
+{{- $taken := dict -}}
+{{- range $items }}
+{{- $_ := set $taken (include "nemo-helix.itemKey" (dict "item" . "keys" $keys)) true -}}
+{{- end }}
+{{- range .extra }}
+{{- if not (hasKey $taken (include "nemo-helix.itemKey" (dict "item" . "keys" $keys))) }}
+{{- $items = append $items . -}}
+{{- end }}
+{{- end }}
+{{ toYaml $items }}
+{{- end -}}
+
+{{- define "nemo-helix.itemKey" -}}
+{{- $item := .item -}}
+{{- $parts := list -}}
+{{- range .keys }}
+{{- $parts = append $parts (toString (get $item .)) -}}
+{{- end }}
+{{- join "/" $parts -}}
+{{- end -}}
+
+{{/*
+The OpenShell deployment executor, as a YAML list, once `openshell.gatewayEndpoint` names a gateway.
+*/}}
+{{- define "nemo-helix.openshell.deploymentExecutors" -}}
+{{- with (default dict .Values.openshell).gatewayEndpoint }}
+- name: openshell
+  backend: openshell
+  config:
+    gateway_endpoint: {{ . | quote }}
+    platform_egress:
+      host: {{ printf "%s.%s.svc.cluster.local" (include "nhx-api.api-servicename" $) $.Release.Namespace | quote }}
+      port: {{ $.Values.api.service.port }}
+    serve_workdir: /tmp
+{{- end }}
 {{- end -}}
 
 {{/*
@@ -105,6 +232,16 @@ true
 {{- end -}}
 {{- end -}}
 
+{{- define "nemo-helix.workloadIdentityEnabled" -}}
+{{- $config := include "nemo-helix.calculatedConfig" . | fromYaml -}}
+{{- $auth := default (dict) $config.auth -}}
+{{- $oidc := default (dict) (get $auth "oidc") -}}
+{{- $workload := default (dict) (get $oidc "workload") -}}
+{{- if and (eq (get $auth "enabled") true) (not (empty $workload)) -}}
+true
+{{- end -}}
+{{- end -}}
+
 {{/*
 Create a default fully qualified app name.
 We truncate at 63 chars because some Kubernetes name fields are limited to this (by the DNS naming spec).
@@ -121,6 +258,12 @@ We truncate at 63 chars because some Kubernetes name fields are limited to this 
 {{- end }}
 {{- end }}
 {{- end }}
+
+{{/* Truncate fullname before appending suffix so long release names do not collide at 63 chars. */}}
+{{- define "nemo-helix.suffixedName" -}}
+{{- $maxPrefix := sub 63 (len .suffix) | int -}}
+{{- printf "%s%s" (include "nemo-helix.fullname" .root | trunc $maxPrefix | trimSuffix "-") .suffix -}}
+{{- end -}}
 
 {{/*
 Create the name of the configmap to use
@@ -160,7 +303,7 @@ Bind address for in-cluster platform runner pods.
 */}}
 {{- define "nemo-helix.bindHost" -}}
 {{- $config := include "nemo-helix.calculatedConfig" . | fromYaml -}}
-{{- dig "service" "host" "0.0.0.0" $config -}}
+{{- dig "service" "host" "" $config | default (include "nemo-helix.networkBindHost" .) -}}
 {{- end -}}
 
 {{/*
@@ -297,6 +440,194 @@ ServiceAccount name for the key generation hook.
 {{- else -}}
 {{- required "secrets.defaultEncryptionKey.generated.serviceAccount.name is required when secrets.defaultEncryptionKey.generated.serviceAccount.create is false" .Values.secrets.defaultEncryptionKey.generated.serviceAccount.name -}}
 {{- end -}}
+{{- end -}}
+
+{{/*
+Return "true" if an env map or list (.env) defines .name with a non-empty entry.
+*/}}
+{{- define "nemo-helix.envHasKey" -}}
+{{- $name := .name -}}
+{{- if and .env (kindIs "map" .env) -}}
+{{- if hasKey .env $name -}}
+{{- $val := index .env $name -}}
+{{- if or (and (kindIs "map" $val) (not (empty $val))) (and (not (kindIs "map" $val)) (not (empty ($val | toString | trim)))) -}}
+true
+{{- end -}}
+{{- end -}}
+{{- else if and .env (kindIs "slice" .env) -}}
+{{- $found := false -}}
+{{- range .env -}}
+{{- if and (kindIs "map" .) (eq (get . "name" | toString) $name) -}}
+{{- $hasValue := not (empty (default "" (get . "value") | toString | trim)) -}}
+{{- $hasValueFrom := not (empty (get . "valueFrom")) -}}
+{{- if or $hasValue $hasValueFrom -}}
+{{- $found = true -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if $found -}}
+true
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Existing Secret name for the auth token signing RSA private key.
+*/}}
+{{- define "nemo-helix.tokenSigningExistingSecretName" -}}
+{{- $tokenSigning := default (dict) (get (default (dict) .Values.secrets) "tokenSigning") -}}
+{{- $existing := default (dict) (get $tokenSigning "existingSecret") -}}
+{{- default "" (get $existing "name") | toString | trim -}}
+{{- end -}}
+
+{{/*
+Default name of the chart-generated Kubernetes Secret holding the auth token signing RSA private key.
+*/}}
+{{- define "nemo-helix.tokenSigningGeneratedSecretName" -}}
+{{- printf "%s-token-signing" (include "nemo-helix.fullname" . | trunc 49 | trimSuffix "-") -}}
+{{- end -}}
+
+{{/*
+Name of the Kubernetes Secret holding the auth token signing RSA private key.
+*/}}
+{{- define "nemo-helix.tokenSigningSecretName" -}}
+{{- $existing := include "nemo-helix.tokenSigningExistingSecretName" . -}}
+{{- if $existing -}}
+{{- $existing -}}
+{{- else -}}
+{{- include "nemo-helix.tokenSigningGeneratedSecretName" . -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Key within the token signing Secret that contains the PEM-encoded RSA private key.
+*/}}
+{{- define "nemo-helix.tokenSigningSecretKey" -}}
+{{- $tokenSigning := default (dict) (get (default (dict) .Values.secrets) "tokenSigning") -}}
+{{- $existing := default (dict) (get $tokenSigning "existingSecret") -}}
+{{- if include "nemo-helix.tokenSigningExistingSecretName" . -}}
+{{- default "private-key.pem" (get $existing "key") | toString | trim -}}
+{{- else -}}
+private-key.pem
+{{- end -}}
+{{- end -}}
+
+{{/*
+Directory where the chart mounts the token signing Secret.
+*/}}
+{{- define "nemo-helix.tokenSigningMountPath" -}}
+{{- $tokenSigning := default (dict) (get (default (dict) .Values.secrets) "tokenSigning") -}}
+{{- $raw := default "/etc/nhx/token-signing" (get $tokenSigning "mountPath") | toString | trim -}}
+{{- if eq $raw "/" -}}
+/
+{{- else -}}
+{{- $raw | trimSuffix "/" -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+File path of the chart-mounted token signing RSA private key inside pods.
+*/}}
+{{- define "nemo-helix.tokenSigningPrivateKeyFile" -}}
+{{- printf "%s/private-key.pem" (include "nemo-helix.tokenSigningMountPath" .) -}}
+{{- end -}}
+
+{{/*
+Compute whether the chart mounts and/or generates the auth token signing RSA key Secret.
+Returns a YAML map with keys: mountEnabled, workloadMountEnabled, generateSecret.
+*/}}
+{{- define "nemo-helix.tokenSigningState" -}}
+{{- $config := include "nemo-helix.mergedConfig" . | fromYaml -}}
+{{- $auth := default (dict) $config.auth -}}
+{{- $authEnabled := eq (dig "enabled" false $auth | toString | lower) "true" -}}
+{{- $mountEnabled := false -}}
+{{- $workloadMountEnabled := false -}}
+{{- $generateSecret := false -}}
+{{- if $authEnabled -}}
+{{- $oidc := default (dict) (get $auth "oidc") -}}
+{{- $workload := default (dict) (get $oidc "workload") -}}
+{{- $publicClient := default (dict) (get $oidc "public_client") -}}
+{{- $confidentialClient := default (dict) (get $oidc "confidential_client") -}}
+{{- $accessKeys := default (dict) (get $auth "access_keys") -}}
+{{- $tokenSigningConfig := default (dict) (get $auth "token_signing") -}}
+{{- $workloadEnabled := not (empty $workload) -}}
+{{- $accessKeysEnabled := eq (dig "enabled" false $accessKeys | toString | lower) "true" -}}
+{{- $userTokenSigningEnabled := or (not (empty $confidentialClient)) (eq (dig "server_side_sessions" false $publicClient | toString | lower) "true") (eq (dig "token_exchange" false $publicClient | toString | lower) "true") -}}
+{{- $sharedEnvPlatformKey := include "nemo-helix.envHasKey" (dict "env" .Values.env "name" "NHX_AUTH_TOKEN_SIGNING__PRIVATE_KEY_FILE") -}}
+{{- $sharedEnvWorkloadKey := include "nemo-helix.envHasKey" (dict "env" .Values.env "name" "NHX_AUTH_OIDC__WORKLOAD__TOKEN_PRIVATE_KEY_FILE") -}}
+{{- $apiEnvPlatformKey := include "nemo-helix.envHasKey" (dict "env" .Values.api.env "name" "NHX_AUTH_TOKEN_SIGNING__PRIVATE_KEY_FILE") -}}
+{{- $apiEnvWorkloadKey := include "nemo-helix.envHasKey" (dict "env" .Values.api.env "name" "NHX_AUTH_OIDC__WORKLOAD__TOKEN_PRIVATE_KEY_FILE") -}}
+{{- $configuredPlatformKeyFile := or (default "" (get $tokenSigningConfig "private_key_file") | toString | trim) $sharedEnvPlatformKey -}}
+{{- $configuredWorkloadKeyFile := or (default "" (get $workload "token_private_key_file") | toString | trim) $sharedEnvWorkloadKey -}}
+{{- $apiConfiguredPlatformKeyFile := or $configuredPlatformKeyFile $apiEnvPlatformKey -}}
+{{- $existingSecretName := include "nemo-helix.tokenSigningExistingSecretName" . -}}
+{{- $tokenSigningValues := default (dict) (get (default (dict) .Values.secrets) "tokenSigning") -}}
+{{- $generatedValues := default (dict) (get $tokenSigningValues "generated") -}}
+{{- $generateEnabled := ne (dig "enabled" true $generatedValues | toString | lower) "false" -}}
+{{- $workloadNeedsSharedKey := and $workloadEnabled (not $configuredWorkloadKeyFile) (not $configuredPlatformKeyFile) -}}
+{{- $platformFeatureNeedsSharedKey := and (or $accessKeysEnabled $userTokenSigningEnabled) (not $apiConfiguredPlatformKeyFile) -}}
+{{- $needsAnyActiveWorkloadPod := or .Values.api.enabled .Values.core.enabled -}}
+{{- if $existingSecretName -}}
+{{- $mountEnabled = true -}}
+{{- $workloadMountEnabled = and $workloadEnabled (not $configuredWorkloadKeyFile) -}}
+{{- else if and $generateEnabled (or (and $workloadNeedsSharedKey $needsAnyActiveWorkloadPod) (and $platformFeatureNeedsSharedKey .Values.api.enabled)) -}}
+{{- $mountEnabled = true -}}
+{{- $workloadMountEnabled = $workloadNeedsSharedKey -}}
+{{- $generateSecret = true -}}
+{{- end -}}
+{{- if and $workloadMountEnabled (or $apiEnvPlatformKey $apiEnvWorkloadKey) -}}
+{{- fail "api.env cannot set NHX_AUTH_TOKEN_SIGNING__PRIVATE_KEY_FILE or NHX_AUTH_OIDC__WORKLOAD__TOKEN_PRIVATE_KEY_FILE when the chart manages workload signing because api.env only reaches the API pod (not core-controller or platform-seed); use secrets.tokenSigning.existingSecret to share a pre-existing Secret across all signing pods, or configure platformConfig.auth.token_signing.private_key_file (or top-level env) with manual mounts on every signing pod" -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml (dict "mountEnabled" $mountEnabled "workloadMountEnabled" $workloadMountEnabled "generateSecret" $generateSecret) -}}
+{{- end -}}
+
+{{/*
+Whether the chart should mount the token signing Secret on the API pod and wire auth.token_signing.private_key_file.
+*/}}
+{{- define "nemo-helix.tokenSigningMountEnabled" -}}
+{{- if (include "nemo-helix.tokenSigningState" . | fromYaml).mountEnabled -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
+Whether the chart should also mount the token signing Secret on workload-signing pods (controller and platform-seed).
+*/}}
+{{- define "nemo-helix.tokenSigningWorkloadMountEnabled" -}}
+{{- if (include "nemo-helix.tokenSigningState" . | fromYaml).workloadMountEnabled -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
+Whether the chart should generate and manage the token signing RSA key Secret.
+*/}}
+{{- define "nemo-helix.tokenSigningGenerateSecret" -}}
+{{- if (include "nemo-helix.tokenSigningState" . | fromYaml).generateSecret -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
+Volume definition for the chart-managed token signing RSA private key Secret.
+*/}}
+{{- define "nemo-helix.tokenSigningVolume" -}}
+- name: token-signing-key
+  secret:
+    secretName: {{ include "nemo-helix.tokenSigningSecretName" . | quote }}
+    items:
+      - key: {{ include "nemo-helix.tokenSigningSecretKey" . | quote }}
+        path: private-key.pem
+{{- end -}}
+
+{{/*
+VolumeMount definition for the chart-managed token signing RSA private key Secret.
+*/}}
+{{- define "nemo-helix.tokenSigningVolumeMount" -}}
+- name: token-signing-key
+  mountPath: {{ include "nemo-helix.tokenSigningMountPath" . | quote }}
+  readOnly: true
 {{- end -}}
 
 {{/*
@@ -459,6 +790,9 @@ ClickHouse HTTP URL used by Intake.
 {{- printf "http://%s:%d" (include "nemo-common.clickhouse.fullname" .) (.Values.clickhouse.service.httpPort | int) -}}
 {{- else -}}
 {{- $host := required "externalClickhouse.host is required when clickhouse.enabled=false" .Values.externalClickhouse.host -}}
+{{- if and (contains ":" $host) (not (hasPrefix "[" $host)) -}}
+{{- $host = printf "[%s]" $host -}}
+{{- end -}}
 {{- $scheme := ternary "https" "http" .Values.externalClickhouse.secure -}}
 {{- printf "%s://%s:%d" $scheme $host (.Values.externalClickhouse.port | int) -}}
 {{- end -}}
@@ -545,6 +879,9 @@ Usage:
 nemo-common.podSecurityContext merges global podSecurityContext with component-specific podSecurityContext.
 Component values override global values.
 
+Set "globalIds" to true for components whose runAsUser/runAsGroup are chart defaults rather
+than user choices: an explicit global runAsUser/runAsGroup then wins over the component's value.
+
 Usage:
   {{ include "nemo-common.podSecurityContext" (dict "global" .Values.podSecurityContext "local" .Values.api.podSecurityContext) }}
 */}}
@@ -552,6 +889,13 @@ Usage:
 {{- $global := .global | default dict -}}
 {{- $local := .local | default dict -}}
 {{- $merged := mergeOverwrite (deepCopy $global) $local -}}
+{{- if .globalIds }}
+{{- range $key := list "runAsUser" "runAsGroup" }}
+{{- if hasKey $global $key }}
+{{- $_ := set $merged $key (get $global $key) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- if $merged }}
 {{- toYaml $merged }}
 {{- end }}
@@ -584,6 +928,36 @@ Usage:
 {{- if or .Values.multinodeNetworking.aws.enabled .Values.multinodeNetworking.azure.enabled .Values.multinodeNetworking.gcp.enabled .Values.multinodeNetworking.oci.enabled -}}
 true
 {{- end -}}
+{{- end -}}
+
+{{/*
+The scheduler for multi-node jobs: `volcano`, `kai` or `none`, from `scheduling.scheduler`. Every template reads
+it from here. The deprecated `rbac.volcanoEnabled` is mapped here only: false with `volcano` means `none`, and
+true contradicts `kai` and `none`.
+*/}}
+{{- define "nemo-helix.distributedScheduler" -}}
+{{- $scheduler := .Values.scheduling.scheduler -}}
+{{- if not (has $scheduler (list "volcano" "kai" "none")) -}}
+{{- fail (printf "scheduling.scheduler must be 'volcano', 'kai' or 'none', got '%v'" $scheduler) -}}
+{{- end -}}
+{{- $legacy := dig "volcanoEnabled" nil (.Values.rbac | default dict) -}}
+{{- if and (kindIs "bool" $legacy) (ne $scheduler "volcano") $legacy -}}
+{{- fail (printf "rbac.volcanoEnabled is deprecated and true contradicts scheduling.scheduler '%s'. Remove it." $scheduler) -}}
+{{- else if and (kindIs "bool" $legacy) (not $legacy) (eq $scheduler "volcano") -}}
+{{- $scheduler = "none" -}}
+{{- end -}}
+{{- if eq $scheduler "kai" -}}
+{{- if not .Values.scheduling.kai.queue -}}
+{{- fail "scheduling.kai.queue must be set when scheduling.scheduler is 'kai'" -}}
+{{- end -}}
+{{- if not .Values.scheduling.kai.schedulerName -}}
+{{- fail "scheduling.kai.schedulerName must be set when scheduling.scheduler is 'kai'" -}}
+{{- end -}}
+{{- if not .Values.scheduling.kai.queueLabelKey -}}
+{{- fail "scheduling.kai.queueLabelKey must be set when scheduling.scheduler is 'kai'" -}}
+{{- end -}}
+{{- end -}}
+{{- $scheduler -}}
 {{- end -}}
 
 {{/*
@@ -715,3 +1089,63 @@ Create the name of the models files auth secret (HF_TOKEN for Files service pull
 {{- define "nemo-helix.modelsFilesAuthSecretName" -}}
 {{- printf "%s-models-files-token" (include "nemo-helix.fullname" .) }}
 {{- end }}
+
+{{- define "nemo-helix.resolveWorkloadDirectApiEnabled" -}}
+{{- if kindIs "bool" .explicit -}}
+{{- if .explicit }}true{{- end -}}
+{{- else if not .workloadAuth -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{- define "nemo-helix.networkPolicies.targetNamespaces" -}}
+{{- $namespaces := list .releaseNamespace -}}
+{{- range .extraNamespaces | default list -}}
+{{- $ns := toString . | trim -}}
+{{- if and $ns (not (has $ns $namespaces)) -}}
+{{- $namespaces = append $namespaces $ns -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $namespaces -}}
+{{- end -}}
+
+{{/* Reject builder.namespace so generic jobs-egress cannot block the build supervision step's Kubernetes API access. */}}
+{{- define "nemo-helix.networkPolicies.jobsNamespaces" -}}
+{{- $extra := (.Values.networkPolicies.jobs | default dict).extraNamespaces -}}
+{{- $namespaces := include "nemo-helix.networkPolicies.targetNamespaces" (dict "releaseNamespace" .Release.Namespace "extraNamespaces" $extra) | fromYamlArray -}}
+{{- if .Values.builder.enabled -}}
+{{- $buildNamespace := include "nemo-helix.builder.namespace" . -}}
+{{- if has $buildNamespace $namespaces -}}
+{{- fail (printf "networkPolicies.jobs.extraNamespaces must not include builder.namespace (%s); builder steps are managed separately via networkPolicies.builder and networkPolicies.api.builderSteps" $buildNamespace) -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $namespaces -}}
+{{- end -}}
+
+{{- define "nemo-helix.networkPolicies.tlsEndpointEgressRule" -}}
+{{- $tls := .Values.networkPolicies.tlsEndpoint | default dict -}}
+{{- $enabled := true -}}
+{{- if kindIs "bool" $tls.enabled -}}
+{{- $enabled = $tls.enabled -}}
+{{- end -}}
+{{- $peers := $tls.peers | default list -}}
+{{- $blocks := $tls.ipBlocks | default list -}}
+{{- if and $enabled (or $peers $blocks) -}}
+- to:
+    {{- with $peers }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- range $block := $blocks }}
+    - ipBlock:
+        cidr: {{ $block.cidr | quote }}
+        {{- with $block.except }}
+        except:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+    {{- end }}
+  {{- with $tls.ports }}
+  ports:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end -}}
+{{- end -}}

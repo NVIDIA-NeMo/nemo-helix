@@ -18,6 +18,8 @@ from nemo_evals.gateway.recorder import CallRecorder, FinishedCall
 from nemo_evals.gateway.tokens import TrialClaims, TrialTokenReader, unsigned_token
 from nemo_helix_plugin.client.oidc import decode_jwt_claims
 from opentelemetry.proto.trace.v1.trace_pb2 import ResourceSpans, Span
+from opentelemetry.sdk.metrics import MeterProvider
+from opentelemetry.sdk.metrics.export import InMemoryMetricReader, NumberDataPoint
 
 NOW = datetime.now(UTC)
 TRIAL = TrialClaims(
@@ -192,27 +194,28 @@ async def test_a_batch_is_split_to_fit_intakes_body_limit(monkeypatch: pytest.Mo
 
 async def test_an_unreachable_intake_never_blocks_recording_and_drops_its_batches() -> None:
     """Recording only enqueues, so an Intake that hangs or fails costs the call nothing."""
-    calls = 0
+    sending = asyncio.Event()
 
     async def hanging_sink(workspace: str, spans: list[ResourceSpans]) -> int:
-        nonlocal calls
-        calls += 1
+        sending.set()
         await asyncio.Event().wait()
         return 0
 
-    recorder = CallRecorder(_reader(TOKEN), hanging_sink, max_queued_calls=2, flush_interval_sec=0.01)
+    # One call per batch, so the sender hands the first call to Intake without waiting out a collection window.
+    recorder = CallRecorder(_reader(TOKEN), hanging_sink, max_queued_calls=2, max_batch_size=1, flush_interval_sec=60)
     recorder.start()
-    recorder.record(_finished())
-    await asyncio.sleep(0.05)  # the sender is now stuck on that call's batch
-
-    started = time.monotonic()
-    for _ in range(5):
+    try:
         recorder.record(_finished())
-    assert time.monotonic() - started < 0.01
-    assert recorder.dropped == 3  # two fit in the queue
+        await asyncio.wait_for(sending.wait(), timeout=30)  # the sender is now stuck on that call's batch
 
-    await recorder.stop(timeout_sec=0.05)
-    assert calls >= 1
+        # record() is synchronous: each call returns here while the sender is still parked in Intake.
+        for _ in range(5):
+            recorder.record(_finished())
+        assert recorder.dropped == 3  # two fit in the queue
+    finally:
+        await recorder.stop(timeout_sec=0.05)
+
+    assert recorder.dropped == 6  # plus the call stuck in Intake and the two the shutdown flush can't send
 
 
 async def test_a_failing_intake_drops_the_batch_and_keeps_sending() -> None:
@@ -247,6 +250,76 @@ async def test_spans_intake_rejects_are_counted_as_dropped() -> None:
     await recorder.flush()
 
     assert recorder.dropped == 1
+
+
+async def test_publish_metrics_report_batch_outcomes_and_freshness_across_recorders(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reader = InMemoryMetricReader()
+    provider = MeterProvider(metric_readers=[reader], shutdown_on_exit=False)
+    monkeypatch.setattr(
+        recorder_module, "_publish_metrics", recorder_module._PublishMetrics(provider.get_meter(__name__))
+    )
+    now = 0.0
+    monkeypatch.setattr(recorder_module, "unix_time", lambda: now)
+    batch_metric = "nhx.evals.gateway.recorder.publish.batches"
+    freshness_metric = "nhx.evals.gateway.recorder.publish.last_success.timestamp"
+
+    def metric_points() -> dict[str, list[tuple[dict[str, Any], int | float]]]:
+        data = reader.get_metrics_data()
+        if data is None:
+            return {}
+        return {
+            metric.name: [
+                (dict(point.attributes or {}), point.value)
+                for point in metric.data.data_points
+                if isinstance(point, NumberDataPoint)
+            ]
+            for resource in data.resource_metrics
+            for scope in resource.scope_metrics
+            for metric in scope.metrics
+        }
+
+    rejection_reports = 0
+    send_failed = False
+
+    async def sink(workspace: str, spans: list[ResourceSpans]) -> int:
+        assert workspace == TRIAL.intake_workspace
+        assert len(spans) == 2
+        if send_failed:
+            raise RuntimeError("Intake is down")
+        return rejection_reports
+
+    first = CallRecorder(_reader(TOKEN), sink)
+    second = CallRecorder(_reader(TOKEN), sink)
+    samples = [
+        (first, 1, False, "reported_rejections", None),
+        (first, 0, True, "send_failed", None),
+        (first, 0, False, "success", 103.0),
+        (second, 1, False, "reported_rejections", 103.0),
+        (second, 0, True, "send_failed", 103.0),
+        (second, 0, False, "success", 106.0),
+    ]
+    expected: dict[str, int] = {}
+    try:
+        assert metric_points() == {}
+        for step, (recorder, rejection_reports, send_failed, outcome, last_success) in enumerate(samples, 1):
+            now = 100.0 + step
+            recorder.record(_finished())
+            recorder.record(_finished())
+            await recorder.flush()
+
+            expected[outcome] = expected.get(outcome, 0) + 1
+            points = metric_points()
+            assert sorted(points[batch_metric], key=lambda item: item[0]["outcome"]) == [
+                ({"outcome": key}, value) for key, value in sorted(expected.items())
+            ]
+            if last_success is None:
+                assert freshness_metric not in points
+            else:
+                assert points[freshness_metric] == [({}, last_success)]
+    finally:
+        provider.shutdown()
 
 
 async def test_stop_is_bounded_even_when_the_sink_ignores_cancellation() -> None:

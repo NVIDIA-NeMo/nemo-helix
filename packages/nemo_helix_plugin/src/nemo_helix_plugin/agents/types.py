@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import re
+import sys
 from datetime import datetime
 from typing import Annotated, Any, Literal, NotRequired, Self, TypeAlias, TypedDict
 
@@ -34,8 +35,19 @@ JsonMap: TypeAlias = dict[str, Any]
 JsonObject: TypeAlias = JsonMap
 StringMap: TypeAlias = dict[str, str]
 
+GatewayReadTimeoutSeconds: TypeAlias = Annotated[
+    int | None,
+    Field(
+        strict=True,
+        ge=1,
+        le=int(sys.float_info.max),  # The HTTP transport uses a floating-point deadline.
+        description="Maximum seconds between upstream reads. When unset, use the gateway default.",
+        json_schema_extra={"type": ["integer", "null"]},  # Preserve null through OpenAPI union normalization.
+    ),
+]
+
 DeploymentStatus: TypeAlias = Literal["pending", "starting", "running", "failed", "deleting"]
-DeploymentMode: TypeAlias = Literal["subprocess", "docker", "k8s", "openshell"]
+DeploymentMode: TypeAlias = Literal["subprocess", "docker", "k8s", "openshell", "opensandbox"]
 EndpointProtocol: TypeAlias = Literal["http", "https", "grpc", "tcp"]
 SessionLifecycleStatus: TypeAlias = Literal["active", "expired", "lost", "closed"]
 AgentJobCollection: TypeAlias = Literal[
@@ -104,9 +116,15 @@ def _default_post_run_actions() -> set[str]:
 
 LABELS_DESCRIPTION = (
     "Key/value labels for filtering and display, never for authorization. Keys are '<name>' or "
-    "'<prefix>/<name>' with no dots. Keys NeMo Helix plugins define use the prefix 'helix-<plugin>', "
-    "e.g. 'helix-agents/managed-by'; that prefix is a convention the API does not enforce."
+    "'<prefix>/<name>' with no dots."
 )
+PLUGIN_MANAGED_AGENT_DESCRIPTION = (
+    "Set when the agent is of a plugin-managed agent type. Its attributes "
+    "are derived from the installed type whenever the agent is read or run, "
+    "not stored. List installed types with `nemo agents types`."
+)
+# ``<plugin>.<name>``: lowercase segments of letters, digits, '-' and '_'.
+PLUGIN_MANAGED_AGENT_TYPE_PATTERN = r"^[a-z0-9][a-z0-9_-]*(\.[a-z0-9][a-z0-9_-]*)+$"
 
 
 class EntityMetadata(BaseModel):
@@ -290,6 +308,70 @@ class AgentEnvironmentInline(BaseModel):
     )
 
 
+class FilesetSkillSource(BaseModel):
+    """Where an agent skill's files live: a folder of a FileSet that holds a ``SKILL.md``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    fileset: str = Field(
+        description="The FileSet that holds the skill, as `workspace/name`, or `name` in the workspace of whatever "
+        "names this source.",
+    )
+    path: str | None = Field(
+        default=None,
+        description="The folder of the FileSet that holds the skill's `SKILL.md`. Unset, the skill is the whole "
+        "FileSet.",
+    )
+
+    @field_validator("fileset")
+    @classmethod
+    def _fileset_is_a_whole_fileset(cls, value: str) -> str:
+        if re.fullmatch(ENTITY_REF_PATTERN, value) is None:
+            raise ValueError(
+                "`fileset` must name a whole FileSet, as `workspace/name` or `name`; name the skill's folder in `path`"
+            )
+        return value
+
+    @field_validator("path")
+    @classmethod
+    def _path_is_a_folder_of_the_fileset(cls, value: str | None) -> str | None:
+        parts = (value or "").strip("/").split("/")
+        if parts == [""]:
+            return None
+        if any(part in ("", ".", "..") for part in parts):
+            raise ValueError("`path` must be a folder of the FileSet, without empty, `.` or `..` segments")
+        return "/".join(parts)
+
+    def in_workspace(self, workspace: str) -> Self:
+        """This source with its FileSet qualified: a bare name is read from ``workspace``.
+
+        Raises:
+            ValueError: A FileSet reference can't name ``workspace``. A workspace's name may hold `+`, `@`
+                or `:`, which a reference can't, and a reference stored so could not be read back.
+        """
+        if "/" in self.fileset:
+            return self
+        qualified = f"{workspace}/{self.fileset}"
+        if re.fullmatch(ENTITY_REF_PATTERN, qualified) is None:
+            raise ValueError(
+                f"a FileSet reference can't name workspace {workspace!r}: a reference holds only letters, digits, "
+                "`_`, `-` and `.`"
+            )
+        return self.model_copy(update={"fileset": qualified})
+
+
+#: Where a skill's files live. A FileSet folder is the only kind so far; each further kind is told by its
+#: own key, as an agent's ``source`` is.
+SkillSource: TypeAlias = FilesetSkillSource
+
+
+class SkillInline(BaseModel):
+    """An agent skill without entity identity: a description and where its files live."""
+
+    description: str = Field(default="", description="Human-readable description of the skill.")
+    source: SkillSource = Field(description="Where the skill's files live.")
+
+
 class AgentInline(BaseModel):
     """Inline agent definition without entity identity."""
 
@@ -331,6 +413,17 @@ class ReferenceConfig(BaseModel):
         return value
 
 
+class PluginManagedAgentSpec(BaseModel):
+    """Defines an agent as managed by a plugin."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: str = Field(
+        pattern=PLUGIN_MANAGED_AGENT_TYPE_PATTERN,
+        description="Plugin-managed agent type ID, of the form '<plugin>.<name>'.",
+    )
+
+
 class Agent(EntityMetadata, AgentInline):
     """An agent definition stored in the Agents service."""
 
@@ -340,6 +433,9 @@ class Agent(EntityMetadata, AgentInline):
     )
     reference: ReferenceConfig | None = Field(default=None, description="Agent source and container references.")
     labels: Labels = Field(default_factory=dict, description=LABELS_DESCRIPTION)
+    plugin_managed_agent: PluginManagedAgentSpec | None = Field(
+        default=None, description=PLUGIN_MANAGED_AGENT_DESCRIPTION
+    )
 
 
 class AgentComputeSpec(EntityMetadata, ComputeSpecInline):
@@ -354,10 +450,15 @@ class AgentEnvironment(EntityMetadata, AgentEnvironmentInline):
     """A reusable composition of environment and compute specs."""
 
 
+class Skill(EntityMetadata, SkillInline):
+    """A named agent skill: a pointer to where the skill's files live."""
+
+
 class AgentDeployment(EntityMetadata):
     """A running, pending, failed, or deleting deployment of an Agent."""
 
     agent: str = Field(default="", description="Name of the Agent entity this deployment is for.")
+    gateway_read_timeout_seconds: GatewayReadTimeoutSeconds = None
     config: JsonMap = Field(
         default_factory=dict,
         description="Resolved agent config used by the deployment.",
@@ -382,7 +483,7 @@ class AgentDeployment(EntityMetadata):
     deployment_mode: DeploymentMode = Field(default="subprocess", description="Runtime backend.")
     endpoint: str = Field(default="", description="Subprocess loopback endpoint.")
     endpoints: list[Endpoint] = Field(default_factory=list, description="Routable endpoints for container modes.")
-    image: str = Field(default="", description="Container image for docker/k8s/openshell modes.")
+    image: str = Field(default="", description="Container image for docker/k8s/openshell/opensandbox modes.")
     use_image_entrypoint: bool = Field(
         default=False,
         description="Container modes only: preserve the image ENTRYPOINT/CMD.",
@@ -445,11 +546,37 @@ class RegisterAgentRequest(BaseModel):
         ),
     )
 
+    plugin_managed_agent: PluginManagedAgentSpec | None = Field(
+        default=None,
+        description=(
+            "Create an agent of this plugin-managed type instead of from a config. The type supplies the "
+            "config, context_schema, default_input and post_run_actions, so none of them may be set."
+        ),
+    )
+
     @model_validator(mode="after")
     def _validate_config_format(self) -> Self:
         if self.config.get("config_format", self.config_format) != self.config_format:
             raise ValueError("config_format must match config.config_format")
         return self
+
+    @model_validator(mode="after")
+    def _validate_plugin_managed_agent(self) -> Self:
+        if self.plugin_managed_agent is None:
+            return self
+        derived = sorted(self.model_fields_set & _DERIVED_FROM_TYPE_FIELDS)
+        if derived:
+            raise ValueError(
+                f"{', '.join(derived)} cannot be set with plugin_managed_agent: the agent's type supplies "
+                f"{'it' if len(derived) == 1 else 'them'}."
+            )
+        return self
+
+
+# What a plugin-managed agent type supplies, so a request may not set it too.
+_DERIVED_FROM_TYPE_FIELDS = frozenset(
+    {"config", "config_format", "context_schema", "default_input", "post_run_actions", "reference"}
+)
 
 
 class CreateSampleAgentRequest(BaseModel):
@@ -512,18 +639,19 @@ class CreateDeploymentRequest(BaseModel):
     """Request body for ``POST /v2/workspaces/{workspace}/deployments``."""
 
     agent: str = Field(description="Name of the Agent to deploy.")
+    gateway_read_timeout_seconds: GatewayReadTimeoutSeconds = None
     name: str | None = Field(
         default=None,
         description="Optional deployment name.  Auto-generated from agent name + random suffix if omitted.",
     )
     deployment_mode: DeploymentMode = Field(
         default="subprocess",
-        description="Runtime backend: subprocess (default), docker, k8s, or openshell.",
+        description="Runtime backend: subprocess (default), docker, k8s, openshell, or opensandbox.",
     )
     image: str = Field(
         default="",
         description=(
-            "Container image for docker/k8s/openshell modes. When omitted, uses the agent's "
+            "Container image for docker/k8s/openshell/opensandbox modes. When omitted, uses the agent's "
             "reference.container_image, then deployments.default_image. Ignored for subprocess."
         ),
     )
@@ -562,6 +690,7 @@ class DeploymentModeList(BaseModel):
     """Response for ``GET /v2/workspaces/{workspace}/deployment-modes``."""
 
     data: list[DeploymentModeAvailability]
+    supports_redeploy_locks: bool = False
 
     def default_mode(self) -> DeploymentMode | None:
         """The first enabled mode that can run without an explicit image, in ``DeploymentMode`` order."""
@@ -597,6 +726,21 @@ class CreateComputeSpecRequest(ComputeSpecInline):
     """Request body for ``POST /v2/workspaces/{workspace}/compute-specs``."""
 
     name: str = Field(description="Unique compute-spec name within the workspace.")
+
+
+#: A Skill's name: one segment of :data:`ENTITY_REF_PATTERN`, so a run can refer to the Skill, that doesn't
+#: start with a dot, since an agent's harness skips such a folder when it looks for skills.
+SKILL_NAME_PATTERN = r"^[\w\-][\w\-.]*$"
+
+
+class CreateSkillRequest(SkillInline):
+    """Request body for ``POST /v2/workspaces/{workspace}/skills``."""
+
+    name: str = Field(
+        pattern=SKILL_NAME_PATTERN,
+        description="Unique skill name within the workspace. It is the folder an agent finds the skill under: "
+        "letters, digits, `_`, `-` and `.`, not starting with a dot.",
+    )
 
 
 class InvokeAgentRequest(BaseModel):
@@ -646,6 +790,25 @@ class CreateExecuteJobRequest(AgentJobRequest):
     spec: JsonObject = Field(description="ExecuteAgentJobConfig payload owned by the Agents plugin.")
 
 
+class PluginManagedAgentTypeInfo(BaseModel):
+    """A plugin-managed agent type installed on the platform."""
+
+    type: str = Field(description="Type ID to create an agent with: `nemo agents create <type>`.")
+    title: str = Field(description="Human-readable name of the type.")
+    description: str = Field(description="One-line summary of what agents of this type do.")
+    default_name: str = Field(description="Name an agent of this type gets when created without one.")
+    adapter_id: str = Field(description="Fabric adapter that runs agents of this type.")
+    context_schema: JsonMap = Field(description="JSON Schema of the per-run context an execute job passes.")
+    post_run_actions: list[str] = Field(description="Post-run action kinds an execute job of this type may choose.")
+    subject_label: str | None = Field(
+        default=None,
+        description="What a run's spec.subject names, e.g. 'Analyzed agent'; null when runs have no subject.",
+    )
+    agent: str | None = Field(
+        default=None, description="Name of this workspace's agent of the type, or null when it has none."
+    )
+
+
 class PostRunActionInfo(BaseModel):
     """A post-run action installed on the platform, as set on an execute job's ``post_run_action.kind``."""
 
@@ -680,11 +843,16 @@ SessionPage = Page[AgentSession]
 EnvironmentPage = Page[AgentEnvironment]
 EnvironmentSpecPage = Page[AgentEnvironmentSpec]
 ComputeSpecPage = Page[AgentComputeSpec]
+SkillPage = Page[Skill]
 AgentJobPage = Page[AgentJob]
 AgentJobResultListResponse = HelixJobListResultResponse
 AgentJobResult = HelixJobResultResponse
 AgentJobStatusResponse = HelixJobStatusResponse
 AgentJobLog = HelixJobLog
+
+
+class RedeployLockQueryParams(TypedDict):
+    redeploy_lock_id: str
 
 
 class ListAgentsQueryParams(TypedDict, total=False):

@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
-import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import {
   Block,
   Button,
@@ -15,7 +14,7 @@ import {
 } from '@nvidia/foundations-react-core';
 import '@studio/components/evaluation/EvalWizard/evalWizard.css';
 import { CONTENT_WIDTH } from '@studio/components/StartOptions/tile';
-import type { FC, FormEvent, ReactNode } from 'react';
+import { type FC, type FormEvent, type ReactNode, useId } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 
 interface EvalWizardProps {
@@ -62,6 +61,8 @@ export const EvalWizard: FC<EvalWizardProps> = ({
 }) => {
   const navigate = useNavigate();
   const location = useLocation();
+  const hintId = useId();
+  const showHint = !canContinue && Boolean(blockedHint);
   // Back to wherever the wizard was opened from, so a cancelled form is not left in history.
   const cancel = () =>
     location.key === 'default' ? navigate(cancelTo, { replace: true }) : navigate(-1);
@@ -75,7 +76,7 @@ export const EvalWizard: FC<EvalWizardProps> = ({
 
   return (
     <AccessibleTitle title={heading}>
-      <form noValidate aria-label={heading} onSubmit={submit} className="h-full">
+      <form noValidate aria-label={heading} onSubmit={submit}>
         <Stack className="h-full">
           <Stack gap="density-2xl" className="shrink-0 px-6 pb-4 pt-6">
             <PageHeader slotHeading={heading} slotDescription={headingDescription} />
@@ -105,23 +106,24 @@ export const EvalWizard: FC<EvalWizardProps> = ({
                       {slotFooterStart}
                     </Flex>
                     <Flex align="center" gap="density-md">
-                      {!canContinue && blockedHint ? (
-                        <Text kind="label/regular/md" className="text-secondary">
+                      {showHint ? (
+                        <Text id={hintId} kind="label/regular/md" className="text-secondary">
                           {blockedHint}
                         </Text>
                       ) : null}
                       <Button kind="tertiary" onClick={cancel} disabled={continueLoading}>
                         Cancel
                       </Button>
-                      <LoadingButton
+                      <Button
                         color="brand"
                         kind="primary"
                         loading={continueLoading}
-                        onClick={onContinue}
-                        disabled={!canContinue}
+                        onClick={canContinue ? onContinue : undefined}
+                        disabled={(!canContinue && 'focusable') || continueLoading}
+                        aria-describedby={showHint ? hintId : undefined}
                       >
                         {continueLabel}
-                      </LoadingButton>
+                      </Button>
                     </Flex>
                   </Flex>
                 }

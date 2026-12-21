@@ -58,7 +58,9 @@ export const CreateFilesetStart: FC<CreateFilesetStartProps> = ({ workspace, onC
         }}
         canContinue={generatedJobRequest !== null}
         onContinue={() => {
-          if (generatedJobRequest) onContinue({ optionId: step, jobRequest: generatedJobRequest });
+          if (generatedJobRequest) {
+            onContinue({ optionId: step, jobRequest: generatedJobRequest });
+          }
         }}
         blockedHint={
           step === 'ai'
@@ -77,14 +79,16 @@ export const CreateFilesetStart: FC<CreateFilesetStartProps> = ({ workspace, onC
 
   return (
     <StartPage
-      heading="Create a fileset"
-      headingDescription="Generate synthetic data visually — no JSON to write. Start from a template, or describe what you need and let AI lay out the columns."
       options={options}
       // Templates are the likeliest way in, so their cards are always the panel here.
       value="template"
       onChange={(id) => {
-        if (id === 'ai' || id === 'persona') setStep(id);
-        if (id === 'scratch') onContinue({ optionId: 'scratch' });
+        if (id === 'ai' || id === 'persona') {
+          setStep(id);
+        }
+        if (id === 'scratch') {
+          onContinue({ optionId: 'scratch' });
+        }
       }}
       slotDetail={
         <TemplateGroups

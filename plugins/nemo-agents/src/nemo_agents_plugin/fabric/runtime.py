@@ -40,6 +40,7 @@ from nemo_fabric import (
 from nemo_helix_plugin.agents.post_run_actions import (
     FabricRuntimeResult as FabricRuntimeResult,
 )
+from nemo_helix_plugin.dependency_help import missing_module_name
 
 logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
@@ -111,9 +112,7 @@ class FabricRuntimeStream:
                 _timeout_error_message(self._timeout_seconds),
             ) from error
         except FabricError as error:
-            raise FabricRuntimeExecutionError(
-                f"Fabric runtime streaming failed: {error}",
-            ) from error
+            raise _invocation_error(error, streaming=True) from error
 
     async def result(self) -> FabricRuntimeResult:
         """Return the authoritative terminal Fabric result for this stream."""
@@ -129,9 +128,7 @@ class FabricRuntimeStream:
                 _timeout_error_message(self._timeout_seconds),
             ) from error
         except FabricError as error:
-            raise FabricRuntimeExecutionError(
-                f"Fabric runtime streaming failed: {error}",
-            ) from error
+            raise _invocation_error(error, streaming=True) from error
         return _normalize_fabric_run_result(result)
 
     async def aclose(self) -> None:
@@ -149,6 +146,10 @@ class FabricRuntimeStream:
 
 class FabricRuntimeExecutionError(RuntimeError):
     """Raised when Fabric cannot return a normalized runtime result."""
+
+    def __init__(self, message: str, *, missing_module: str | None = None) -> None:
+        super().__init__(message)
+        self.missing_module = missing_module
 
 
 class FabricRuntimeStartError(FabricRuntimeExecutionError):
@@ -198,6 +199,16 @@ def _timeout_error_message(timeout_seconds: float | None) -> str:
     return f"Fabric runtime invocation timed out after {timeout_seconds:g}s."
 
 
+def _invocation_error(error: FabricError, *, streaming: bool = False) -> FabricRuntimeExecutionError:
+    if error.code == "timeout" and error.stage == "invoke":
+        return FabricRuntimeTimeoutError(f"Fabric runtime invocation timed out: {error}")
+    operation = "streaming" if streaming else "invocation"
+    return FabricRuntimeExecutionError(
+        f"Fabric runtime {operation} failed: {error}",
+        missing_module=missing_module_name(error),
+    )
+
+
 async def invoke_fabric_runtime(
     runtime: Runtime,
     request: FabricInvocationRequest,
@@ -213,9 +224,7 @@ async def invoke_fabric_runtime(
             _timeout_error_message(request.timeout_seconds),
         ) from error
     except FabricError as error:
-        raise FabricRuntimeExecutionError(
-            f"Fabric runtime invocation failed: {error}",
-        ) from error
+        raise _invocation_error(error) from error
 
     return _normalize_fabric_run_result(result)
 
@@ -236,9 +245,7 @@ def stream_fabric_runtime(
             # Start once and keep the turn alive if the SSE consumer disconnects.
             stream = asyncio.create_task(invoke_fabric_runtime(runtime, request))
     except FabricError as error:
-        raise FabricRuntimeExecutionError(
-            f"Fabric runtime streaming failed: {error}",
-        ) from error
+        raise _invocation_error(error, streaming=True) from error
     return FabricRuntimeStream(stream, request.timeout_seconds, streaming_method=streaming_method)
 
 
@@ -260,9 +267,7 @@ async def run_fabric_agent_once(
                 _timeout_error_message(request.timeout_seconds),
             ) from error
         except FabricError as error:
-            raise FabricRuntimeExecutionError(
-                f"Fabric runtime invocation failed: {error}",
-            ) from error
+            raise _invocation_error(error) from error
 
     return _normalize_fabric_run_result(result)
 
@@ -323,7 +328,10 @@ async def _one_shot_runtime(
                 runtime = await stack.enter_async_context(runtime)
                 entered = True
             except FabricError as error:
-                raise FabricRuntimeStartError(f"Fabric runtime startup failed: {error}") from error
+                raise FabricRuntimeStartError(
+                    f"Fabric runtime startup failed: {error}",
+                    missing_module=missing_module_name(error),
+                ) from error
             yield runtime
     except FabricError as error:
         raise FabricRuntimeExecutionError(f"Fabric runtime cleanup failed: {error}") from error

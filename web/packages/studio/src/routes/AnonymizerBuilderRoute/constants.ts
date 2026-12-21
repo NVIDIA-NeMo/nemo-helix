@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { RiskTolerance } from '@nemo/sdk/generated/anonymizer/schema';
+import { RiskTolerance } from '@nemo/sdk/generated/anonymizer/schema/RiskTolerance';
 import type { Tag } from '@nvidia/foundations-react-core';
 import type { ComponentProps } from 'react';
 
@@ -247,23 +247,33 @@ export const MAX_PREVIEW_ROWS = 10;
 export const MAX_COLUMN_INTROSPECTION_BYTES = 50 * 1024 * 1024;
 
 export const DEFAULT_MODEL_TIMEOUT_SECONDS = 500;
+export const PREVIEW_STALL_WARNING_SECONDS = 120;
 
 export const DEFAULT_MODEL_MAX_TOKENS = 16384;
-export const MAX_MODEL_MAX_TOKENS = 32768;
+export const MAX_MODEL_MAX_TOKENS = 65536;
 
 /** Mirrors the LLM entries in the Anonymizer library's default `models.yaml`. */
 export const DEFAULT_MODEL_TEMPERATURE = 0.3;
 export const DEFAULT_MODEL_TOP_P = 0.95;
 
-export const ANONYMIZER_PARAM_METADATA = {
+export const defaultMaxTokens = (maxOutputTokens?: number): number =>
+  Math.min(DEFAULT_MODEL_MAX_TOKENS, maxOutputTokens ?? DEFAULT_MODEL_MAX_TOKENS);
+
+export const anonymizerParamMetadata = (maxOutputTokens?: number) => ({
   temperature: { default: DEFAULT_MODEL_TEMPERATURE },
   top_p: { default: DEFAULT_MODEL_TOP_P },
-  max_tokens: { default: DEFAULT_MODEL_MAX_TOKENS, max: MAX_MODEL_MAX_TOKENS },
-} as const;
+  max_tokens: {
+    default: defaultMaxTokens(maxOutputTokens),
+    max: maxOutputTokens ?? MAX_MODEL_MAX_TOKENS,
+  },
+});
+
+export const ENTITY_VALIDATOR_ROLE = 'entity_validator';
+export const REWRITE_EVALUATOR_ROLE = 'evaluator';
 
 export const DETECTION_ROLES = [
   'entity_detector',
-  'entity_validator',
+  ENTITY_VALIDATOR_ROLE,
   'entity_augmenter',
   'latent_detector',
 ];
@@ -275,8 +285,17 @@ export const REWRITE_ROLES = [
   'qa_generator',
   'rewriter',
   'repairer',
-  'evaluator',
+  REWRITE_EVALUATOR_ROLE,
 ];
+export const EVALUATE_ROLES = [
+  'entity_coverage_judge',
+  'detection_validity_judge',
+  'replace_type_fidelity_judge',
+  'replace_relational_consistency_judge',
+  'replace_attribute_fidelity_judge',
+  'rewrite_judge',
+];
+export const JUDGE_ROLE = 'judge';
 
 export const ROLE_LABELS: Record<string, string> = {
   entity_detector: 'Entity Detector',
@@ -291,6 +310,7 @@ export const ROLE_LABELS: Record<string, string> = {
   rewriter: 'Rewriter',
   repairer: 'Repairer',
   evaluator: 'Evaluator',
+  [JUDGE_ROLE]: 'Judge Model',
 };
 
 export const DETECTOR_ROLE = 'entity_detector';
@@ -326,8 +346,12 @@ export const supportsSamplingParams = (role: string): boolean => role !== DETECT
 
 export const activeRolesForStrategy = (strategy: Strategy): string[] => {
   // rewrite reuses the replacement generator, so the backend validates that role too
-  if (strategy === STRATEGY_REWRITE) return [...DETECTION_ROLES, ...REWRITE_ROLES, REPLACE_ROLE];
-  if (strategy === STRATEGY_SUBSTITUTE) return [...DETECTION_ROLES, REPLACE_ROLE];
+  if (strategy === STRATEGY_REWRITE) {
+    return [...DETECTION_ROLES, ...REWRITE_ROLES, REPLACE_ROLE];
+  }
+  if (strategy === STRATEGY_SUBSTITUTE) {
+    return [...DETECTION_ROLES, REPLACE_ROLE];
+  }
   return [...DETECTION_ROLES];
 };
 

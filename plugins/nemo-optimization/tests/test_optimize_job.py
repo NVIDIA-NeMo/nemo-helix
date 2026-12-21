@@ -25,6 +25,8 @@ from nemo_helix_plugin.jobs.exceptions import (
 from nemo_helix_plugin.jobs.execution_profiles import (
     DockerJobExecutionProfile,
     DockerJobExecutionProfileConfig,
+    KubernetesJobExecutionProfile,
+    KubernetesJobExecutionProfileConfig,
     SubprocessJobExecutionProfile,
 )
 from nemo_helix_plugin.refs import FilesetRef
@@ -183,17 +185,14 @@ async def test_compile_prefers_the_subprocess_profile() -> None:
 
 
 @pytest.mark.asyncio
-async def test_compile_falls_back_to_the_cpu_profile_with_a_task_image() -> None:
-    with (
-        profiles(CPU_PROFILE),
-        patch("nemo_helix_plugin.jobs.executor.get_qualified_image", return_value="reg.example/nhx-tasks:test"),
-    ):
+async def test_compile_leaves_the_default_cpu_task_image_to_jobs() -> None:
+    with profiles(CPU_PROFILE):
         platform_spec = await compile_spec(staged_spec())
 
     executor = next(iter(platform_spec["steps"]))["executor"]
     assert executor["provider"] == "cpu"
     assert executor["profile"] == "default"
-    assert executor["container"]["image"] == "reg.example/nhx-tasks:test"
+    assert executor["container"]["image"] is None
     assert [*executor["container"]["entrypoint"], *executor["container"]["command"]] == [
         "python",
         "-m",
@@ -202,20 +201,31 @@ async def test_compile_falls_back_to_the_cpu_profile_with_a_task_image() -> None
 
 
 @pytest.mark.asyncio
-async def test_compile_matches_the_requested_profile_name() -> None:
-    """A subprocess backend registered under another name must not capture 'high-mem'."""
-    with (
-        profiles(
-            SUBPROCESS_PROFILE,
-            DockerJobExecutionProfile(provider="cpu", profile="high-mem", config=DockerJobExecutionProfileConfig()),
+@pytest.mark.parametrize(
+    "hermes_profile",
+    [
+        DockerJobExecutionProfile(
+            provider="cpu",
+            profile="hermes",
+            config=DockerJobExecutionProfileConfig(default_task_image="registry.example/nhx-tasks:hermes"),
         ),
-        patch("nemo_helix_plugin.jobs.executor.get_qualified_image", return_value="reg.example/nhx-tasks:test"),
-    ):
-        platform_spec = await compile_spec(staged_spec(), profile="high-mem")
+        KubernetesJobExecutionProfile(
+            provider="cpu",
+            profile="hermes",
+            config=KubernetesJobExecutionProfileConfig(default_task_image="registry.example/nhx-tasks:hermes"),
+        ),
+    ],
+)
+async def test_compile_defers_image_selection_for_the_requested_cpu_profile(
+    hermes_profile: DockerJobExecutionProfile | KubernetesJobExecutionProfile,
+) -> None:
+    with profiles(SUBPROCESS_PROFILE, CPU_PROFILE, hermes_profile):
+        platform_spec = await compile_spec(staged_spec(), profile="hermes")
 
-    executor = next(iter(platform_spec["steps"]))["executor"]
+    executor = platform_spec.model_dump(mode="json", exclude_none=True)["steps"][0]["executor"]
     assert executor["provider"] == "cpu"
-    assert executor["profile"] == "high-mem"
+    assert executor["profile"] == "hermes"
+    assert "image" not in executor["container"]
 
 
 @pytest.mark.asyncio

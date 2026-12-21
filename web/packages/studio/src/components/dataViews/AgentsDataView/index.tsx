@@ -14,6 +14,7 @@ import { ErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { QuickActionsMenuRoot } from '@nemo/common/src/components/QuickActionsMenu/QuickActionsMenuRoot';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import { JOB_POLLING_INTERVAL_LONG } from '@nemo/common/src/constants';
+import { useRowLinks } from '@nemo/common/src/hooks/useRowNavigation';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { type AgentConfig, getAgentModelNames } from '@nemo/common/src/utils/agents';
@@ -33,11 +34,12 @@ import {
 import type { Agent } from '@nemo/sdk/generated/agents/schema/Agent';
 import type { AgentDeployment } from '@nemo/sdk/generated/agents/schema/AgentDeployment';
 import { Button, Text } from '@nvidia/foundations-react-core';
+import { AGENT_SOURCE_LABELS, type AgentSource, agentSource } from '@studio/api/agents/agentSource';
 import { hasAgentConfig, NO_CONFIG_DEPLOY_MESSAGE } from '@studio/api/agents/hasAgentConfig';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { getModelCompareRoute } from '@studio/routes/utils';
 import { keepPreviousData, useQueryClient } from '@tanstack/react-query';
-import { type ComponentProps, type FC, useEffect, useMemo, useState } from 'react';
+import { type ComponentProps, type FC, useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
 
 export type { Agent, AgentDeployment };
@@ -53,6 +55,7 @@ export type AgentTableRow = {
   config_format?: string;
   created_at?: string;
   models: string[];
+  source?: AgentSource;
   deploymentsStatus: string;
   deploymentsDeploying: boolean;
 };
@@ -66,7 +69,11 @@ type DeleteState =
   | null;
 
 export interface CombinedAgentsTableProps {
-  onAgentRowClick?: (agent: AgentTableRow, event: React.MouseEvent) => void;
+  /**
+   * The page an agent's row opens. Clicking the row opens it (Cmd, Ctrl, or middle click opens a
+   * new tab), and hovering or focusing the row starts loading its code.
+   */
+  getAgentRowHref?: (agent: AgentTableRow) => string | undefined;
   onCreateDeployment?: (agentName: string) => void;
   onCloneAgent?: (agent: AgentTableRow) => void;
   onAgentsLoaded?: (agents: Agent[]) => void;
@@ -74,7 +81,7 @@ export interface CombinedAgentsTableProps {
 }
 
 export const AgentsTable: FC<CombinedAgentsTableProps> = ({
-  onAgentRowClick,
+  getAgentRowHref,
   onCreateDeployment,
   onCloneAgent,
   onAgentsLoaded,
@@ -85,6 +92,7 @@ export const AgentsTable: FC<CombinedAgentsTableProps> = ({
   const queryClient = useQueryClient();
   const toast = useToast();
   const [deleteState, setDeleteState] = useState<DeleteState>(null);
+  const rowLinks = useRowLinks((agent: AgentTableRow) => getAgentRowHref?.(agent));
 
   const dataViewState = useStudioDataViewState({
     defaultSort: [{ id: 'created_at', desc: true }],
@@ -156,6 +164,7 @@ export const AgentsTable: FC<CombinedAgentsTableProps> = ({
         config_format: agent.config_format,
         created_at: agent.created_at,
         models: getAgentModelNames(config),
+        source: agentSource(agent),
         deploymentsStatus,
         deploymentsDeploying,
       };
@@ -229,78 +238,87 @@ export const AgentsTable: FC<CombinedAgentsTableProps> = ({
     return true;
   };
 
-  const makeColumns: ComponentProps<typeof DataViewRoot<AgentTableRow>>['makeColumns'] = (
-    { accessor },
-    { rowActionsColumn, rowSelectionColumn }
-  ) => [
-    rowSelectionColumn({ size: ROW_SELECTION_COLUMN_SIZE }),
-    accessor('name', {
-      header: 'Name',
-      enableSorting: true,
-    }),
-    accessor('description', {
-      header: 'Description',
-      enableSorting: false,
-      cell: ({ row }) => <Text>{row.original.description || '-'}</Text>,
-    }),
-    accessor('models', {
-      header: 'Model',
-      enableSorting: false,
-      cell: ({ row }) => <Text>{row.original.models.join(', ') || '-'}</Text>,
-    }),
-    accessor('deploymentsStatus', {
-      header: 'Deployments',
-      enableSorting: false,
-      cell: ({ row }) =>
-        row.original.deploymentsDeploying ? (
-          <Text>Deploying...</Text>
-        ) : (
-          <Text>{row.original.deploymentsStatus}</Text>
+  const makeColumns = useCallback<
+    ComponentProps<typeof DataViewRoot<AgentTableRow>>['makeColumns']
+  >(
+    ({ accessor }, { rowActionsColumn, rowSelectionColumn }) => [
+      rowSelectionColumn({ size: ROW_SELECTION_COLUMN_SIZE }),
+      accessor('name', {
+        header: 'Name',
+        enableSorting: true,
+      }),
+      accessor('description', {
+        header: 'Description',
+        enableSorting: false,
+        cell: ({ row }) => <Text>{row.original.description || '-'}</Text>,
+      }),
+      accessor('source', {
+        header: 'Type',
+        enableSorting: false,
+        cell: ({ row }) => (
+          <Text>{row.original.source ? AGENT_SOURCE_LABELS[row.original.source] : '-'}</Text>
         ),
-    }),
-    accessor('created_at', {
-      header: 'Created',
-      size: 200,
-      enableSorting: true,
-      cell: ({ row }) =>
-        row.original.created_at ? (
-          <RelativeTime datetime={row.original.created_at} />
-        ) : (
-          <Text>-</Text>
-        ),
-    }),
-    rowActionsColumn({
-      size: ROW_ACTIONS_COLUMN_SIZE,
-      enableResizing: false,
-      cell: ({ row: { original: row } }) => (
-        <QuickActionsMenuRoot
-          actions={[
-            {
-              label: 'Deploy',
-              disabled: !hasAgentConfig(row.config),
-              disabledReason: NO_CONFIG_DEPLOY_MESSAGE,
-              onSelect: () => onCreateDeployment?.(row.name),
-            },
-            ...(canTestModels
-              ? [
-                  {
-                    label: 'Test models',
-                    onSelect: () => {
-                      const target = getModelCompareRoute(workspace);
-                      const model = row.models[0];
-                      const urn = model ? `${row.workspace}/${model}` : null;
-                      navigate(urn ? `${target}?model=${encodeURIComponent(urn)}` : target);
+      }),
+      accessor('models', {
+        header: 'Model',
+        enableSorting: false,
+        cell: ({ row }) => <Text>{row.original.models.join(', ') || '-'}</Text>,
+      }),
+      accessor('deploymentsStatus', {
+        header: 'Deployments',
+        enableSorting: false,
+        cell: ({ row }) =>
+          row.original.deploymentsDeploying ? (
+            <Text>Deploying...</Text>
+          ) : (
+            <Text>{row.original.deploymentsStatus}</Text>
+          ),
+      }),
+      accessor('created_at', {
+        header: 'Created',
+        size: 200,
+        enableSorting: true,
+        cell: ({ row }) =>
+          row.original.created_at ? (
+            <RelativeTime datetime={row.original.created_at} />
+          ) : (
+            <Text>-</Text>
+          ),
+      }),
+      rowActionsColumn({
+        size: ROW_ACTIONS_COLUMN_SIZE,
+        enableResizing: false,
+        cell: ({ row: { original: row } }) => (
+          <QuickActionsMenuRoot
+            actions={[
+              {
+                label: 'Deploy',
+                disabled: !hasAgentConfig(row.config),
+                disabledReason: NO_CONFIG_DEPLOY_MESSAGE,
+                onSelect: () => onCreateDeployment?.(row.name),
+              },
+              ...(canTestModels
+                ? [
+                    {
+                      label: 'Test models',
+                      onSelect: () => {
+                        const target = getModelCompareRoute(workspace);
+                        const model = row.models[0];
+                        const urn = model ? `${row.workspace}/${model}` : null;
+                        navigate(urn ? `${target}?model=${encodeURIComponent(urn)}` : target);
+                      },
                     },
-                  },
-                ]
-              : []),
-            { label: 'Clone', onSelect: () => onCloneAgent?.(row) },
-          ]}
-          deleteAction={{ onSelect: () => setDeleteState({ kind: 'agent', item: row }) }}
-        />
-      ),
-    }),
-  ];
+                  ]
+                : []),
+              { label: 'Clone', onSelect: () => onCloneAgent?.(row) },
+            ]}
+            deleteAction={{ onSelect: () => setDeleteState({ kind: 'agent', item: row }) }}
+          />
+        ),
+      }),
+    ],
+    [canTestModels, navigate, onCloneAgent, onCreateDeployment, workspace]
+  );
 
   return (
     <>
@@ -316,9 +334,7 @@ export const AgentsTable: FC<CombinedAgentsTableProps> = ({
             <Trash /> Delete
           </Button>
         )}
-        onRowClick={(row: AgentTableRow, _index, event) => {
-          onAgentRowClick?.(row, event);
-        }}
+        {...rowLinks}
         attributes={{
           DataViewRoot: {
             data: tableData,
@@ -351,19 +367,19 @@ export const AgentsTable: FC<CombinedAgentsTableProps> = ({
       {deleteState && (
         <DeleteConfirmationModal
           open
-          title={
+          entity="agent"
+          ids={
             deleteState.kind === 'bulk'
-              ? `Delete ${deleteState.items.length} Agent${deleteState.items.length === 1 ? '' : 's'}`
-              : 'Delete Agent'
+              ? deleteState.items.map((agent) => agent.name)
+              : [deleteState.item.name]
           }
           description={
-            deleteState.kind === 'bulk'
-              ? `Are you sure you want to delete ${deleteState.items.length} agent${deleteState.items.length === 1 ? '' : 's'} and all their deployments?`
-              : 'Are you sure you want to delete this agent and all its deployments?'
+            deleteState.kind === 'bulk' && deleteState.items.length > 1
+              ? "The agents and all of their deployments are deleted and can't be restored."
+              : "The agent and all of its deployments are deleted and can't be restored."
           }
           onDelete={handleDelete}
           onClose={() => setDeleteState(null)}
-          simpleConfirm
           suppressResultToasts
         />
       )}

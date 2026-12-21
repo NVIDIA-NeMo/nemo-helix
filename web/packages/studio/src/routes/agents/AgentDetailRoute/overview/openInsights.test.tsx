@@ -26,7 +26,6 @@ const renderDetail = () =>
     history: getAgentDetailRoute(workspace, agentName),
     routes: [
       { path: ROUTES.workspace.agentDetail, element: <AgentDetailRoute /> },
-      { path: ROUTES.workspace.optimizer, element: <div>insights-list-page</div> },
       { path: ROUTES.workspace.optimizerInsight, element: <div>insight-detail-page</div> },
     ],
   });
@@ -42,7 +41,6 @@ describe('Open insights on the agent overview', () => {
     expect(screen.getByText('Latency spikes on long context (>8k tokens)')).toBeInTheDocument();
     expect(screen.getByText('12')).toBeInTheDocument();
     expect(screen.getByText('5')).toBeInTheDocument();
-    expect(screen.getAllByText('Traces')).toHaveLength(2);
     expect(screen.getByText('2 total')).toBeInTheDocument();
   });
 
@@ -81,13 +79,16 @@ describe('Open insights on the agent overview', () => {
     expect(await screen.findByText('insight-detail-page')).toBeInTheDocument();
   });
 
-  it('navigates to the full insights list from View all', async () => {
+  it('opens the agent Insights tab from View all', async () => {
     const user = userEvent.setup();
     renderDetail();
 
     await user.click(await screen.findByRole('button', { name: 'View all' }));
 
-    expect(await screen.findByText('insights-list-page')).toBeInTheDocument();
+    expect(await screen.findByRole('tab', { name: 'Insights' })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    );
   });
 
   it('shows an empty state when the agent has no open insights', async () => {

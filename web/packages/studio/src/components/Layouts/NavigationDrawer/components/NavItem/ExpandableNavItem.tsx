@@ -6,7 +6,7 @@ import { Button, VerticalNavListItem, VerticalNavSubList } from '@nvidia/foundat
 import { NavSubItem } from '@studio/components/Layouts/NavigationDrawer/components/NavItem/NavSubItem';
 import { StudioNavItem } from '@studio/components/Layouts/NavigationDrawer/components/StudioNavItem';
 import type { NavItem as NavItemData } from '@studio/components/Layouts/NavigationDrawer/types';
-import { resolveActive } from '@studio/components/Layouts/NavigationDrawer/utils';
+import { prefetchHandlers, resolveActive } from '@studio/components/Layouts/NavigationDrawer/utils';
 import type { FC } from 'react';
 import { NavLink } from 'react-router';
 
@@ -63,7 +63,9 @@ export const ExpandableNavItem: FC<ExpandableNavItemProps> = ({
               {item.slotLabel}
             </Button>
           ) : (
-            <NavLink to={href}>{item.slotLabel}</NavLink>
+            <NavLink to={href} {...prefetchHandlers(item.prefetch)}>
+              {item.slotLabel}
+            </NavLink>
           )}
         </StudioNavItem>
         {href !== undefined && (

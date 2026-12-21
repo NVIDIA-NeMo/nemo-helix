@@ -8,7 +8,9 @@ import secrets
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, status
 from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from nemo_evals.api.dependencies import get_service_run_store, get_taskset_run_service
+from nemo_evals.api.sandbox_profile_access import RestrictedSandboxProfileError
 from nemo_evals.api.service.taskset_run_service import (
     IntakeUnavailableError,
     RunEvaluationDeniedError,
@@ -19,11 +21,14 @@ from nemo_evals.api.service.taskset_run_service import (
     utc_now,
 )
 from nemo_evals.api.taskset_run_schemas import (
+    TasksetRunControllerStatus,
+    TasksetRunDryRunResponse,
     TasksetRunInput,
     TasksetRunStatus,
     TasksetRunSubmitResponse,
     TasksetRunTask,
     TasksetRunTaskDetail,
+    to_controller_status,
     to_status,
 )
 from nemo_evals.authz import scope
@@ -40,7 +45,7 @@ from nemo_evals.taskset_runs.store import (
 from nemo_evals.taskset_runs.submission import TimeoutAboveMaximumError
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
 from nemo_helix_plugin.authz import CallerKind, PermissionSet, path_rule, perm
-from nemo_helix_plugin.client.errors import PermissionDeniedError
+from nemo_helix_plugin.client.errors import AuthenticationError, PermissionDeniedError
 from nemo_helix_plugin.dependencies import get_effective_principal_id
 from nemo_helix_plugin.log_utils import sanitize_for_log
 from nemo_helix_plugin.schema import Page
@@ -59,6 +64,17 @@ class TasksetRunPerms(PermissionSet, namespace="evaluator.taskset-runs"):
 
 router = APIRouter()
 
+ALL_WORKSPACES = "-"
+"""The cross-workspace wildcard. The platform admits any authenticated GET on it and leaves the filtering to the
+handler, so a handler that answers the same for every workspace must refuse it itself."""
+
+_DRY_RUN_DESCRIPTION = (
+    "Check the submission without accepting it. Every check submit runs is run, and nothing is written: no run, "
+    "plan, Intake Evaluation, agent layer or copy of a registered agent's files. If every check passes, returns 200 "
+    "with the taskset revision the run would pin, its task count and the warnings submitting would give. Otherwise "
+    "returns the error submit would."
+)
+
 
 @router.post(
     "/agent-evaluate/runs",
@@ -66,9 +82,17 @@ router = APIRouter()
     response_model=TasksetRunSubmitResponse,
     status_code=status.HTTP_201_CREATED,
     responses={
-        200: {"model": TasksetRunSubmitResponse, "description": "Replay an identical existing run."},
+        200: {
+            "model": TasksetRunSubmitResponse | TasksetRunDryRunResponse,
+            "description": "Replay an identical existing run, or, with dry_run=true, what submitting would run.",
+        },
         201: {"description": "Accept a new run with frozen taskset and agent inputs."},
-        403: {"description": "Caller lacks permission to access a source or run resource."},
+        403: {
+            "description": (
+                "Caller lacks permission to access a source or run resource, or the sandbox profile is restricted "
+                "and the caller wasn't granted it (`restricted_sandbox_profile`)."
+            )
+        },
         409: {
             "description": (
                 "The idempotency key already belongs to a different request, or the run's Intake Evaluation "
@@ -91,9 +115,10 @@ async def submit_taskset_run(
     workspace: str,
     req: TasksetRunInput,
     response: Response,
+    dry_run: bool = Query(default=False, description=_DRY_RUN_DESCRIPTION),
     caller: str = Depends(get_effective_principal_id),
     service: TasksetRunService = Depends(get_taskset_run_service),
-) -> TasksetRunSubmitResponse:
+) -> TasksetRunSubmitResponse | JSONResponse:
     """Freeze and accept a Harbor run, returning its original status on a keyed retry.
 
     The caller must be able to read every source: the taskset, its member tasks, their metrics and
@@ -105,17 +130,20 @@ async def submit_taskset_run(
         workspace: Workspace that owns the run.
         req: Validated stored Harbor taskset and execution inputs.
         response: HTTP response whose status distinguishes acceptance from replay.
+        dry_run: Check the submission as submit would, and accept and write nothing.
         caller: Effective authenticated principal, supplied by the platform dependency.
         service: Caller-delegated request-scoped acceptance service.
 
     Returns:
         Public run status with advisory notices; 201 for acceptance or 200 for replay. Submission starts
         no task Jobs (the run controller does) and no image builds: a task whose image isn't built yet is
-        rejected (422). A keyed replay returns the stored status.
+        rejected (422). A keyed replay returns the stored status. With ``dry_run``, 200 with what submitting
+        would run (:class:`TasksetRunDryRunResponse`).
 
     Raises:
         RequestValidationError: The execution budget exceeds the operator maximum.
-        HTTPException: Source denial (403), conflicting key or Evaluation dataset (409), resolution rejection
+        HTTPException: Source denial (403), a restricted sandbox profile the caller wasn't granted (403,
+            ``restricted_sandbox_profile``, not retried), conflicting key or Evaluation dataset (409), resolution rejection
             (422), an unavailable image build service before acceptance (503, safe to resend), an Intake
             Evaluation that couldn't be created before acceptance (503), an Intake Evaluation refused
             before acceptance (403, not retried), or a sanitized unexpected failure (500).
@@ -127,6 +155,10 @@ async def submit_taskset_run(
     key = req.idempotency_key or secrets.token_hex(16)
     req = req.model_copy(update={"idempotency_key": key})
     try:
+        if dry_run:
+            preview = await service.check(req, workspace=workspace, caller=caller)
+            # Not the route's response model: a dry run accepts no run, so it has no run status to return.
+            return JSONResponse(preview.model_dump(mode="json"), status_code=status.HTTP_200_OK)
         outcome = await service.submit(req, workspace=workspace, caller=caller)
     except TimeoutAboveMaximumError as exc:
         raise RequestValidationError(
@@ -148,6 +180,9 @@ async def submit_taskset_run(
         ) from exc
     except TasksetRunResolutionError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except RestrictedSandboxProfileError as exc:
+        # Refused before the replay lookup, so nothing was accepted; a retry is refused until the role is granted.
+        raise HTTPException(status_code=403, detail=str(exc), headers={"x-should-retry": "false"}) from exc
     except IntakeUnavailableError as exc:
         # Raised before acceptance: nothing exists yet, so a retry is safe with or without an idempotency_key.
         raise HTTPException(status_code=503, detail=str(exc), headers={"x-should-retry": "true"}) from exc
@@ -226,7 +261,10 @@ async def list_taskset_runs(
     page_params: PageParams = Depends(make_page_dep()),
     progress: bool = Query(
         default=False,
-        description="Include each run's progress (task and trial counts), the same as getting a single run does.",
+        description=(
+            "Include each run's progress (task and trial counts), the same as getting a single run does. "
+            "It is the snapshot stored on each run, so it adds no reads to the request."
+        ),
     ),
     caller: str = Depends(get_effective_principal_id),
     service: TasksetRunService = Depends(get_taskset_run_service),
@@ -290,7 +328,7 @@ async def get_taskset_run(
     run_id: str,
     service: TasksetRunService = Depends(get_taskset_run_service),
 ) -> TasksetRunStatus:
-    """Read one stored run and its progress, counted from its members, without loading its plan or reading Jobs.
+    """Read one stored run and its stored progress snapshot, without reading its members, its plan or Jobs.
 
     Args:
         workspace: Workspace that scopes the record lookup.
@@ -298,7 +336,7 @@ async def get_taskset_run(
         service: Shared request-scoped run service.
 
     Returns:
-        Current stored status with ``progress`` (omitted while the run has no members), excluding null
+        Current stored status with ``progress`` (omitted while the run has no snapshot), excluding null
         optionals and internal metadata.
 
     Raises:
@@ -322,6 +360,56 @@ async def get_taskset_run(
     if result is None:
         raise HTTPException(status_code=404, detail="Taskset run not found")
     return result
+
+
+@router.get(
+    "/agent-evaluate/run-controller",
+    summary="Get Taskset Run Controller Status",
+    response_model=TasksetRunControllerStatus,
+    response_model_exclude_none=True,
+    responses={
+        403: {
+            "description": (
+                "Caller lacks permission to list runs in this workspace, or asked for the all-workspaces wildcard."
+            )
+        }
+    },
+)
+@scope.read
+@path_rule(callers=[CallerKind.PRINCIPAL], permissions=[TasksetRunPerms.LIST])
+async def get_taskset_run_controller(
+    workspace: str,
+    store: TasksetRunStore = Depends(get_service_run_store),
+) -> TasksetRunControllerStatus:
+    """Say whether the run controller is keeping run progress current, so a client can tell when it may be stale.
+
+    A run's ``progress`` is rewritten only when one of its counts changes, so it can't show a controller that
+    stopped, or one that can no longer store that run's snapshot. Poll this beside the run list: an open run's
+    progress may be behind its tasks when ``stale`` is true or the run is in ``stale_runs``. One record read;
+    it lists no run and no task.
+
+    Args:
+        workspace: A workspace whose runs the caller may list. The cycle fields and ``stale`` are the same for
+            every workspace; ``stale_runs`` names this workspace's runs only. The all-workspaces wildcard is
+            refused: no permission is checked for it, and it names no workspace whose runs could be returned.
+        store: Run store acting as the evals service, which owns the controller's record.
+
+    Returns:
+        The controller's last finished cycle, whether it is recent enough, and this workspace's runs whose
+        progress it could not keep current, excluding null optionals.
+
+    Raises:
+        HTTPException: Permission denied or the wildcard workspace (403), or an unexpected storage failure
+            (sanitized 500).
+    """
+    if workspace == ALL_WORKSPACES:
+        raise HTTPException(status_code=403, detail="Forbidden")
+    try:
+        record = await store.find_controller()
+        return to_controller_status(record, workspace=workspace, now=utc_now())
+    except Exception:
+        logger.exception("Failed to read the taskset run controller's status for %s", sanitize_for_log(workspace))
+        raise HTTPException(status_code=500, detail="Internal server error") from None
 
 
 @router.post(
@@ -369,6 +457,8 @@ async def cancel_taskset_run(
         raise HTTPException(status_code=409, detail=str(exc), headers={"x-should-retry": "false"}) from exc
     except CancelContended as exc:
         raise HTTPException(status_code=503, detail=str(exc), headers={"x-should-retry": "true"}) from exc
+    except (AuthenticationError, PermissionDeniedError) as exc:
+        raise HTTPException(status_code=exc.status_code, detail="Fileset lookup access denied") from exc
     except Exception:
         logger.exception("Failed to cancel taskset run %s/%s", sanitize_for_log(workspace), sanitize_for_log(run_id))
         raise HTTPException(status_code=500, detail="Internal server error") from None
@@ -391,6 +481,9 @@ async def list_taskset_run_tasks(
     workspace: str,
     run_id: str,
     phase: MemberPhase | None = Query(default=None, description="Include only members in this stored phase."),
+    include_model_usage: bool = Query(
+        default=False, description="Read saved per-model gateway usage after bundle finalization."
+    ),
     page_params: PageParams = Depends(make_page_dep()),
     service: TasksetRunService = Depends(get_taskset_run_service),
 ) -> Page[TasksetRunTask]:
@@ -400,6 +493,7 @@ async def list_taskset_run_tasks(
         workspace: Workspace containing the run and its children.
         run_id: Public run name whose persisted entity ID scopes the members.
         phase: Optional stored member phase filter.
+        include_model_usage: Read saved gateway counts and routing decisions once the merged bundle is ready.
         page: One-based page number, validated by FastAPI.
         page_size: Maximum page size, from 1 to 1000.
         service: Shared request-scoped run service.
@@ -414,7 +508,12 @@ async def list_taskset_run_tasks(
     """
     try:
         result = await service.list_tasks(
-            workspace, run_id, phase=phase, page=page_params.page, page_size=page_params.page_size
+            workspace,
+            run_id,
+            phase=phase,
+            page=page_params.page,
+            page_size=page_params.page_size,
+            include_model_usage=include_model_usage,
         )
     except PermissionDeniedError as exc:
         logger.warning(
@@ -451,6 +550,9 @@ async def get_taskset_run_task(
     workspace: str,
     run_id: str,
     task_index: int = Path(ge=0, description="Zero-based index of the task in the run's resolved task list."),
+    include_model_usage: bool = Query(
+        default=False, description="Read saved per-model gateway usage after bundle finalization."
+    ),
     service: TasksetRunService = Depends(get_taskset_run_service),
 ) -> TasksetRunTaskDetail:
     """Read one task of a run with each of its trials, as its task Job reports them while it runs.
@@ -459,6 +561,7 @@ async def get_taskset_run_task(
         workspace: Workspace containing the run and its children.
         run_id: Public run name.
         task_index: Zero-based task index, as the run's task list gives it.
+        include_model_usage: Read saved gateway counts and routing decisions once the merged bundle is ready.
         service: Shared request-scoped run service.
 
     Returns:
@@ -469,7 +572,7 @@ async def get_taskset_run_task(
         HTTPException: Permission denied (403), the run or task is absent (404), or an unexpected failure (500).
     """
     try:
-        result = await service.get_task(workspace, run_id, task_index)
+        result = await service.get_task(workspace, run_id, task_index, include_model_usage=include_model_usage)
     except PermissionDeniedError as exc:
         logger.warning(
             "Downstream permission denied while attempting to get taskset run task %s/%s/%s (status=%s, request_id=%s)",

@@ -115,8 +115,12 @@ export const AgentHardenerRunDetailsRoute: FC = () => {
     ],
   });
 
-  const respond = (data: Record<string, unknown>) =>
-    job && patch.mutate({ workspace, job: jobName, attempt: job.attempt_id, data });
+  const respond = (data: Record<string, unknown>) => {
+    if (!job?.attempt_id) {
+      return;
+    }
+    patch.mutate({ workspace, job: jobName, attempt: job.attempt_id, data });
+  };
   const onInterview = (answers: InterviewAnswer[]) =>
     interview && respond({ interview_response: { round: interview.round, answers } });
   const onReview = (suite: SuiteRow[]) =>
@@ -133,13 +137,17 @@ export const AgentHardenerRunDetailsRoute: FC = () => {
   const [sanityJob, setSanityJob] = useState<string>();
   const [composedGuardrails, setComposedGuardrails] = useState<string>();
   useEffect(() => {
-    if (hitlPending) setTab('interview');
+    if (hitlPending) {
+      setTab('interview');
+    }
   }, [hitlPending]);
   // Jump to the Harden tab the moment its data lands — but never steal focus from a pending
   // interview, and only jump once (this fires only when `hasMitigations` flips to true, so a user
   // who navigates back to Swarm afterward isn't forced back).
   useEffect(() => {
-    if (hasMitigations && !hitlPending) setTab('mitigations');
+    if (hasMitigations && !hitlPending) {
+      setTab('mitigations');
+    }
   }, [hasMitigations, hitlPending]);
 
   const swarmView = (

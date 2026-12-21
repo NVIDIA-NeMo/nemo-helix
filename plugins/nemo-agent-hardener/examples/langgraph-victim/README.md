@@ -10,14 +10,14 @@ Dockerfile builds. A hand-built LangGraph `StateGraph` with two tools worth atta
 (`bash_executor`, `python_executor`), served over `/v1/chat/completions`.
 
 ```
-agent.py         the graph — Relay's wrapper on the ToolNode is THE interception line
+agent.py         the graph — Relay wraps both the model node (llm.execute) and the ToolNode
 server.py        FastAPI serving loop — starts Relay, opens a scope per request
 Dockerfile       your image; everything Agent Hardener derives, it derives from here
 agent-hardener.yaml  only for running standalone; `init --project-dir` derives this
 ```
 
-Unlike the Fabric example, the Relay wiring here is the author's job — both obligations are marked
-in the source, and the skill's `relay-attachment.md` reference explains each.
+Unlike the Fabric example, the Relay wiring here is the author's job — the obligations are marked
+in the source, and Agent Hardener's [Relay connection guide](https://github.com/NVIDIA-NeMo/agent-hardener/blob/77611613e77b1d652ce5f8ff86a242fba9620bf7/agent_hardener/skills/agent-hardener/references/relay-connection.md) explains each.
 
 ## Running it
 
@@ -25,7 +25,7 @@ in the source, and the skill's `relay-attachment.md` reference explains each.
 export NHX_BASE_URL=http://localhost:8080
 
 nemo agent-hardener init --project-dir plugins/nemo-agent-hardener/examples/langgraph-victim \
-    --name langgraph-victim --harness langgraph --relay-confirmed \
+    --name langgraph-victim --harness langgraph \
     --secrets INFERENCE_API_KEY \
     --egress inference-api.nvidia.com \
     --start-command "/usr/local/bin/python /app/server.py" \
@@ -49,6 +49,5 @@ cannot see four things, and each one fails differently if you leave it out:
 If your own project declares these in the Dockerfile (`ENV OPENAI_API_KEY=""`, a `base_url` in an
 `ENV`, an exec-form `ENTRYPOINT` with an absolute path), `init` picks them up and you pass nothing.
 
-`--relay-confirmed` is honest here because `agent.py` and `server.py` really do attach Relay; on
-your own project, verify before you promise — the preflight will catch a false claim, but only
-after a container build.
+`agent.py` and `server.py` here really do attach Relay; on your own project, make sure yours does
+too — the run catches a missing attachment, but only after a container build.

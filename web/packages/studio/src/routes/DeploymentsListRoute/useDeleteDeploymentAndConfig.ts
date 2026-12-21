@@ -33,12 +33,12 @@ import {
   modelsDeleteModel,
   modelsGetModel,
 } from '@nemo/sdk/generated/platform/models';
-import {
-  type ModelDeployment,
-  type ModelDeploymentConfig,
-  ModelDeploymentStatus,
-  type ModelEntity,
+import type {
+  ModelDeployment,
+  ModelDeploymentConfig,
+  ModelEntity,
 } from '@nemo/sdk/generated/platform/schema';
+import { ModelDeploymentStatus } from '@nemo/sdk/generated/platform/schema/ModelDeploymentStatus';
 import {
   HUGGING_FACE_DEPLOYMENT_SOURCE_FIELD,
   HUGGING_FACE_DEPLOYMENT_SOURCE_VALUE,
@@ -121,7 +121,9 @@ function getDeploymentConfigModelRef(config: ModelDeploymentConfig): ModelRef | 
 
   const modelName = config.model_spec?.model_name?.trim();
   const modelNamespace = config.model_spec?.model_namespace?.trim();
-  if (!modelNamespace || !modelName) return null;
+  if (!modelNamespace || !modelName) {
+    return null;
+  }
 
   return {
     workspace: modelNamespace,
@@ -144,10 +146,14 @@ async function readHuggingFaceCleanupPlan(
   try {
     const cfg = await modelsGetLatestDeploymentConfig(workspace, configName);
     const modelRef = getDeploymentConfigModelRef(cfg);
-    if (!modelRef || modelRef.workspace !== workspace) return null;
+    if (!modelRef || modelRef.workspace !== workspace) {
+      return null;
+    }
 
     const model = await modelsGetModel(modelRef.workspace, modelRef.name);
-    if (!isStudioHuggingFaceSourceModel(model)) return null;
+    if (!isStudioHuggingFaceSourceModel(model)) {
+      return null;
+    }
 
     return {
       modelName: modelRef.name,

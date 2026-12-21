@@ -21,7 +21,14 @@ contrib/auth/authentik/run.sh up compose
 ```
 
 The harness prepares the generated local secrets, starts Compose, waits for the
-gateway, and registers the `authentik-compose` NeMo CLI context. Stop it with:
+gateway, and registers the `authentik-compose` NeMo CLI context.
+
+If you have volumes from an older Authentik version, reset the demo before
+starting it again. To reset one keyed instance, run
+`contrib/auth/authentik/run.sh down compose --key KEY` with that instance's key.
+
+The command below stops the default demo and all recorded Compose instances,
+including keyed instances. It deletes their volumes and Authentik databases.
 
 ```bash
 contrib/auth/authentik/run.sh down compose

@@ -16,8 +16,8 @@ from nemo_evals.jobs.agent_spec import (
     GymPlacement,
     GymRunnerTarget,
     RegisteredAgentSource,
+    agent_files,
     registered_agent_config,
-    registered_agent_files,
     registered_agent_source,
     target_agent_identity,
 )
@@ -103,6 +103,11 @@ def test_a_registered_agent_is_a_gym_source_and_excludes_the_gym_agent_keys() ->
     assert target.agent_config is not None  # no `source.config` needed: the staging step generates it
 
 
+def test_a_registered_gym_source_requires_a_resources_server_for_verification() -> None:
+    with pytest.raises(ValidationError, match="resources_server.*required"):
+        GymRunnerTarget(source=RegisteredAgentSource(agent=AgentRef(root="dev/calc")))
+
+
 def test_a_registered_gym_source_implies_the_platform_component_and_a_generated_instance() -> None:
     target = GymRunnerTarget(
         source=RegisteredAgentSource(agent=AgentRef(root="dev/Calc-Agent.v2")), resources_server="mcqa"
@@ -147,4 +152,14 @@ def test_resolved_config_is_derived_never_submitted_and_required_to_run() -> Non
     )
     AgentEvalSpec.model_validate({"tasks": [_RESOLVED_TASK], "target": resolved.model_dump(mode="json")})
     assert registered_agent_config(resolved) == resolved.resolved_config
-    assert registered_agent_files(resolved) == FilesetRef(root="dev/agent-files-0123abcd4567")
+    assert agent_files(resolved) == FilesetRef(root="dev/agent-files-0123abcd4567")
+
+
+def test_gym_input_schema_documents_routing_and_scoring():
+    props = AgentEvalInputSpec.model_json_schema()["$defs"]["GymRunnerTarget"]["properties"]
+    assert "environment verifier" in props["bind_resources_server"]["description"]
+    assert "literal in sandbox" in props["hydra_params"]["description"]
+    assert "model_server" in props["hydra_params"]["description"]
+    assert "execute_only" in props["reward_key"]["description"]
+    assert "nonblank" in props["scoring"]["description"]
+    assert props["scoring"]["enum"] == ["gym", "external"]

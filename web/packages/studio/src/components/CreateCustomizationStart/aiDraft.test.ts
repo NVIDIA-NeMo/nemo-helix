@@ -21,12 +21,16 @@ import {
 } from '@studio/components/CreateCustomizationStart/testFixtures';
 
 const expectValid = (result: DraftValidation) => {
-  if (result.status !== 'valid') throw new Error(`expected valid, got ${result.errors}`);
+  if (result.status !== 'valid') {
+    throw new Error(`expected valid, got ${result.errors}`);
+  }
   return result;
 };
 
 const expectErrors = (result: DraftValidation) => {
-  if (result.status !== 'invalid') throw new Error('expected invalid');
+  if (result.status !== 'invalid') {
+    throw new Error('expected invalid');
+  }
   return result.errors;
 };
 

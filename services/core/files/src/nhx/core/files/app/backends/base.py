@@ -3,6 +3,8 @@
 
 """Base classes for storage backends."""
 
+from __future__ import annotations
+
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import (
@@ -31,6 +33,11 @@ class StorageImpl(ABC):
 
     @abstractmethod
     async def list_files(self, path: str | None = None) -> list[FileInfo]: ...
+
+    async def iter_files(self, path: str | None = None) -> AsyncIterator[FileInfo]:
+        """Yield file metadata, allowing backends to stream large inventories."""
+        for file in await self.list_files(path):
+            yield file
 
     @abstractmethod
     async def download(self, path: str, byte_range: ByteRange | None) -> AsyncIterator[bytes]: ...
@@ -100,6 +107,14 @@ class StorageImpl(ABC):
         if not files:
             raise NotFoundError(f"File not found for path: {path}")
         return files[0]
+
+    async def for_download(self, path: str) -> StorageImpl:
+        """Return a download view with metadata, cache identity and content pinned.
+
+        Mutable backends override this to resolve a fresh object identity before
+        consulting the cache. An already-pinned view should return itself.
+        """
+        return self
 
     async def get_cache_path_key(self, path: str | None = None) -> str | None:
         """

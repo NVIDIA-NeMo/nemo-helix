@@ -1,24 +1,22 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""One Harbor task of a taskset run, as one Jobs Service Job running on OpenSandbox.
+"""One Harbor task of a taskset run, as one Jobs Service Job running in sandboxes.
 
 ``HarborTaskDispatchJob.compile`` (M2 story 6a) turns a ``HarborTaskJobSpec`` into the Job;
 ``HarborTaskAgentEvalJob`` is what the dispatcher entrypoint runs inside it: today's agent evaluation
 over the one task, with its images bound to the prepared digests and Harbor's environment set to
-``NemoOpenSandboxEnvironment``.
+``NemoOpenSandboxEnvironment``, or to ``AgentChannelBackendEnvironment`` when the run's sandbox profile names a
+registered sandbox backend.
 
 TODO(M2 story 6b): replace the agent evaluation with a dedicated dispatcher.
 """
 
 from __future__ import annotations
 
-import asyncio
-import functools
 import logging
 import os
 from collections.abc import Mapping, MutableMapping
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, ClassVar
@@ -30,10 +28,12 @@ from nemo_evals.harbor.agent_setup_egress import (
     SETUP_HOSTS_KWARG,
     setup_timeout_multiplier,
 )
+from nemo_evals.harbor.backend_sweep import delete_labelled_sandboxes
 from nemo_evals.harbor.compose.models import ComposeError
 from nemo_evals.harbor.compose.spec import compose_services_kwarg
+from nemo_evals.harbor.remote.network import agent_setup_hosts, trusted_hosts
 from nemo_evals.harbor.remote.profile import resource_defaults
-from nemo_evals.harbor.trial_progress import Publish, TrialProgressReporter
+from nemo_evals.harbor.trial_progress import TrialProgressReporter
 from nemo_evals.intake.mapping import session_id_for
 from nemo_evals.jobs.agent_compiler import _environment_stage_step, _secret_refs, _staged_fileset
 from nemo_evals.jobs.agent_evaluate import AsyncAgentEvalJob
@@ -44,7 +44,7 @@ from nemo_evals.jobs.gateway_models import (
     check_tasks_reach_the_gateway,
 )
 from nemo_evals.jobs.harbor_task_spec import HarborTaskJobSpec, PreparedHarborEnvironment
-from nemo_evals.jobs.run_outcome import report_status_details
+from nemo_evals.jobs.run_outcome import status_details_writer
 from nemo_evals.jobs.secret_env import build_task_environment
 from nemo_evals.taskset_runs.identifiers import task_job_name
 from nemo_helix_plugin.client.client import AsyncNemoClient
@@ -63,16 +63,15 @@ from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
 
-TASK_JOB_SOURCE = "evals.harbor-task"
-"""Jobs ``source`` of every task Job; with the name, spec and platform spec it marks a Job as ours."""
-
 DISPATCH_STEP_NAME = "harbor-task-dispatch"
 DISPATCH_ENTRYPOINT = ["python", "-m"]
 DISPATCH_COMMAND = ["nemo_evals.tasks.harbor_task_dispatch"]
 OPENSANDBOX_ENVIRONMENT = "nemo_evals.harbor.opensandbox_environment:AgentChannelOpenSandboxEnvironment"
+"""Harbor environment the task Job runs trials in: nhx-sandbox's environment plus the agent channel."""
+BACKEND_ENVIRONMENT = "nemo_evals.harbor.backend_environment:AgentChannelBackendEnvironment"
+"""Harbor environment for a run whose sandbox profile names a registered sandbox backend, plus the agent channel."""
 UNWRAPPED_AGENTS = frozenset({"oracle", "nop"})
 """Agents that install nothing, and that Harbor constructs or scores differently by name, so they stay unwrapped."""
-"""Harbor environment the task Job runs trials in: nhx-sandbox's environment plus the agent channel."""
 
 SANDBOX_READY_TIMEOUT_S = 600
 
@@ -89,7 +88,7 @@ class HarborTaskDispatchJob(NemoJob):
     """Compile one task of a taskset run into its Job. Not registered under ``nemo.jobs``: no route, no CLI."""
 
     name: ClassVar[str] = "harbor-task-dispatch"
-    description: ClassVar[str] = "Run one Harbor task of a taskset run on OpenSandbox."
+    description: ClassVar[str] = "Run one Harbor task of a taskset run in sandboxes."
     spec_schema: ClassVar[type[BaseModel] | None] = HarborTaskJobSpec
     input_spec_schema: ClassVar[type[BaseModel] | None] = HarborTaskJobSpec
 
@@ -99,7 +98,8 @@ class HarborTaskDispatchJob(NemoJob):
     ) -> HelixJobSpec:  # ty: ignore[invalid-method-override]
         """A staging step for a registered agent's files, if any, then the dispatcher step; both on the dispatcher image.
 
-        No OpenSandbox variables: Jobs injects OPEN_SANDBOX_DOMAIN and OPEN_SANDBOX_API_KEY into every pod.
+        No sandbox credentials: Jobs injects OPEN_SANDBOX_DOMAIN and OPEN_SANDBOX_API_KEY into every pod, and a
+        sandbox backend reads its own from a file the dispatcher profile mounts.
         """
         steps: list[HelixJobStep] = []
         staged = _staged_fileset(spec.spec)
@@ -126,11 +126,14 @@ class HarborTaskDispatchJob(NemoJob):
 
 
 class HarborTaskAgentEvalJob(AsyncAgentEvalJob):
-    """Today's agent evaluation over one task of a run, in OpenSandbox sandboxes.
+    """Today's agent evaluation over one task of a run, in OpenSandbox sandboxes or a sandbox backend's.
 
     - Fails before any sandbox if the run's execution deadline has passed: the controller only cancels the
       Jobs it sees when it expires the run, so a Job a submit retry creates after that must stop itself.
-    - Fails before any sandbox if the platform's OpenSandbox server isn't the one the run was accepted for.
+    - On OpenSandbox, fails before any sandbox if the platform's server isn't the one the run was accepted for.
+    - On a sandbox backend, deletes what earlier attempts of the task left before Harbor starts, and what this
+      attempt left when it's done or told to stop, since a pod that's killed can't delete its own (see
+      ``nemo_evals.harbor.backend_sweep``).
     - Fails before any sandbox if a no-network task's sandbox couldn't reach the gateway model its agent calls.
     - Binds the materialized task to its prepared image digests.
     - Never deletes the agent-files snapshot: sibling task Jobs and Jobs retries still stage it.
@@ -149,7 +152,11 @@ class HarborTaskAgentEvalJob(AsyncAgentEvalJob):
     _compose_services: dict[str, Any] | None = None
 
     def run(self, config: dict, *, ctx: JobContext, async_client: AsyncNemoClient) -> dict:
-        """Run the task Job's one task and persist its result bundle."""
+        """Run the task Job's one task and persist its result bundle.
+
+        Before any sandbox exists, it checks the run's deadline, the OpenSandbox server, and that a closed task's
+        agent can reach its model.
+        """
         spec = HarborTaskJobSpec.model_validate(config)
         check_execution_deadline(spec)
         check_sandbox_server(spec)
@@ -159,9 +166,38 @@ class HarborTaskAgentEvalJob(AsyncAgentEvalJob):
             spec.sandbox_policy.agent_channel,
         )
         self._task_spec = spec
-        return self._run_with_client(
-            spec.spec.model_dump(mode="json"), ctx=ctx, platform_client=async_client, async_client=async_client
-        )
+
+        backend = spec.sandbox_policy.backend
+        if backend is None:
+            return self._run_with_client(
+                spec.spec.model_dump(mode="json"), ctx=ctx, platform_client=async_client, async_client=async_client
+            )
+
+        return self._run_on_backend(spec, backend, ctx=ctx, async_client=async_client)
+
+    def _run_on_backend(
+        self, spec: HarborTaskJobSpec, backend: str, *, ctx: JobContext, async_client: AsyncNemoClient
+    ) -> dict:
+        """Run the task on its sandbox backend, deleting leftover sandboxes before and after.
+
+        A pod that's killed can't delete its own sandboxes, so the Job sweeps them by label:
+
+        - Before Harbor starts, every sandbox of the task, by run and task (not by Job, since an earlier attempt may
+          have been another Job). This attempt hasn't created any yet, so only earlier attempts' leftovers go.
+        - After Harbor ends, only this attempt's: a rerun of the task may already be running its own. This also runs
+          when the Job is told to stop, because the task runner turns SIGTERM into ``SystemExit``.
+        """
+        options = spec.sandbox_policy.backend_options
+        task = task_sandbox_labels(spec)
+        delete_labelled_sandboxes(backend, options, task)
+
+        try:
+            return self._run_with_client(
+                spec.spec.model_dump(mode="json"), ctx=ctx, platform_client=async_client, async_client=async_client
+            )
+        finally:
+            this_attempt = {**task, ATTEMPT_LABEL: sandbox_attempt(ctx, spec)}
+            delete_labelled_sandboxes(backend, options, this_attempt)
 
     def _run_id(self) -> str | None:
         return task_job_name(self._task_spec.run_id, self._task_spec.task_index)
@@ -194,23 +230,6 @@ class HarborTaskAgentEvalJob(AsyncAgentEvalJob):
         return reporter.job_scope()
 
 
-def status_details_writer(ctx: JobContext, async_client: AsyncNemoClient | None) -> Publish:
-    """Writes the task Job's status details one at a time, in the order they were made.
-
-    Each write replaces the whole trial list. The reporter stops waiting on a slow write but can't stop
-    the write itself, so with more than one thread an older list could land after a newer one. One
-    thread keeps them in order; the write is synchronous, so it stays off Harbor's event loop.
-    """
-    writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="trial-progress")
-
-    async def publish(details: dict[str, Any]) -> None:
-        write = functools.partial(report_status_details, details, ctx=ctx, async_client=async_client)
-        # Shielded: when the reporter stops waiting, the write keeps its place in line rather than being dropped.
-        await asyncio.shield(asyncio.get_running_loop().run_in_executor(writer, write))
-
-    return publish
-
-
 def check_execution_deadline(spec: HarborTaskJobSpec, now: datetime | None = None) -> None:
     """Fail with ``execution_deadline_passed`` when ``now`` (default: current UTC) is past the run's deadline."""
     now = now or datetime.now(timezone.utc)
@@ -228,10 +247,15 @@ def check_sandbox_server(spec: HarborTaskJobSpec) -> None:
     """Fail with ``sandbox_server_changed`` when the injected server isn't the plan's.
 
     Jobs injects the API key of the live platform config; calling the plan's server with another
-    server's key would fail later and less clearly.
+    server's key would fail later and less clearly. A run on a sandbox backend uses no OpenSandbox server,
+    so there's nothing to check.
     """
+    connection = spec.sandbox_policy.connection
+    if connection is None:
+        return
+
     live = os.environ.get("OPEN_SANDBOX_DOMAIN") or os.environ.get("OPENSANDBOX_DOMAIN")
-    planned = spec.sandbox_policy.connection.domain
+    planned = connection.domain
     if live != planned:
         raise SandboxServerChangedError(
             f"sandbox_server_changed: the run was accepted for OpenSandbox server {planned!r}, "
@@ -288,13 +312,49 @@ def image_entrypoints(environment: PreparedHarborEnvironment) -> dict[str, list[
     }
 
 
+ATTEMPT_LABEL = "nemo-attempt"
+"""The label naming the Jobs attempt that created a sandbox, so one attempt's sweep never deletes a rerun's sandboxes."""
+
+
+def task_sandbox_labels(spec: HarborTaskJobSpec) -> dict[str, str]:
+    """The labels every sandbox of the task carries, whichever Job or attempt created it."""
+    return {"nemo-run": spec.run_id, "nemo-task-index": str(spec.task_index)}
+
+
+def sandbox_attempt(ctx: JobContext, spec: HarborTaskJobSpec) -> str:
+    """This attempt's ``ATTEMPT_LABEL`` value.
+
+    Every platform task Job has an attempt ID. Only a local run lacks one, and it has no reruns to tell apart, so
+    it falls back to the Job, then the run.
+    """
+    return ctx.attempt_id or ctx.job_id or spec.run_id
+
+
+def image_workdirs(environment: PreparedHarborEnvironment) -> dict[str, str]:
+    """Each prepared sandbox image's own ``WORKDIR``, by reference, for the images Builder recorded one for.
+
+    A sandbox backend that starts commands elsewhere runs them here, and checks before creating the sandbox that it
+    can make this directory writable. An image with no ``WORKDIR``, or one Builder didn't record, is left out.
+    """
+    images = [environment.agent, *([environment.verifier] if environment.verifier is not None else [])]
+
+    return {
+        image.image_ref: image.runtime_config.working_dir
+        for image in images
+        if image.runtime_config is not None and image.runtime_config.working_dir
+    }
+
+
 def configure_runtime(
     config: HarborRuntimeConfig,
     ctx: JobContext,
     spec: HarborTaskJobSpec,
     compose_services: dict[str, Any] | None = None,
 ) -> HarborRuntimeConfig:
-    """Select ``NemoOpenSandboxEnvironment`` with the run's frozen policy, labels and one trial at a time.
+    """Select the run's sandbox environment, with its frozen policy, labels and one trial at a time.
+
+    A policy that names a sandbox backend gets ``AgentChannelBackendEnvironment`` (see ``_backend_runtime``); any other
+    gets ``NemoOpenSandboxEnvironment``, as follows.
 
     The request's resource overrides size the agent sandbox only; a separate verifier keeps task.toml's
     resources. Every sandbox gets ``resource_defaults(policy)`` for unset cpus and memory_mb, the values
@@ -312,7 +372,22 @@ def configure_runtime(
     deadline = spec.execution_deadline_at
     if deadline.utcoffset() is None:
         deadline = deadline.replace(tzinfo=timezone.utc)
+
+    # A backend run has no OpenSandbox connection, and everything below is OpenSandbox's.
     connection = policy.connection
+    if connection is None:
+        return _backend_runtime(config, ctx, spec, deadline)
+
+    # The profile's operator turned the egress check off: this cluster's sandboxes have no sidecar to ask.
+    unenforced = policy.egress_verification == "off"
+    if unenforced:
+        logger.warning(
+            "Sandbox profile %s has egress_verification off: the sandboxes of run %s task %d are not checked for "
+            "an egress policy, and nothing here stops their code from reaching the network",
+            policy.profile,
+            spec.run_id,
+            spec.task_index,
+        )
     kwargs: dict[str, Any] = {
         "domain": connection.domain,
         "protocol": connection.protocol,
@@ -321,10 +396,9 @@ def configure_runtime(
         "request_timeout_sec": connection.request_timeout_s,
         "sandbox_timeout_sec": policy.max_sandbox_lifetime_s,
         "sandbox_expires_at": deadline.isoformat(),
-        "trusted_allowed_hosts": [*policy.egress_allow, *policy.request_egress_allow],
+        "trusted_allowed_hosts": trusted_hosts(policy),
         AGENT_CHANNEL_HOSTS_KWARG: list(policy.agent_channel),
-        # A trial on its agent layer finds the agent installed: its setup reaches no setup host.
-        "agent_setup_hosts": [] if spec.environment.agent_preinstalled else list(policy.agent_setup_egress),
+        "agent_setup_hosts": agent_setup_hosts(policy, agent_preinstalled=spec.environment.agent_preinstalled),
         "egress_verification": policy.egress_verification,
         "enforce_disk_limit": policy.enforce_disk_limit,
         "max_disk_mb": policy.max_disk_mb,
@@ -345,6 +419,9 @@ def configure_runtime(
     agent = config.agent_import_path or config.agent_name or "oracle"
     if spec.environment.agent_preinstalled:
         logger.info("Agent %s starts from its agent layer: setup runs without the agent setup egress window", agent)
+    elif unenforced:
+        if policy.agent_setup_egress:
+            logger.info("Agent %s runs setup without the agent setup egress window: egress_verification is off", agent)
     elif policy.agent_setup_egress and (config.agent_dir is not None or agent in UNWRAPPED_AGENTS):
         reason = "a loose agent file (agent_dir)" if config.agent_dir is not None else "it installs nothing"
         logger.info("Agent %s runs setup without the agent setup egress window: %s", agent, reason)
@@ -361,6 +438,56 @@ def configure_runtime(
             multiplier = config.timeout_multiplier if config.timeout_multiplier is not None else 1.0
         update["agent_setup_timeout_multiplier"] = setup_timeout_multiplier(agent, multiplier)
     return config.model_copy(update=update)
+
+
+def _backend_runtime(
+    config: HarborRuntimeConfig, ctx: JobContext, spec: HarborTaskJobSpec, deadline: datetime
+) -> HarborRuntimeConfig:
+    """Run the task's trials in ``AgentChannelBackendEnvironment`` on the policy's backend, one at a time.
+
+    The sandboxes get what an OpenSandbox run's get: the same lifetime and deadline, labels, network rules, agent
+    channel, sizing and disk caps. Three things differ:
+
+    - Each sandbox also carries this attempt's label, so the Job's sweeps can tell attempts apart.
+    - Each image's recorded ``WORKDIR`` is passed on, so a backend that can't make it writable refuses the task
+      before creating its sandbox.
+    - There's no setup window opening extra hosts while the agent installs: the agent installs under the sandbox's
+      own rules.
+
+    The skills directory is asked for only when the run gives the agent skills, because a backend that limits
+    writes refuses a directory nothing will use.
+    """
+    policy = spec.sandbox_policy
+    kwargs: dict[str, Any] = {
+        # Where the sandboxes run.
+        "backend": policy.backend,
+        "backend_options": dict(policy.backend_options),
+        # How long they may live.
+        "ready_timeout_sec": SANDBOX_READY_TIMEOUT_S,
+        "sandbox_timeout_sec": policy.max_sandbox_lifetime_s,
+        "sandbox_expires_at": deadline.isoformat(),
+        # What they may reach.
+        "trusted_allowed_hosts": [*policy.egress_allow, *policy.request_egress_allow],
+        AGENT_CHANNEL_HOSTS_KWARG: list(policy.agent_channel),
+        "platform_egress": policy.platform_egress,
+        # How big they are.
+        "enforce_disk_limit": policy.enforce_disk_limit,
+        "max_disk_mb": policy.max_disk_mb,
+        "agent_resource_overrides": policy.resource_overrides.model_dump(exclude_none=True),
+        "sandbox_resource_defaults": resource_defaults(policy),
+        # How the Job finds them again to clean up.
+        "metadata": {
+            **task_sandbox_labels(spec),
+            "nemo-job": ctx.job_id or spec.run_id,
+            ATTEMPT_LABEL: sandbox_attempt(ctx, spec),
+        },
+        "inject_skills": bool(config.skills),
+    }
+    if workdirs := image_workdirs(spec.environment):
+        kwargs["image_workdirs"] = workdirs
+
+    environment = HarborEnvironmentConfig(import_path=BACKEND_ENVIRONMENT, kwargs=kwargs)
+    return config.model_copy(update={"environment": environment, "n_concurrent_trials": 1})
 
 
 def bind_task_image(task_dir: Path, image_ref: str, *, verifier_image_ref: str | None = None) -> bool:

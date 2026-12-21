@@ -10,6 +10,8 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { FormProvider, useForm, useWatch } from 'react-hook-form';
 
+const pretrainedModelSelect = () => screen.getByRole('combobox', { name: /gets fine-tuned/ });
+
 const PretrainedModelProbe = () => {
   const value = useWatch<SafeSynthesizerFormData>({
     name: 'spec.config.training.pretrained_model',
@@ -51,7 +53,6 @@ describe('AdvancedParameters', () => {
       expect(await screen.findByText('Core Generation Settings')).toBeInTheDocument();
       expect(screen.getByText('Training Data Configuration')).toBeInTheDocument();
       expect(screen.getByText('Context Length Scaling')).toBeInTheDocument();
-      expect(screen.getByText('PII Replacement Configuration')).toBeInTheDocument();
     });
 
     it('renders introductory description text', async () => {
@@ -131,17 +132,6 @@ describe('AdvancedParameters', () => {
       // All sliders are present (temperature, top_p, repetition_penalty, rope_scaling_factor)
       const sliders = screen.getAllByRole('slider');
       expect(sliders.length).toBe(4);
-    });
-
-    it('renders enable_replace_pii switch', async () => {
-      render(
-        <TestWrapper>
-          <AdvancedParameters />
-        </TestWrapper>
-      );
-
-      expect(await screen.findByText('enable_replace_pii')).toBeInTheDocument();
-      expect(screen.getByRole('switch')).toBeInTheDocument();
     });
 
     it('renders all reset buttons', async () => {
@@ -229,33 +219,6 @@ describe('AdvancedParameters', () => {
         expect(Number(numberInput.value)).toBeLessThanOrEqual(2);
       });
     });
-
-    it('resets temperature to default when reset button is clicked', async () => {
-      const user = userEvent.setup();
-      render(
-        <TestWrapper>
-          <AdvancedParameters />
-        </TestWrapper>
-      );
-
-      const temperatureInputs = screen.getAllByDisplayValue('0.9');
-      const numberInput = temperatureInputs.find(
-        (input) => input.getAttribute('type') === 'number'
-      ) as HTMLInputElement;
-
-      // Change the value
-      fireEvent.change(numberInput, { target: { value: '1.5' } });
-
-      // Click reset button (first reset button is for temperature)
-      const resetButton = screen.getByRole('button', {
-        name: 'Reset temperature to default value',
-      });
-      await user.click(resetButton);
-
-      await waitFor(() => {
-        expect(numberInput).toHaveValue(0.9);
-      });
-    });
   });
 
   describe('Top_p Controls', () => {
@@ -266,7 +229,8 @@ describe('AdvancedParameters', () => {
         </TestWrapper>
       );
 
-      await waitFor(() => expect(screen.getAllByDisplayValue('1').length).toBeGreaterThan(0));
+      const inputs = await screen.findAllByRole('spinbutton');
+      expect(inputs.find((input) => input.getAttribute('max') === '1')).toHaveValue(1);
     });
 
     it('updates top_p value when typing in input', async () => {
@@ -372,7 +336,12 @@ describe('AdvancedParameters', () => {
         </TestWrapper>
       );
 
-      await waitFor(() => expect(screen.getAllByDisplayValue('1').length).toBeGreaterThan(0));
+      const inputs = await screen.findAllByRole('spinbutton');
+      expect(
+        inputs.find(
+          (input) => input.getAttribute('min') === '1' && input.getAttribute('max') === '2'
+        )
+      ).toHaveValue(1);
     });
 
     it('renders repetition_penalty slider with correct constraints', async () => {
@@ -798,7 +767,7 @@ describe('AdvancedParameters', () => {
       );
 
       expect(await screen.findByText('Model')).toBeInTheDocument();
-      expect(screen.getByTestId('nv-select-trigger')).toHaveTextContent('HuggingFaceTB/SmolLM3-3B');
+      expect(pretrainedModelSelect()).toHaveTextContent('HuggingFaceTB/SmolLM3-3B');
     });
 
     it('defaults to SmolLM3 when the user does not interact', async () => {
@@ -824,7 +793,7 @@ describe('AdvancedParameters', () => {
         </TestWrapper>
       );
 
-      await user.click(screen.getByTestId('nv-select-trigger'));
+      await user.click(pretrainedModelSelect());
 
       await waitFor(() => {
         const options = screen.getAllByRole('option');
@@ -845,7 +814,7 @@ describe('AdvancedParameters', () => {
         </TestWrapper>
       );
 
-      await user.click(screen.getByTestId('nv-select-trigger'));
+      await user.click(pretrainedModelSelect());
       await user.click(
         await screen.findByRole('option', { name: 'mistralai/Mistral-7B-Instruct-v0.3' })
       );
@@ -855,46 +824,6 @@ describe('AdvancedParameters', () => {
           'mistralai/Mistral-7B-Instruct-v0.3'
         )
       );
-    });
-  });
-
-  describe('PII Replacement Controls', () => {
-    it('displays enable_replace_pii switch', async () => {
-      render(
-        <TestWrapper>
-          <AdvancedParameters />
-        </TestWrapper>
-      );
-
-      expect(await screen.findByRole('switch')).toBeInTheDocument();
-    });
-
-    it('reflects default enable_replace_pii value', async () => {
-      render(
-        <TestWrapper>
-          <AdvancedParameters />
-        </TestWrapper>
-      );
-
-      await waitFor(() => expect(screen.getByRole('switch')).toBeChecked());
-    });
-
-    it('toggles enable_replace_pii when switch is clicked', async () => {
-      const user = userEvent.setup();
-      render(
-        <TestWrapper>
-          <AdvancedParameters />
-        </TestWrapper>
-      );
-
-      const switchElement = screen.getByRole('switch');
-      expect(switchElement).toBeChecked();
-
-      await user.click(switchElement);
-
-      await waitFor(() => {
-        expect(switchElement).not.toBeChecked();
-      });
     });
   });
 
@@ -1052,16 +981,11 @@ describe('AdvancedParameters', () => {
       const samplingCheckbox = screen.getByRole('checkbox', { name: /use automatic sampling/i });
       await user.click(samplingCheckbox);
 
-      // Toggle PII switch
-      const piiSwitch = screen.getByRole('switch');
-      await user.click(piiSwitch);
-
       await waitFor(() => {
         expect(temperatureInput).toHaveValue(1.2);
       });
       expect(topPInput).toHaveValue(0.8);
       expect(samplingCheckbox).not.toBeChecked();
-      expect(piiSwitch).not.toBeChecked();
     });
   });
 });

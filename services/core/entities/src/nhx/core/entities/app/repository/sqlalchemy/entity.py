@@ -18,6 +18,8 @@ from nhx.core.entities.app.repository.exceptions import (
 from nhx.core.entities.app.repository.policy import NO_OP_ENTITY_FIELD_POLICY, EntityFieldPolicy
 from nhx.core.entities.app.repository.sqlalchemy.filter import SQLAlchemyFilterRepository
 from nhx.core.entities.app.repository.sqlalchemy.models import DBEntity
+from nhx.core.entities.app.repository.sqlalchemy.or_branches import split_or_branches
+from nhx.core.entities.app.repository.sqlalchemy.pagination import execute_page
 from nhx.core.entities.entities import Entity
 from nhx.core.entities.utils.identifiers import generate_entity_id
 from sqlalchemy import cast, func, select
@@ -26,6 +28,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm.exc import StaleDataError
 
 MAX_GROUP_COUNT_ROWS = 1000
+# Past this many rows (page * page_size) the per-branch queries fetch more than they save.
+MAX_OR_SPLIT_WINDOW_ROWS = 1000
+# More branches than this means one UNION term per branch costs more than it saves (and SQLite rejects
+# compound selects past 500 terms), so the single query is kept.
+MAX_OR_SPLIT_BRANCHES = 10
 
 
 def _validate_json_data(data: Any) -> None:
@@ -126,6 +133,15 @@ class SQLAlchemyEntityRepository(EntityRepositoryInterface):
 
         raise ValueError(f"Invalid sort field {sort_key}")
 
+    async def _commit_snapshot(self, session: AsyncSession, entity: DBEntity) -> Entity:
+        await session.flush()
+        # Read generated fields while this transaction still owns the write.
+        # A post-commit refresh could return another writer's version.
+        await session.refresh(entity)
+        snapshot = self.field_policy.project(entity.to_pydantic()).model_copy(deep=True)
+        await session.commit()
+        return snapshot
+
     async def create_entity(
         self,
         *,
@@ -156,10 +172,7 @@ class SQLAlchemyEntityRepository(EntityRepositoryInterface):
             )
 
             sess.add(db_entity)
-            await sess.commit()
-            await sess.refresh(db_entity)
-
-            return self.field_policy.project(db_entity.to_pydantic())
+            return await self._commit_snapshot(sess, db_entity)
 
     async def get_entity_by_id(
         self,
@@ -169,7 +182,8 @@ class SQLAlchemyEntityRepository(EntityRepositoryInterface):
     ) -> Optional[Entity]:
         """Get an entity by id."""
         async with self._get_session(session) as sess:
-            result = await sess.execute(select(DBEntity).where(DBEntity.id == entity_id))
+            query = select(DBEntity).where(DBEntity.id == entity_id)
+            result = await sess.execute(query)
             db_entity = result.scalar_one_or_none()
             if db_entity is None:
                 return None
@@ -236,6 +250,7 @@ class SQLAlchemyEntityRepository(EntityRepositoryInterface):
                 query = query.where(DBEntity.workspace == workspace)
             # If workspace is ALL_WORKSPACES, query all workspaces (access control via filter)
 
+            scoped_query = query
             if filter_op is not None:
                 filter_repo = SQLAlchemyFilterRepository(
                     DBEntity,
@@ -244,22 +259,35 @@ class SQLAlchemyEntityRepository(EntityRepositoryInterface):
                 )
                 query = query.where(filter_op.apply(filter_repo))
 
-            count_query = select(func.count()).select_from(query.subquery())
-            total_result = await sess.execute(count_query)
-            total = total_result.scalar() or 0
-
-            if sort is not None:
-                query = query.order_by(self._get_sort_key(sort, dialect_name=sess.get_bind().dialect.name))
-            else:
-                query = query.order_by(DBEntity.created_at.desc())
-
+            sort_key = (
+                self._get_sort_key(sort, dialect_name=sess.get_bind().dialect.name)
+                if sort is not None
+                else DBEntity.created_at.desc()
+            )
             # OFFSET pages require a total order even when the requested values
             # are equal or missing. IDs are unique across workspaces and types.
-            query = query.order_by(DBEntity.id.asc())
-            query = query.offset((page - 1) * page_size).limit(page_size)
+            order_by = (sort_key, DBEntity.id.asc())
+            query = query.order_by(*order_by)
 
-            result = await sess.execute(query)
-            db_entities = result.scalars().all()
+            # A filter that ANDs in an `$or` cannot stop early on one index when few rows match, so
+            # page each branch separately and merge (see `or_branches`).
+            id_branches = None
+            branches = split_or_branches(filter_op)
+            if (
+                branches is not None
+                and len(branches) <= MAX_OR_SPLIT_BRANCHES
+                and page * page_size <= MAX_OR_SPLIT_WINDOW_ROWS
+            ):
+                id_branches = [scoped_query.where(branch.apply(filter_repo)).order_by(*order_by) for branch in branches]
+            db_entities, total = await execute_page(
+                sess,
+                query,
+                model=DBEntity,
+                page=page,
+                page_size=page_size,
+                id_branches=id_branches,
+                order_by=order_by,
+            )
 
             entities = [self.field_policy.project(entity.to_pydantic()) for entity in db_entities]
 
@@ -345,15 +373,15 @@ class SQLAlchemyEntityRepository(EntityRepositoryInterface):
                 existing_entity.project = project
             if updated_by is not None:
                 existing_entity.updated_by = updated_by
+            # Every successful update advances the conditional-write boundary,
+            # including an otherwise unchanged payload used as a fence.
+            existing_entity.db_version += 1
             try:
-                await sess.commit()
+                return await self._commit_snapshot(sess, existing_entity)
             except StaleDataError as err:
                 raise EntityVersionConflictError(
                     f"Entity with ID '{entity_id}' was modified by another request. Please refetch and retry."
                 ) from err
-            await sess.refresh(existing_entity)
-
-            return self.field_policy.project(existing_entity.to_pydantic())
 
     async def update_entity_by_name(
         self,
@@ -404,15 +432,15 @@ class SQLAlchemyEntityRepository(EntityRepositoryInterface):
                 existing_entity.project = project
             if updated_by is not None:
                 existing_entity.updated_by = updated_by
+            # Every successful update advances the conditional-write boundary,
+            # including an otherwise unchanged payload used as a fence.
+            existing_entity.db_version += 1
             try:
-                await sess.commit()
+                return await self._commit_snapshot(sess, existing_entity)
             except StaleDataError as err:
                 raise EntityVersionConflictError(
                     f"Entity '{name}' of type '{entity_type}' in workspace '{workspace}' was modified by another request. Please refetch and retry."
                 ) from err
-            await sess.refresh(existing_entity)
-
-            return self.field_policy.project(existing_entity.to_pydantic())
 
     async def delete_entity(
         self,

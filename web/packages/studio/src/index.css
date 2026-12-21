@@ -1,7 +1,8 @@
 /* SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved. */
 /* SPDX-License-Identifier: Apache-2.0 */
 
-@import './generated/styles.css';
+@import '@nvidia/foundations-css/base.css';
+@import '@nvidia/foundations-css/components.css';
 @import 'tailwindcss/theme.css';
 @import 'tailwindcss/preflight.css';
 @import 'tailwindcss/utilities.css';
@@ -13,13 +14,70 @@
   important: ':root body';
 }
 
-:root {
-  --font-sans:
-    Arial, 'Liberation Sans', 'DejaVu Sans', 'Noto Sans', ui-sans-serif, system-ui, sans-serif,
-    'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol', 'Noto Color Emoji';
-  --font-weight-medium: 450;
-  --font-weight-semibold: 500;
-  --font-weight-bold: 600;
+/* foundations-css names NVIDIA Sans first in --font-sans but leaves loading it to the app. */
+@font-face {
+  font-family: 'NVIDIA Sans';
+  font-style: normal;
+  font-weight: 300;
+  font-display: swap;
+  src: url(https://brand-assets.cne.ngc.nvidia.com/assets/fonts/nvidia-sans/1.0.0/NVIDIASans_Lt.woff2)
+    format('woff2');
+}
+@font-face {
+  font-family: 'NVIDIA Sans';
+  font-style: italic;
+  font-weight: 300;
+  font-display: swap;
+  src: url(https://brand-assets.cne.ngc.nvidia.com/assets/fonts/nvidia-sans/1.0.0/NVIDIASans_LtIt.woff2)
+    format('woff2');
+}
+@font-face {
+  font-family: 'NVIDIA Sans';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url(https://brand-assets.cne.ngc.nvidia.com/assets/fonts/nvidia-sans/1.0.0/NVIDIASans_Rg.woff2)
+    format('woff2');
+}
+@font-face {
+  font-family: 'NVIDIA Sans';
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url(https://brand-assets.cne.ngc.nvidia.com/assets/fonts/nvidia-sans/1.0.0/NVIDIASans_It.woff2)
+    format('woff2');
+}
+@font-face {
+  font-family: 'NVIDIA Sans';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url(https://brand-assets.cne.ngc.nvidia.com/assets/fonts/nvidia-sans/1.0.0/NVIDIASans_Md.woff2)
+    format('woff2');
+}
+@font-face {
+  font-family: 'NVIDIA Sans';
+  font-style: italic;
+  font-weight: 500;
+  font-display: swap;
+  src: url(https://brand-assets.cne.ngc.nvidia.com/assets/fonts/nvidia-sans/1.0.0/NVIDIASans_MdIt.woff2)
+    format('woff2');
+}
+@font-face {
+  font-family: 'NVIDIA Sans';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url(https://brand-assets.cne.ngc.nvidia.com/assets/fonts/nvidia-sans/1.0.0/NVIDIASans_Bd.woff2)
+    format('woff2');
+}
+@font-face {
+  font-family: 'NVIDIA Sans';
+  font-style: italic;
+  font-weight: 700;
+  font-display: swap;
+  src: url(https://brand-assets.cne.ngc.nvidia.com/assets/fonts/nvidia-sans/1.0.0/NVIDIASans_BdIt.woff2)
+    format('woff2');
 }
 
 .nv-dark,
@@ -69,6 +127,90 @@ body {
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-md);
   overflow: hidden;
+}
+
+/* NeMo Assistant launcher animations. Each is applied behind Tailwind's `motion-safe:` variant in
+   HelixAssistant/HelixStateIcon, so they are off for users who prefer reduced motion. */
+
+/* Thinking: the sparkle twinkles. */
+@keyframes helix-twinkle {
+  0%,
+  100% {
+    transform: scale(0.9) rotate(0deg);
+    opacity: 0.75;
+  }
+  50% {
+    transform: scale(1.12) rotate(15deg);
+    opacity: 1;
+  }
+}
+
+/* Building: the wrench rocks back and forth as if tightening a bolt. */
+@keyframes helix-wrench {
+  0%,
+  100% {
+    transform: rotate(-18deg);
+  }
+  50% {
+    transform: rotate(18deg);
+  }
+}
+
+/* Reading docs: the magnifying glass sweeps side to side across a page. */
+@keyframes helix-sweep {
+  0%,
+  100% {
+    transform: translateX(-3px) rotate(-8deg);
+  }
+  50% {
+    transform: translateX(3px) rotate(8deg);
+  }
+}
+
+/* Needs input: the pencil scribbles a few strokes, then pauses. */
+@keyframes helix-write {
+  0%,
+  60%,
+  100% {
+    transform: translate(0, 0) rotate(0deg);
+  }
+  10%,
+  30%,
+  50% {
+    transform: translate(-2px, 1px) rotate(-8deg);
+  }
+  20%,
+  40% {
+    transform: translate(2px, -1px) rotate(6deg);
+  }
+}
+
+/* Done: the check pops in, then gives a little hop. Plays once. */
+@keyframes helix-done {
+  0% {
+    transform: scale(0.4) translateY(0);
+    opacity: 0;
+  }
+  30% {
+    transform: scale(1.15) translateY(0);
+    opacity: 1;
+  }
+  45% {
+    transform: scale(1) translateY(0);
+  }
+  65% {
+    transform: scale(1) translateY(-5px);
+  }
+  80% {
+    transform: scale(1) translateY(0);
+  }
+  90% {
+    transform: scale(1) translateY(-2px);
+  }
+  100% {
+    transform: scale(1) translateY(0);
+    opacity: 1;
+  }
 }
 
 /* hack fix - Switch component has incorrect outline color */

@@ -3,27 +3,36 @@
 
 import { DeleteConfirmationModal } from '@nemo/common/src/components/DeleteConfirmationModal';
 import { QuickActionsMenuRoot } from '@nemo/common/src/components/QuickActionsMenu/QuickActionsMenuRoot';
-import { getEntityReference } from '@nemo/common/src/namedEntity';
 import { logger } from '@nemo/common/src/utils/logger';
 import { useFilesDeleteFileset } from '@nemo/sdk/generated/platform/files';
 import type { FilesetOutput } from '@nemo/sdk/generated/platform/schema';
 import { invalidateDatasetCaches } from '@studio/api/datasets/invalidateDatasetCaches';
 import { DatasetCreateModal } from '@studio/components/DatasetCreateModal';
 import { DatasetCreateModalMode } from '@studio/components/DatasetCreateModal/constants';
+import { getDeleteFilesetsDescription } from '@studio/constants/filesets';
 import { type FC, useState } from 'react';
 
 export interface FilesetActionMenuProps {
   fileset: FilesetOutput;
   onFilesetUpdated?: (fileset: FilesetOutput) => void;
   onFilesetDeleted?: (fileset: FilesetOutput) => void;
+  /** Lowercase singular noun used in the delete dialog (default: fileset). */
+  entity?: string;
+  /** Control the edit modal from outside, e.g. so the command palette can open it. */
+  editOpen?: boolean;
+  onEditOpenChange?: (open: boolean) => void;
 }
 
 export const FilesetActionMenu: FC<FilesetActionMenuProps> = ({
   fileset,
   onFilesetUpdated,
   onFilesetDeleted,
+  entity = 'fileset',
+  editOpen,
+  onEditOpenChange,
 }) => {
   const [modalOpen, setModalOpen] = useState<'edit' | 'delete' | undefined>(undefined);
+  const isEditOpen = editOpen ?? modalOpen === 'edit';
   const { mutateAsync: deleteFileset } = useFilesDeleteFileset({
     mutation: {
       onSuccess: (_data, variables) => {
@@ -48,6 +57,15 @@ export const FilesetActionMenu: FC<FilesetActionMenuProps> = ({
 
   const handleModalClose = () => {
     setModalOpen(undefined);
+    onEditOpenChange?.(false);
+  };
+
+  const openEdit = () => {
+    if (onEditOpenChange) {
+      onEditOpenChange(true);
+    } else {
+      setModalOpen('edit');
+    }
   };
 
   const handleFilesetUpdated = (updatedFileset: FilesetOutput) => {
@@ -59,17 +77,17 @@ export const FilesetActionMenu: FC<FilesetActionMenuProps> = ({
     <>
       <QuickActionsMenuRoot
         ariaLabel="Open fileset actions menu"
-        actions={[{ label: 'Edit', onSelect: () => setModalOpen('edit') }]}
+        actions={[{ label: 'Edit', onSelect: openEdit }]}
         deleteAction={{ onSelect: () => setModalOpen('delete') }}
       />
 
-      {modalOpen === 'edit' && (
+      {isEditOpen && (
         <DatasetCreateModal
           dataset={fileset}
           mode={DatasetCreateModalMode.Edit}
           onClose={handleModalClose}
           onDatasetUpdated={handleFilesetUpdated}
-          open={modalOpen === 'edit'}
+          open={isEditOpen}
         />
       )}
 
@@ -78,10 +96,9 @@ export const FilesetActionMenu: FC<FilesetActionMenuProps> = ({
           open={modalOpen === 'delete'}
           onClose={handleModalClose}
           onDelete={handleDeleteFileset}
-          title={`Delete Fileset: ${fileset.name}`}
-          confirmationText={fileset.name ?? getEntityReference(fileset)}
-          simpleConfirm
-          successText="Fileset deleted successfully"
+          entity={entity}
+          ids={[fileset.name]}
+          description={getDeleteFilesetsDescription(entity, 1)}
         />
       )}
     </>

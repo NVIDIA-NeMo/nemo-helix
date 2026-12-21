@@ -12,12 +12,12 @@ Install NeMo Helix and start working with AI agents.
 <a id="nemo-setup-prerequisites"></a>
 ## Prerequisites
 
-- Python 3.12-3.14
+- Python 3.12–3.14 for Helix. To run Compass analysis locally, use Python 3.12 or 3.13; for example, install with `uv tool install --python 3.13 "nemo-helix[all]"`.
 - An API key from one of: [OpenRouter](https://openrouter.ai/settings/keys), [OpenAI](https://platform.openai.com/api-keys), [Anthropic](https://console.anthropic.com/settings/keys), [Google Gemini](https://aistudio.google.com/apikey), [NVIDIA Build](https://build.nvidia.com), or a local [Ollama](https://ollama.com) instance (no key needed)
 - 16 GB available disk space and 8 GB RAM
 - [Docker](https://docs.docker.com/get-docker/) for the control plane's default local operating mode (`nemo setup --start-services` or default `nemo services run`), because the deployments service defaults to the Docker executor. Remote-deployment, CLI-only, and configs that omit or reconfigure deployments do not require it. See [Local Docker and Executors](/documentation/get-started/local-docker-and-executors) for when jobs and agents use subprocess instead.
 - For the PyPI install: [uv](https://docs.astral.sh/uv/) `>=0.13.4`, or `pip` in a Python environment
-- For the source checkout install: [Git](https://git-scm.com/), GNU Make, a C compiler, and [Flox](https://flox.dev/docs/install-flox/install) (recommended). A system-toolchain alternative is documented below.
+- For the source checkout install: [Git](https://git-scm.com/), GNU Make, a C compiler, and [Mise](https://mise.jdx.dev/installing-mise.html) (recommended). A system-toolchain alternative is documented below.
 
 ## Install
 
@@ -64,21 +64,26 @@ Continue with `nemo setup`.
 Use the source checkout when you are contributing to NeMo Helix, editing local plugins, building Studio assets from source, or running development workflows:
 
 <Note>
-Install [Flox](https://flox.dev/docs/install-flox/install) before running `make bootstrap` for the smoothest setup. It supplies the repository-pinned uv, Node.js, and pnpm toolchain; you do not need to activate it first.
+Install [Mise](https://mise.jdx.dev/installing-mise.html) 2026.11.15 or newer, GNU Make, and a C compiler before running `make bootstrap`. Bootstrap installs the versions recorded in `mise.lock`. On macOS, Homebrew provides GNU Make as `gmake`.
 </Note>
 
 ```bash
 git clone https://github.com/NVIDIA-NeMo/nemo-helix.git
 cd nemo-helix
+mise trust
 make bootstrap
-flox -q activate
 ```
 
-The `make bootstrap` target creates the Python environment, syncs Python dependencies, builds Studio assets, and installs local plugins. Activate Flox afterward to continue development with the managed toolchain.
+The `make bootstrap` target creates the Python environment, syncs Python dependencies, builds Studio assets, and opens a development shell in an interactive terminal. Run `make dev-shell` to reopen it. Use `make BOOTSTRAP_SHELL=0 bootstrap` for setup only or `script/uv run --frozen nemo` to run the CLI from an unactivated shell.
 
-Without Flox, install the system toolchain versions printed by `make toolchain-versions`, plus a C compiler, then run `make TOOLCHAIN=system bootstrap` followed by `source .venv/bin/activate`.
+For shell activation, worktree isolation, tool updates, trust, and troubleshooting,
+see the [developer toolchain guide](https://github.com/NVIDIA-NeMo/nemo-helix/blob/main/CONTRIBUTING.md#developer-toolchain).
+Run `mise run sync-python` after changing Python dependencies or pulling matching
+manifest and lockfile updates. Entering an activated checkout also syncs its environment.
 
-If Studio asset bootstrap fails, the API can still run but Studio is unavailable until the web bundle is built. Ensure Flox is installed, or provide the required system Node.js and pnpm versions with `TOOLCHAIN=system`, then rerun `make bootstrap-studio` from the repository root.
+For preinstalled tools, run `make TOOLCHAIN=system bootstrap` with the versions
+printed by `make toolchain-versions`. If optional Studio bootstrap fails, the API
+can still run; rebuild the assets with `make TOOLCHAIN=system bootstrap-studio` when ready.
 
 Verify the installation:
 
@@ -151,6 +156,43 @@ Use `--fast` for the fast model, or `--model <model-name>` for any other model f
 
 ### Sample workspace
 
+The sample uses the platform's default deployment mode. For **subprocess deployments**,
+install its optional DeepAgents harness in the **platform/service Python environment**,
+not just your CLI environment, before choosing the sample workspace. For container deployments,
+the harness must instead be available in the agent's container image.
+`nemo-helix[all]` includes the adapter but not the third-party harness. For a published
+tool install, include the harness extra while retaining the platform dependencies:
+
+```bash
+uv tool install "nemo-helix[all,nemo-agents-plugin-deepagents]"
+```
+
+`uv tool install` manages an isolated tool environment, not an activated virtual environment.
+When updating an existing tool, repeat **all previously selected extras**: omitted extras can
+be removed. For example, **only if you already use the Claude harness**, retain it too:
+
+```bash
+uv tool install "nemo-helix[all,nemo-agents-plugin-claude,nemo-agents-plugin-deepagents]"
+```
+
+For a virtual-environment install, activate the platform's environment and use:
+
+```bash
+uv pip install "nemo-helix[all,nemo-agents-plugin-deepagents]"
+```
+
+For a source checkout, run this from the repo root. `--inexact` retains existing packages
+from other optional extras; repeat those extras on future exact syncs to keep them selected:
+
+```bash
+uv sync --frozen --all-packages --extra deepagents --inexact
+```
+
+These commands also add the extra to an existing install. Restart running platform services
+after changing their environment. For a remote platform,
+ask its operator to install the harness there. This prerequisite avoids the missing-harness
+invocation failure; a deployment reporting `running` does not verify harness startup.
+
 If you chose **Create a sample workspace and demo agent**, setup creates the
 `sample` workspace and deploys the Fabric email security agent. Use the Studio
 link printed at the end of setup to explore its dataset and evaluation config.
@@ -213,13 +255,13 @@ nemo setup --auto --start-services --inference-base-url https://inference-api.nv
 | `--install-skills` / `--no-install-skills` | prompt (interactive) or skip (auto) | Install NeMo skills for detected coding agents |
 | `--inference-base-url` | provider default | Provider base URL to use in `--auto` mode; equivalent to `NEMO_DEFAULT_INFERENCE_BASE_URL` |
 
-Override the default and fast models with `NEMO_DEFAULT_MODEL` and
-`NEMO_FAST_MODEL`. If the fast override is omitted, it reuses the default.
+On the first run, leave `NEMO_DEFAULT_MODEL` and `NEMO_FAST_MODEL` unset so setup can discover and test your provider's models. To pin a model on later runs, use its Helix entity ID from `nemo models list`, not its upstream catalog name. If you set only `NEMO_DEFAULT_MODEL`, setup uses it for both roles.
+
+For example, if your OpenAI provider lists `gpt-4-1` in the `default` workspace:
 
 ```bash
 export OPENAI_API_KEY=sk-...
-export NEMO_DEFAULT_MODEL=default/openai-gpt-4.1
-export NEMO_FAST_MODEL="$NEMO_DEFAULT_MODEL"
+export NEMO_DEFAULT_MODEL=default/gpt-4-1
 nemo setup --auto --start-services
 ```
 
@@ -289,7 +331,7 @@ Check `~/.local/state/nhx/instances/<scope>/services.log` in the directory where
 
 ### Studio returns 404 or unavailable
 
-Studio requires the FastAPI web assets built by `make bootstrap-studio`. If `make bootstrap` warned that Studio asset bootstrap did not complete, install Flox or provide the versions printed by `make toolchain-versions` with `TOOLCHAIN=system`, then rerun `make bootstrap-studio` and `nemo services restart` from the repository root.
+Studio requires the FastAPI web assets built by `make bootstrap-studio`. If `make bootstrap` warned that Studio asset bootstrap did not complete, install Mise or provide the versions printed by `make toolchain-versions` with `TOOLCHAIN=system`, then rerun `make bootstrap-studio` and `nemo services restart` from the repository root.
 
 ### No models discovered
 

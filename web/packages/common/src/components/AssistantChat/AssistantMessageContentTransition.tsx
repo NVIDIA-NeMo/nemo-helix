@@ -32,10 +32,14 @@ export const AssistantMessageContentTransition = ({
 
   useEffect(() => {
     const content = contentRef.current;
-    if (!content || typeof ResizeObserver === 'undefined') return undefined;
+    if (!content || typeof ResizeObserver === 'undefined') {
+      return undefined;
+    }
 
     const observer = new ResizeObserver(([entry]) => {
-      if (!entry || animationRef.current) return;
+      if (!entry || animationRef.current) {
+        return;
+      }
 
       const previousHeight = previousHeightRef.current;
       const nextHeight = entry.contentRect.height;

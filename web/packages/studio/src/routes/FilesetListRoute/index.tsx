@@ -2,44 +2,41 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
-import { getEntityReference } from '@nemo/common/src/namedEntity';
 import type { FilesetOutput } from '@nemo/sdk/generated/platform/schema';
-import { Button, PageHeader, Stack } from '@nvidia/foundations-react-core';
-import { DatasetsTable } from '@studio/components/DatasetsTable';
-import { NewDatasetButton } from '@studio/components/NewDatasetButton';
+import { PageHeader, Stack } from '@nvidia/foundations-react-core';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
+import { CREATE_SHORTCUT } from '@studio/components/CommandPalette/shortcuts';
+import { FilesetsTable } from '@studio/components/FilesetsTable';
 import { NewModelFilesetButton } from '@studio/components/NewModelFilesetButton';
-import { FILESET_DETAILS_ENABLED } from '@studio/constants/environment';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
 import { ActionMenu } from '@studio/routes/FilesetListRoute/ActionMenu';
-import { PanelManagement } from '@studio/routes/FilesetListRoute/PanelManagement';
-import {
-  getFilesetDetailRoute,
-  getFilesetDetailsRoute,
-  getNewFilesetRoute,
-  getWorkspaceFilesetsRoute,
-} from '@studio/routes/utils';
-import { type FC, useCallback } from 'react';
-import { Link, Outlet, useNavigate } from 'react-router';
+import { getFilesetDetailRoute } from '@studio/routes/utils';
+import { type FC, useCallback, useState } from 'react';
+import { Outlet, useNavigate } from 'react-router';
 
 export const FilesetListRoute: FC = () => {
   const navigate = useNavigate();
   const workspace = useWorkspaceFromPath();
 
   useBreadcrumbs({
-    items: [{ href: getWorkspaceFilesetsRoute(workspace), slotLabel: 'Filesets' }],
+    items: [{ slotLabel: 'Filesets' }],
   });
 
-  const getDatasetRoute = useCallback(
-    (dataset: FilesetOutput) => {
-      if (
-        FILESET_DETAILS_ENABLED &&
-        (dataset.purpose === 'dataset' || dataset.purpose === 'model')
-      ) {
-        return getFilesetDetailRoute(workspace, dataset.name);
-      }
-      return getFilesetDetailsRoute(workspace, getEntityReference(dataset));
+  const [isCreateOpen, setCreateOpen] = useState(false);
+
+  usePageCommands([
+    {
+      id: 'create',
+      title: 'Create model fileset',
+      keywords: ['new', 'create', 'upload', 'add', 'model'],
+      shortcut: CREATE_SHORTCUT,
+      perform: () => setCreateOpen(true),
     },
+  ]);
+
+  const getDatasetRoute = useCallback(
+    (dataset: FilesetOutput) => getFilesetDetailRoute(workspace, dataset.name),
     [workspace]
   );
 
@@ -58,25 +55,17 @@ export const FilesetListRoute: FC = () => {
           slotHeading="Filesets"
           slotDescription="Filesets organize files by purpose — Generic, Dataset, or Model. Purpose determines which metadata fields are available and can't be changed after creation. Use Dataset for training and evaluation data, Model for model weights and checkpoints, and Generic for everything else."
           slotActions={
-            FILESET_DETAILS_ENABLED ? (
-              <>
-                <NewDatasetButton color="brand" />
-                <NewModelFilesetButton color="brand" />
-              </>
-            ) : (
-              <Button asChild color="brand">
-                <Link to={getNewFilesetRoute(workspace)}>Create Fileset</Link>
-              </Button>
-            )
+            <NewModelFilesetButton color="brand" open={isCreateOpen} onOpenChange={setCreateOpen} />
           }
         />
-        <DatasetsTable
+        <FilesetsTable
           enableFilters
           enableBulkDelete
           enableSelection
           getDatasetRoute={getDatasetRoute}
           renderRowActions={(dataset, { onDatasetDeleted }) => (
             <ActionMenu
+              entityLabel="Fileset"
               dataset={dataset}
               onNavigateToDetails={handleDatasetNav}
               onDatasetDeleted={onDatasetDeleted}
@@ -85,7 +74,6 @@ export const FilesetListRoute: FC = () => {
         />
       </Stack>
       <Outlet />
-      <PanelManagement workspace={workspace} />
     </AccessibleTitle>
   );
 };

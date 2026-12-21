@@ -13,7 +13,8 @@ shares, so the same class runs on Harbor 0.13.2 and 0.20.0. What it adds over a 
   (never unrestricted access), and ``allowlist`` tasks must ask for a subset of it or are rejected
   before any sandbox exists.
 * The applied policy is read back after create and the sandbox is killed if it does not match, or
-  if it cannot be read at all.
+  if it cannot be read at all. Only ``egress_verification="off"`` skips this, for a deployment whose
+  sandboxes run no egress sidecar: the policy is then requested and nothing confirms it is enforced.
 * Every create attempt is labelled, so a sandbox the server created but whose handle was lost to a
   failed or retried request can still be found and killed.
 * Each sandbox's writable storage is capped at the task's ``storage_mb`` through an
@@ -31,9 +32,8 @@ shares, so the same class runs on Harbor 0.13.2 and 0.20.0. What it adds over a 
   by the same extension, before ``main`` starts. This class puts it on ``PATH`` and checks it runs,
   so Harbor's installed agents skip their root install and work on non-root images too.
 
-Loaded by Harbor through ``environment.import_path``; see ``NEMO_OPENSANDBOX_IMPORT_PATH`` in
-``scaled_evals.dispatch.harbor_opensandbox``. This is the interim home until ``nhx-sandbox`` owns
-OpenSandbox access.
+Loaded by Harbor through ``environment.import_path``. Helix Evals subclasses it in
+``nemo_evals.harbor.opensandbox_environment``.
 """
 
 from __future__ import annotations
@@ -68,6 +68,7 @@ from nhx_sandbox.backends.opensandbox.termination import OpenSandboxTerminationD
 from nhx_sandbox.compose_env import expand_env
 from nhx_sandbox.core.termination import check_termination, write_termination
 from nhx_sandbox.egress import EgressAllowlist, EgressPolicy, build_egress_policy
+from nhx_sandbox.harbor_network_policy import egress_targets, network_capabilities, uncovered_allowlist_hosts
 from nhx_sandbox.harbor_opensandbox_cleanup import applied_egress_filename
 from nhx_sandbox.harbor_opensandbox_driver import (
     CREATE_ATTEMPT_METADATA_KEY,
@@ -85,16 +86,17 @@ from nhx_sandbox.harbor_opensandbox_services import (
     EGRESS_PORT_FEATURE,
     EXTENSION_KEY,
     MAIN_SERVICE,
+    OOM_KILL_PROCESS_EXTENSION_KEY,
     ComposeServices,
     SandboxAgentBundle,
     keep_alive_entrypoint,
     parse_compose_services,
 )
+from nhx_sandbox.harbor_sessions import sandbox_role
 from nhx_sandbox.opensandbox_policy import (
     EgressVerificationError,
     EgressVerificationMode,
     canonical_egress_target,
-    egress_target_covers,
     to_opensandbox_policy,
     verify_applied_egress,
 )
@@ -111,6 +113,8 @@ __all__ = [
     "MANAGED_BY_METADATA_KEY",
     "MANAGED_BY_METADATA_VALUE",
     "NemoOpenSandboxEnvironment",
+    # Re-exported for existing imports; it now lives in `harbor_sessions`.
+    "sandbox_role",
 ]
 
 # Logger for messages that have no environment instance to log through, such as ``preflight``.
@@ -176,18 +180,6 @@ def _is_address(target: str) -> bool:
     return True
 
 
-def sandbox_role(session_id: str, trial_name: str) -> str:
-    """Return ``agent`` or ``verifier`` for a sandbox, from the session ID Harbor gave it.
-
-    Harbor doesn't pass the role to the environment, and names the agent's session differently by
-    release: exactly the trial name on 0.13.2, exactly ``<trial>__env`` on 0.20. A separate
-    verifier's session is ``<trial>__verifier__<key>`` on both, shortened to end in a hash when too
-    long. The trial name can itself contain ``__verifier__``, so only an exact match identifies the
-    agent.
-    """
-    return "agent" if session_id in (trial_name, f"{trial_name}__env") else "verifier"
-
-
 def _local_write_mode(path: Path) -> int:
     """A file's permission bits as the SDK expects them: octal digits read as decimal (0o755 -> 755).
 
@@ -228,8 +220,10 @@ class NemoOpenSandboxEnvironment(BaseEnvironment):
         resolver_addresses: Nameservers to keep reachable. ``None`` uses the runner's own
             ``/etc/resolv.conf``, which in-cluster is the resolver sandboxes share.
         egress_verification: How strictly to compare the applied policy with the requested one;
-            see ``verify_applied_egress``. Readback itself is always required. ``strict`` by default;
-            ``default_action`` is for a deployment whose sidecar adds allow rules of its own.
+            see ``verify_applied_egress``. ``strict`` by default; ``default_action`` is for a deployment
+            whose sidecar adds allow rules of its own. Both require the readback. ``off`` reads nothing
+            back: for a deployment whose sandboxes run no egress sidecar, where the policy is requested
+            and nothing enforces it.
         enforce_disk_limit: Cap each sandbox's ephemeral storage at the task's ``storage_mb``. Turn
             this off only on a runtime that doesn't enforce the limit.
         max_disk_mb: Ceiling on the limit, so a task asking for far more than any node holds can't
@@ -361,16 +355,9 @@ class NemoOpenSandboxEnvironment(BaseEnvironment):
         """
         wanted = {
             "gpus": True,
-            "disable_internet": True,
             "mounted": False,
             "docker_compose": self._services is not None,
-            "network_allowlist": True,
-            "network_allowlist_hostnames": True,
-            "network_allowlist_wildcard_hostnames": True,
-            "network_allowlist_ipv4_addresses": True,
-            "network_allowlist_ipv6_addresses": True,
-            "network_allowlist_ipv4_cidrs": True,
-            "network_allowlist_ipv6_cidrs": True,
+            **network_capabilities(),
         }
         fields = EnvironmentCapabilities.model_fields
         return EnvironmentCapabilities(**{name: value for name, value in wanted.items() if name in fields})
@@ -419,14 +406,7 @@ class NemoOpenSandboxEnvironment(BaseEnvironment):
     def validate_network_policy_support(self, network_policy: NetworkPolicy | None = None) -> None:
         """Run Harbor's checks, then reject ``allowlist`` tasks that ask for hosts outside the trusted allowlist."""
         super().validate_network_policy_support(network_policy)
-        network_policy = network_policy or self._network_policy
-        if network_policy.network_mode != NetworkMode.ALLOWLIST:
-            return
-        outside = sorted(
-            host
-            for host in network_policy.allowed_hosts
-            if not any(egress_target_covers(trusted, host) for trusted in self._trusted_allowed_hosts)
-        )
+        outside = uncovered_allowlist_hosts(network_policy or self._network_policy, self._trusted_allowed_hosts)
         if outside:
             raise ValueError(
                 f"Task requests egress to {outside}, which the trusted allowlist for this run does not "
@@ -435,12 +415,9 @@ class NemoOpenSandboxEnvironment(BaseEnvironment):
 
     def egress_policy(self) -> EgressPolicy:
         """Return the egress policy for the current network mode."""
-        mode = self._network_policy.network_mode
-        if mode == NetworkMode.NO_NETWORK:
+        if self._network_policy.network_mode == NetworkMode.NO_NETWORK:
             return EgressPolicy()
-        targets = (
-            tuple(self._network_policy.allowed_hosts) if mode == NetworkMode.ALLOWLIST else self._trusted_allowed_hosts
-        )
+        targets = egress_targets(self._network_policy, self._trusted_allowed_hosts)
         return build_egress_policy(self._egress_allowlist(targets))
 
     async def _build_egress_policy(self) -> EgressPolicy:
@@ -513,6 +490,9 @@ class NemoOpenSandboxEnvironment(BaseEnvironment):
             extensions[AGENT_BUNDLE_EXTENSION_KEY] = self._agent_bundle.to_json()
         if self._services is not None:
             extensions[EXTENSION_KEY] = self._services.to_json()
+        # Kill only the process that runs out of memory, as Docker does, where the OpenSandbox server enables it.
+        if self._runtime == "kubernetes":
+            extensions[OOM_KILL_PROCESS_EXTENSION_KEY] = "true"
         return extensions
 
     def _as_written(self, text: str) -> str:
@@ -566,6 +546,13 @@ class NemoOpenSandboxEnvironment(BaseEnvironment):
                 label=f"OpenSandbox sandbox {sandbox_id(sandbox)} (session {self.session_id})",
                 require_readback=True,
             )
+            if self._egress_verification == "off":
+                self.logger.warning(
+                    "OpenSandbox sandbox %s (session %s) runs with egress verification off: its egress policy was "
+                    "requested and never read back, so nothing confirms the sandbox enforces it",
+                    recorded_id,
+                    self.session_id,
+                )
             ip = await self._sandbox_ip(recorded_id) if recorded_id else None
             self._server_expires_at = await self._expiry(sandbox)
         except BaseException as exc:
@@ -635,7 +622,10 @@ class NemoOpenSandboxEnvironment(BaseEnvironment):
     def _record_applied_egress(
         self, recorded_id: str | None, policy: EgressPolicy, *, ip: str | None, started_at: datetime
     ) -> None:
-        """Write the verified policy, its hash, and the pod IP and start time into the trial directory.
+        """Write the policy, its hash, how it was verified, and the pod IP and start time into the trial directory.
+
+        ``verification`` is the mode the policy was read back under. Under ``off`` it is the policy that was
+        asked for, which nothing confirmed the sandbox applied.
 
         The agent and a separate verifier share the trial directory, so each sandbox writes its own file.
         ``stop`` fills in ``stopped_at``.
@@ -649,6 +639,7 @@ class NemoOpenSandboxEnvironment(BaseEnvironment):
             "network_mode": self._network_policy.network_mode.value,
             "policy_sha256": hashlib.sha256(canonical.encode()).hexdigest(),
             "policy": payload,
+            "verification": self._egress_verification,
             "disk_requested_mb": self._effective_storage_mb,
             "disk_limit_mb": self._disk_limit_mb,
             "ip": ip,
@@ -797,13 +788,15 @@ class NemoOpenSandboxEnvironment(BaseEnvironment):
         # An extension from before agent bundles answers the health check too, but would drop the bundle.
         if self._agent_bundle is not None and AGENT_BUNDLE_FEATURE not in features:
             raise RuntimeError(
-                "The OpenSandbox server's NeMo compose services extension doesn't support agent bundles."
+                "The OpenSandbox server's NeMo compose services extension doesn't support agent bundles; upgrade it to "
+                "the current nemo-opensandbox-ext ConfigMap and restart the server."
             )
         # An extension from before them would refuse a spec with no services, or main's command or working directory.
         if self._services is not None and self._services.uses_main_settings() and COMPOSE_MAIN_FEATURE not in features:
             raise RuntimeError(
                 "The OpenSandbox server's NeMo compose services extension doesn't support compose files that only "
-                "change main, or main's command and working directory."
+                "change main, or main's command and working directory; upgrade it to the current "
+                "nemo-opensandbox-ext ConfigMap and restart the server."
             )
         # An older extension would leave the egress API on 18080, so the service that needs that port couldn't start.
         if (
@@ -813,7 +806,8 @@ class NemoOpenSandboxEnvironment(BaseEnvironment):
         ):
             raise RuntimeError(
                 "The OpenSandbox server's NeMo compose services extension is too old to move the egress policy API "
-                "off port 18080, which one of this task's containers needs."
+                "off port 18080, which one of this task's containers needs; upgrade it to the current "
+                "nemo-opensandbox-ext ConfigMap and restart the server."
             )
         # An extension from before them would refuse the spec's `security` and `tmpfs` as unknown fields.
         if (
@@ -823,7 +817,8 @@ class NemoOpenSandboxEnvironment(BaseEnvironment):
         ):
             raise RuntimeError(
                 "The OpenSandbox server's NeMo compose services extension doesn't support a compose file's user, "
-                "read_only, cap_drop, security_opt or tmpfs."
+                "read_only, cap_drop, security_opt or tmpfs; upgrade it to the current nemo-opensandbox-ext "
+                "ConfigMap and restart the server."
             )
 
     async def _services_status(self, sandbox_id: str, deadline: float) -> dict[str, Any]:

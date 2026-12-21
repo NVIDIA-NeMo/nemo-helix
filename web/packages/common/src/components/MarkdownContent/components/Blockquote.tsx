@@ -12,19 +12,13 @@ type BlockquoteProps = ComponentProps<'blockquote'> & ExtraProps;
 
 // Renders either a styled GitHub-style callout (when the upstream
 // `remarkCallouts` plugin tagged the node with `data-callout="<kind>"`) or a
-// plain blockquote.
+// plain blockquote, which takes its styles from the surrounding TextContent.
 export const Blockquote: FC<BlockquoteProps> = ({ children, className, node, ...props }) => {
   const kind = node?.properties?.dataCallout;
 
   if (!isCalloutKind(kind)) {
     return (
-      <blockquote
-        className={cn(
-          'mb-density-md border-l-4 border-base pl-density-md text-secondary',
-          className
-        )}
-        {...props}
-      >
+      <blockquote className={className} {...props}>
         {children}
       </blockquote>
     );
@@ -35,7 +29,7 @@ export const Blockquote: FC<BlockquoteProps> = ({ children, className, node, ...
   return (
     <blockquote
       className={cn(
-        'mb-density-lg rounded-md border border-base border-l-4 bg-surface-raised p-density-md',
+        'mb-density-lg rounded-md border border-base border-l-4 bg-surface-raised p-density-md text-primary',
         config.borderClassName,
         className
       )}
@@ -44,7 +38,7 @@ export const Blockquote: FC<BlockquoteProps> = ({ children, className, node, ...
       <Text asChild kind="label/bold/sm" className={config.labelClassName}>
         <div className="mb-density-xs">{config.label}</div>
       </Text>
-      <div className="[&>*:last-child]:mb-0">{children}</div>
+      <div className="[&>*:first-child]:mt-0 [&>*:last-child]:mb-0">{children}</div>
     </blockquote>
   );
 };

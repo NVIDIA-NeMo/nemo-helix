@@ -157,7 +157,9 @@ export const SimpleFilesTable = () => {
         value={selectedFiles[0]?.id ?? ''}
         onValueChange={(id) => {
           const file = fileRows.find((r) => r.id === id);
-          if (file) dispatch({ type: 'TOGGLE_FILE_SELECTION', payload: file.uploadFile });
+          if (file) {
+            dispatch({ type: 'TOGGLE_FILE_SELECTION', payload: file.uploadFile });
+          }
         }}
       >
         <StudioDataView<FileRow>

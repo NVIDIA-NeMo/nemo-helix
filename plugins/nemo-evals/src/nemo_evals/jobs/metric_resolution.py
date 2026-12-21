@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from typing import Literal
 from urllib.parse import unquote, urlsplit
 
+import anyio.to_thread
 from fastapi import HTTPException, status
 from nemo_agents_plugin.jobs.gateway_proxy import platform_auth_proxy
 from nemo_evals.api.schemas import MetricInline
@@ -31,6 +32,7 @@ from nemo_evals.shared.metric_bundles.bundles import (
     metric_bundle_packager_for_payload,
     unbundle_metric,
 )
+from nemo_evals.shared.metric_bundles.inline import metric_adapter
 from nemo_evals.source_authorization import SourceReadAuthorizer, authorize_source_read, remember_allowed
 from nemo_helix_plugin.client.adapter import AsyncHelixClient, client_from_platform
 from nemo_helix_plugin.client.errors import NotFoundError, PermissionDeniedError
@@ -38,11 +40,10 @@ from nemo_helix_plugin.config import LOOPBACK_ADDRESSES
 from nemo_helix_plugin.entities import EntityClient
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.models.client import AsyncModelsClient, UnroutableModelError
-from nemo_helix_plugin.models.refs import parse_workspace_name_ref
+from nemo_helix_plugin.models.refs import parse_workspace_name_ref, split_adapter_ref
 from nemo_helix_plugin.refs import parse_entity_ref
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 from nemo_helix_plugin.virtual_models.client import AsyncVirtualModelsClient
-from nhx_evals_sdk.execution.metric_execution import run_sync
 from nhx_evals_sdk.metrics.protocol import Metric, MetricWithModels
 from nhx_evals_sdk.metrics.resolution import model_ref_fields
 from nhx_evals_sdk.resolver_protocols import ModelResolver, SecretResolver
@@ -189,9 +190,10 @@ class HelixMetricModelResolver(ModelResolver):
     authorize: SourceReadAuthorizer | None = None
 
     async def resolve_model(self, model_ref: ModelRef) -> Model:
-        workspace, name = parse_workspace_name_ref(
-            model_ref.root, label="ModelRef", expected_format="workspace/model_name"
-        )
+        # An adapter ref is checked as its base model: the caller needs to read the base to use the adapter
+        # the gateway routes through it, and the gateway enforces access to the adapter itself.
+        base_ref, _ = split_adapter_ref(model_ref.root)
+        workspace, name = parse_workspace_name_ref(base_ref, label="ModelRef", expected_format="workspace/model_name")
         readable = await _readable_kind(self.authorize, workspace, name)
         try:
             resolved = await self.models_client.resolve_model_reference(model_ref.root)
@@ -321,6 +323,8 @@ async def resolve_metrics_to_inline(
         files_client=files_client,
         authorize=authorize,
     )
+    # The first import of the runtime metric classes takes about half a second; keep it off the event loop.
+    await anyio.to_thread.run_sync(metric_adapter)
     runtime_metrics = [unbundle_metric(bundle) for bundle in resolved_bundles]
     final_bundles = resolved_bundles
     unresolved = unresolved_model_refs(runtime_metrics)
@@ -363,6 +367,24 @@ def _gateway_models(metric: MetricWithModels) -> dict[str, Model]:
     }
 
 
+def with_nested_metrics(metrics: Sequence[Metric]) -> list[Metric]:
+    """The metrics, each followed by the model-backed metrics it holds in its own fields.
+
+    A metric can carry another one, as a decision judge carries its fallback LLM judge. The nested
+    metric calls its own model, so it is bound to the proxy like a top-level metric.
+    """
+    expanded: list[Metric] = []
+    for metric in metrics:
+        expanded.append(metric)
+        if not isinstance(metric, BaseModel):
+            continue
+        for field in type(metric).model_fields:
+            nested = getattr(metric, field, None)
+            if isinstance(nested, BaseModel) and isinstance(nested, MetricWithModels) and isinstance(nested, Metric):
+                expanded.append(nested)
+    return expanded
+
+
 def _rebind_models(metric: MetricWithModels, models: dict[str, Model]) -> None:
     """Replace the metric's model fields, through ``resolve_models`` so it rebuilds what it derived from them.
 
@@ -370,6 +392,8 @@ def _rebind_models(metric: MetricWithModels, models: dict[str, Model]) -> None:
     ``resolve_models`` is their one hook for being handed a model after that. Each field is parked
     behind a placeholder ref that resolves to its replacement.
     """
+    from nhx_evals_sdk.execution.metric_execution import run_sync
+
     parked: dict[str, Model] = {}
     for field, model in models.items():
         ref = f"{_REBIND_REF_WORKSPACE}/{field}"
@@ -437,7 +461,7 @@ def gateway_models_via_proxy[TargetT: Model | AgentBase](
     """
     bound = [
         (metric, models)
-        for metric in metrics
+        for metric in with_nested_metrics(metrics)
         if isinstance(metric, MetricWithModels) and (models := _gateway_models(metric))
     ]
     platform_target = target if target is not None and _calls_platform_unkeyed(target) else None

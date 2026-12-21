@@ -7,6 +7,11 @@ The docs site is built with **[Fern](https://buildwithfern.com)**, not MkDocs/Sp
 
 ## Build / preview / check
 
+Enable the pinned Node.js tools with `eval "$(mise activate)"` in Bash
+or Zsh. Fish uses `mise activate | source`.
+Alternatively, prefix docs Make commands with `mise exec --` from the checkout root.
+Install the tools first with `make bootstrap-tools` if needed.
+
 Run these from the repo root (they wrap `cd docs/fern && npm run …`):
 
 | Command | What it does |
@@ -65,6 +70,7 @@ These are generated; edit the source and regenerate:
 |---|---|
 | `docs/cli/reference.mdx`, `docs/fern/snippets/_snippets/cli-summary.mdx` | `make generate-cli-reference-docs` |
 | `docs/set-up/config-reference.mdx` | `make generate-config-reference-docs` |
+| `docs/fern/snippets/_snippets/library-versions.mdx` (gitignored) | `npm --prefix docs/fern run prepare:libraries` (also runs during docs prepare) |
 | `docs/auth/authorization/permissions-reference.mdx` | `uv run python services/core/auth/scripts/auth-tools.py generate-docs` |
 
 ## API reference

@@ -1,1066 +1,521 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState/index';
-import { renderHook, act } from '@testing-library/react';
-import { MemoryRouter, useSearchParams } from 'react-router';
+import {
+  decodeColumnFiltersParam,
+  encodeColumnFiltersParam,
+} from '@nemo/common/src/hooks/useStudioDataViewState/columnFiltersParam';
+import {
+  useStudioDataViewState,
+  type UseStudioDataViewStateOptions,
+} from '@nemo/common/src/hooks/useStudioDataViewState/index';
+import { act, renderHook } from '@testing-library/react';
+import { MemoryRouter, useSearchParams, type SetURLSearchParams } from 'react-router';
 
-// Track mock state for DataView
-const mockPaginationSet = vi.fn();
-const mockSortingSet = vi.fn();
-const mockSearchBarSet = vi.fn();
-const mockColumnFilteringSet = vi.fn();
-let mockPaginationState = { pageIndex: 0, pageSize: 50 };
-let mockSortingState: Array<{ id: string; desc: boolean }> = [];
-let mockSearchBarState = '';
-let mockColumnFilteringState: Array<{ id: string; value: unknown }> = [];
-// Track whether mock has been initialized (to avoid re-initializing on rerender)
-let mockInitialized = false;
-let lastDataViewOptions: Record<string, unknown> | undefined;
+// Real DataView.useDataViewState and a real MemoryRouter: the URL is the source of truth.
+let urlParams: URLSearchParams;
+let setUrlParams: SetURLSearchParams;
 
-// Mock DataView module
-vi.mock('@nemo/common/src/components/DataView/internal', () => ({
-  useDataViewState: vi.fn((options) => {
-    lastDataViewOptions = options;
-    // Only initialize from options on first call (simulates real useDataViewState behavior)
-    // Real useDataViewState uses options as initial values, then maintains internal state
-    if (!mockInitialized) {
-      mockInitialized = true;
-      if (options?.pagination) {
-        mockPaginationState = { ...options.pagination };
-      }
-      // Mirror the real useSortingState: the initial sort is always an ordered array.
-      mockSortingState = options?.sorting ?? [];
-      if (options?.searchBar) {
-        mockSearchBarState = options.searchBar;
-      }
-      if (options?.columnFilters) {
-        mockColumnFilteringState = options.columnFilters;
-      }
-    }
-    return {
-      pagination: {
-        state: mockPaginationState,
-        set: mockPaginationSet,
-      },
-      sorting: {
-        state: mockSortingState,
-        set: mockSortingSet,
-      },
-      columnPinning: {
-        state: options?.columnPinning ?? {},
-        set: vi.fn(),
-      },
-      rowSelection: {
-        state: {},
-        set: vi.fn(),
-      },
-      searchBar: {
-        state: mockSearchBarState,
-        set: mockSearchBarSet,
-      },
-      columnFiltering: {
-        state: mockColumnFilteringState,
-        set: mockColumnFilteringSet,
-      },
-    };
-  }),
-}));
-
-// Mock use-debounce to return values immediately for testing
-vi.mock('use-debounce', () => ({
-  useDebounce: (value: unknown) => [value],
-}));
-
-// Helper to capture the search params state in tests
-let currentSearchParams: URLSearchParams;
-
-// Create a wrapper component that captures search params
-const createWrapper =
-  (initialEntries: string[]) =>
-  ({ children }: { children: React.ReactNode }) => (
-    <MemoryRouter initialEntries={initialEntries}>
-      <SearchParamsCapture>{children}</SearchParamsCapture>
-    </MemoryRouter>
-  );
-
-// Component to capture current search params
-const SearchParamsCapture = ({ children }: { children: React.ReactNode }) => {
-  const [searchParams] = useSearchParams();
-  currentSearchParams = searchParams;
+const UrlCapture = ({ children }: { children: React.ReactNode }) => {
+  [urlParams, setUrlParams] = useSearchParams();
   return <>{children}</>;
 };
 
-describe('useStudioDataViewState', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockPaginationState = { pageIndex: 0, pageSize: 50 };
-    mockSortingState = [];
-    mockSearchBarState = '';
-    mockColumnFilteringState = [];
-    mockInitialized = false;
-    lastDataViewOptions = undefined;
+const setup = (query: Record<string, string> = {}, options?: UseStudioDataViewStateOptions) =>
+  renderHook(() => useStudioDataViewState(options), {
+    wrapper: ({ children }) => (
+      <MemoryRouter initialEntries={[`/?${new URLSearchParams(query)}`]}>
+        <UrlCapture>{children}</UrlCapture>
+      </MemoryRouter>
+    ),
   });
 
-  describe('initial pagination state from URL', () => {
-    it('should initialize DataView with pagination from URL', () => {
-      const wrapper = createWrapper(['/?page=3&page_size=25']);
-
-      renderHook(() => useStudioDataViewState(), { wrapper });
-
-      // Page 3 (1-based) should become pageIndex 2 (0-based)
-      expect(mockPaginationState.pageIndex).toBe(2);
-      expect(mockPaginationState.pageSize).toBe(25);
-    });
-
-    it('should use default values when URL has no pagination params', () => {
-      const wrapper = createWrapper(['/']);
-
-      renderHook(() => useStudioDataViewState(), { wrapper });
-
-      // Default: page 1 → pageIndex 0, pageSize 50
-      expect(mockPaginationState.pageIndex).toBe(0);
-      expect(mockPaginationState.pageSize).toBe(50);
-    });
-
-    it('should use custom default values when provided', () => {
-      const wrapper = createWrapper(['/']);
-
-      renderHook(
-        () =>
-          useStudioDataViewState({
-            defaultPage: 2,
-            defaultPageSize: 25,
-          }),
-        { wrapper }
-      );
-
-      // Custom defaults: page 2 → pageIndex 1, pageSize 25
-      expect(mockPaginationState.pageIndex).toBe(1);
-      expect(mockPaginationState.pageSize).toBe(25);
-    });
-
-    it('should prefer URL params over custom defaults', () => {
-      const wrapper = createWrapper(['/?page=5&page_size=100']);
-
-      renderHook(
-        () =>
-          useStudioDataViewState({
-            defaultPage: 2,
-            defaultPageSize: 25,
-          }),
-        { wrapper }
-      );
-
-      expect(mockPaginationState.pageIndex).toBe(4);
-      expect(mockPaginationState.pageSize).toBe(100);
-    });
-
-    it('should handle invalid page param', () => {
-      const wrapper = createWrapper(['/?page=invalid']);
-
-      renderHook(() => useStudioDataViewState(), { wrapper });
-
-      // Should use default
-      expect(mockPaginationState.pageIndex).toBe(0);
-    });
-
-    it('should handle negative page param', () => {
-      const wrapper = createWrapper(['/?page=-5']);
-
-      renderHook(() => useStudioDataViewState(), { wrapper });
-
-      // Should use default
-      expect(mockPaginationState.pageIndex).toBe(0);
-    });
-
-    it('should handle zero page param', () => {
-      const wrapper = createWrapper(['/?page=0']);
-
-      renderHook(() => useStudioDataViewState(), { wrapper });
-
-      // Should use default
-      expect(mockPaginationState.pageIndex).toBe(0);
-    });
-  });
-
-  describe('initial sorting state from URL', () => {
-    it('should initialize DataView with descending sort from URL', () => {
-      const wrapper = createWrapper(['/?sort=-created_at']);
-
-      const { result } = renderHook(() => useStudioDataViewState(), { wrapper });
-
-      expect(result.current.sorting.state).toEqual([{ id: 'created_at', desc: true }]);
-    });
-
-    it('should initialize DataView with ascending sort from URL', () => {
-      const wrapper = createWrapper(['/?sort=name']);
-
-      const { result } = renderHook(() => useStudioDataViewState(), { wrapper });
-
-      expect(result.current.sorting.state).toEqual([{ id: 'name', desc: false }]);
-    });
-
-    it('parses an ordered multi-field sort from the URL when multiSort is enabled', () => {
-      const wrapper = createWrapper(['/?sort=-cost_usd.mean,name']);
-
-      const { result } = renderHook(() => useStudioDataViewState({ multiSort: true }), { wrapper });
-
-      expect(result.current.sorting.state).toEqual([
-        { id: 'cost_usd.mean', desc: true },
-        { id: 'name', desc: false },
-      ]);
-    });
-
-    it('reads only the first field when multiSort is disabled (single-sort default)', () => {
-      // A multi-field URL must be truncated to its first field in single-sort mode, not parsed as
-      // one malformed comma-joined id.
-      const wrapper = createWrapper(['/?sort=-cost_usd.mean,name']);
-
-      const { result } = renderHook(() => useStudioDataViewState(), { wrapper });
-
-      expect(result.current.sorting.state).toEqual([{ id: 'cost_usd.mean', desc: true }]);
-    });
-
-    it('should use defaultSort when URL has no sort param', () => {
-      const wrapper = createWrapper(['/']);
-
-      const { result } = renderHook(
-        () =>
-          useStudioDataViewState({
-            defaultSort: [{ id: 'updated_at', desc: true }],
-          }),
-        { wrapper }
-      );
-
-      expect(result.current.sorting.state).toEqual([{ id: 'updated_at', desc: true }]);
-    });
-
-    it('should handle ascending defaultSort', () => {
-      const wrapper = createWrapper(['/']);
-
-      const { result } = renderHook(
-        () =>
-          useStudioDataViewState({
-            defaultSort: [{ id: 'name', desc: false }],
-          }),
-        { wrapper }
-      );
-
-      expect(result.current.sorting.state).toEqual([{ id: 'name', desc: false }]);
-    });
-
-    it('should prefer URL sort over defaultSort', () => {
-      const wrapper = createWrapper(['/?sort=name']);
-
-      const { result } = renderHook(
-        () =>
-          useStudioDataViewState({
-            defaultSort: [{ id: 'created_at', desc: true }],
-          }),
-        { wrapper }
-      );
-
-      expect(result.current.sorting.state).toEqual([{ id: 'name', desc: false }]);
-    });
-  });
-
-  describe('pagination sync to URL', () => {
-    it('should update URL when DataView pagination changes', () => {
-      const wrapper = createWrapper(['/']);
-
-      const { rerender } = renderHook(() => useStudioDataViewState(), { wrapper });
-
-      // Simulate DataView pagination change
-      act(() => {
-        mockPaginationState = { pageIndex: 2, pageSize: 50 };
-      });
-
-      rerender();
-
-      // URL should have page=3 (1-based)
-      expect(currentSearchParams.get('page')).toBe('3');
-    });
-
-    it('should remove page param when returning to default', () => {
-      const wrapper = createWrapper(['/?page=5']);
-
-      const { rerender } = renderHook(() => useStudioDataViewState(), { wrapper });
-
-      // Simulate returning to default page
-      act(() => {
-        mockPaginationState = { pageIndex: 0, pageSize: 50 };
-      });
-
-      rerender();
-
-      // page param should be removed (matches default)
-      expect(currentSearchParams.get('page')).toBeNull();
-    });
-
-    it('should update page_size in URL when it changes', () => {
-      const wrapper = createWrapper(['/']);
-
-      const { rerender } = renderHook(() => useStudioDataViewState(), { wrapper });
-
-      // Simulate page size change
-      act(() => {
-        mockPaginationState = { pageIndex: 0, pageSize: 100 };
-      });
-
-      rerender();
-
-      expect(currentSearchParams.get('page_size')).toBe('100');
-    });
-
-    it('should remove page_size param when returning to default', () => {
-      const wrapper = createWrapper(['/?page_size=100']);
-
-      const { rerender } = renderHook(() => useStudioDataViewState(), { wrapper });
-
-      // Simulate returning to default page size
-      act(() => {
-        mockPaginationState = { pageIndex: 0, pageSize: 50 };
-      });
-
-      rerender();
-
-      // page_size param should be removed (matches default)
-      expect(currentSearchParams.get('page_size')).toBeNull();
-    });
-  });
-
-  describe('sorting sync to URL', () => {
-    it('should update URL with descending sort when DataView sorting changes', () => {
-      const wrapper = createWrapper(['/']);
-
-      const { rerender } = renderHook(() => useStudioDataViewState(), { wrapper });
-
-      // Simulate DataView sorting change
-      act(() => {
-        mockSortingState = [{ id: 'name', desc: true }];
-      });
-
-      rerender();
-
-      // URL should have sort=-name
-      expect(currentSearchParams.get('sort')).toBe('-name');
-    });
-
-    it('should update URL with ascending sort when DataView sorting changes', () => {
-      const wrapper = createWrapper(['/?sort=-created_at']);
-
-      const { rerender } = renderHook(() => useStudioDataViewState(), { wrapper });
-
-      // Simulate DataView sorting change to ascending
-      act(() => {
-        mockSortingState = [{ id: 'updated_at', desc: false }];
-      });
-
-      rerender();
-
-      // URL should have sort=updated_at
-      expect(currentSearchParams.get('sort')).toBe('updated_at');
-    });
-
-    it('should remove sort param when sorting matches defaultSort', () => {
-      const wrapper = createWrapper(['/?sort=name']);
-
-      const { rerender } = renderHook(
-        () =>
-          useStudioDataViewState({
-            defaultSort: [{ id: 'created_at', desc: true }],
-          }),
-        { wrapper }
-      );
-
-      // Simulate changing back to default sort
-      act(() => {
-        mockSortingState = [{ id: 'created_at', desc: true }];
-      });
-
-      rerender();
-
-      // sort param should be removed (matches default)
-      expect(currentSearchParams.get('sort')).toBeNull();
-    });
-
-    it('should remove sort param when DataView sorting is cleared', () => {
-      const wrapper = createWrapper(['/?sort=-created_at']);
-
-      const { rerender } = renderHook(() => useStudioDataViewState(), { wrapper });
-
-      // Simulate clearing sorting
-      act(() => {
-        mockSortingState = [];
-      });
-
-      rerender();
-
-      // sort param should be removed
-      expect(currentSearchParams.get('sort')).toBeNull();
-    });
-  });
-
-  describe('return value', () => {
-    it('should return a complete DataViewState object', () => {
-      const wrapper = createWrapper(['/']);
-
-      const { result } = renderHook(() => useStudioDataViewState(), { wrapper });
-
-      expect(result.current).toHaveProperty('pagination');
-      expect(result.current).toHaveProperty('sorting');
-      expect(result.current).toHaveProperty('rowSelection');
-      expect(result.current.pagination).toHaveProperty('state');
-      expect(result.current.pagination).toHaveProperty('set');
-      expect(result.current.sorting).toHaveProperty('state');
-      expect(result.current.sorting).toHaveProperty('set');
-    });
-
-    it('should return pagination with correct initial state', () => {
-      const wrapper = createWrapper(['/?page=5&page_size=100']);
-
-      const { result } = renderHook(() => useStudioDataViewState(), { wrapper });
-
-      expect(result.current.pagination.state).toEqual({
-        pageIndex: 4,
-        pageSize: 100,
-      });
-    });
-
-    it('should return sorting with correct initial state', () => {
-      const wrapper = createWrapper(['/?sort=-updated_at']);
-
-      const { result } = renderHook(() => useStudioDataViewState(), { wrapper });
-
-      expect(result.current.sorting.state).toEqual([{ id: 'updated_at', desc: true }]);
-    });
-  });
-
-  describe('edge cases', () => {
-    it('should handle page=1 correctly', () => {
-      const wrapper = createWrapper(['/?page=1']);
-
-      renderHook(() => useStudioDataViewState(), { wrapper });
-
-      expect(mockPaginationState.pageIndex).toBe(0);
-    });
-
-    it('should handle very large page numbers', () => {
-      const wrapper = createWrapper(['/?page=999999']);
-
-      renderHook(() => useStudioDataViewState(), { wrapper });
-
-      expect(mockPaginationState.pageIndex).toBe(999998);
-    });
-
-    it('should handle no sort in URL and no defaultSort', () => {
-      const wrapper = createWrapper(['/']);
-
-      const { result } = renderHook(() => useStudioDataViewState(), { wrapper });
-
-      expect(result.current.sorting.state).toEqual([]);
-    });
-
-    it('should preserve other URL params when updating pagination', () => {
-      const wrapper = createWrapper(['/?filter=active&sort=-created_at']);
-
-      const { rerender } = renderHook(() => useStudioDataViewState(), { wrapper });
-
-      // Simulate pagination change
-      act(() => {
-        mockPaginationState = { pageIndex: 2, pageSize: 50 };
-      });
-
-      rerender();
-
-      // Other params should be preserved
-      expect(currentSearchParams.get('filter')).toBe('active');
-      expect(currentSearchParams.get('sort')).toBe('-created_at');
-      expect(currentSearchParams.get('page')).toBe('3');
-    });
-
-    it('should preserve other URL params when updating sort', () => {
-      const wrapper = createWrapper(['/?page=2&filter=active&sort=-created_at']);
-
-      const { rerender } = renderHook(() => useStudioDataViewState(), { wrapper });
-
-      // Simulate sorting change
-      act(() => {
-        mockSortingState = [{ id: 'name', desc: false }];
-      });
-
-      rerender();
-
-      // Other params should be preserved
-      expect(currentSearchParams.get('page')).toBe('2');
-      expect(currentSearchParams.get('filter')).toBe('active');
-      expect(currentSearchParams.get('sort')).toBe('name');
-    });
-  });
-
-  describe('real-world scenarios', () => {
-    it('should handle typical table initialization with sorting', () => {
-      const wrapper = createWrapper(['/datasets']);
-
-      const { result } = renderHook(
-        () =>
-          useStudioDataViewState({
-            defaultSort: [{ id: 'created_at', desc: true }],
-          }),
-        { wrapper }
-      );
-
-      expect(result.current.pagination.state).toEqual({
+const filtersParam = (filters: Array<{ id: string; value: unknown }>) => ({
+  filters: encodeColumnFiltersParam(filters),
+});
+
+describe('useStudioDataViewState (URL-owned)', () => {
+  it('parses pagination from the URL, falling back to defaults for missing or invalid values', () => {
+    const { result } = setup();
+    expect(result.current.pagination.state).toEqual({ pageIndex: 0, pageSize: 50 });
+    expect(result.current.pagination.isPageIndexDirty).toBe(false);
+    expect(result.current.pagination.isPageSizeDirty).toBe(false);
+
+    const { result: custom } = setup({}, { defaultPage: 2, defaultPageSize: 25 });
+    expect(custom.current.pagination.state).toEqual({ pageIndex: 1, pageSize: 25 });
+    expect(custom.current.pagination.isPageIndexDirty).toBe(false);
+
+    const { result: fromUrl } = setup(
+      { page: '5', page_size: '100' },
+      { defaultPage: 2, defaultPageSize: 25 }
+    );
+    expect(fromUrl.current.pagination.state).toEqual({ pageIndex: 4, pageSize: 100 });
+    expect(fromUrl.current.pagination.isPageIndexDirty).toBe(true);
+    expect(fromUrl.current.pagination.isPageSizeDirty).toBe(true);
+
+    for (const page of ['invalid', '-5', '0']) {
+      expect(setup({ page, page_size: page }).result.current.pagination.state).toEqual({
         pageIndex: 0,
         pageSize: 50,
       });
-      expect(result.current.sorting.state).toEqual([{ id: 'created_at', desc: true }]);
-    });
-
-    it('should handle bookmarked URL with pagination and sorting', () => {
-      const wrapper = createWrapper(['/datasets?page=5&page_size=100&sort=name']);
-
-      const { result } = renderHook(() => useStudioDataViewState(), { wrapper });
-
-      expect(result.current.pagination.state).toEqual({
-        pageIndex: 4,
-        pageSize: 100,
-      });
-      expect(result.current.sorting.state).toEqual([{ id: 'name', desc: false }]);
-    });
-
-    it('should handle complete URL with all params', () => {
-      const wrapper = createWrapper(['/datasets?page=3&page_size=25&sort=-updated_at']);
-
-      const { result } = renderHook(() => useStudioDataViewState(), { wrapper });
-
-      expect(result.current.pagination.state).toEqual({
-        pageIndex: 2,
-        pageSize: 25,
-      });
-      expect(result.current.sorting.state).toEqual([{ id: 'updated_at', desc: true }]);
-    });
+    }
+    expect(setup({ page: '999999' }).result.current.pagination.state.pageIndex).toBe(999998);
   });
 
-  describe('URL to DataView sync (browser navigation)', () => {
-    it('should update DataView pagination when URL changes externally', () => {
-      // Start at page 3
-      const wrapper = createWrapper(['/?page=3']);
+  it('parses sorting from the URL, with single-sort truncation, multiSort and defaultSort', () => {
+    expect(setup().result.current.sorting.state).toEqual([]);
+    expect(setup({ sort: '-created_at' }).result.current.sorting.state).toEqual([
+      { id: 'created_at', desc: true },
+    ]);
+    expect(setup({ sort: 'name' }).result.current.sorting.state).toEqual([
+      { id: 'name', desc: false },
+    ]);
 
-      renderHook(() => useStudioDataViewState(), { wrapper });
+    // A multi-field URL is cut to its first field in single-sort mode, not parsed as one bad id.
+    expect(setup({ sort: '-cost_usd.mean,name' }).result.current.sorting.state).toEqual([
+      { id: 'cost_usd.mean', desc: true },
+    ]);
+    expect(
+      setup({ sort: '-cost_usd.mean,name' }, { multiSort: true }).result.current.sorting.state
+    ).toEqual([
+      { id: 'cost_usd.mean', desc: true },
+      { id: 'name', desc: false },
+    ]);
 
-      expect(mockPaginationState.pageIndex).toBe(2);
-
-      // Simulate browser back to page 1 by updating the URL
-      // In real usage, this would be triggered by browser history navigation
-      // The hook should detect URL change and call set() to update DataView
-      expect(mockPaginationSet).not.toHaveBeenCalled();
-    });
-
-    it('should update DataView sorting when URL changes externally', () => {
-      // Start with descending sort
-      const wrapper = createWrapper(['/?sort=-created_at']);
-
-      renderHook(() => useStudioDataViewState(), { wrapper });
-
-      expect(mockSortingState).toEqual([{ id: 'created_at', desc: true }]);
-
-      // The hook should be ready to sync URL changes to DataView
-      expect(mockSortingSet).not.toHaveBeenCalled();
-    });
-
-    it('should not cause infinite loops when DataView and URL sync', () => {
-      const wrapper = createWrapper(['/']);
-
-      const { rerender } = renderHook(() => useStudioDataViewState(), { wrapper });
-
-      // Initial state
-      expect(mockPaginationState.pageIndex).toBe(0);
-
-      // Simulate DataView change
-      act(() => {
-        mockPaginationState = { pageIndex: 2, pageSize: 50 };
-      });
-
-      rerender();
-
-      // URL should update
-      expect(currentSearchParams.get('page')).toBe('3');
-
-      // Should not call set() in a loop - only updateUrlParams should have been called
-      // The URL→DataView sync should not trigger because DataView initiated the change
-      expect(mockPaginationSet).not.toHaveBeenCalled();
-    });
-
-    it('should sync URL to DataView when DataView did not change', () => {
-      // This test verifies the URL→DataView sync path
-      // When URL differs from DataView but DataView didn't change (e.g., browser back),
-      // the hook should call set() to sync DataView to URL
-
-      const wrapper = createWrapper(['/?page=5']);
-
-      renderHook(() => useStudioDataViewState(), { wrapper });
-
-      // Initial state from URL
-      expect(mockPaginationState.pageIndex).toBe(4);
-
-      // The set function should not have been called during normal initialization
-      // (only during URL→DataView sync after URL changes externally)
-      expect(mockPaginationSet).not.toHaveBeenCalled();
-    });
+    const defaultSort = [{ id: 'updated_at', desc: true }];
+    expect(setup({}, { defaultSort }).result.current.sorting.state).toEqual(defaultSort);
+    expect(setup({ sort: 'name' }, { defaultSort }).result.current.sorting.state).toEqual([
+      { id: 'name', desc: false },
+    ]);
   });
 
-  describe('pagination reset on sort change', () => {
-    it('should reset pagination to page 1 when sorting changes', () => {
-      const wrapper = createWrapper(['/?page=5']);
+  it('writes pagination to the URL, drops default values, and keeps unrelated params', () => {
+    const { result } = setup({ keep: 'me', sort: '-created_at' });
 
-      const { rerender } = renderHook(() => useStudioDataViewState(), { wrapper });
+    act(() => result.current.pagination.set({ pageIndex: 2, pageSize: 100 }));
+    expect(result.current.pagination.state).toEqual({ pageIndex: 2, pageSize: 100 });
+    expect(urlParams.get('page')).toBe('3');
+    expect(urlParams.get('page_size')).toBe('100');
+    expect(urlParams.get('keep')).toBe('me');
+    expect(urlParams.get('sort')).toBe('-created_at');
 
-      // Start on page 5
-      expect(mockPaginationState.pageIndex).toBe(4);
+    act(() => result.current.pagination.set((p) => ({ ...p, pageIndex: p.pageIndex + 1 })));
+    expect(urlParams.get('page')).toBe('4');
+    expect(urlParams.get('page_size')).toBe('100');
 
-      // Simulate sorting change
-      act(() => {
-        mockSortingState = [{ id: 'name', desc: true }];
-      });
+    act(() => result.current.pagination.set({ pageIndex: 0, pageSize: 50 }));
+    expect(urlParams.has('page')).toBe(false);
+    expect(urlParams.has('page_size')).toBe(false);
+    expect(urlParams.get('keep')).toBe('me');
 
-      rerender();
-
-      // Pagination should be reset - set() should have been called with pageIndex: 0
-      expect(mockPaginationSet).toHaveBeenCalledWith(expect.any(Function));
-    });
-
-    it('should not reset pagination if already on page 1', () => {
-      const wrapper = createWrapper(['/']);
-
-      const { rerender } = renderHook(() => useStudioDataViewState(), { wrapper });
-
-      // Already on page 1
-      expect(mockPaginationState.pageIndex).toBe(0);
-
-      // Simulate sorting change
-      act(() => {
-        mockSortingState = [{ id: 'name', desc: true }];
-      });
-
-      rerender();
-
-      // Should not call pagination set since already on page 0
-      expect(mockPaginationSet).not.toHaveBeenCalled();
-    });
+    act(() => result.current.pagination.set({ pageIndex: 3, pageSize: 50 }));
+    act(() => result.current.pagination.goToFirstPage());
+    expect(urlParams.has('page')).toBe(false);
   });
 
-  describe('column pinning defaults', () => {
-    it('should pass default column pinning with row-selection left and row-actions right', () => {
-      const wrapper = createWrapper(['/']);
+  it('follows external URL changes such as browser back/forward', () => {
+    const { result } = setup({ page: '3' });
+    expect(result.current.pagination.state.pageIndex).toBe(2);
 
-      renderHook(() => useStudioDataViewState(), { wrapper });
+    act(() =>
+      setUrlParams({
+        page: '5',
+        sort: '-name',
+        s: 'llama',
+        ...filtersParam([{ id: 'type', value: 's3' }]),
+      })
+    );
 
-      expect(lastDataViewOptions).toEqual(
-        expect.objectContaining({
-          columnPinning: {
-            left: ['row-selection'],
-            right: ['row-actions'],
-          },
-        })
-      );
-    });
-
-    it('should allow consumers to override column pinning via options', () => {
-      const wrapper = createWrapper(['/']);
-
-      renderHook(
-        () =>
-          useStudioDataViewState({
-            columnPinning: { left: ['custom-col'], right: [] },
-          }),
-        { wrapper }
-      );
-
-      expect(lastDataViewOptions).toEqual(
-        expect.objectContaining({
-          columnPinning: { left: ['custom-col'], right: [] },
-        })
-      );
-    });
+    expect(result.current.pagination.state.pageIndex).toBe(4);
+    expect(result.current.sorting.state).toEqual([{ id: 'name', desc: true }]);
+    expect(result.current.searchBar.state).toBe('llama');
+    expect(result.current.columnFiltering.state).toEqual([{ id: 'type', value: 's3' }]);
   });
 
-  describe('debouncedSearchBar', () => {
-    it('should return the current search bar value', () => {
-      const wrapper = createWrapper(['/']);
+  it('sorting writes the URL, resets the page, and omits a sort equal to defaultSort', () => {
+    const defaultSort = [{ id: 'created_at', desc: true }];
+    const { result } = setup({ page: '5', keep: 'me' }, { defaultSort });
 
-      const { result } = renderHook(() => useStudioDataViewState(), { wrapper });
+    act(() => result.current.sorting.set([{ id: 'name', desc: false }]));
+    expect(urlParams.get('sort')).toBe('name');
+    expect(urlParams.has('page')).toBe(false);
+    expect(urlParams.get('keep')).toBe('me');
+    expect(result.current.sorting.state).toEqual([{ id: 'name', desc: false }]);
 
-      expect(result.current.debouncedSearchBar).toBe('');
-    });
+    // Updater form is resolved against the current (URL) sorting.
+    act(() => result.current.sorting.set((prev) => prev.map((s) => ({ ...s, desc: !s.desc }))));
+    expect(urlParams.get('sort')).toBe('-name');
 
-    it('should reflect search bar state changes', () => {
-      const wrapper = createWrapper(['/']);
+    act(() => result.current.pagination.set({ pageIndex: 3, pageSize: 50 }));
+    act(() => result.current.sorting.set(defaultSort));
+    expect(urlParams.has('sort')).toBe(false);
+    expect(urlParams.has('page')).toBe(false);
+    expect(result.current.sorting.state).toEqual(defaultSort);
 
-      const { result, rerender } = renderHook(() => useStudioDataViewState(), { wrapper });
-
-      act(() => {
-        mockSearchBarState = 'test query';
-      });
-
-      rerender();
-
-      expect(result.current.debouncedSearchBar).toBe('test query');
-    });
+    // Clearing is explicit: an empty `sort` param, not a fallback to the default.
+    act(() => result.current.sorting.set([{ id: 'name', desc: false }]));
+    act(() => result.current.sorting.set([]));
+    expect(urlParams.get('sort')).toBe('');
+    expect(result.current.sorting.state).toEqual([]);
+    act(() => result.current.sorting.set(defaultSort));
+    expect(urlParams.has('sort')).toBe(false);
   });
 
-  describe('debouncedColumnFilters', () => {
-    it('should return empty array by default', () => {
-      const wrapper = createWrapper(['/']);
+  it('single-sort keeps only the primary column when writing; multiSort keeps the ordered list', () => {
+    const { result: single } = setup();
+    act(() =>
+      single.current.sorting.set([
+        { id: 'a', desc: true },
+        { id: 'b', desc: false },
+      ])
+    );
+    expect(urlParams.get('sort')).toBe('-a');
 
-      const { result } = renderHook(() => useStudioDataViewState(), { wrapper });
+    const { result: multi } = setup({}, { multiSort: true });
+    act(() =>
+      multi.current.sorting.set([
+        { id: 'cost_usd.mean', desc: true },
+        { id: 'name', desc: false },
+      ])
+    );
+    expect(urlParams.get('sort')).toBe('-cost_usd.mean,name');
+    expect(multi.current.sorting.state).toEqual([
+      { id: 'cost_usd.mean', desc: true },
+      { id: 'name', desc: false },
+    ]);
 
-      expect(result.current.debouncedColumnFilters).toEqual([]);
-    });
-
-    it('should reflect column filter state from URL', () => {
-      const filters = JSON.stringify([{ id: 'storage_type', value: 's3' }]);
-      const wrapper = createWrapper([`/?filters=${encodeURIComponent(filters)}`]);
-
-      const { result } = renderHook(() => useStudioDataViewState(), { wrapper });
-
-      expect(result.current.debouncedColumnFilters).toEqual([{ id: 'storage_type', value: 's3' }]);
-    });
+    act(() => multi.current.sorting.set((prev) => [...prev, { id: 'created', desc: true }]));
+    expect(urlParams.get('sort')).toBe('-cost_usd.mean,name,-created');
   });
 
-  describe('apiFilter', () => {
-    it('should return empty object when no searchText or filters', () => {
-      const wrapper = createWrapper(['/']);
+  it('search writes the URL, resets the page, clears selection, and feeds apiFilter.searchText', () => {
+    const { result } = setup({ page: '4', keep: 'me' });
+    expect(result.current.apiFilter).toEqual({});
 
-      const { result } = renderHook(() => useStudioDataViewState(), { wrapper });
+    act(() => result.current.rowSelection.set({ r1: true }));
+    act(() => result.current.searchBar.set('llama'));
+    expect(urlParams.get('s')).toBe('llama');
+    expect(urlParams.has('page')).toBe(false);
+    expect(urlParams.get('keep')).toBe('me');
+    expect(result.current.searchBar.state).toBe('llama');
+    expect(result.current.apiFilter).toEqual({ searchText: 'llama' });
+    expect(result.current.rowSelection.state).toEqual({});
 
-      expect(result.current.apiFilter).toEqual({});
-    });
+    act(() => result.current.searchBar.set((prev) => `${prev}-3`));
+    expect(urlParams.get('s')).toBe('llama-3');
 
-    it('should expose debounced searchBar as searchText', () => {
-      const wrapper = createWrapper(['/?s=test']);
+    act(() => result.current.searchBar.set(''));
+    expect(urlParams.has('s')).toBe(false);
+    expect(result.current.apiFilter).toEqual({});
 
-      const { result } = renderHook(() => useStudioDataViewState(), { wrapper });
+    // An empty ?s= is not a search.
+    expect(setup({ s: '' }).result.current.apiFilter).toEqual({});
+  });
 
-      expect(result.current.apiFilter.searchText).toBe('test');
-    });
+  it('column filters round-trip through the URL, reset the page, clear selection, and tolerate bad input', () => {
+    const { result } = setup({ page: '4' });
 
-    it('should not include searchText when searchBar param is present but empty', () => {
-      const wrapper = createWrapper(['/?s=']);
-
-      const { result } = renderHook(() => useStudioDataViewState(), { wrapper });
-
-      expect(result.current.apiFilter).toEqual({});
-    });
-
-    it('should map columnFilters to filter object', () => {
-      const filters = JSON.stringify([
+    act(() => result.current.rowSelection.set({ r1: true }));
+    act(() =>
+      result.current.columnFiltering.set([
         { id: 'storage_type', value: 's3' },
-        { id: 'status', value: 'active' },
-      ]);
-      const wrapper = createWrapper([`/?filters=${encodeURIComponent(filters)}`]);
+        { id: 'customization_type', value: { lora: true } },
+      ])
+    );
+    expect(decodeColumnFiltersParam(urlParams.get('filters'))).toEqual([
+      { id: 'storage_type', value: 's3' },
+      { id: 'customization_type', value: { lora: true } },
+    ]);
+    expect(result.current.columnFiltering.state).toEqual([
+      { id: 'storage_type', value: 's3' },
+      { id: 'customization_type', value: { lora: true } },
+    ]);
 
-      const { result } = renderHook(() => useStudioDataViewState(), { wrapper });
+    expect(urlParams.has('page')).toBe(false);
+    expect(result.current.rowSelection.state).toEqual({});
 
-      expect(result.current.apiFilter.filter).toEqual({
-        storage_type: 's3',
-        status: 'active',
-      });
-    });
+    act(() =>
+      result.current.columnFiltering.set((prev) => prev.filter((f) => f.id !== 'storage_type'))
+    );
+    expect(result.current.columnFiltering.state).toEqual([
+      { id: 'customization_type', value: { lora: true } },
+    ]);
 
-    it('should exclude empty and undefined filter values', () => {
-      const filters = JSON.stringify([
+    act(() => result.current.columnFiltering.set([]));
+    expect(urlParams.has('filters')).toBe(false);
+
+    expect(setup({ filters: 'not-json' }).result.current.columnFiltering.state).toEqual([]);
+  });
+
+  it('applies defaultColumnFilters without writing them to the URL', () => {
+    const defaultColumnFilters = [{ id: 'started_at', value: { $gte: '2026-01-01' } }];
+    const { result } = setup({}, { defaultColumnFilters });
+
+    expect(urlParams.has('filters')).toBe(false);
+    expect(result.current.columnFiltering.state).toEqual(defaultColumnFilters);
+    expect(result.current.apiFilter.filter).toEqual({ started_at: { $gte: '2026-01-01' } });
+
+    act(() =>
+      result.current.columnFiltering.set((prev) => [...prev, { id: 'status', value: 'ok' }])
+    );
+    expect(decodeColumnFiltersParam(urlParams.get('filters'))).toEqual([
+      ...defaultColumnFilters,
+      { id: 'status', value: 'ok' },
+    ]);
+
+    act(() => result.current.columnFiltering.set(defaultColumnFilters));
+    expect(urlParams.has('filters')).toBe(false);
+  });
+
+  it('keeps cleared defaultColumnFilters off with an empty filters param', () => {
+    const defaultColumnFilters = [{ id: 'started_at', value: { $gte: '2026-01-01' } }];
+    const { result } = setup({}, { defaultColumnFilters });
+
+    act(() => result.current.columnFiltering.set([]));
+    expect(urlParams.get('filters')).toBe('');
+    expect(result.current.columnFiltering.state).toEqual([]);
+
+    act(() => result.current.columnFiltering.set(defaultColumnFilters));
+    act(() => result.current.resetFilters());
+    expect(urlParams.get('filters')).toBe('');
+    expect(result.current.columnFiltering.state).toEqual([]);
+
+    expect(
+      setup({ filters: '' }, { defaultColumnFilters }).result.current.columnFiltering.state
+    ).toEqual([]);
+  });
+
+  it('builds apiFilter from filters and search, dropping empty values and applying filterFieldMap', () => {
+    const query = {
+      s: 'query',
+      ...filtersParam([
         { id: 'storage_type', value: 's3' },
         { id: 'empty', value: '' },
-        { id: 'undef', value: undefined },
-      ]);
-      const wrapper = createWrapper([`/?filters=${encodeURIComponent(filters)}`]);
-
-      const { result } = renderHook(() => useStudioDataViewState(), { wrapper });
-
-      expect(result.current.apiFilter.filter).toEqual({ storage_type: 's3' });
-    });
-
-    it('should exclude empty multi-select object filter values', () => {
-      const filters = JSON.stringify([
-        { id: 'storage_type', value: 's3' },
-        { id: 'customization_type', value: {} },
-      ]);
-      const wrapper = createWrapper([`/?filters=${encodeURIComponent(filters)}`]);
-
-      const { result } = renderHook(() => useStudioDataViewState(), { wrapper });
-
-      expect(result.current.apiFilter.filter).toEqual({ storage_type: 's3' });
-    });
-
-    it('should include populated multi-select object filter values', () => {
-      const filters = JSON.stringify([
+        { id: 'empty_multi', value: {} },
         { id: 'customization_type', value: { lora: true, full: true } },
-      ]);
-      const wrapper = createWrapper([`/?filters=${encodeURIComponent(filters)}`]);
+        { id: 'latency_ms', value: { $gte: 5, $lte: 10 } },
+        { id: 'evaluator-accuracy', value: { $gte: 0.8 } },
+      ]),
+    };
 
-      const { result } = renderHook(() => useStudioDataViewState(), { wrapper });
-
-      expect(result.current.apiFilter.filter).toEqual({
-        customization_type: { lora: true, full: true },
-      });
-    });
-
-    it('should include both searchText and filter when both are present', () => {
-      const filters = JSON.stringify([{ id: 'type', value: 'local' }]);
-      const wrapper = createWrapper([`/?s=query&filters=${encodeURIComponent(filters)}`]);
-
-      const { result } = renderHook(() => useStudioDataViewState(), { wrapper });
-
-      expect(result.current.apiFilter).toEqual({
-        searchText: 'query',
-        filter: { type: 'local' },
-      });
-    });
-
-    it('should remap a column filter id to its API key via filterFieldMap', () => {
-      const filters = JSON.stringify([{ id: 'latency_ms', value: { $gte: 5, $lte: 10 } }]);
-      const wrapper = createWrapper([`/?filters=${encodeURIComponent(filters)}`]);
-
-      const { result } = renderHook(
-        () => useStudioDataViewState({ filterFieldMap: { latency_ms: 'latency_ms.mean' } }),
-        { wrapper }
-      );
-
-      expect(result.current.apiFilter.filter).toEqual({
-        'latency_ms.mean': { $gte: 5, $lte: 10 },
-      });
-    });
-
-    it('should leave unmapped column filter ids under their own id', () => {
-      const filters = JSON.stringify([
-        { id: 'latency_ms', value: { $gte: 5 } },
-        { id: 'storage_type', value: 's3' },
-      ]);
-      const wrapper = createWrapper([`/?filters=${encodeURIComponent(filters)}`]);
-
-      const { result } = renderHook(
-        () => useStudioDataViewState({ filterFieldMap: { latency_ms: 'latency_ms.mean' } }),
-        { wrapper }
-      );
-
-      expect(result.current.apiFilter.filter).toEqual({
-        'latency_ms.mean': { $gte: 5 },
+    expect(setup(query).result.current.apiFilter).toEqual({
+      searchText: 'query',
+      filter: {
         storage_type: 's3',
-      });
+        customization_type: { lora: true, full: true },
+        latency_ms: { $gte: 5, $lte: 10 },
+        'evaluator-accuracy': { $gte: 0.8 },
+      },
     });
 
-    it('should remap column filter ids via a function-form filterFieldMap', () => {
-      const filters = JSON.stringify([
-        { id: 'evaluator-accuracy', value: { $gte: 0.8, $lte: 1 } },
-        { id: 'cost_usd', value: { $lte: 0.5 } },
-      ]);
-      const wrapper = createWrapper([`/?filters=${encodeURIComponent(filters)}`]);
+    // Record form: mapped ids are remapped, unmapped ids stay under their own id.
+    expect(
+      setup(query, { filterFieldMap: { latency_ms: 'latency_ms.mean' } }).result.current.apiFilter
+        .filter
+    ).toEqual({
+      storage_type: 's3',
+      customization_type: { lora: true, full: true },
+      'latency_ms.mean': { $gte: 5, $lte: 10 },
+      'evaluator-accuracy': { $gte: 0.8 },
+    });
 
-      const { result } = renderHook(
-        () =>
-          useStudioDataViewState({
-            filterFieldMap: (id) => {
-              if (id === 'cost_usd') return 'cost_usd.mean';
-              const match = id.match(/^evaluator-(.+)$/);
-              return match ? `evaluators.${match[1]}.mean` : undefined;
-            },
-          }),
-        { wrapper }
+    // Function form: a dynamic id pattern, with undefined meaning "use the id as-is".
+    expect(
+      setup(query, {
+        filterFieldMap: (id) => {
+          const match = id.match(/^evaluator-(.+)$/);
+          return match ? `evaluators.${match[1]}.mean` : undefined;
+        },
+      }).result.current.apiFilter.filter
+    ).toEqual({
+      storage_type: 's3',
+      customization_type: { lora: true, full: true },
+      latency_ms: { $gte: 5, $lte: 10 },
+      'evaluators.accuracy.mean': { $gte: 0.8 },
+    });
+  });
+
+  it('resetPagination goes back to page 1 and clears selection; page size is kept', () => {
+    const { result } = setup({ page: '3', page_size: '25', s: 'llama' });
+
+    act(() => result.current.rowSelection.set({ r1: true }));
+    act(() => result.current.resetPagination());
+    expect(result.current.pagination.state).toEqual({ pageIndex: 0, pageSize: 25 });
+    expect(urlParams.has('page')).toBe(false);
+    expect(urlParams.get('page_size')).toBe('25');
+    expect(urlParams.get('s')).toBe('llama');
+    expect(result.current.rowSelection.state).toEqual({});
+  });
+
+  it('keeps both changes when search and filters are cleared together (#4897)', () => {
+    const { result } = setup({
+      page: '3',
+      sort: '-name',
+      s: 'llama',
+      ...filtersParam([{ id: 'type', value: 's3' }]),
+    });
+
+    act(() => result.current.rowSelection.set({ r1: true }));
+    act(() => result.current.resetFilters());
+
+    expect(urlParams.has('s')).toBe(false);
+    expect(urlParams.has('filters')).toBe(false);
+    expect(urlParams.has('page')).toBe(false);
+    expect(urlParams.get('sort')).toBe('-name');
+    expect(result.current.searchBar.state).toBe('');
+    expect(result.current.columnFiltering.state).toEqual([]);
+    expect(result.current.apiFilter).toEqual({});
+    expect(result.current.rowSelection.state).toEqual({});
+  });
+
+  it('keeps both writes when search and filters are cleared in separate setters in one tick (#4897)', () => {
+    const { result } = setup({
+      page: '3',
+      s: 'llama',
+      ...filtersParam([{ id: 'type', value: 's3' }]),
+    });
+
+    act(() => {
+      result.current.columnFiltering.set([]);
+      result.current.searchBar.set('');
+    });
+
+    expect(urlParams.has('s')).toBe(false);
+    expect(urlParams.has('filters')).toBe(false);
+    expect(urlParams.has('page')).toBe(false);
+    expect(result.current.apiFilter).toEqual({});
+  });
+
+  it('keeps setter identities across URL changes so DebouncedTextInput does not replay edits', () => {
+    const { result } = setup({}, { defaultSort: [{ id: 'name', desc: false }] });
+    const before = [
+      result.current.searchBar.set,
+      result.current.columnFiltering.set,
+      result.current.sorting.set,
+      result.current.pagination.goToFirstPage,
+      result.current.pagination.set,
+      result.current.tab.set,
+    ];
+
+    act(() => result.current.pagination.set({ pageIndex: 1, pageSize: 50 }));
+    act(() => result.current.rowSelection.set({ r1: true }));
+    act(() => result.current.searchBar.set('llama'));
+
+    expect([
+      result.current.searchBar.set,
+      result.current.columnFiltering.set,
+      result.current.sorting.set,
+      result.current.pagination.goToFirstPage,
+      result.current.pagination.set,
+      result.current.tab.set,
+    ]).toEqual(before);
+  });
+
+  it('clears a selection made in the same event as resetPagination', () => {
+    const { result } = setup({ page: '3' });
+    act(() => {
+      result.current.rowSelection.set({ r1: true });
+      result.current.resetPagination();
+    });
+    expect(result.current.rowSelection.state).toEqual({});
+  });
+
+  it('clears selection when search, filters or tab change from outside the hook', () => {
+    const { result } = setup({ page: '3' }, { defaultTab: 'all' });
+
+    const changes: Record<string, string>[] = [
+      { s: 'llama' },
+      { tab: 'accepted' },
+      filtersParam([{ id: 'a', value: 1 }]),
+    ];
+    for (const change of changes) {
+      act(() => result.current.rowSelection.set({ r1: true }));
+      act(() =>
+        setUrlParams((prev) => new URLSearchParams({ ...Object.fromEntries(prev), ...change }))
       );
+      expect(result.current.rowSelection.state).toEqual({});
+    }
 
-      expect(result.current.apiFilter.filter).toEqual({
-        'evaluators.accuracy.mean': { $gte: 0.8, $lte: 1 },
-        'cost_usd.mean': { $lte: 0.5 },
-      });
-    });
-
-    it('should leave a column filter id under its own id when the function returns undefined', () => {
-      const filters = JSON.stringify([{ id: 'storage_type', value: 's3' }]);
-      const wrapper = createWrapper([`/?filters=${encodeURIComponent(filters)}`]);
-
-      const { result } = renderHook(
-        () => useStudioDataViewState({ filterFieldMap: () => undefined }),
-        { wrapper }
-      );
-
-      expect(result.current.apiFilter.filter).toEqual({ storage_type: 's3' });
-    });
+    act(() => result.current.rowSelection.set({ r1: true }));
+    act(() =>
+      setUrlParams((prev) => new URLSearchParams({ ...Object.fromEntries(prev), page: '4' }))
+    );
+    expect(result.current.rowSelection.state).toEqual({ r1: true });
   });
 
-  describe('resetFilters', () => {
-    it('should clear searchBar, columnFilters, and reset pagination', () => {
-      const filters = JSON.stringify([{ id: 'type', value: 's3' }]);
-      const wrapper = createWrapper([`/?page=3&s=test&filters=${encodeURIComponent(filters)}`]);
-
-      const { result } = renderHook(() => useStudioDataViewState(), { wrapper });
-
-      act(() => {
-        result.current.resetFilters();
-      });
-
-      expect(mockSearchBarSet).toHaveBeenCalledWith('');
-      expect(mockColumnFilteringSet).toHaveBeenCalledWith([]);
-    });
-
-    it('should return resetFilters function', () => {
-      const wrapper = createWrapper(['/']);
-
-      const { result } = renderHook(() => useStudioDataViewState(), { wrapper });
-
-      expect(typeof result.current.resetFilters).toBe('function');
-    });
+  it('keeps sorting.state stable across renders when defaultSort is an inline array', () => {
+    const { result, rerender } = renderHook(
+      () => useStudioDataViewState({ defaultSort: [{ id: 'name', desc: false }] }),
+      {
+        wrapper: ({ children }) => (
+          <MemoryRouter>
+            <UrlCapture>{children}</UrlCapture>
+          </MemoryRouter>
+        ),
+      }
+    );
+    const first = result.current.sorting.state;
+    rerender();
+    expect(result.current.sorting.state).toBe(first);
   });
 
-  describe('search bar URL sync', () => {
-    it('should initialize searchBar from URL ?s= param', () => {
-      const wrapper = createWrapper(['/?s=hello']);
+  it('resetFilters from a later page clears selection even with no filters to remove', () => {
+    const { result } = setup({ page: '3' });
 
-      renderHook(() => useStudioDataViewState(), { wrapper });
+    act(() => result.current.rowSelection.set({ r1: true }));
+    act(() => result.current.resetFilters());
 
-      expect(lastDataViewOptions).toEqual(expect.objectContaining({ searchBar: 'hello' }));
-    });
-
-    it('should update URL when searchBar changes', () => {
-      const wrapper = createWrapper(['/']);
-
-      const { rerender } = renderHook(() => useStudioDataViewState(), { wrapper });
-
-      act(() => {
-        mockSearchBarState = 'search text';
-      });
-
-      rerender();
-
-      expect(currentSearchParams.get('s')).toBe('search text');
-    });
-
-    it('should remove ?s= param when searchBar is cleared', () => {
-      const wrapper = createWrapper(['/?s=hello']);
-
-      const { rerender } = renderHook(() => useStudioDataViewState(), { wrapper });
-
-      act(() => {
-        mockSearchBarState = '';
-      });
-
-      rerender();
-
-      expect(currentSearchParams.get('s')).toBeNull();
-    });
+    expect(urlParams.get('page')).toBeNull();
+    expect(result.current.rowSelection.state).toEqual({});
   });
 
-  describe('column filters URL sync', () => {
-    it('should initialize columnFilters from URL ?filters= param', () => {
-      const filters = JSON.stringify([{ id: 'type', value: 's3' }]);
-      const wrapper = createWrapper([`/?filters=${encodeURIComponent(filters)}`]);
+  it('without defaultTab the tab stays local and the URL tab param is ignored', () => {
+    const { result } = setup({ tab: 'traces', page: '3' }, { tab: 'accepted' });
+    expect(result.current.tab.state).toBe('accepted');
 
-      renderHook(() => useStudioDataViewState(), { wrapper });
-
-      expect(lastDataViewOptions).toEqual(
-        expect.objectContaining({
-          columnFilters: [{ id: 'type', value: 's3' }],
-        })
-      );
-    });
-
-    it('should update URL when columnFilters change', () => {
-      const wrapper = createWrapper(['/']);
-
-      const { rerender } = renderHook(() => useStudioDataViewState(), { wrapper });
-
-      act(() => {
-        mockColumnFilteringState = [{ id: 'storage_type', value: 's3' }];
-      });
-
-      rerender();
-
-      const filtersParam = currentSearchParams.get('filters');
-      expect(filtersParam).toBeTruthy();
-      const decoded = JSON.parse(decodeURIComponent(filtersParam!));
-      expect(decoded).toEqual([{ id: 'storage_type', value: 's3' }]);
-    });
-
-    it('should remove ?filters= param when columnFilters are cleared', () => {
-      const filters = JSON.stringify([{ id: 'type', value: 's3' }]);
-      const wrapper = createWrapper([`/?filters=${encodeURIComponent(filters)}`]);
-
-      const { rerender } = renderHook(() => useStudioDataViewState(), { wrapper });
-
-      act(() => {
-        mockColumnFilteringState = [];
-      });
-
-      rerender();
-
-      expect(currentSearchParams.get('filters')).toBeNull();
-    });
-
-    it('should handle invalid JSON in ?filters= param', () => {
-      const wrapper = createWrapper(['/?filters=not-json']);
-
-      renderHook(() => useStudioDataViewState(), { wrapper });
-
-      expect(lastDataViewOptions).toEqual(expect.objectContaining({ columnFilters: [] }));
-    });
+    act(() => result.current.rowSelection.set({ r1: true }));
+    act(() => result.current.tab.set('rejected'));
+    expect(result.current.tab.state).toBe('rejected');
+    expect(urlParams.get('tab')).toBe('traces');
+    expect(urlParams.get('page')).toBe('3');
+    expect(result.current.rowSelection.state).toEqual({});
   });
 
-  describe('resetPagination helper', () => {
-    it('should return resetPagination function', () => {
-      const wrapper = createWrapper(['/']);
+  it('with defaultTab the tab lives in the URL; changing it resets the page and clears selection', () => {
+    expect(setup({}, { defaultTab: 'all' }).result.current.tab.state).toBe('all');
+    expect(setup({ tab: 'accepted' }, { defaultTab: 'all' }).result.current.tab.state).toBe(
+      'accepted'
+    );
 
-      const { result } = renderHook(() => useStudioDataViewState(), { wrapper });
+    const { result } = setup({ page: '3' }, { defaultTab: 'all' });
+    act(() => result.current.rowSelection.set({ r1: true }));
+    act(() => result.current.tab.set('accepted'));
+    expect(result.current.tab.state).toBe('accepted');
+    expect(urlParams.get('tab')).toBe('accepted');
+    expect(urlParams.has('page')).toBe(false);
+    expect(result.current.rowSelection.state).toEqual({});
 
-      expect(result.current.resetPagination).toBeDefined();
-      expect(typeof result.current.resetPagination).toBe('function');
+    act(() => result.current.tab.set('all'));
+    expect(urlParams.has('tab')).toBe(false);
+    expect(result.current.tab.state).toBe('all');
+
+    act(() => setUrlParams({ tab: 'rejected' }));
+    expect(result.current.tab.state).toBe('rejected');
+  });
+
+  it('keeps DataView-owned slices local: column pinning defaults and overrides', () => {
+    expect(setup().result.current.columnPinning.state).toEqual({
+      left: ['row-selection'],
+      right: ['row-actions'],
     });
+    expect(
+      setup({}, { columnPinning: { left: ['custom-col'], right: [] } }).result.current.columnPinning
+        .state
+    ).toEqual({ left: ['custom-col'], right: [] });
 
-    it('should call pagination.set when resetPagination is called and not on page 0', () => {
-      const wrapper = createWrapper(['/?page=5']);
-
-      const { result } = renderHook(() => useStudioDataViewState(), { wrapper });
-
-      // Start on page 5
-      expect(mockPaginationState.pageIndex).toBe(4);
-
-      act(() => {
-        result.current.resetPagination();
-      });
-
-      // Should have called pagination.set
-      expect(mockPaginationSet).toHaveBeenCalledWith(expect.any(Function));
-    });
-
-    it('should call rowSelection.set to clear selection when resetPagination is called', () => {
-      const wrapper = createWrapper(['/']);
-
-      const { result } = renderHook(() => useStudioDataViewState(), { wrapper });
-
-      const mockRowSelectionSet = result.current.rowSelection.set as ReturnType<typeof vi.fn>;
-
-      act(() => {
-        result.current.resetPagination();
-      });
-
-      // Should have cleared row selection
-      expect(mockRowSelectionSet).toHaveBeenCalledWith({});
-    });
-
-    it('should not call pagination.set if already on page 0', () => {
-      const wrapper = createWrapper(['/']);
-
-      const { result } = renderHook(() => useStudioDataViewState(), { wrapper });
-
-      // Already on page 0
-      expect(mockPaginationState.pageIndex).toBe(0);
-
-      act(() => {
-        result.current.resetPagination();
-      });
-
-      // Should not have called pagination.set
-      expect(mockPaginationSet).not.toHaveBeenCalled();
-    });
+    const { result } = setup({ keep: 'me' });
+    act(() => result.current.columnVisibility.set({ name: false }));
+    expect(result.current.columnVisibility.state).toEqual({ name: false });
+    expect(urlParams.toString()).toBe('keep=me');
   });
 });

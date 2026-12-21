@@ -4,14 +4,16 @@
 import { ControlledSelect } from '@nemo/common/src/components/form/ControlledSelect';
 import { ControlledSliderWithTextInput } from '@nemo/common/src/components/form/ControlledSliderWithTextInput';
 import { ControlledSwitch } from '@nemo/common/src/components/form/ControlledSwitch';
-import { RadioCard } from '@nemo/common/src/components/RadioCard';
-import { RlGRPOTrainingFinetuningType } from '@nemo/sdk/generated/customizer/schema';
+import { RlGRPOTrainingFinetuningType } from '@nemo/sdk/generated/customizer/schema/RlGRPOTrainingFinetuningType';
 import {
+  Flex,
   AccordionContent,
   AccordionItem,
   AccordionRoot,
   AccordionTrigger,
   Divider,
+  RadioGroupInput,
+  RadioGroupItem,
   RadioGroupRoot,
   Stack,
   Text,
@@ -629,6 +631,7 @@ export const GrpoParametersSection = () => {
           <Stack gap="density-md">
             <Text kind="label/bold/md">Finetuning Type</Text>
             <RadioGroupRoot
+              kind="tile"
               name="grpoFinetuningType"
               value={finetuningType ?? RlGRPOTrainingFinetuningType.all_weights}
               onValueChange={(v) =>
@@ -636,22 +639,21 @@ export const GrpoParametersSection = () => {
                   shouldValidate: true,
                 })
               }
-              className="w-full"
               disabled={disabled}
             >
               <div className="grid grid-cols-2 gap-4">
                 {GRPO_FINETUNING_TYPES.map((opt) => (
-                  <RadioCard
-                    key={opt.value}
-                    value={opt.value}
-                    label={<Text kind="body/bold/md">{opt.title}</Text>}
-                    description={
-                      <Text className="text-secondary" kind="body/regular/md">
+                  <RadioGroupItem key={opt.value}>
+                    <Stack gap="density-xs" className="flex-1">
+                      <Flex align="center" justify="between" gap="density-md">
+                        <Text kind="body/bold/md">{opt.title}</Text>
+                        <RadioGroupInput value={opt.value} />
+                      </Flex>
+                      <Text kind="body/regular/md" color="secondary">
                         {opt.description}
                       </Text>
-                    }
-                    labelSide="left"
-                  />
+                    </Stack>
+                  </RadioGroupItem>
                 ))}
               </div>
             </RadioGroupRoot>

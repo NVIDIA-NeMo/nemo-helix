@@ -12,22 +12,24 @@ from urllib.parse import urlsplit
 import httpx
 import pytest
 from fastapi import HTTPException
-from nemo_agents_plugin.jobs import gateway_proxy
 from nemo_evals.jobs.metric_resolution import (
     HelixMetricModelResolver,
     HelixMetricSecretResolver,
     gateway_models_as_job,
 )
+from nemo_helix_plugin.client import auth_proxy_server
 from nemo_helix_plugin.client.auth import StaticToken
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.models.client import AsyncModelsClient, UnroutableModelError
 from nemo_helix_plugin.models.refs import ResolvedModelReference
 from nemo_helix_plugin.virtual_models.client import AsyncVirtualModelsClient
+from nhx_evals_sdk.metrics.decision_judge import DecisionJudgeMetric
 from nhx_evals_sdk.metrics.llm_judge import LLMJudgeMetric
 from nhx_evals_sdk.metrics.ragas.metrics import TopicAdherenceMetric
 from nhx_evals_sdk.resolver_protocols import ModelResolver
 from nhx_evals_sdk.values import GenericAgent, Model, ModelRef
 from nhx_evals_sdk.values.common import SecretRef
+from nhx_evals_sdk.values.metrics import DecisionNoulQuestion
 from nhx_evals_sdk.values.scores import JSONScoreParser, RangeScore
 from pytest_httpserver import HTTPServer
 from pytest_mock import MockerFixture
@@ -143,7 +145,7 @@ def test_gateway_models_point_at_the_job_proxy_for_the_block_and_are_restored(
     monkeypatch.setenv("NHX_WORKLOAD_IDENTITY_TOKEN_FILE", "/job/proof-token")
     monkeypatch.setenv("NHX_BASE_URL", httpserver.url_for(""))
     monkeypatch.setattr(
-        gateway_proxy, "resolve_workload_exchange_provider", Mock(return_value=StaticToken("job-access-token"))
+        auth_proxy_server, "resolve_workload_exchange_provider", Mock(return_value=StaticToken("job-access-token"))
     )
     resolved = f"http://nemo-api:8080{JUDGE_ROUTE}"
     ragas = TopicAdherenceMetric(metric_mode="f1", judge_model=Model(url=resolved, name="judge"))
@@ -165,6 +167,37 @@ def test_gateway_models_point_at_the_job_proxy_for_the_block_and_are_restored(
     assert ragas._llm_model is not None and ragas._llm_model["base_url"].startswith("http://nemo-api:8080/")
 
 
+def test_a_fallback_judge_nested_in_a_metric_points_at_the_job_proxy_too(
+    monkeypatch: pytest.MonkeyPatch, httpserver: HTTPServer
+) -> None:
+    """A decision judge's fallback calls its own model, so it needs the job's identity as well."""
+    monkeypatch.delenv("NHX_PRINCIPAL", raising=False)
+    monkeypatch.setenv("NHX_WORKLOAD_IDENTITY_TOKEN_FILE", "/job/proof-token")
+    monkeypatch.setenv("NHX_BASE_URL", httpserver.url_for(""))
+    monkeypatch.setattr(
+        auth_proxy_server, "resolve_workload_exchange_provider", Mock(return_value=StaticToken("job-access-token"))
+    )
+    resolved = f"http://nemo-api:8080{JUDGE_ROUTE}"
+    decision_route = JUDGE_ROUTE.replace("judge", "decide")
+    decision = DecisionJudgeMetric(
+        model=Model(url=f"http://nemo-api:8080{decision_route}", name="decide"),
+        state_template="{{item.answer}}",
+        questions=[DecisionNoulQuestion(name="q", instructions="Is it right?")],
+        fallback=_judge(Model(url=resolved, name="judge")),
+        confidence_threshold=0.9,
+    )
+    assert decision.fallback is not None
+
+    with gateway_models_as_job([decision]):
+        proxied = urlsplit(_url(decision.fallback.model))
+        assert (proxied.hostname, proxied.path) == ("127.0.0.1", JUDGE_ROUTE)
+        moved = urlsplit(_url(decision.model))
+        assert (moved.hostname, moved.port, moved.path) == ("127.0.0.1", proxied.port, decision_route)
+
+    assert _url(decision.fallback.model) == resolved
+    assert _url(decision.model) == f"http://nemo-api:8080{decision_route}"
+
+
 def test_a_failed_rebind_still_restores_the_metrics_already_moved(
     monkeypatch: pytest.MonkeyPatch, httpserver: HTTPServer
 ) -> None:
@@ -172,7 +205,7 @@ def test_a_failed_rebind_still_restores_the_metrics_already_moved(
     monkeypatch.setenv("NHX_WORKLOAD_IDENTITY_TOKEN_FILE", "/job/proof-token")
     monkeypatch.setenv("NHX_BASE_URL", httpserver.url_for(""))
     monkeypatch.setattr(
-        gateway_proxy, "resolve_workload_exchange_provider", Mock(return_value=StaticToken("job-access-token"))
+        auth_proxy_server, "resolve_workload_exchange_provider", Mock(return_value=StaticToken("job-access-token"))
     )
     resolved = f"http://nemo-api:8080{JUDGE_ROUTE}"
     moved = _judge(Model(url=resolved, name="judge"))
@@ -398,3 +431,40 @@ def test_a_gateway_target_is_left_alone_when_the_job_has_no_identity(monkeypatch
 
     with gateway_models_as_job([], target) as called:
         assert called is target
+
+
+async def test_model_resolver_checks_an_adapter_ref_as_its_base_model() -> None:
+    """The caller needs to read the base model; the adapter is served, and checked, by the gateway."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/virtual-models/mm"):
+            body = {"name": "mm", "workspace": "default", "autoprovisioned": True, "default_model_entity": "default/mm"}
+        elif request.url.path.endswith("/models/mm"):
+            body = {
+                "id": "model-mm",
+                "name": "mm",
+                "workspace": "default",
+                "created_at": "2020-01-01T00:00:00Z",
+                "updated_at": "2020-01-01T00:00:00Z",
+            }
+        else:
+            return httpx.Response(404, json={"detail": "missing"})
+        return httpx.Response(200, json=body)
+
+    models_client = AsyncModelsClient(
+        base_url="http://nemo-api:8080",
+        workspace="default",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    checked: list[str] = []
+
+    async def authorize(method: str, path: str) -> None:
+        checked.append(path)
+
+    model = await HelixMetricModelResolver(models_client, authorize=authorize).resolve_model(
+        ModelRef(root="default/mm&adapters/default/mm-lora")
+    )
+
+    assert checked == ["/apis/models/v2/workspaces/default/models/mm"]
+    assert model.url == "http://nemo-api:8080/apis/inference-gateway/v2/workspaces/default/openai/-/v1"
+    assert model.name == "default/mm&adapters/default/mm-lora"

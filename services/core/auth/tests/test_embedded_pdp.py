@@ -3,13 +3,30 @@
 
 """Tests for the WASM policy engine."""
 
+import hashlib
+import json
+import os
+import time
 from pathlib import Path
 from queue import Queue
-from threading import Thread
+from threading import Barrier, Thread
 from typing import Any, ClassVar
+from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
+import respx
 import yaml
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from nemo_deployments_plugin.auth_proxy import build_auth_proxy_container
+from nemo_deployments_plugin.deployment_auth import plan_deployment_auth
+from nemo_deployments_plugin.entities import DeploymentConfig
+from nemo_helix_plugin.auth import AuthContext
+from nhx.common.auth.middleware import AuthorizationMiddleware
+from nhx.common.auth.workload_proxy import main as workload_proxy
+from nhx.common.config import AuthConfig
+from nhx.common.service.dependencies import get_entity_client
 from nhx.core.auth.app.embedded_pdp import (
     OPAPolicy,
     PolicyEngineError,
@@ -20,6 +37,8 @@ from nhx.core.auth.app.embedded_pdp import (
     set_policy_data,
     validate_entrypoint,
 )
+from nhx.core.files.api.v2.hf.endpoints import router as hf_router
+from wasmtime import Config, Engine, Module
 
 
 @pytest.fixture
@@ -38,7 +57,119 @@ def test_access_key_lifecycle_routes_are_available_to_authenticated_owners(
     for action in ["suspend", "unsuspend"]:
         rule = endpoints[f"/apis/auth/v2/access-keys/{{jti}}/{action}"]["post"]
         # No RBAC permission needed (self-service), but scope still gates self-escalation.
-        assert rule == {"permissions": [], "scopes": ["auth:write", "platform:write"]}
+        assert rule == {
+            "direct": {"actor_perms": []},
+            "delegated": {"actor_perms": [], "subject_perms": []},
+            "scopes": ["auth:write", "platform:write"],
+        }
+
+
+@pytest.mark.parametrize("delegated", [False, True])
+@pytest.mark.parametrize("has_group_grant", [False, True])
+@pytest.mark.parametrize("explicit_delegation", [False, True])
+def test_legacy_proxy_preserves_creator_group_authorization(
+    static_authz_data: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    delegated: bool,
+    has_group_grant: bool,
+    explicit_delegation: bool,
+) -> None:
+    creator = AuthContext(
+        principal_id="user:alice",
+        principal_groups=["research"],
+        principal_email="alice@example.test",
+        principal_account_id="account:alice",
+        principal_authz_aliases=["user:alice", "alice@example.test"],
+    )
+    if delegated:
+        creator = AuthContext(
+            principal_id="service:models",
+            principal_groups=["admins"],
+            principal_on_behalf_of=creator.principal_id,
+            principal_on_behalf_of_groups=creator.principal_groups,
+            principal_on_behalf_of_email=creator.principal_email,
+            principal_on_behalf_of_account_id=creator.principal_account_id,
+            principal_on_behalf_of_authz_aliases=creator.principal_authz_aliases,
+        )
+    with (
+        patch("nemo_deployments_plugin.deployment_auth.platform_auth_enabled", return_value=True),
+        patch(
+            "nemo_deployments_plugin.deployment_auth.is_workload_identity_token_exchange_enabled", return_value=False
+        ),
+        patch("nemo_deployments_plugin.auth_proxy.platform_auth_enabled", return_value=True),
+        patch("nemo_deployments_plugin.auth_proxy.get_qualified_image", return_value="nhx-api:test"),
+        patch("nemo_deployments_plugin.auth_proxy._upstream_base_url", return_value="http://platform.test"),
+    ):
+        plan = plan_deployment_auth(
+            service_identity="models",
+            on_behalf_of="user:alice",
+            auth_context=creator,
+            workload_name="puller",
+            workload_label="Model weight puller",
+        )
+        assert plan.error is None
+        container = build_auth_proxy_container(
+            DeploymentConfig(
+                name="puller",
+                workspace="default",
+                auth_proxy_sidecar=True,
+                auth_proxy_sidecar_identity=plan.auth_proxy_identity,
+                auth_proxy_sidecar_on_behalf_of=plan.auth_proxy_on_behalf_of if explicit_delegation else None,
+            ),
+            auth_context=creator,
+        )
+    assert container is not None
+    for env in container.env:
+        assert env.value is not None
+        monkeypatch.setenv(env.name, env.value)
+    monkeypatch.delenv("NEMO_BASE_URL", raising=False)
+    monkeypatch.delenv("NHX_WORKLOAD_IDENTITY_TOKEN_FILE", raising=False)
+    _, _, _, _, _, server = workload_proxy._build_server()
+    static_authz_data["authz"]["principals"] = {
+        "research": {"workspaces": {"default": ["Viewer"] if has_group_grant else []}},
+        "admins": {"workspaces": {"default": ["Admin"]}},
+    }
+    set_policy_data(static_authz_data)
+    path = "/apis/files/v2/hf/api/models/default/model/revision/main"
+
+    def authorize(request: httpx.Request) -> httpx.Response:
+        result = evaluate(
+            "allow",
+            {"attributes": {"request": {"http": {"method": "GET", "path": path, "headers": dict(request.headers)}}}},
+        )
+        return httpx.Response(200 if result["allowed"] else 403)
+
+    with respx.mock:
+        route = respx.get(f"http://platform.test{path}").mock(side_effect=authorize)
+        assert isinstance(server.config.app, FastAPI)
+        with TestClient(server.config.app) as client:
+            response = client.get(
+                path,
+                headers={
+                    "x-nhx-principal-on-behalf-of": "user:mallory",
+                    "x-nhx-principal-on-behalf-of-groups": "admins",
+                    "x-nhx-subject-account-id": "account:mallory",
+                    "x-nhx-subject-aliases": "user:mallory",
+                },
+            )
+    assert response.status_code == (200 if has_group_grant else 403)
+    sent = route.calls.last.request.headers
+    assert sent["x-nhx-principal-id"] == "service:models"
+    assert sent["x-nhx-principal-on-behalf-of"] == "user:alice"
+    assert sent["x-nhx-principal-on-behalf-of-groups"] == "research"
+    assert sent["x-nhx-principal-on-behalf-of-email"] == "alice@example.test"
+    assert sent["x-nhx-subject-account-id"] == "account:alice"
+    assert sent["x-nhx-subject-aliases"] == "user:alice,alice@example.test"
+
+
+def test_git_find_files_needs_the_permission_to_create_a_fileset(static_authz_data: dict[str, Any]) -> None:
+    rule = static_authz_data["authz"]["endpoints"]["/apis/files/v2/workspaces/{workspace}/git-repositories/find-files"][
+        "post"
+    ]
+    fileset_create_rule = static_authz_data["authz"]["endpoints"]["/apis/files/v2/workspaces/{workspace}/filesets"][
+        "post"
+    ]
+    assert rule == fileset_create_rule
 
 
 @pytest.fixture
@@ -67,8 +198,14 @@ def minimal_authz_data():
             },
             "endpoints": {
                 "/apis/models/v2/workspaces/{workspace_id}/models": {
-                    "get": {"permissions": ["models.read"]},
-                    "post": {"permissions": ["models.create"]},
+                    "get": {
+                        "direct": {"actor_perms": ["models.read"]},
+                        "delegated": {"actor_perms": [], "subject_perms": ["models.read"]},
+                    },
+                    "post": {
+                        "direct": {"actor_perms": ["models.create"]},
+                        "delegated": {"actor_perms": [], "subject_perms": ["models.create"]},
+                    },
                 },
             },
             "workspaces": {
@@ -76,6 +213,91 @@ def minimal_authz_data():
             },
         }
     }
+
+
+@pytest.mark.parametrize("delegated", [False, True])
+@pytest.mark.parametrize("granted_workspace", ["api", "resolve"])
+@pytest.mark.parametrize(
+    ("method", "suffix", "workspace"),
+    [
+        ("GET", "/api/models/resolve/incident", "resolve"),
+        ("GET", "/api/models/resolve/incident/revision/main", "resolve"),
+        ("GET", "/api/models/resolve/incident/tree/main", "resolve"),
+        ("POST", "/api/models/resolve/incident/paths-info/main", "resolve"),
+        ("HEAD", "/api/models/resolve/incident/revision/main", None),
+        ("GET", "/api/models/resolve/incident/weights/model.bin", None),
+        ("HEAD", "/api/models/resolve/incident/weights/model.bin", None),
+        ("GET", "/resolve/model/resolve/main/config.json", "resolve"),
+        ("HEAD", "/resolve/model/resolve/main/config.json", "resolve"),
+        ("GET", "/resolve/model/resolve/main/api/models/nested.bin", "resolve"),
+        ("HEAD", "/resolve/model/resolve/main/api/models/nested.bin", "resolve"),
+    ],
+)
+def test_hf_overlapping_routes_use_the_application_workspace(
+    static_authz_data: dict[str, Any],
+    method: str,
+    suffix: str,
+    workspace: str | None,
+    granted_workspace: str,
+    delegated: bool,
+) -> None:
+    static_authz_data["authz"]["principals"] = {"reader": {"workspaces": {granted_workspace: ["Viewer"]}}}
+    set_policy_data(static_authz_data)
+    request = {
+        "principal_id": "reader",
+        "method": method,
+        "path": f"/apis/files/v2/hf{suffix}",
+        "scopes": ["platform:read"],
+    }
+    if delegated:
+        request["principal_id"] = "system:serviceaccount:cluster:default"
+        request["on_behalf_of_principal_id"] = "reader"
+
+    result = evaluate("allow", request)
+
+    assert result["allowed"] is (workspace == granted_workspace)
+
+
+@pytest.mark.asyncio
+async def test_encoded_hf_metadata_prefix_cannot_read_another_workspace(
+    static_authz_data: dict[str, Any],
+) -> None:
+    static_authz_data["authz"]["principals"] = {"reader": {"workspaces": {"resolve": ["Viewer"]}}}
+    set_policy_data(static_authz_data)
+    decisions: list[bool] = []
+    inputs: list[dict[str, Any]] = []
+
+    def authorize(request: httpx.Request) -> httpx.Response:
+        policy_input = json.loads(request.content)["input"]
+        inputs.append(policy_input)
+        result = evaluate("allow", policy_input)
+        decisions.append(result["allowed"])
+        return httpx.Response(200, json={"result": result})
+
+    # Reaching a metadata/download handler would attempt this dependency. The
+    # reserved-prefix handler must reject the full decoded path before any read.
+    entity_lookup = MagicMock(side_effect=AssertionError("Encoded HF path reached a fileset read"))
+    app = FastAPI()
+    app.include_router(hf_router, prefix="/apis/files")
+    app.dependency_overrides[get_entity_client] = entity_lookup
+    config = AuthConfig(enabled=True, policy_decision_point_base_url="http://policy.test")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(authorize)) as pdp_client:
+        app.add_middleware(AuthorizationMiddleware, service_name="files", http_client=pdp_client)
+        with patch("nhx.common.auth.middleware.get_auth_config", return_value=config):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://files.test") as client:
+                response = await client.get(
+                    "/apis/files/v2/hf/api/models/resolve/incident/revision/main%3F/weights.bin",
+                    headers={"X-NHX-Principal-Id": "reader", "X-NHX-Scopes": "platform:read"},
+                )
+
+    assert len(inputs) == 1
+    assert inputs[0]["principal_id"] == "reader"
+    # If path normalization is corrected later, authorization may deny first.
+    # Today it can authorize truncated metadata, but routing must still reject.
+    assert response.status_code == (404 if decisions[0] else 403)
+    if response.status_code == 404:
+        assert "regular Files API" in response.json()["detail"]
+    entity_lookup.assert_not_called()
 
 
 @pytest.fixture(autouse=True)
@@ -544,6 +766,31 @@ class TestWithStaticAuthzData:
         result = evaluate("allow", {"path": "/health/live", "method": "GET"})
         assert result["allowed"] is True
 
+    @pytest.mark.parametrize(
+        ("method", "scopes", "expected"),
+        [
+            ("GET", [], False),
+            ("GET", ["openid", "profile"], False),
+            ("GET", ["platform:read"], True),
+            ("DELETE", ["platform:read"], False),
+            ("DELETE", ["platform:write"], True),
+        ],
+    )
+    def test_direct_oidc_access_requires_a_granted_api_scope(self, static_authz_data, method, scopes, expected):
+        static_authz_data["authz"]["principals"] = {"admin@test.com": {"workspaces": {"system": ["HelixAdmin"]}}}
+        set_policy_data(static_authz_data)
+        result = evaluate(
+            "allow",
+            {
+                "principal_id": "admin@test.com",
+                "path": "/apis/entities/v2/workspaces/my-ws",
+                "method": method,
+                "require_api_scope": True,
+                "scopes": scopes,
+            },
+        )
+        assert result["allowed"] is expected
+
     def test_viewer_role_has_permissions(self, static_authz_data):
         # Add a test principal with Viewer role
         static_authz_data["authz"]["principals"] = {"viewer@test.com": {"workspaces": {"my-ws": ["Viewer"]}}}
@@ -620,7 +867,11 @@ class TestWithStaticAuthzData:
             "/apis/files/v2/workspaces/{workspace}/filesets/{name}/otlp/v1/logs"
         ]["post"]
 
-        assert post_config == {"permissions": ["jobs.logs.create"], "scopes": []}
+        assert post_config == {
+            "direct": {"actor_perms": ["jobs.logs.create"]},
+            "delegated": {"actor_perms": ["jobs.logs.create"], "subject_perms": []},
+            "scopes": [],
+        }
 
 
 class TestIntakeAuthorization:
@@ -630,6 +881,8 @@ class TestIntakeAuthorization:
         static_authz_data["authz"]["principals"] = {
             "viewer@test.com": {"workspaces": {"my-ws": ["Viewer"]}},
             "editor@test.com": {"workspaces": {"my-ws": ["Editor"]}},
+            "admin@test.com": {"workspaces": {"my-ws": ["Admin"]}},
+            "platform-admin@test.com": {"workspaces": {"system": ["HelixAdmin"]}},
         }
         static_authz_data["authz"]["workspaces"] = {"my-ws": {}, "other-ws": {}}
         set_policy_data(static_authz_data)
@@ -706,6 +959,77 @@ class TestIntakeAuthorization:
         )
         assert read_scoped["allowed"] is False
 
+    @pytest.mark.parametrize(
+        ("principal", "allowed"),
+        [
+            ("viewer@test.com", False),
+            ("editor@test.com", False),
+            ("admin@test.com", True),
+            ("platform-admin@test.com", True),
+        ],
+    )
+    def test_session_delete_requires_admin(self, static_authz_data, principal, allowed):
+        self._setup_principals(static_authz_data)
+        result = evaluate(
+            "allow",
+            {
+                "principal_id": principal,
+                "method": "DELETE",
+                "path": "/apis/intake/v2/workspaces/my-ws/sessions/target",
+                "scopes": ["intake:write"],
+            },
+        )
+        assert result["allowed"] is allowed
+
+    @pytest.mark.parametrize("principal", ["admin@test.com", "platform-admin@test.com"])
+    @pytest.mark.parametrize(
+        ("scope", "allowed"),
+        [
+            ("intake:write", True),
+            ("platform:write", True),
+            ("intake:read", False),
+            ("platform:read", False),
+            ("jobs:write", False),
+        ],
+    )
+    def test_session_delete_requires_write_scope(self, static_authz_data, principal, scope, allowed):
+        self._setup_principals(static_authz_data)
+        result = evaluate(
+            "allow",
+            {
+                "principal_id": principal,
+                "method": "DELETE",
+                "path": "/apis/intake/v2/workspaces/my-ws/sessions/target",
+                "scopes": [scope],
+            },
+        )
+        assert result["allowed"] is allowed
+
+    def test_workspace_admin_cannot_delete_other_workspace_telemetry(self, static_authz_data):
+        self._setup_principals(static_authz_data)
+        result = evaluate(
+            "allow",
+            {
+                "principal_id": "admin@test.com",
+                "method": "DELETE",
+                "path": "/apis/intake/v2/workspaces/other-ws/sessions/target",
+                "scopes": ["intake:write"],
+            },
+        )
+        assert result["allowed"] is False
+
+    def test_platform_admin_can_delete_telemetry_across_workspaces(self, static_authz_data):
+        self._setup_principals(static_authz_data)
+        result = evaluate(
+            "allow",
+            {
+                "principal_id": "platform-admin@test.com",
+                "method": "DELETE",
+                "path": "/apis/intake/v2/workspaces/other-ws/sessions/target",
+            },
+        )
+        assert result["allowed"] is True
+
 
 class TestGenericEntitiesApiBlocked:
     """Verify that Viewer/Editor roles cannot access the generic Entities API.
@@ -716,55 +1040,87 @@ class TestGenericEntitiesApiBlocked:
 
     # /apis/entities/v2/entities/{id} is excluded because it has no workspace segment,
     # so the cross-workspace GET rule allows any authenticated user (tracked in #3992).
-    ENTITY_ENDPOINTS: ClassVar[list[tuple[str, str]]] = [
-        ("GET", "/apis/entities/v2/workspaces/my-ws/entities/evaluation_config"),
-        ("POST", "/apis/entities/v2/workspaces/my-ws/entities/evaluation_config"),
-        ("GET", "/apis/entities/v2/workspaces/my-ws/entities/guardrail_config/cfg-1"),
-        ("PUT", "/apis/entities/v2/workspaces/my-ws/entities/role_binding/rb-1"),
-        ("DELETE", "/apis/entities/v2/workspaces/my-ws/entities/evaluation_config/eval-1"),
+    ENTITY_ENDPOINTS: ClassVar[list[tuple[str, str, str]]] = [
+        ("GET", "/apis/entities/v2/workspaces/my-ws/entities/evaluation_config", "evaluation_config"),
+        ("POST", "/apis/entities/v2/workspaces/my-ws/entities/evaluation_config", "evaluation_config"),
+        ("GET", "/apis/entities/v2/workspaces/my-ws/entities/guardrail_config/cfg-1", "guardrail_config"),
+        ("PUT", "/apis/entities/v2/workspaces/my-ws/entities/role_binding/rb-1", "role_binding"),
+        ("DELETE", "/apis/entities/v2/workspaces/my-ws/entities/evaluation_config/eval-1", "evaluation_config"),
     ]
 
     def _setup_principals(self, static_authz_data, principals):
         static_authz_data["authz"]["principals"] = principals
         set_policy_data(static_authz_data)
 
-    @pytest.mark.parametrize("method,path", ENTITY_ENDPOINTS)
-    def test_viewer_denied(self, static_authz_data, method, path):
+    @pytest.mark.parametrize("method,path,entity_type", ENTITY_ENDPOINTS)
+    def test_viewer_denied(self, static_authz_data, method, path, entity_type):
         self._setup_principals(
             static_authz_data,
             {
                 "viewer@test.com": {"workspaces": {"my-ws": ["Viewer"]}},
             },
         )
-        result = evaluate("allow", {"principal_id": "viewer@test.com", "method": method, "path": path})
+        result = evaluate(
+            "allow",
+            {
+                "principal_id": "viewer@test.com",
+                "method": method,
+                "path": path,
+                "target": {"service": "entities", "entity_type": entity_type},
+            },
+        )
         assert result["allowed"] is False, f"Viewer should be denied {method} {path}"
 
-    @pytest.mark.parametrize("method,path", ENTITY_ENDPOINTS)
-    def test_editor_denied(self, static_authz_data, method, path):
+    @pytest.mark.parametrize("method,path,entity_type", ENTITY_ENDPOINTS)
+    def test_editor_denied(self, static_authz_data, method, path, entity_type):
         self._setup_principals(
             static_authz_data,
             {
                 "editor@test.com": {"workspaces": {"my-ws": ["Editor"]}},
             },
         )
-        result = evaluate("allow", {"principal_id": "editor@test.com", "method": method, "path": path})
+        result = evaluate(
+            "allow",
+            {
+                "principal_id": "editor@test.com",
+                "method": method,
+                "path": path,
+                "target": {"service": "entities", "entity_type": entity_type},
+            },
+        )
         assert result["allowed"] is False, f"Editor should be denied {method} {path}"
 
-    @pytest.mark.parametrize("method,path", ENTITY_ENDPOINTS)
-    def test_admin_allowed(self, static_authz_data, method, path):
+    @pytest.mark.parametrize("method,path,entity_type", ENTITY_ENDPOINTS)
+    def test_admin_allowed(self, static_authz_data, method, path, entity_type):
         self._setup_principals(
             static_authz_data,
             {
                 "admin@test.com": {"workspaces": {"system": ["HelixAdmin"]}},
             },
         )
-        result = evaluate("allow", {"principal_id": "admin@test.com", "method": method, "path": path})
+        result = evaluate(
+            "allow",
+            {
+                "principal_id": "admin@test.com",
+                "method": method,
+                "path": path,
+                "target": {"service": "entities", "entity_type": entity_type},
+            },
+        )
         assert result["allowed"] is True, f"HelixAdmin should be allowed {method} {path}"
 
-    @pytest.mark.parametrize("method,path", ENTITY_ENDPOINTS)
-    def test_service_principal_allowed(self, static_authz_data, method, path):
+    @pytest.mark.parametrize("method,path,entity_type", ENTITY_ENDPOINTS)
+    def test_service_principal_allowed(self, static_authz_data, method, path, entity_type):
         set_policy_data(static_authz_data)
-        result = evaluate("allow", {"principal_id": "service:evaluator", "method": method, "path": path})
+        result = evaluate(
+            "allow",
+            {
+                "principal_id": "service:evaluator",
+                "method": method,
+                "path": path,
+                "target": {"service": "entities", "entity_type": entity_type},
+            },
+        )
         assert result["allowed"] is True, f"Service principal should be allowed {method} {path}"
 
     def test_viewer_can_still_list_workspaces(self, static_authz_data):
@@ -918,6 +1274,7 @@ class TestPerAreaScopes:
         "/apis/models/": "models",
         "/apis/safe-synthesizer/": "safe-synthesizer",
         "/apis/secrets/": "secrets",
+        "/apis/studio/": "studio",
     }
 
     READ_METHODS: ClassVar[set[str]] = {"get", "head"}
@@ -926,6 +1283,7 @@ class TestPerAreaScopes:
     # POST endpoints that are semantically read operations (e.g. query endpoints).
     # These correctly use :read scopes despite being POST methods.
     READ_POST_ENDPOINTS: ClassVar[set[str]] = {
+        "/apis/files/v2/hf/api/models/{workspace}/{name}/paths-info/{revision}",
         "/apis/files/v2/workspaces/{workspace}/filesets/{name}/otlp/v1/logs/query",
     }
 
@@ -1028,7 +1386,8 @@ class TestPerAreaScopes:
         ws_endpoint = static_authz_data["authz"]["endpoints"].get("/apis/entities/v2/workspaces", {})
         post_config = ws_endpoint.get("post", {})
         assert post_config.get("scopes") == ["entities:write", "platform:write"]
-        assert post_config.get("permissions") == ["workspaces.create"]
+        assert post_config["direct"]["actor_perms"] == ["workspaces.create"]
+        assert post_config["delegated"] == {"actor_perms": [], "subject_perms": ["workspaces.create"]}
 
     def test_audit_workspace_endpoints_have_audit_scopes(self, static_authz_data):
         """All workspace-scoped audit endpoints should have audit:read/audit:write scopes."""
@@ -1081,9 +1440,18 @@ class TestWasmNativeBuiltins:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scope", ["evaluator:read", "evaluator:write"])
-@pytest.mark.parametrize("workspace", ["source", "inaccessible"])
-async def test_taskset_task_read_authorizer_preserves_caller_access(static_authz_data, monkeypatch, scope, workspace):
+@pytest.mark.parametrize(
+    ("scope", "method", "path", "allowed"),
+    [
+        ("evaluator:read", "GET", "/apis/evals/v2/workspaces/source/tasks/task", True),
+        ("evaluator:write", "GET", "/apis/evals/v2/workspaces/source/tasks/task", False),
+        ("evaluator:read", "GET", "/apis/evals/v2/workspaces/inaccessible/tasks/task", False),
+        ("evaluator:write", "GET", "/apis/evals/v2/workspaces/inaccessible/tasks/task", False),
+        ("evaluator:write", "POST", "/apis/jobs/v2/workspaces/source/jobs", False),
+        ("evaluator:write jobs:write", "POST", "/apis/files/v2/workspaces/source/filesets", False),
+    ],
+)
+async def test_request_authorizer_preserves_caller_access(static_authz_data, monkeypatch, scope, method, path, allowed):
     """Exercise the injected authorizer against real policy, not a canned 403 response."""
     from fastapi import HTTPException
     from nhx.common.auth.client import AuthClient, AuthorizationResult
@@ -1096,7 +1464,11 @@ async def test_taskset_task_read_authorizer_preserves_caller_access(static_authz
     data["principals"] = {"member@test.com": {"workspaces": {"source": ["TaskReader"]}}}
     data["roles"]["TaskReader"] = {"permissions": ["evaluator.tasks.read"]}
     data["endpoints"]["/apis/evals/v2/workspaces/{workspace}/tasks/{name}"] = {
-        "get": {"permissions": ["evaluator.tasks.read"], "scopes": ["evaluator:read", "platform:read"]}
+        "get": {
+            "direct": {"actor_perms": ["evaluator.tasks.read"]},
+            "delegated": {"actor_perms": [], "subject_perms": ["evaluator.tasks.read"]},
+            "scopes": ["evaluator:read", "platform:read"],
+        }
     }
     set_policy_data(static_authz_data)
 
@@ -1112,11 +1484,225 @@ async def test_taskset_task_read_authorizer_preserves_caller_access(static_authz
     try:
         request = Request({"type": "http", "headers": [(b"x-nhx-scopes", scope.encode())]})
         check = get_request_authorizer(request)
-        if scope == "evaluator:read" and workspace == "source":
-            await check("GET", f"/apis/evals/v2/workspaces/{workspace}/tasks/task")
+        if allowed:
+            await check(method, path)
         else:
             with pytest.raises(HTTPException) as denied:
-                await check("GET", f"/apis/evals/v2/workspaces/{workspace}/tasks/task")
+                await check(method, path)
             assert denied.value.status_code == 403
+            assert denied.value.detail == f"Access denied for {method} {path}"
     finally:
         auth_client_context.reset(token)
+
+
+def test_policy_snapshot_rejects_shorthand_before_publication() -> None:
+    with pytest.raises(ValueError, match="shorthand"):
+        set_policy_data({"authz": {"endpoints": {"/api/x": {"get": {"permissions": []}}}}})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("preloaded", [False, True])
+async def test_policy_reload_only_publishes_complete_document(static_authz_data, monkeypatch, preloaded):
+    """Neither cold nor warm reload publishes incomplete static bootstrap data."""
+    import nhx.core.auth.app.embedded_pdp.data as pdp_data
+
+    full = {**static_authz_data, "authz": {**static_authz_data["authz"], "principals": {"admin@example.com": {}}}}
+
+    async def read():
+        return []
+
+    async def build(*, role_bindings):
+        assert role_bindings == []
+        return full
+
+    applied: list[bool] = []
+
+    def record(data):
+        applied.append(bool(data["authz"].get("principals")))
+        set_policy_data(data)
+
+    if preloaded:
+        set_policy_data(full)
+    monkeypatch.setattr(pdp_data, "_read_role_bindings", read)
+    monkeypatch.setattr(pdp_data, "build_authorization_data", build)
+    monkeypatch.setattr(pdp_data, "set_policy_data", record)
+
+    assert await pdp_data.load_policy_data()
+    assert applied == [True]
+
+
+def _with_custom_section(wasm: bytes, payload: bytes) -> bytes:
+    """Append a custom section: it changes the module's bytes but not what the policy does."""
+    name = b"nhx-test"
+    body = bytes([len(name)]) + name + payload
+    assert len(body) < 0x80, "one-byte LEB128 section size"
+    return wasm + b"\x00" + bytes([len(body)]) + body
+
+
+class TestPolicyModuleCache:
+    """The policy module is compiled once per process, not once per OPAPolicy."""
+
+    ALLOWED_REQUEST: ClassVar[dict[str, str]] = {
+        "principal_id": "test@example.com",
+        "path": "/apis/models/v2/workspaces/test-workspace/models",
+        "method": "GET",
+    }
+
+    @pytest.fixture
+    def compiled(self, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+        """Record the SHA-256 of every module the engine compiles."""
+        import nhx.core.auth.app.embedded_pdp.engine as pe
+
+        compiled: list[str] = []
+
+        class CountingModule(Module):
+            def __init__(self, engine: Engine, wasm: str | bytes) -> None:
+                compiled.append(hashlib.sha256(wasm.encode() if isinstance(wasm, str) else wasm).hexdigest())
+                super().__init__(engine, wasm)
+
+        monkeypatch.setattr(pe, "Module", CountingModule)
+        return compiled
+
+    @pytest.fixture
+    def policy_wasm(self) -> bytes:
+        from nhx.core.auth.app.embedded_pdp import ensure_embedded_policy_wasm
+
+        return ensure_embedded_policy_wasm().read_bytes()
+
+    def test_policies_from_one_file_share_one_compile(
+        self, tmp_path: Path, policy_wasm: bytes, compiled: list[str], minimal_authz_data: dict[str, Any]
+    ) -> None:
+        path = tmp_path / "policy.wasm"
+        path.write_bytes(policy_wasm)
+
+        first = OPAPolicy(str(path))
+        second = OPAPolicy(str(path))
+
+        assert compiled == [hashlib.sha256(policy_wasm).hexdigest()]
+        assert first.store is not second.store
+        for policy in (first, second):
+            policy.set_data(minimal_authz_data)
+            assert policy.evaluate(self.ALLOWED_REQUEST)[0]["result"]["allowed"] is True
+
+    def test_rebuilt_file_is_compiled_again(self, tmp_path: Path, policy_wasm: bytes, compiled: list[str]) -> None:
+        """OPA builds stamp policy.wasm with mtime 0, so a rebuild can keep the file's mtime and size."""
+        path = tmp_path / "policy.wasm"
+        before = _with_custom_section(policy_wasm, b"a")
+        after = _with_custom_section(policy_wasm, b"b")
+
+        path.write_bytes(before)
+        os.utime(path, (0, 0))
+        OPAPolicy(str(path))
+        stat_before = path.stat()
+
+        path.write_bytes(after)
+        os.utime(path, (0, 0))
+        assert (path.stat().st_mtime_ns, path.stat().st_size) == (stat_before.st_mtime_ns, stat_before.st_size)
+        OPAPolicy(str(path))
+        OPAPolicy(str(path))
+
+        assert compiled == [hashlib.sha256(before).hexdigest(), hashlib.sha256(after).hexdigest()]
+
+    def test_concurrent_first_use_builds_one_engine(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, policy_wasm: bytes
+    ) -> None:
+        """Threads that build their first policies at once share one Engine, so no module meets a foreign Store."""
+        import nhx.core.auth.app.embedded_pdp.engine as pe
+
+        real_engine = pe.Engine
+        built: list[Engine] = []
+
+        def slow_engine(config: Config) -> Engine:
+            time.sleep(0.05)  # widen the window in which a second thread can also find no Engine
+            engine = real_engine(config)
+            built.append(engine)
+            return engine
+
+        monkeypatch.setattr(pe, "Engine", slow_engine)
+        monkeypatch.setattr(pe, "_engine", None)
+        path = tmp_path / "policy.wasm"
+        path.write_bytes(policy_wasm)
+        barrier = Barrier(2)
+        errors: Queue[BaseException] = Queue()
+
+        def build_policy() -> None:
+            barrier.wait()
+            try:
+                OPAPolicy(str(path))
+            except BaseException as exc:
+                errors.put(exc)
+
+        threads = [Thread(target=build_policy) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        assert errors.empty(), errors.get()
+        assert len(built) == 1
+
+
+@pytest.mark.parametrize(
+    "method,suffix,permission",
+    [
+        ("PUT", "", "prepare"),
+        ("POST", "/publish", "publish"),
+        ("POST", "/cancel", "cancel"),
+    ],
+)
+@pytest.mark.parametrize("delegated", [False, True])
+def test_group_attempt_routes_require_service_actor(static_authz_data, method, suffix, permission, delegated):
+    path = f"/apis/jobs/v2/workspaces/my-ws/jobs/job-1/attempts/att-1{suffix}"
+    static_authz_data["authz"]["principals"] = {
+        "editor@test.com": {"workspaces": {"my-ws": ["Editor", "JobsController"]}},
+    }
+    set_policy_data(static_authz_data)
+    assert static_authz_data["authz"]["roles"]["JobsController"]["service_only"] is True
+    assert f"jobs.attempts.{permission}" in static_authz_data["authz"]["roles"]["JobsController"]["permissions"]
+    request = {"principal_id": "service:jobs", "method": method, "path": path}
+    if delegated:
+        request["on_behalf_of_principal_id"] = "editor@test.com"
+    assert evaluate("allow", request)["allowed"] is True
+    request["principal_id"] = "editor@test.com"
+    request.pop("on_behalf_of_principal_id", None)
+    assert evaluate("allow", request)["allowed"] is False
+
+
+@pytest.mark.parametrize("delegated", [False, True])
+@pytest.mark.parametrize("subject_can_create", [False, True])
+def test_group_member_creation_requires_service_actor(static_authz_data, delegated, subject_can_create):
+    static_authz_data["authz"]["principals"] = {
+        "submitter": {"workspaces": {"my-ws": ["Editor"] if subject_can_create else ["Viewer"]}},
+        "human": {"workspaces": {"my-ws": ["Editor", "JobsController"]}},
+    }
+    set_policy_data(static_authz_data)
+    request = {
+        "principal_id": "service:jobs",
+        "method": "PUT",
+        "path": "/apis/jobs/v2/workspaces/my-ws/job-groups/group-1/members/0/job",
+    }
+    if delegated:
+        request["on_behalf_of_principal_id"] = "submitter"
+    # Both policy and handler enforce the submitter's current create grant.
+    assert evaluate("allow", request)["allowed"] is (not delegated or subject_can_create)
+    request["principal_id"] = "human"
+    request.pop("on_behalf_of_principal_id", None)
+    assert evaluate("allow", request)["allowed"] is False
+
+
+@pytest.mark.parametrize("delegated", [False, True])
+@pytest.mark.parametrize("method,suffix", [("PATCH", "members"), ("PUT", "admissions/attempt")])
+def test_group_member_reports_require_service_actor(static_authz_data, delegated, method, suffix):
+    static_authz_data["authz"]["principals"] = {"human": {"workspaces": {"my-ws": ["Editor", "JobsController"]}}}
+    set_policy_data(static_authz_data)
+    request = {
+        "principal_id": "service:jobs",
+        "method": method,
+        "path": f"/apis/jobs/v2/workspaces/my-ws/job-groups/group-1/{suffix}",
+    }
+    if delegated:
+        request["on_behalf_of_principal_id"] = "human"
+    assert evaluate("allow", request)["allowed"] is True
+    request["principal_id"] = "human"
+    request.pop("on_behalf_of_principal_id", None)
+    assert evaluate("allow", request)["allowed"] is False

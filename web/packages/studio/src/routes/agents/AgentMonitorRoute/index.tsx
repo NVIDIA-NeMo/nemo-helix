@@ -94,11 +94,15 @@ export const AgentMonitorRoute: FC = () => {
     const names = new Set<string>();
     for (const page of agentsListQuery.data?.pages ?? []) {
       for (const agent of page.data ?? []) {
-        if (agent.name) names.add(agent.name);
+        if (agent.name) {
+          names.add(agent.name);
+        }
       }
     }
     for (const run of runs) {
-      if (run.agent) names.add(run.agent);
+      if (run.agent) {
+        names.add(run.agent);
+      }
     }
     return Array.from(names)
       .sort()
@@ -114,7 +118,9 @@ export const AgentMonitorRoute: FC = () => {
   }, [agentOptions]);
 
   const filteredRuns = useMemo(() => {
-    if (agentFilter.length === 0) return runs;
+    if (agentFilter.length === 0) {
+      return runs;
+    }
     const allowed = new Set(agentFilter);
     return runs.filter((r) => r.agent && allowed.has(r.agent));
   }, [runs, agentFilter]);
@@ -145,6 +151,7 @@ export const AgentMonitorRoute: FC = () => {
               value={agentFilter}
               onValueChange={setAgentFilter}
               onScrollToBottom={loadMoreAgents}
+              loading={agentsListQuery.isLoading || agentsListQuery.isFetchingNextPage}
               placeholder="All agents"
               aria-label="Filter by agent"
             />
@@ -159,6 +166,8 @@ export const AgentMonitorRoute: FC = () => {
           runs={filteredRuns}
           isFetching={isFetching}
           error={displayError}
+          workspace={workspace}
+          agentName={agentFilter.length === 1 ? agentFilter[0] : undefined}
           onRetry={() => {
             void filesListQuery.refetch();
             void runsQuery.refetch();

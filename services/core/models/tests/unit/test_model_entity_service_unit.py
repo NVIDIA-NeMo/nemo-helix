@@ -12,16 +12,18 @@ import pytest
 from nemo_helix_plugin.files.metadata import FilesetMetadata
 from nemo_helix_plugin.files.storage_config import HuggingfaceStorageConfig, LocalStorageConfig, NGCStorageConfig
 from nemo_helix_plugin.files.types import FilesetFileOutput, FilesetOutput, ListFilesetFilesResponse
+from nemo_helix_plugin.models.types import UpdateModelMetadataRequest
 from nhx.common.api.common import Page, PaginationData
 from nhx.common.api.filter import ComparisonOperation, FilterOperator, LogicalOperation
 from nhx.common.api.parsed_filter import ParsedFilter
 from nhx.common.entities import ALL_WORKSPACES
-from nhx.common.entities.client import EntityClient, EntityNotFoundError
+from nhx.common.entities.client import EntityClient, EntityConflictError, EntityNotFoundError
 from nhx.core.models.api.service.model_entity_service import (
     ModelEntityService,
     _model_to_model_entity,
     _repo_id_matches_trusted,
     expand_bare_fileset_equality,
+    expand_bare_provider_names,
 )
 from nhx.core.models.api.v2.models import is_trusted_repo_id
 from nhx.core.models.config import config
@@ -32,6 +34,7 @@ from nhx.core.models.schemas import (
     LinearLayerSpec,
     MambaConfig,
     ModelEntity,
+    ModelMetadata,
     ModelSpec,
     MoEConfig,
     SlidingWindowConfig,
@@ -545,6 +548,124 @@ async def test_update_model_entity_can_clear_backend_format(model_entity_service
 
 
 @pytest.mark.asyncio
+async def test_update_model_entity_sets_metadata(model_entity_service, mock_entity_client, sample_model):
+    mock_entity_client.list = AsyncMock(return_value=_empty_adapters_page())
+    mock_entity_client.update.side_effect = lambda model: model
+    metadata = ModelMetadata(
+        display_name="Llama 3.1 8B Instruct",
+        capabilities=["tool_calling"],
+        input_modalities=["text"],
+        context_length=131072,
+        sources=["models.dev"],
+    )
+
+    result = await model_entity_service.update_model_entity(
+        sample_model, "default", "test-model", UpdateModelEntityRequest(metadata=metadata)
+    )
+
+    assert sample_model.metadata == metadata
+    assert result is not None
+    assert result.metadata == metadata
+
+
+@pytest.mark.asyncio
+async def test_update_model_metadata_rejects_stale_database_version(
+    model_entity_service, mock_entity_client, sample_model
+) -> None:
+    mock_entity_client.get_by_id.return_value = sample_model
+    request = UpdateModelMetadataRequest(
+        metadata=ModelMetadata(display_name="Stale metadata"),
+        expected_db_version=sample_model.db_version + 1,
+    )
+
+    with pytest.raises(EntityConflictError, match="Model changed since it was read"):
+        await model_entity_service.update_model_metadata(sample_model.workspace, sample_model.id, request)
+
+    mock_entity_client.update.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_update_model_metadata_does_not_resolve_a_replacement_by_name(
+    model_entity_service, mock_entity_client, sample_model
+) -> None:
+    mock_entity_client.get.return_value = sample_model
+    mock_entity_client.get_by_id.side_effect = EntityNotFoundError("Original model was deleted")
+    request = UpdateModelMetadataRequest(
+        metadata=ModelMetadata(display_name="Stale metadata"),
+        expected_db_version=sample_model.db_version,
+    )
+
+    with pytest.raises(EntityNotFoundError):
+        await model_entity_service.update_model_metadata(sample_model.workspace, "deleted-model-id", request)
+
+    mock_entity_client.get_by_id.assert_awaited_once_with(Model, "deleted-model-id")
+    mock_entity_client.get.assert_not_awaited()
+    mock_entity_client.update.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_update_model_metadata_rejects_a_model_from_another_workspace(
+    model_entity_service, mock_entity_client, sample_model
+) -> None:
+    mock_entity_client.get_by_id.return_value = sample_model
+    request = UpdateModelMetadataRequest(metadata=ModelMetadata(), expected_db_version=sample_model.db_version)
+
+    with pytest.raises(EntityNotFoundError):
+        await model_entity_service.update_model_metadata("another-workspace", sample_model.id, request)
+
+    mock_entity_client.update.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_update_model_metadata_uses_the_current_model_id_and_version(
+    model_entity_service, mock_entity_client, sample_model
+) -> None:
+    mock_entity_client.get_by_id.return_value = sample_model
+    metadata = ModelMetadata(display_name="Current metadata")
+    request = UpdateModelMetadataRequest(metadata=metadata, expected_db_version=sample_model.db_version)
+
+    await model_entity_service.update_model_metadata(sample_model.workspace, sample_model.id, request)
+
+    mock_entity_client.get_by_id.assert_awaited_once_with(Model, sample_model.id)
+    mock_entity_client.update.assert_awaited_once_with(sample_model)
+    assert sample_model.metadata == metadata
+    assert sample_model.db_version == request.expected_db_version
+
+
+@pytest.mark.asyncio
+async def test_update_model_entity_without_metadata_keeps_existing(
+    model_entity_service, mock_entity_client, sample_model
+):
+    existing = ModelMetadata(display_name="Existing", sources=[])
+    sample_model.metadata = existing
+    mock_entity_client.list = AsyncMock(return_value=_empty_adapters_page())
+    mock_entity_client.update.side_effect = lambda model: model
+
+    result = await model_entity_service.update_model_entity(
+        sample_model, "default", "test-model", UpdateModelEntityRequest(description="changed")
+    )
+
+    assert result is not None
+    assert result.metadata == existing
+
+
+@pytest.mark.asyncio
+async def test_update_model_entity_clears_metadata_with_explicit_null(
+    model_entity_service, mock_entity_client, sample_model
+):
+    sample_model.metadata = ModelMetadata(display_name="Existing", sources=[])
+    mock_entity_client.list = AsyncMock(return_value=_empty_adapters_page())
+    mock_entity_client.update.side_effect = lambda model: model
+
+    result = await model_entity_service.update_model_entity(
+        sample_model, "default", "test-model", UpdateModelEntityRequest(metadata=None)
+    )
+
+    assert result is not None
+    assert result.metadata is None
+
+
+@pytest.mark.asyncio
 async def test_update_model_entity_non_verbose_keeps_adapters(model_entity_service, mock_entity_client, sample_model):
     """Non-verbose update should still fetch adapters and strip linear_layers."""
     sample_model.spec = create_model_spec(with_default_linear_layer=True)
@@ -858,6 +979,37 @@ async def test_list_model_entities_uses_all_workspaces_for_adapter_lookup(
     assert mock_entity_client.list.call_count == 2
     assert mock_entity_client.list.call_args_list[0].kwargs["workspace"] == "default"
     assert mock_entity_client.list.call_args_list[1].kwargs["workspace"] == ALL_WORKSPACES
+
+
+@pytest.mark.parametrize("listing", [False, True])
+async def test_workspace_limited_model_reads_only_query_local_adapters(
+    model_entity_service, mock_entity_client, sample_model, listing
+):
+    same_workspace = create_adapter_entity(parent=sample_model, name="local", workspace="default")
+    outside_workspace = create_adapter_entity(parent=sample_model, name="outside", workspace="other-ws")
+    mock_entity_client.get.return_value = sample_model
+
+    async def list_entities(entity_type, *, workspace, **kwargs):
+        if entity_type is Model:
+            return _adapters_page([sample_model])
+        if workspace == "default":
+            return _adapters_page([same_workspace])
+        return _adapters_page([same_workspace, outside_workspace])
+
+    mock_entity_client.list.side_effect = list_entities
+    if listing:
+        page = await model_entity_service.list_model_entities(
+            workspace="default", parsed_filter=ParsedFilter(operation=None), workspace_only=True
+        )
+        result = page.data[0]
+    else:
+        result = await model_entity_service.get_model_entity("default", sample_model.name, workspace_only=True)
+    assert result is not None
+    assert [(adapter.workspace, adapter.name) for adapter in result.adapters] == [("default", "local")]
+    call = mock_entity_client.list.await_args
+    assert call is not None
+    assert call.args[0] is Adapter
+    assert call.kwargs["workspace"] == "default"
 
 
 @pytest.mark.asyncio
@@ -1726,3 +1878,33 @@ def test_qualified_fileset_filter_stays_exact():
 def test_all_workspaces_fileset_filter_stays_exact():
     operation = ComparisonOperation(operator=FilterOperator.EQ, field="data.fileset", value="llama")
     assert expand_bare_fileset_equality(operation, ALL_WORKSPACES) is operation
+
+
+def _provider_filter(operator: FilterOperator, value: Any) -> ComparisonOperation:
+    return ComparisonOperation(operator=operator, field="data.model_providers", value=value)
+
+
+def test_bare_provider_filter_matches_the_name_and_the_workspace_name():
+    expanded = expand_bare_provider_names(_provider_filter(FilterOperator.CONTAINS, "nim"), "default")
+    assert expanded == _provider_filter(FilterOperator.ELEM_MATCH, {"$in": ["nim", "default/nim"]})
+
+
+def test_bare_provider_names_in_a_list_are_qualified_alongside_the_rest():
+    operation = LogicalOperation(
+        operator=FilterOperator.NOT,
+        operations=[_provider_filter(FilterOperator.ELEM_MATCH, {"$in": ["other/a", "nim"]})],
+    )
+    assert expand_bare_provider_names(operation, "default") == LogicalOperation(
+        operator=FilterOperator.NOT,
+        operations=[_provider_filter(FilterOperator.ELEM_MATCH, {"$in": ["other/a", "nim", "default/nim"]})],
+    )
+
+
+def test_qualified_provider_filter_stays_exact():
+    operation = _provider_filter(FilterOperator.CONTAINS, "default/nim")
+    assert expand_bare_provider_names(operation, "default") is operation
+
+
+def test_all_workspaces_provider_filter_stays_exact():
+    operation = _provider_filter(FilterOperator.CONTAINS, "nim")
+    assert expand_bare_provider_names(operation, ALL_WORKSPACES) is operation

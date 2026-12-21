@@ -64,9 +64,13 @@ export const previewFlag = (
     .string()
     .optional()
     .transform((val): PreviewFlagValue => {
-      if (!val) return defaultValue;
+      if (!val) {
+        return defaultValue;
+      }
       const lower = val.toLowerCase();
-      if (lower === PREVIEW) return PREVIEW;
+      if (lower === PREVIEW) {
+        return PREVIEW;
+      }
       return lower === 'true';
     }),
 });
@@ -111,7 +115,7 @@ export const numberFlag = (envVar: string, defaultValue?: number): FlagDescripto
 /**
  * Parse feature flags from environment config.
  * @param definitions - Flag definitions object
- * @param env - Environment config (usually import.meta.env)
+ * @param env - Environment config (usually readAllEnv() from @nemo/runtime-config)
  * @returns Parsed feature flags object
  * @throws Error if any required flags are missing
  */

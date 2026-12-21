@@ -26,6 +26,7 @@ from nemo_helix_plugin.auth import AuthContext as PluginAuthContext
 from nemo_helix_plugin.capabilities import CapabilityUnavailableError, probe_docker
 from nemo_helix_plugin.client.errors import NemoClientError
 from nemo_helix_plugin.client.errors import NotFoundError as ClientNotFoundError
+from nemo_helix_plugin.jobs.constants import NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR
 from nemo_helix_plugin.jobs.execution_profiles import (
     DockerJobExecutionProfile as PluginDockerJobExecutionProfile,
 )
@@ -51,7 +52,6 @@ from nhx.common.auth import (
     WorkloadDelegationError,
     WorkloadDelegationScope,
     build_docker_opaque_workload_delegation,
-    docker_delegation_name,
     get_workload_delegation_audience,
 )
 from nhx.common.config import get_platform_config, nhx_user_data_dir
@@ -63,6 +63,7 @@ from nhx.common.jobs.constants import (
     DEFAULT_NEMO_JOB_STEP_CONFIG_FILE_PATH,
     DEFAULT_TASK_STORAGE_PATH,
     EPHEMERAL_TASK_STORAGE_PATH_ENVVAR,
+    NEMO_JOB_ARTIFACT_BASE_PATH_ENVVAR,
     NEMO_JOB_ATTEMPT_ID_ENVVAR,
     NEMO_JOB_FILESET_ENVVAR,
     NEMO_JOB_ID_ENVVAR,
@@ -96,9 +97,15 @@ from nhx.core.jobs.app.constants import (
     JOB_TYPE_STORAGE_CLEANUP,
     JOB_USES_PERSISTENT_STORAGE_LABEL,
     JOB_WORKSPACE_ID_LABEL,
+    RESUMED_AT,
 )
 from nhx.core.jobs.app.ctx import JobContext
-from nhx.core.jobs.app.lifecycle import describe_paused_exit, image_digest_updates, pause_deadline_exceeded
+from nhx.core.jobs.app.lifecycle import (
+    describe_paused_exit,
+    image_digest_updates,
+    parse_timestamp,
+    pause_deadline_exceeded,
+)
 from nhx.core.jobs.app.providers import (
     ComputeResources,
     CPUExecutionProvider,
@@ -107,6 +114,7 @@ from nhx.core.jobs.app.providers import (
 from nhx.core.jobs.app.schemas import HelixJobStepSpec
 from nhx.core.jobs.controllers.backends.base import (
     NHX_JOB_LAUNCHER_OTLP_LOGS_ENDPOINT_ENVVAR,
+    STOPPED_STEP_STATUSES,
     WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR,
     WORKLOAD_IDENTITY_TOKEN_FILE_PATH,
     WORKLOAD_IDENTITY_VOLUME_PATH,
@@ -116,10 +124,11 @@ from nhx.core.jobs.controllers.backends.base import (
     get_logs_endpoint_from_fileset,
     is_workload_identity_token_exchange_enabled,
     resolve_gpu_job_shm_size,
+    resolve_launcher_image,
     resolve_task_image,
     staleness_error_message,
     step_ttl_seconds_active,
-    validate_no_reserved_managed_job_environment_variable_names,
+    validate_step_environment,
 )
 from nhx.core.jobs.controllers.backends.exceptions import (
     FailedToScheduleError,
@@ -130,9 +139,11 @@ from nhx.core.jobs.controllers.backends.exceptions import (
 from nhx.core.jobs.controllers.backends.workload_tokens import (
     build_token_archive,
     create_authenticated_workload_delegation_store,
+    step_service_attributes,
 )
 from opentelemetry import trace
 from pydantic import Field
+from requests.exceptions import RequestException
 
 import docker
 from docker import from_env as docker_from_env
@@ -171,6 +182,8 @@ DOCKER_STOP_TIMEOUT = int(os.getenv("NEMO_JOBS_DEFAULT_DOCKER_STOP_TIMEOUT", "30
 NHX_JOBS_DOCKER_OWNER_ID_ENVVAR = "NHX_JOBS_DOCKER_OWNER_ID"
 DOCKER_WORKLOAD_IDENTITY_TOKEN_FILE_LABEL = "nhx.nvidia.com/workload_identity_token_file"
 DOCKER_WORKLOAD_IDENTITY_VOLUME_LABEL = "nhx.nvidia.com/workload_identity_volume"
+DOCKER_WORKLOAD_DELEGATION_ID_LABEL = "nhx.nvidia.com/workload_delegation_id"
+DOCKER_RESUMED_AT_LABEL = "nhx.nvidia.com/resumed_at"
 
 
 ProviderT = TypeVar("ProviderT", CPUExecutionProvider, GPUExecutionProvider)
@@ -187,6 +200,27 @@ def _resolve_jobs_controller_instance_id() -> str:
 
     owner_source = f"nhx-data-dir:{nhx_user_data_dir().expanduser().resolve()}"
     return hashlib.sha256(owner_source.encode("utf-8")).hexdigest()[:32]
+
+
+def _no_launcher_error(path: str, image: str, reason: str) -> FailedToScheduleError:
+    message = (
+        f"No jobs-launcher for the job container: {path} is not on this machine and could not be copied from "
+        f"{image} ({reason}). Set the execution profile's launcher_image, or launcher_tool_path to a built "
+        "jobs-launcher."
+    )
+    return FailedToScheduleError(message, error_details={"message": message})
+
+
+def _launcher_archive(launcher: bytes) -> io.BytesIO:
+    """*launcher* as a tar archive of one executable ``jobs-launcher``, for ``Container.put_archive``."""
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w") as tar:
+        info = tarfile.TarInfo(name="jobs-launcher")
+        info.size = len(launcher)
+        info.mode = 0o755
+        tar.addfile(info, io.BytesIO(launcher))
+    archive.seek(0)
+    return archive
 
 
 @dataclass(frozen=True, slots=True)
@@ -239,6 +273,9 @@ class DockerJobBackend(JobBackend[ProviderT, DockerJobExecutionProfileConfig], G
         self._jobs_controller_instance_id = _resolve_jobs_controller_instance_id()
         self._container_start_admission = threading.BoundedSemaphore(DOCKER_CONTAINER_START_WORKERS)
         self._container_run_threadpool = ThreadPoolExecutor(max_workers=DOCKER_CONTAINER_START_WORKERS)
+        # The jobs-launcher copied out of each launcher image, so each image is read once.
+        self._launchers_from_images: dict[str, bytes] = {}
+        self._launchers_from_images_lock = threading.Lock()
         # Short probe first — avoid docker.from_env(timeout=180) hanging when the
         # daemon is down. CapabilityUnavailableError is soft-skipped by the registry.
         probe = probe_docker()
@@ -306,6 +343,7 @@ class DockerJobBackend(JobBackend[ProviderT, DockerJobExecutionProfileConfig], G
             raise JobStorageError("Docker workload identity requires a job auth_context for on-behalf-of delegation")
 
         auth_context = PluginAuthContext.model_validate(step.auth_context.model_dump(mode="python", exclude_none=True))
+        auth_context.service_attributes = step_service_attributes(step)
         delegation, proof_token = build_docker_opaque_workload_delegation(
             scope=WorkloadDelegationScope(
                 workload_workspace=step.workspace,
@@ -315,12 +353,13 @@ class DockerJobBackend(JobBackend[ProviderT, DockerJobExecutionProfileConfig], G
             workload_audience=get_workload_delegation_audience(),
             workload_generation=f"{step.attempt_id}/{step.id}",
             job_id=step.job,
+            job_uid=step.job_id,  # as the Kubernetes backend sets it
             attempt_id=step.attempt_id,
             step_id=step.id,
             auth_context=auth_context,
             ttl_seconds_active=step_ttl_seconds_active(step, self._execution_profile_config.ttl_seconds_active),
         )
-        self._workload_delegation_store.register(
+        saved = self._workload_delegation_store.register(
             delegation,
             require_opaque_subject_token_hash=True,
         )
@@ -332,68 +371,51 @@ class DockerJobBackend(JobBackend[ProviderT, DockerJobExecutionProfileConfig], G
         finally:
             if not token_written:
                 self._try_revoke_workload_delegation(
-                    delegation.name,
+                    saved.id,
                     reason="token provisioning failure",
                     cause=sys.exception(),
                 )
 
-        return delegation.name
+        return saved.id
 
     def _try_revoke_workload_delegation(
         self,
-        delegation_name: str | None,
+        delegation_id: str | None,
         *,
         reason: str,
         cause: BaseException | None = None,
     ) -> Exception | None:
-        if not delegation_name:
+        if not delegation_id:
             return None
 
         try:
-            self._workload_delegation_store.revoke(delegation_name)
+            self._workload_delegation_store.revoke_by_id(delegation_id)
         except _WORKLOAD_DELEGATION_CLEANUP_ERRORS as exc:
             logger.exception(
                 "Failed to revoke Docker workload delegation",
-                extra={"delegation_name": delegation_name, "reason": reason},
+                extra={"delegation_id": delegation_id, "reason": reason},
             )
             if cause is not None:
-                cause.add_note(f"Failed to revoke Docker workload delegation {delegation_name} after {reason}: {exc!r}")
+                cause.add_note(f"Failed to revoke Docker workload delegation {delegation_id} after {reason}: {exc!r}")
             return exc
         return None
 
-    def _workload_delegation_name_for_step(self, step: HelixJobStepWithContext) -> str:
-        return docker_delegation_name(
-            workload_workspace=step.workspace,
-            job_id=step.job,
-            attempt_id=step.attempt_id,
-            step_id=step.id,
-        )
+    def _try_revoke_container_delegation(self, container: Container, *, reason: str) -> None:
+        delegation_id = self._workload_delegation_id_from_container(container)
+        if delegation_id is None:
+            return
+        try:
+            self._workload_delegation_store.revoke_for_docker_container(delegation_id, container.id)
+        except _WORKLOAD_DELEGATION_CLEANUP_ERRORS:
+            logger.exception(
+                "Failed to revoke container workload delegation",
+                extra={"delegation_id": delegation_id, "container_id": container.id, "reason": reason},
+            )
 
     @staticmethod
-    def _workload_delegation_name_from_container(container: Container) -> str | None:
-        labels = container.labels or {}
-        if DOCKER_WORKLOAD_IDENTITY_TOKEN_FILE_LABEL not in labels:
-            return None
-
-        workload_workspace = labels.get(JOB_WORKSPACE_ID_LABEL)
-        job_id = labels.get(JOB_ID_LABEL)
-        attempt_id = labels.get(JOB_ATTEMPT_ID_LABEL)
-        step_id = labels.get(JOB_STEP_ID_LABEL)
-        if not isinstance(workload_workspace, str) or not workload_workspace:
-            return None
-        if not isinstance(job_id, str) or not job_id:
-            return None
-        if not isinstance(attempt_id, str) or not attempt_id:
-            return None
-        if not isinstance(step_id, str) or not step_id:
-            return None
-
-        return docker_delegation_name(
-            workload_workspace=workload_workspace,
-            job_id=job_id,
-            attempt_id=attempt_id,
-            step_id=step_id,
-        )
+    def _workload_delegation_id_from_container(container: Container) -> str | None:
+        delegation_id = (container.labels or {}).get(DOCKER_WORKLOAD_DELEGATION_ID_LABEL)
+        return delegation_id if isinstance(delegation_id, str) and delegation_id else None
 
     def _write_workload_identity_subject_token(self, volume_name: str, token: str) -> None:
         storage_config = self._execution_profile_config.storage
@@ -464,6 +486,15 @@ class DockerJobBackend(JobBackend[ProviderT, DockerJobExecutionProfileConfig], G
             and labels.get(JOB_CONTROLLER_INSTANCE_ID_LABEL) == self._jobs_controller_instance_id
         )
 
+    @staticmethod
+    def _matches_step_identity(container: Container, step: HelixJobStepWithContext) -> bool:
+        labels = container.labels or {}
+        return (
+            labels.get(JOB_WORKSPACE_ID_LABEL) == step.workspace
+            and labels.get(JOB_ATTEMPT_ID_LABEL) == step.attempt_id
+            and labels.get(JOB_STEP_ID_LABEL) == step.id
+        )
+
     def _cleanup_container_filters(self) -> dict[str, list[str]]:
         return {
             "label": [
@@ -520,7 +551,7 @@ class DockerJobBackend(JobBackend[ProviderT, DockerJobExecutionProfileConfig], G
             except DockerException:
                 logger.exception("Failed to clean up task storage volume", extra={"volume_name": volume_name})
 
-    def reclaim_persistent_storage(self, workspace: str, job: str) -> bool:
+    def reclaim_persistent_storage(self, workspace: str, job: str, *, job_id: str) -> bool:
         if not self.cleanup_job_persistent_storage(workspace, job):
             raise JobStorageError(f"Could not reclaim persistent storage of job {workspace}/{job}")
         return True
@@ -878,10 +909,7 @@ chmod -R 777 {job_vol}/{storage_subpath}
 
         # Profile-level env vars first (e.g. HOME=/tmp); system, step, and shared env override these
         env = self._execution_profile_config.env.copy()
-        validate_no_reserved_managed_job_environment_variable_names(
-            (envvar.name for envvar in step_spec.environment or []),
-            source="Job step environment keys",
-        )
+        validate_step_environment(step_spec.environment or [], source="Job step environment keys")
 
         # identify the task using a uuid.  In docker, there's only one task per step.
         # because parallelism and completions are not supported.
@@ -894,6 +922,7 @@ chmod -R 777 {job_vol}/{storage_subpath}
                 NEMO_JOB_TASK_ENVVAR: task_id,
                 NEMO_JOB_WORKSPACE_ENVVAR: step.workspace,
                 NEMO_JOB_FILESET_ENVVAR: step.fileset,
+                NEMO_JOB_ARTIFACT_BASE_PATH_ENVVAR: step.artifact_base_path or "",
                 EPHEMERAL_TASK_STORAGE_PATH_ENVVAR: DEFAULT_TASK_STORAGE_PATH,
                 CONFIG_TASK_STORAGE_PATH_ENVVAR: DEFAULT_CONFIG_STORAGE_PATH,
                 NEMO_JOB_STEP_CONFIG_FILE_PATH_ENVVAR: DEFAULT_NEMO_JOB_STEP_CONFIG_FILE_PATH,
@@ -904,6 +933,8 @@ chmod -R 777 {job_vol}/{storage_subpath}
                     step.workspace,
                     step.fileset,
                 ),
+                # Prevent an image ENV from enabling the Kubernetes task I/O exporter here.
+                NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR: "",
                 # Inject secret environment variable mappings for the jobs-launcher to fetch
                 NEMO_JOB_SECRETS_ENVVAR: self.get_secrets_environment_variable_for_injection(step),
             }
@@ -983,7 +1014,7 @@ chmod -R 777 {job_vol}/{storage_subpath}
             if not submitted:
                 if container_args is not None:
                     self._try_revoke_workload_delegation(
-                        container_args.get("_nhx_workload_delegation_name"),
+                        container_args.get("_nhx_workload_delegation_id"),
                         reason="container scheduling failure",
                         cause=sys.exception(),
                     )
@@ -1001,6 +1032,7 @@ chmod -R 777 {job_vol}/{storage_subpath}
         return JobUpdate(
             status=HelixJobStatus.PENDING,
             status_details={"message": "Container schedule pending, checking for existing image and container"},
+            placement_task_id=task_id,
         )
 
     def _prepare_container_args_for_start(
@@ -1040,7 +1072,7 @@ chmod -R 777 {job_vol}/{storage_subpath}
             step_config_json=step_config_json,
             workload_identity_volume_name=workload_identity_volume_name,
         )
-        workload_delegation_name = None
+        workload_delegation_id = None
         logger.debug(
             "Docker job storage ensured",
             extra={
@@ -1063,6 +1095,9 @@ chmod -R 777 {job_vol}/{storage_subpath}
             JOB_STEP_ID_LABEL: step.id,
             JOB_TYPE_LABEL: JOB_TYPE_JOB,
         }
+
+        if resumed_at := (step.status_details or {}).get(RESUMED_AT):
+            labels[DOCKER_RESUMED_AT_LABEL] = resumed_at
 
         # Mark container if it uses persistent storage so we can clean it up later
         if job_storage_mount != "":
@@ -1102,11 +1137,12 @@ chmod -R 777 {job_vol}/{storage_subpath}
         if workload_identity_volume_name is not None:
             workload_identity_prepared = False
             try:
-                workload_delegation_name = self._prepare_workload_identity_for_step(
+                workload_delegation_id = self._prepare_workload_identity_for_step(
                     step=step,
                     workload_identity_volume_name=workload_identity_volume_name,
                 )
-                container_args["_nhx_workload_delegation_name"] = workload_delegation_name
+                container_args["_nhx_workload_delegation_id"] = workload_delegation_id
+                labels[DOCKER_WORKLOAD_DELEGATION_ID_LABEL] = workload_delegation_id
                 workload_identity_prepared = True
             finally:
                 if not workload_identity_prepared:
@@ -1121,7 +1157,7 @@ chmod -R 777 {job_vol}/{storage_subpath}
         finally:
             if not configured:
                 self._try_revoke_workload_delegation(
-                    workload_delegation_name,
+                    workload_delegation_id,
                     reason="container scheduling failure",
                     cause=sys.exception(),
                 )
@@ -1205,23 +1241,73 @@ chmod -R 777 {job_vol}/{storage_subpath}
             )
         return is_cancelling_or_pausing
 
-    def get_jobs_launcher_binary(self) -> io.BytesIO | None:
-        """Get a copy of the jobs-launcher binary as a tar stream to include in the job container."""
-        jobs_launcher_stream = None
-        if os.path.exists(self._execution_profile_config.launcher_tool_path):
-            jobs_launcher_stream = io.BytesIO()
-            with (
-                tarfile.open(fileobj=jobs_launcher_stream, mode="w") as tar,
-                open(self._execution_profile_config.launcher_tool_path, "rb") as f,
-            ):
-                file_data = f.read()
-                tarinfo = tarfile.TarInfo(name="jobs-launcher")
-                tarinfo.size = len(file_data)
-                tarinfo.mode = 0o755  # Make it executable
-                tar.addfile(tarinfo, io.BytesIO(file_data))
-            jobs_launcher_stream.seek(0)
-            return jobs_launcher_stream
-        return None
+    def get_jobs_launcher_binary(self) -> io.BytesIO:
+        """The jobs-launcher as a tar archive of one executable ``jobs-launcher``, to put in a job container.
+
+        It is read from ``launcher_tool_path`` on this machine when it is there: the platform runs in its API image,
+        or a source checkout built it. Otherwise it is copied out of the launcher image at that same path, as the
+        Kubernetes backends do. A job container without it has no logs in the job logs API and none of its Secrets,
+        so when neither has it, scheduling fails.
+        """
+        path = self._execution_profile_config.launcher_tool_path
+        if os.path.isfile(path):
+            with open(path, "rb") as f:
+                return _launcher_archive(f.read())
+        image = resolve_launcher_image(self._execution_profile_config.launcher_image)
+        with self._launchers_from_images_lock:
+            # Keyed by the image the tag points at on the daemon, so pulling a fixed image under the same tag
+            # takes effect for the next job.
+            image_id = self._local_image_id(image)
+            launcher = self._launchers_from_images.get(image_id) if image_id is not None else None
+            if launcher is None:
+                launcher = self._copy_launcher_from_image(image, path)
+                if (image_id := self._local_image_id(image)) is not None:
+                    self._launchers_from_images[image_id] = launcher
+        return _launcher_archive(launcher)
+
+    def _local_image_id(self, image: str) -> str | None:
+        """The ID of the image *image* names on the daemon, or None when it is not there."""
+        try:
+            return self._client.images.get(image).id
+        except (DockerException, RequestException):
+            return None
+
+    def _copy_launcher_from_image(self, image: str, path: str) -> bytes:
+        """Read the file at *path* in *image*, from a container created from it and never started."""
+        started_at = time.monotonic()
+        container = None
+        launcher: bytes | None = None
+        try:
+            container_args = {
+                "image": image,
+                # Never run; an entrypoint only lets Docker create a container from an image that has none.
+                "entrypoint": [path],
+                "name": f"jobs-launcher-copy-{uuid.uuid4().hex[:12]}",
+                # Marks it as the platform's if it outlives this method, like the other helper containers.
+                "labels": {JOB_MANAGED_BY_LABEL: JOB_MANAGED_BY_JOBS_CONTROLLER},
+            }
+            container = self._create_container_with_image_pull(container_args=container_args, image=image).container
+            chunks, _ = container.get_archive(path)
+            with tarfile.open(fileobj=io.BytesIO(b"".join(chunks))) as archive:
+                member = next((m for m in archive.getmembers() if m.isfile()), None)
+                extracted = archive.extractfile(member) if member is not None else None
+                launcher = extracted.read() if extracted is not None else None
+        # A dropped daemon connection while the archive streams raises a requests error, not a DockerException.
+        except (DockerException, RequestException, tarfile.TarError) as error:
+            raise _no_launcher_error(path, image, str(error)) from error
+        finally:
+            if container is not None:
+                try:
+                    container.remove(force=True)
+                except DockerException:
+                    logger.warning("Could not remove the container the jobs-launcher was copied from", exc_info=True)
+        if not launcher:
+            raise _no_launcher_error(path, image, "it is not a file there")
+        logger.info(
+            "Copied the jobs-launcher from the launcher image",
+            extra={"image": image, "path": path, "duration_seconds": time.monotonic() - started_at},
+        )
+        return launcher
 
     def run_container(
         self,
@@ -1236,13 +1322,13 @@ chmod -R 777 {job_vol}/{storage_subpath}
             if submitted_to_threadpool_at is not None:
                 log_extra["queue_delay_seconds"] = time.monotonic() - submitted_to_threadpool_at
             logger.debug("Docker run_container worker started", extra=log_extra)
-            workload_delegation_name = container_args.get("_nhx_workload_delegation_name")
+            workload_delegation_id = container_args.get("_nhx_workload_delegation_id")
             try:
                 self._run_container_in_thread(step, container_args)
             except FailedToScheduleError as e:
                 logger.exception("Failed to schedule container for job step")
                 self._try_revoke_workload_delegation(
-                    workload_delegation_name,
+                    workload_delegation_id,
                     reason="container scheduling failure",
                     cause=e,
                 )
@@ -1257,16 +1343,20 @@ chmod -R 777 {job_vol}/{storage_subpath}
                     )
                 except Exception:
                     logger.exception("Failed to persist scheduling error for job step")
-                if self._remove_container_after_failed_schedule(step, reason="scheduling_error"):
+                if self._remove_container_after_failed_schedule(
+                    step, reason="scheduling_error", container_args=container_args
+                ):
                     self._release_step_resources(step, reason="scheduling_error")
             except Exception as e:
                 logger.exception("Unexpected error while scheduling container for job step")
                 self._try_revoke_workload_delegation(
-                    workload_delegation_name,
+                    workload_delegation_id,
                     reason="container scheduling failure",
                     cause=e,
                 )
-                if self._remove_container_after_failed_schedule(step, reason="unexpected_scheduling_error"):
+                if self._remove_container_after_failed_schedule(
+                    step, reason="unexpected_scheduling_error", container_args=container_args
+                ):
                     self._release_step_resources(step, reason="unexpected_scheduling_error")
             finally:
                 self._container_start_admission.release()
@@ -1318,7 +1408,7 @@ chmod -R 777 {job_vol}/{storage_subpath}
         container_args: dict,
         status: HelixJobStatus,
         status_details: dict,
-        workload_delegation_name: str | None,
+        workload_delegation_id: str | None,
     ) -> Container | None:
         image = container_args["image"]
         try:
@@ -1355,7 +1445,7 @@ chmod -R 777 {job_vol}/{storage_subpath}
             logger.debug("Checking for cancellation or pausing before creating container after image pull")
             if self.cancel_scheduling(step):
                 self._try_revoke_workload_delegation(
-                    workload_delegation_name,
+                    workload_delegation_id,
                     reason="container scheduling cancellation",
                 )
                 return None
@@ -1385,19 +1475,37 @@ chmod -R 777 {job_vol}/{storage_subpath}
             ) from e
 
     def _remove_stopped_container_before_scheduling(self, step: HelixJobStepWithContext) -> None:
-        """Remove a stopped container left with this step's name, with its task volumes.
+        """Remove a stopped container or a previous resume's leftover workload and its task volumes.
 
         Resume and rerun create a container with the same name. A failed removal defers
         scheduling to a later tick. A container owned by another jobs controller is never
         removed, so the step cannot start again.
         """
         container = self.get_container(step)
-        if container is None or container.status not in ("exited", "dead"):
+        if container is None:
             return
         if not self._is_container_owned_by_this_controller(container):
             raise FailedToScheduleError(
                 f"Container '{container.name}' belongs to another jobs controller, so the step cannot start again"
             )
+        if (
+            container.labels.get(JOB_WORKSPACE_ID_LABEL) != step.workspace
+            or container.labels.get(JOB_ID_LABEL) != step.job
+        ):
+            raise FailedToScheduleError(f"Container '{container.name}' does not belong to this job")
+        if container.status not in ("exited", "dead"):
+            if not self._matches_step_identity(container, step):
+                # A rerun can arrive before the previous attempt's cleanup sweep.
+                raise SchedulingDeferred(f"Waiting for the previous step container '{container.name}' to exit")
+            # A failed pause stop can leave a live container which the start worker
+            # would otherwise adopt. Replace it *before* resuming: a cleanup sweep
+            # that observed PAUSED can then only stop the old immutable Docker ID.
+            if step.status != HelixJobStatus.RESUMING:
+                return
+            resumed_at = parse_timestamp((step.status_details or {}).get(RESUMED_AT))
+            container_resume = parse_timestamp(container.labels.get(DOCKER_RESUMED_AT_LABEL))
+            if resumed_at is None or (container_resume is not None and container_resume >= resumed_at):
+                return
         if not self._remove_container_before_resource_release(step, container, reason="reschedule"):
             raise SchedulingDeferred(f"Waiting to remove the previous container '{container.name}'")
 
@@ -1454,16 +1562,23 @@ chmod -R 777 {job_vol}/{storage_subpath}
             )
         return True
 
-    def _remove_container_after_failed_schedule(self, step: HelixJobStepWithContext, *, reason: str) -> bool:
+    def _remove_container_after_failed_schedule(
+        self, step: HelixJobStepWithContext, *, reason: str, container_args: dict | None = None
+    ) -> bool:
         container = self.get_container(step)
-        if container is None:
+        if container is None or not self._matches_step_identity(container, step):
+            # A same-name collision isn't a workload or GPU allocation for this step. With no container of this
+            # step, removing one does not remove the task volumes prepared for it, so remove them here.
+            task = ((container_args or {}).get("labels") or {}).get(JOB_TASK_ID_LABEL)
+            if task:
+                self.cleanup_task_storage_volumes(step.workspace, step.job, task)
             return True
         return self._remove_container_before_resource_release(step, container, reason=reason)
 
     def _run_container_in_thread(self, step: HelixJobStepWithContext, container_args: dict):
         status_details = {}
         status = HelixJobStatus.PENDING
-        workload_delegation_name = container_args.pop("_nhx_workload_delegation_name", None)
+        workload_delegation_id = container_args.pop("_nhx_workload_delegation_id", None)
 
         # If a request to pause or cancel came in while we were waiting for scheduling loop,
         # cancel scheduling the container
@@ -1479,7 +1594,7 @@ chmod -R 777 {job_vol}/{storage_subpath}
                 },
             )
             self._try_revoke_workload_delegation(
-                workload_delegation_name,
+                workload_delegation_id,
                 reason="container scheduling cancellation",
             )
             return
@@ -1505,6 +1620,13 @@ chmod -R 777 {job_vol}/{storage_subpath}
                 "duration_seconds": time.monotonic() - get_container_started_at,
             },
         )
+        if container is not None and (
+            not self._is_container_owned_by_this_controller(container)
+            or not self._matches_step_identity(container, step)
+        ):
+            raise FailedToScheduleError(
+                f"Refusing to adopt an existing container '{container.name}' for a different step"
+            )
         if container is not None and container.status in ("exited", "dead"):
             # schedule_single_container removes a stopped container before submitting, so this
             # only sees one that stopped since. Creating over it would fail on the name.
@@ -1512,12 +1634,16 @@ chmod -R 777 {job_vol}/{storage_subpath}
                 raise FailedToScheduleError(f"Could not remove the previous container '{container.name}'")
             container = None
         if container is not None:
+            if workload_delegation_id is not None:
+                raise FailedToScheduleError(
+                    "Refusing to adopt an existing container while workload identity is enabled"
+                )
             logger.info("Container already exists, not creating a new one", extra={"container_name": container.name})
         else:
             # Container not found, create it
             logger.debug("Creating container for job step")
 
-            # Find the jobs launcher binary inside this running python container and also include it in the job container
+            # The job container runs its entrypoint under the jobs-launcher, which exports its logs and Secrets.
             launcher_lookup_started_at = time.monotonic()
             jobs_launcher_stream = self.get_jobs_launcher_binary()
             logger.debug(
@@ -1525,52 +1651,49 @@ chmod -R 777 {job_vol}/{storage_subpath}
                 extra={
                     "job": step.job,
                     "step": step.name,
-                    "found": jobs_launcher_stream is not None,
                     "duration_seconds": time.monotonic() - launcher_lookup_started_at,
                 },
             )
-            if jobs_launcher_stream is not None:
-                # Modify the container entrypoint and command to use the jobs-launcher
-                original_entrypoint = container_args.get("entrypoint", [])
-                container_args["entrypoint"] = ["/jobs-launcher", "run", "--"] + original_entrypoint
-                logger.debug("Jobs launcher found, will be included in container")
-            else:
-                logger.warning(
-                    "Jobs launcher not found, container will use original entrypoint",
-                    extra={"launcher_tool_path": self._execution_profile_config.launcher_tool_path},
-                )
+            original_entrypoint = container_args.get("entrypoint", [])
+            container_args["entrypoint"] = ["/jobs-launcher", "run", "--"] + original_entrypoint
 
             container = self._create_job_step_container(
                 step=step,
                 container_args=container_args,
                 status=status,
                 status_details=status_details,
-                workload_delegation_name=workload_delegation_name,
+                workload_delegation_id=workload_delegation_id,
             )
             if container is None:
                 return
 
-            # Insert the jobs-launcher into the container if the launcher exists
-            if jobs_launcher_stream is not None:
+            if workload_delegation_id is not None:
                 try:
-                    put_archive_started_at = time.monotonic()
-                    container.put_archive(path="/", data=jobs_launcher_stream)
-                    logger.debug(
-                        "Jobs launcher inserted into container successfully",
-                        extra={
-                            "job": step.job,
-                            "step": step.name,
-                            "container_name": container.name,
-                            "duration_seconds": time.monotonic() - put_archive_started_at,
-                        },
-                    )
-                except APIError as e:
-                    raise FailedToScheduleError(
-                        "Failed to insert jobs-launcher into container",
-                        error_details={"message": f"Failed to add jobs-launcher to job container: {e}"},
-                    ) from e
+                    self._workload_delegation_store.bind_docker_container(workload_delegation_id, container.id)
+                except Exception as exc:
+                    message = "Failed to persist Docker workload delegation binding"
+                    raise FailedToScheduleError(message, error_details={"message": message}) from exc
 
-        # At this point we now have container created successfully, including the jobs launcher container if applicable
+            # Insert the jobs-launcher into the container
+            try:
+                put_archive_started_at = time.monotonic()
+                container.put_archive(path="/", data=jobs_launcher_stream)
+                logger.debug(
+                    "Jobs launcher inserted into container successfully",
+                    extra={
+                        "job": step.job,
+                        "step": step.name,
+                        "container_name": container.name,
+                        "duration_seconds": time.monotonic() - put_archive_started_at,
+                    },
+                )
+            except APIError as e:
+                raise FailedToScheduleError(
+                    "Failed to insert jobs-launcher into container",
+                    error_details={"message": f"Failed to add jobs-launcher to job container: {e}"},
+                ) from e
+
+        # At this point we now have container created successfully, including the jobs launcher
         logger.info("Created container for job step", extra={"container_name": container.name})
 
         # If a request to pause or cancel came in while we were waiting for scheduling loop,
@@ -1588,7 +1711,7 @@ chmod -R 777 {job_vol}/{storage_subpath}
                 },
             )
             self._try_revoke_workload_delegation(
-                workload_delegation_name,
+                workload_delegation_id,
                 reason="container scheduling cancellation",
             )
             return
@@ -1700,6 +1823,27 @@ chmod -R 777 {job_vol}/{storage_subpath}
             return self.sync_pausing(step, container)
         else:
             raise ValueError(f"Unhandled job status during sync: {step.status}")
+
+    def stop_after_placement_conflict(self, step: HelixJobStepWithContext, update: JobUpdate) -> None:
+        # The name is reused across workspaces and resumes. Stop only the Docker
+        # object labelled with the task UUID generated by this schedule call.
+        if not update.placement_task_id:
+            return
+        try:
+            container = self.get_container(step)
+            if (
+                container is not None
+                and self._is_container_owned_by_this_controller(container)
+                and self._matches_step_identity(container, step)
+                and container.labels.get(JOB_TASK_ID_LABEL) == update.placement_task_id
+            ):
+                container.stop(timeout=DOCKER_STOP_TIMEOUT)
+        except NotFound:
+            pass  # The identified container is already gone.
+        except DockerException:
+            logger.warning(
+                "Could not stop Docker placement %s; cleanup will retry", update.placement_task_id, exc_info=True
+            )
 
     def get_container(self, step: HelixJobStepWithContext) -> Container | None:
         container_name = self.name_for_step(step)
@@ -1873,6 +2017,12 @@ chmod -R 777 {job_vol}/{storage_subpath}
                     error_details={"message": "Container not owned by this jobs controller"},
                 )
             try:
+                if not self._matches_step_identity(container, step):
+                    # No container for this step: never stop or update the task of
+                    # another workspace or attempt just because its name matches.
+                    return JobUpdate(
+                        status=HelixJobStatus.CANCELLED, status_details={"message": "No matching step container"}
+                    )
                 logger.debug(
                     "Stopping container for job step", extra={"container_name": container.name, "step_name": step.name}
                 )
@@ -1886,8 +2036,10 @@ chmod -R 777 {job_vol}/{storage_subpath}
                         extra={"container_name": container.name},
                     )
                     return self.create_step_update(step, container)
-                else:
-                    raise e
+                # A failed stop is not a failed workload. Retry on the next sync;
+                # already-stopped placement races are retried by cleanup_steps.
+                logger.warning("Could not stop Docker container %s; will retry", container.id, exc_info=True)
+                return JobUpdate(status=HelixJobStatus.CANCELLING, status_details={"message": "Retrying Docker stop"})
 
     @staticmethod
     def parse_docker_timestamp(timestamp: str | None) -> DockerTimestampParseResult:
@@ -2013,10 +2165,7 @@ chmod -R 777 {job_vol}/{storage_subpath}
         """Record the container's status on its task, and revoke its delegation once it is terminal."""
         task_id = self.get_label_from_container(container, JOB_TASK_ID_LABEL)
         if status in HelixJobStatus.terminals() and self._should_enable_workload_identity_for_step(step):
-            self._try_revoke_workload_delegation(
-                self._workload_delegation_name_for_step(step),
-                reason="terminal status",
-            )
+            self._try_revoke_container_delegation(container, reason="terminal status")
 
         logger.debug(
             "Docker container status mapped to platform status",
@@ -2134,16 +2283,45 @@ chmod -R 777 {job_vol}/{storage_subpath}
                     container_args["mem_limit"] = memory_limit
 
             if limits.cpu is not None:
-                cpu_limit = limits.cpu
-                # Convert CPU format - Docker expects float/int
-                if cpu_limit.endswith("m"):
-                    # Convert millicores to cores
-                    cpu_cores = int(float(cpu_limit[:-1]) / 1000)
-                    container_args["cpu_count"] = cpu_cores
-                else:
-                    container_args["cpu_count"] = int(cpu_limit)
+                nano_cpus = self._docker_nano_cpus(limits.cpu)
+                if nano_cpus > 0:
+                    container_args["nano_cpus"] = nano_cpus
 
         return container_args
+
+    def _docker_nano_cpus(self, cpu_limit: str) -> int:
+        """Convert a Kubernetes CPU quantity (``"500m"``, ``"2.5"``, ``"4"``) to Docker ``nano_cpus``.
+
+        Kubernetes enforces a CPU limit as a CFS quota, which is what ``nano_cpus`` (``docker run
+        --cpus``) sets. Docker's ``cpu_count`` is Windows-only and ignored by Linux daemons. Docker
+        rejects a quota above the daemon's CPU count, whereas Kubernetes accepts a limit above node
+        capacity and never reaches it, so the quota is capped at the daemon's CPU count. Docker also
+        rejects any quota when the daemon has no CFS quota support (e.g. rootless without the cpu
+        cgroup controller), so the limit is skipped there, as it was before.
+        """
+        # Lazy: importing ``kubernetes`` costs ~2s of platform startup.
+        from kubernetes.utils import parse_quantity
+
+        cores = parse_quantity(cpu_limit)
+        if not cores.is_finite() or cores < 0:
+            raise ValueError("Docker CPU limit must be finite and non-negative")
+        # Preserve the existing zero-means-no-limit behavior.
+        if cores == 0:
+            return 0
+        nano_cpus = int(cores * 1_000_000_000)
+        if nano_cpus <= 0:
+            raise ValueError("Docker CPU limit must be at least one nanocore")
+        daemon_info = self._client.info()
+        if daemon_info.get("CpuCfsQuota") is False:
+            logger.warning(
+                "Docker daemon does not support CPU CFS quota; not applying the job step CPU limit",
+                extra={"cpu_limit": cpu_limit},
+            )
+            return 0
+        daemon_cpus = daemon_info.get("NCPU")
+        if isinstance(daemon_cpus, int) and daemon_cpus > 0:
+            nano_cpus = min(nano_cpus, daemon_cpus * 1_000_000_000)
+        return nano_cpus
 
     def cleanup_steps(self, on_progress: Callable[[], None] | None = None):
         containers = self._client.containers.list(
@@ -2151,6 +2329,7 @@ chmod -R 777 {job_vol}/{storage_subpath}
             filters=self._cleanup_container_filters(),
             ignore_removed=True,
         )
+        live: dict[str, Container] = {}
         for container in containers:
             try:
                 if not self._is_container_owned_by_this_controller(container):
@@ -2163,6 +2342,9 @@ chmod -R 777 {job_vol}/{storage_subpath}
                     )
                     continue
                 if container.labels.get(JOB_TYPE_LABEL) != JOB_TYPE_JOB:
+                    continue
+                if container.status in ("running", "restarting"):
+                    live[container.id] = container
                     continue
                 if container.status in ("exited", "dead"):
                     state_debug = self.docker_state_debug_fields(container)
@@ -2261,18 +2443,27 @@ chmod -R 777 {job_vol}/{storage_subpath}
                 # Ignore and continue cleanup for remaining containers.
                 logger.debug("Container disappeared during cleanup loop; skipping")
 
+        # A stop can fail after the step already stopped. Recheck its persisted
+        # status on every sweep and stop the listed Docker ID, never the reusable name.
+        for container_id in self._workloads_in_statuses(
+            {cid: c.labels for cid, c in live.items()}, STOPPED_STEP_STATUSES, on_progress
+        ):
+            try:
+                live[container_id].stop(timeout=DOCKER_STOP_TIMEOUT)
+            except NotFound:
+                continue
+            except APIError:
+                logger.warning(
+                    "Could not stop Docker container %s for stopped step; will retry", container_id, exc_info=True
+                )
+
     def cleanup_single_container(self, container: Container) -> None:
         """Cleanup a single container and its associated task storage volume."""
         workspace = self.get_label_from_container(container, JOB_WORKSPACE_ID_LABEL)
         job = self.get_label_from_container(container, JOB_ID_LABEL)
         task = self.get_label_from_container(container, JOB_TASK_ID_LABEL)
         attempt_id = (container.labels or {}).get(JOB_ATTEMPT_ID_LABEL)
-        delegation_name = self._workload_delegation_name_from_container(container)
-
-        self._try_revoke_workload_delegation(
-            delegation_name,
-            reason="terminal status",
-        )
+        self._try_revoke_container_delegation(container, reason="terminal status")
         self.cleanup_container(container)
         logger.debug(
             "Cleaned up container",

@@ -5,10 +5,12 @@ import os
 from dataclasses import replace
 from os import kill
 from pathlib import Path
+from subprocess import TimeoutExpired
 from subprocess import run as run_process
 
 import httpx
 from nemo_helix_ext.client.tls import NHX_CLIENT_SSL_CERT_FILE_ENVVAR, HttpxTLSConfig
+from nemo_helix_plugin.auth.workload_identity import docker_job_workload_group
 from nemo_helix_plugin.client.client import NemoClient
 from nhx.common.auth.token_claims import groups_from_claim
 
@@ -49,6 +51,9 @@ def _resolved_zitadel_grant(
     resolved.pop("client_secret_env_var", None)
     if "scope" in resolved:
         resolved["scope"] = resolved["scope"].replace("__ZITADEL_PROJECT_ID__", project_id)
+        resolved["scope"] = resolved["scope"].replace(
+            "__ZITADEL_INTROSPECTION_PROJECT_ID__", _required_env("ZITADEL_INTROSPECTION_PROJECT_ID")
+        )
     resolved["expected_audience"] = project_id
     return resolved
 
@@ -159,9 +164,13 @@ class HostAuthIdpRuntime:
         return self._token_for_grant(resolved, "workload provider")
 
     def workload_subject_token(self) -> str:
-        if self.context.workload_token_file is not None:
-            return self.context.workload_token_file.read_text(encoding="utf-8").strip()
         return self.workload_provider_token().access_token
+
+    def unmanaged_kubernetes_subject_token(self) -> str:
+        token_file = self.context.unmanaged_kubernetes_token_file
+        if token_file is None:
+            raise AssertionError("deployment context does not configure an unmanaged Kubernetes subject token")
+        return token_file.read_text(encoding="utf-8").strip()
 
     def exchange_workload_token(self, subject_token: str) -> TokenSet:
         response = httpx.post(
@@ -178,7 +187,10 @@ class HostAuthIdpRuntime:
             timeout=TOKEN_EXCHANGE_TIMEOUT_SECONDS,
             verify=self.verify,
         )
-        response.raise_for_status()
+        if not 200 <= response.status_code < 300:
+            raise AssertionError(
+                f"POST {self.workload_token_endpoint} returned {response.status_code}: {response.text}"
+            )
         payload = response.json()
         access_token = payload["access_token"]
         if payload.get("token_type", "").lower() != "bearer":
@@ -186,9 +198,7 @@ class HostAuthIdpRuntime:
         return TokenSet(access_token=access_token, claims=jwt_claims(access_token))
 
     def workload_platform_token(self) -> TokenSet:
-        if self.case.backend == "compose":
-            return self.workload_provider_token()
-        return self.exchange_workload_token(self.workload_subject_token())
+        return self.workload_provider_token()
 
     def deployment_workload_runtime_config(self) -> DeploymentWorkloadRuntimeConfig:
         env = (
@@ -220,9 +230,14 @@ class HostAuthIdpRuntime:
         return self._client_for_token(self.workload_platform_token().access_token)
 
     def workload_role_principals(self) -> list[str]:
-        if self.case.backend == "kubernetes":
-            return [f"system:serviceaccounts:{self.namespace}"]
         return list(self.provider.workload_expected_groups)
+
+    def managed_job_actor_principals(self, workspace: str) -> list[str]:
+        if self.case.backend == "compose":
+            return [docker_job_workload_group(workspace)]
+        if not self.namespace:
+            raise AssertionError("Kubernetes deployment context requires a namespace")
+        return [f"system:serviceaccounts:{self.namespace}"]
 
     def authenticate_device_flow(
         self,
@@ -283,6 +298,67 @@ class HostAuthIdpRuntime:
 
     def cleanup(self) -> None:
         return
+
+    def collect_deployment_diagnostics(self, *, workspace: str, name: str) -> None:
+        """Capture workload and sidecar failures before the contract deletes them."""
+        output = Path(os.environ.get("E2E_SERVICES_LOG_DIR", "docker/logs")) / "deployments" / name
+        output.mkdir(parents=True, exist_ok=True)
+        selector = f"nemo.nvidia.com/deployment-workspace={workspace},nemo.nvidia.com/deployment-name={name}"
+
+        def capture(filename: str, command: list[str]) -> str:
+            try:
+                result = run_process(command, capture_output=True, text=True, timeout=30, check=False)
+            except TimeoutExpired as exc:
+                streams = [
+                    stream.decode("utf-8", errors="replace") if isinstance(stream, bytes) else stream or ""
+                    for stream in (exc.stdout, exc.stderr)
+                ]
+                (output / filename).write_text(
+                    "\n".join(
+                        (
+                            f"command: {command!r}",
+                            f"timeout: {exc.timeout}s",
+                            "stdout:",
+                            streams[0],
+                            "stderr:",
+                            streams[1],
+                        )
+                    ),
+                    encoding="utf-8",
+                )
+                return ""
+            (output / filename).write_text(result.stdout + result.stderr, encoding="utf-8")
+            return result.stdout if result.returncode == 0 else ""
+
+        if self.context.port_forward is not None:
+            kubectl = [
+                "kubectl",
+                "--context",
+                self.context.port_forward.kubernetes_context,
+                "-n",
+                self.context.port_forward.namespace,
+            ]
+            capture("describe.txt", [*kubectl, "describe", "pods", "-l", selector])
+            capture("logs.txt", [*kubectl, "logs", "-l", selector, "--all-containers", "--prefix", "--tail=200"])
+            capture(
+                "previous.txt",
+                [*kubectl, "logs", "-l", selector, "--all-containers", "--prefix", "--previous", "--tail=200"],
+            )
+        else:
+            containers = capture(
+                "containers.txt",
+                [
+                    "docker",
+                    "ps",
+                    "-aq",
+                    "--filter",
+                    f"label=nemo.nvidia.com/deployment-workspace={workspace}",
+                    "--filter",
+                    f"label=nemo.nvidia.com/deployment-name={name}",
+                ],
+            )
+            for container in containers.splitlines():
+                capture(f"{container}.log", ["docker", "logs", "--tail=200", container])
 
     def _token_for_grant(self, grant: dict[str, str] | None, description: str) -> TokenSet:
         if grant is None:

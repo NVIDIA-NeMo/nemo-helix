@@ -5,26 +5,52 @@ import { RouteErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { ENTITY_ICONS } from '@nemo/common/src/constants/entityIcons';
 import { ROUTES } from '@studio/constants/routes';
 import { iconColorClass } from '@studio/routes/constants';
-import { gateFilesetDetailsRoutes, getWorkspaceFilesetsRoute } from '@studio/routes/utils';
-import { lazy } from 'react';
+import { lazyRoute } from '@studio/routes/lazyRoute';
+import { getWorkspaceFilesetsRoute } from '@studio/routes/utils';
 import type { RouteObject } from 'react-router';
 
-const FilesetNewRoute = lazy(() =>
+const FilesetNewRoute = lazyRoute(() =>
   import('@studio/routes/FilesetNewRoute').then((module) => ({ default: module.FilesetNewRoute }))
 );
-// Fileset details and file routes are not separate routes
-// Both panels are rendered directly in FilesetListRoute
-// Route paths are kept for URL matching only
-const FilesetListRoute = lazy(() =>
+const FilesetListRoute = lazyRoute(() =>
   import('@studio/routes/FilesetListRoute').then((module) => ({ default: module.FilesetListRoute }))
 );
-const FilesetDetailRoute = lazy(() =>
+const DatasetListRoute = lazyRoute(() =>
+  import('@studio/routes/DatasetListRoute').then((module) => ({ default: module.DatasetListRoute }))
+);
+const DatasetDetailRoute = lazyRoute(() =>
+  import('@studio/routes/DatasetDetailRoute').then((module) => ({
+    default: module.DatasetDetailRoute,
+  }))
+);
+const FilesetDetailRoute = lazyRoute(() =>
   import('@studio/routes/FilesetDetailRoute').then((module) => ({
     default: module.FilesetDetailRoute,
   }))
 );
+const FilesetDetailTabContent = lazyRoute(() =>
+  import('@studio/routes/FilesetDetailRoute/FilesetDetailTabContent').then((module) => ({
+    default: module.FilesetDetailTabContent,
+  }))
+);
 
 export const filesetRoutes: RouteObject[] = [
+  {
+    path: ROUTES.workspace.datasets,
+    element: <DatasetListRoute />,
+    errorElement: <RouteErrorPanel title="Datasets" />,
+  },
+  {
+    path: ROUTES.workspace.datasetDetail,
+    element: <DatasetDetailRoute />,
+    errorElement: <RouteErrorPanel title="Dataset" />,
+    children: [
+      {
+        path: ROUTES.workspace.datasetDetailTab,
+        element: <FilesetDetailTabContent />,
+      },
+    ],
+  },
   {
     path: ROUTES.workspace.filesets,
     element: <FilesetListRoute />,
@@ -34,24 +60,23 @@ export const filesetRoutes: RouteObject[] = [
         path: ROUTES.workspace.filesetNew,
         element: <FilesetNewRoute />,
       },
+    ],
+  },
+  {
+    path: ROUTES.workspace.filesetDetail,
+    element: <FilesetDetailRoute />,
+    errorElement: <RouteErrorPanel title="Fileset" />,
+    children: [
       {
-        path: ROUTES.workspace.filesetDetails,
-        element: <></>, // Just for URL matching - panel rendered in FilesetListRoute
-      },
-      {
-        path: ROUTES.workspace.filesetFile,
-        element: <></>, // Just for URL matching - panel rendered in FilesetListRoute
+        path: ROUTES.workspace.filesetDetailTab,
+        element: <FilesetDetailTabContent />,
       },
     ],
   },
-  ...gateFilesetDetailsRoutes([
-    {
-      path: ROUTES.workspace.filesetDetail,
-      element: <FilesetDetailRoute />,
-      errorElement: <RouteErrorPanel title="Fileset" />,
-    },
-  ]),
 ];
+
+/** WorkspaceSideNav builds the Datasets row itself, so it takes the page's preload from here. */
+export const preloadDatasetListPage = DatasetListRoute.preload;
 
 const NavIcon = ENTITY_ICONS.filesets;
 
@@ -61,5 +86,6 @@ export const getFilesetSideNavItems = (workspace: string) => [
     slotIcon: <NavIcon className={iconColorClass} />,
     slotLabel: 'Filesets',
     href: getWorkspaceFilesetsRoute(workspace),
+    prefetch: FilesetListRoute.preload,
   },
 ];

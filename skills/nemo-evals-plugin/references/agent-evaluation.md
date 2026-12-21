@@ -215,7 +215,8 @@ Do not use profile overlays. Fold the complete configuration into `config`.
 
 Use `discover_gym_tasks` to turn Gym JSONL rows into task definitions and attach
 `GymRewardMetric` to score each rollout's reward. A standalone
-`GymAgentTaskRunner` requires `agent`, `agent_config`, and `resources_server`.
+`GymAgentTaskRunner` requires `agent` and `agent_config`. Self-scoring agents can
+omit `resources_server`.
 
 For a durable job that uses components already installed in `nhx-gym-tasks`,
 submit the validated live runner as shown above or build a `GymRunnerTarget`:
@@ -454,7 +455,11 @@ target = HarborRunnerTarget(
 `source` names exactly one agent: `HarborBuiltinAgentSource(name=...)` or
 `HarborImportedAgentSource(import_path=...)` for a custom Harbor agent. A built-in agent takes its
 model as `model=HarborModelName(name=...)`, or as `model=HarborGatewayModel(ref=...)` for a model the
-Inference Gateway serves; an imported agent takes `model_name`. Pass the agent's constructor arguments as
+Inference Gateway serves; an imported agent takes `model_name`. A built-in agent also takes
+`mcp_servers=[{"name": ..., "transport": ..., "url": ...}]` and `skills=[...]` for the run, with no
+agent to register; these MCP servers carry no secrets. Each skill is `{"skill": "workspace/name"}`, a
+Skill registered with `nemo agents skills create <name> --fileset <fileset> --path <folder>`, where the
+folder holds a `SKILL.md`; its files are copied at submit. Pass the agent's constructor arguments as
 `agent_kwargs` (a JSON mapping, Harbor's `--ak key=value`). Do not put secrets
 in `agent_kwargs`: Harbor persists them unredacted across the job directory and
 needs the real value to run. Credential-shaped plaintext is rejected at submit

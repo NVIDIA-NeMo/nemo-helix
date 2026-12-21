@@ -9,7 +9,7 @@ import { QuickActionsMenuRoot } from '@nemo/common/src/components/QuickActionsMe
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import { StatusBadge } from '@nemo/common/src/components/StatusBadge';
 import { JOB_POLLING_INTERVAL_MS } from '@nemo/common/src/constants';
-import { useRowNavigation } from '@nemo/common/src/hooks/useRowNavigation';
+import { useRowLinks } from '@nemo/common/src/hooks/useRowNavigation';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import {
   getAgentOptimizationListRunStrategyJobsQueryKey,
@@ -45,7 +45,9 @@ const agentJobsFilter = (
   const filter: OptimizeJobsFilterInput = {
     'spec.agent': { $in: [agent, `${workspace}/${agent}`] },
   };
-  if (search) filter.name = { $like: `%${search}%` };
+  if (search) {
+    filter.name = { $like: `%${search}%` };
+  }
   return JSON.stringify(filter) as unknown as RunStrategyJobsListFilter;
 };
 
@@ -67,12 +69,14 @@ interface OptimizeJobsTableProps {
  */
 export const OptimizeJobsTable: FC<OptimizeJobsTableProps> = ({ agentName, onOptimize }) => {
   const workspace = useWorkspaceFromPath();
-  const openRow = useRowNavigation();
+  const rowLinks = useRowLinks((row: RunStrategyJob) =>
+    getAgentOptimizationDetailRoute(workspace, row.name)
+  );
   const dataViewState = useStudioDataViewState({
     defaultSort: [{ id: 'created_at', desc: true }],
   });
 
-  const searchText = dataViewState.debouncedSearchBar.trim();
+  const searchText = dataViewState.searchBar.state.trim();
   const { pageIndex, pageSize } = dataViewState.pagination.state;
 
   const { data, isPending, error } = useAgentOptimizationListRunStrategyJobs(
@@ -171,9 +175,7 @@ export const OptimizeJobsTable: FC<OptimizeJobsTableProps> = ({ agentName, onOpt
         dataViewState={dataViewState}
         searchField="name"
         makeColumns={makeColumns}
-        onRowClick={(row, _index, event) =>
-          openRow(event, getAgentOptimizationDetailRoute(workspace, row.name))
-        }
+        {...rowLinks}
         attributes={{
           DataViewSearchBar: { placeholder: 'Search by name...' },
           DataViewRoot: {
@@ -194,6 +196,7 @@ export const OptimizeJobsTable: FC<OptimizeJobsTableProps> = ({ agentName, onOpt
                   entity="agentOptimizations"
                   variant="first-use"
                   workspace={workspace}
+                  params={{ 'agent-name': agentName }}
                   onCreate={onOptimize}
                 />
               ),
@@ -204,9 +207,10 @@ export const OptimizeJobsTable: FC<OptimizeJobsTableProps> = ({ agentName, onOpt
       {deleteTarget ? (
         <DeleteConfirmationModal
           open
-          title="Delete Optimization Study"
-          description={`Delete "${deleteTarget.name}" and its trial results? This cannot be undone.`}
-          successText="Optimization study deleted."
+          entity="optimization study"
+          entityPlural="optimization studies"
+          ids={[deleteTarget.name]}
+          description="Its trial results are deleted too, and neither can be restored."
           onDelete={async () => {
             // Bundle first: the study is the only record of its fileset name, so a cleanup that
             // failed after the study was gone would orphan the bundle with nothing to retry from.
@@ -216,7 +220,6 @@ export const OptimizeJobsTable: FC<OptimizeJobsTableProps> = ({ agentName, onOpt
             return true;
           }}
           onClose={() => setDeleteTarget(null)}
-          simpleConfirm
         />
       ) : null}
     </>

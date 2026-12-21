@@ -6,16 +6,22 @@
 from __future__ import annotations
 
 import os
+import posixpath
+import re
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping
 from contextlib import asynccontextmanager
+from urllib.parse import unquote
 
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from httpx import AsyncClient
 from nemo_helix_plugin.client.tls import client_verify_from_env
+from nemo_helix_plugin.secrets.endpoints import access_secret
 
 _READ_TIMEOUT_ENVVAR = "NHX_AUTH_PROXY_READ_TIMEOUT"
+_SECRET_VALUE_ROUTE = access_secret(workspace="", name="").path_template.removeprefix("/apis")
+_SECRET_VALUE_PATH = re.compile(re.sub(r"\\\{[^}]+\\\}", "[^/]+", re.escape(_SECRET_VALUE_ROUTE)) + "$")
 _PRINCIPAL_ID_HEADER = "x-nhx-principal-id"
 _PRINCIPAL_ACCOUNT_ID_HEADER = "x-nhx-actor-account-id"
 _PRINCIPAL_EMAIL_HEADER = "x-nhx-principal-email"
@@ -24,9 +30,9 @@ _PRINCIPAL_ALIASES_HEADER = "x-nhx-actor-aliases"
 _ON_BEHALF_OF_HEADER = "x-nhx-principal-on-behalf-of"
 # Companion metadata for the on-behalf-of principal. The platform derives the
 # delegated user's groups/email from these (Principal.from_headers -> effective_*),
-# and effective_groups/effective_email feed the PDP authorization input. We stamp
-# only the OBO id here, so any inbound companion headers are untrusted and must be
-# dropped — otherwise a colocated workload could pair our stamped OBO id with
+# and effective_groups/effective_email feed the PDP authorization input. Any
+# inbound companion headers are untrusted and must be dropped before stamping
+# captured creator context — otherwise a colocated workload could pair our OBO id with
 # attacker-chosen groups/email and be evaluated with those, defeating the scoping.
 _ON_BEHALF_OF_EMAIL_HEADER = "x-nhx-principal-on-behalf-of-email"
 _ON_BEHALF_OF_GROUPS_HEADER = "x-nhx-principal-on-behalf-of-groups"
@@ -69,7 +75,8 @@ _STRIP_REQUEST_HEADERS = _HOP_BY_HOP_HEADERS | frozenset(
         _SCOPES_HEADER,
     }
 )
-# We stream the response, so the upstream's framing headers no longer apply.
+# We stream response bodies, so their upstream framing headers no longer apply.
+# HEAD has no response body; its Content-Length describes the representation.
 _STRIP_RESPONSE_HEADERS = _HOP_BY_HOP_HEADERS | frozenset({"content-length"})
 _MULTI_VALUE_RESPONSE_HEADERS = frozenset({"set-cookie"})
 
@@ -85,6 +92,23 @@ def _sanitized_headers(headers: Mapping[str, str], *, strip: frozenset[str]) -> 
     }
     blocked = strip | connection_tokens
     return {key: value for key, value in headers.items() if key.lower() not in blocked}
+
+
+def _fully_decoded(path: str) -> str:
+    decoded = path
+    while (unquoted := unquote(decoded)) != decoded:
+        decoded = unquoted
+    return decoded
+
+
+def _has_dot_segment(path: str) -> bool:
+    """Whether *path* keeps a dot segment the upstream could resolve differently from this filter."""
+    return any(segment in {".", ".."} for segment in re.split(r"[/\\]", _fully_decoded(path)))
+
+
+def _is_secret_value_path(path: str) -> bool:
+    """Whether *path* reaches the Secret-value route upstream, however it is encoded."""
+    return _SECRET_VALUE_PATH.search(posixpath.normpath("/" + _fully_decoded(path)).lower()) is not None
 
 
 def build_auth_proxy_app(
@@ -128,7 +152,7 @@ def build_auth_proxy_app(
         "/{path:path}",
         methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
     )
-    async def forward(request: Request, path: str) -> StreamingResponse:
+    async def forward(request: Request, path: str) -> Response:
         headers = _sanitized_headers(request.headers, strip=_STRIP_REQUEST_HEADERS)
         # Transfer-Encoding takes precedence over Content-Length on ingress.
         # Let httpx frame such streams instead of forwarding a conflicting size.
@@ -142,6 +166,11 @@ def build_auth_proxy_app(
         upstream = client.build_request(
             request.method, url, headers=headers, content=request.stream() if has_body else None
         )
+        outbound_path = upstream.url.raw_path.split(b"?", 1)[0].decode("ascii")
+        if _has_dot_segment(outbound_path):
+            return Response(status_code=400)
+        if _is_secret_value_path(outbound_path):
+            return Response(status_code=403)
         response = await client.send(upstream, stream=True)
 
         async def _body() -> AsyncIterator[bytes]:
@@ -154,9 +183,12 @@ def build_auth_proxy_app(
             finally:
                 await response.aclose()
 
+        response_headers_to_strip = _STRIP_RESPONSE_HEADERS
+        if request.method == "HEAD" and "transfer-encoding" not in response.headers:
+            response_headers_to_strip = _HOP_BY_HOP_HEADERS
         resp_headers = _sanitized_headers(
             response.headers,
-            strip=_STRIP_RESPONSE_HEADERS | _MULTI_VALUE_RESPONSE_HEADERS,
+            strip=response_headers_to_strip | _MULTI_VALUE_RESPONSE_HEADERS,
         )
         proxy_response = StreamingResponse(
             _body(),

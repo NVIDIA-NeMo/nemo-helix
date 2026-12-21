@@ -32,7 +32,7 @@ def test_provider_workload_job_runs_via_workload_profile(
             e2e_setup_client,
             workspace=auth_idp_workspace,
             principal=principal,
-            roles=["Viewer", "Editor", "JobRunner"],
+            roles=["Viewer", "Editor"],
         )
 
     job_submitter_client = auth_idp_runtime.workload_provider_client()
@@ -72,6 +72,7 @@ def test_provider_workload_job_runs_via_workload_profile(
     completed_job = wait_for_platform_job(e2e_setup_client, job.name, auth_idp_workspace, timeout=240)
     assert completed_job.status == "completed"
 
+    # The runtime actor gets upload access from its exchanged Job token.
     step_logs = wait_for_job_logs(e2e_setup_client, job.name, auth_idp_workspace, min_log_count=1, timeout=240)
     assert step_logs.data
     assert all(log.job == job.name for log in step_logs.data)
@@ -99,7 +100,7 @@ def test_workload_profile_runs_steps_that_need_persistent_storage(
             e2e_setup_client,
             workspace=auth_idp_workspace,
             principal=principal,
-            roles=["Viewer", "Editor", "JobRunner"],
+            roles=["Viewer", "Editor"],
         )
 
     # Jobs refuse a step that sets the storage path env var unless its profile has

@@ -16,6 +16,9 @@ Two failure classes are caught at .so load time, before any GPU device is touche
                          the one installed (ABI mismatch)
 """
 
+import os
+import subprocess
+import sys
 from importlib.machinery import ModuleSpec
 from pathlib import Path
 from typing import Any
@@ -37,8 +40,12 @@ DALI_FILE_REMOVALS = {
 MINIMUM_PYTHON_PACKAGE_VERSIONS = {
     "bitsandbytes": "0.49.2",
     "mamba-ssm": "2.3.0",
+    "mlflow-skinny": "3.16.1",
+    "nemo-automodel": "0.7.0",
     "notebook": "7.6.3",
     "peft": "0.20.0",
+    "pillow": "13.0.0",
+    "transformers": "5.18.0",
     "virtualenv": "21.14.9",
     "wandb": "0.28.2",
 }
@@ -88,6 +95,30 @@ def test_magi_attention_extensions_importable():
     # magi_attn_comm also resolves libnvshmem_host through the RPATH recorded at build time,
     # so this fails if the base image's NVSHMEM is missing or at another path.
     from magi_attention import magi_attn_comm, magi_attn_ext  # noqa: F401
+
+
+@pytest.mark.smoke_nhx_automodel_training
+def test_deep_ep_extensions_importable(tmp_path: Path):
+    """``deepep`` and ``hybridep`` dispatchers: both live in the one ``deep_ep`` package.
+
+    ``deep_ep_cpp`` and ``hybrid_ep_cpp`` link the driver's libcuda and libnvidia-ml, which a
+    CPU build runner lacks, so load them in a child process against the CUDA toolkit's stubs.
+    Loading them also resolves libnvshmem_host through its RPATH and HybridEP's libmlx5 and
+    libibverbs, so this fails if the published image lacks NVSHMEM or rdma-core.
+    """
+    stubs = Path("/usr/local/cuda/lib64/stubs")
+    for soname, stub in (("libcuda.so.1", "libcuda.so"), ("libnvidia-ml.so.1", "libnvidia-ml.so")):
+        if (stubs / stub).is_file():
+            (tmp_path / soname).symlink_to(stubs / stub)
+    env = {
+        **os.environ,
+        "LD_LIBRARY_PATH": os.pathsep.join(filter(None, [str(tmp_path), os.environ.get("LD_LIBRARY_PATH")])),
+    }
+    subprocess.run(
+        [sys.executable, "-c", "from deep_ep import Buffer, HybridEPBuffer"],
+        env=env,
+        check=True,
+    )
 
 
 @pytest.mark.smoke_nhx_automodel_training
@@ -155,3 +186,55 @@ def test_dali_files_removed():
     ]
     assert DALI_FILE_REMOVALS.issubset(patterns)
     assert_file_patterns_absent(patterns)
+
+
+_CLASSIC_LAST_TOKEN_BASE = {
+    "modules.json": [
+        {"idx": 0, "name": "0", "path": "", "type": "sentence_transformers.models.Transformer"},
+        {"idx": 1, "name": "1", "path": "1_Pooling", "type": "sentence_transformers.models.Pooling"},
+    ],
+    "1_Pooling/config.json": {"pooling_mode_mean_tokens": False, "pooling_mode_lasttoken": True},
+}
+
+
+@pytest.mark.smoke_nhx_automodel_training
+@pytest.mark.parametrize(
+    ("base_files", "job", "expected"),
+    [
+        (_CLASSIC_LAST_TOKEN_BASE, (None, None), ("last", False)),
+        (
+            {
+                "modules.json": [
+                    {"path": "", "type": "sentence_transformers.base.modules.transformer.Transformer"},
+                    {"path": "1_Pooling", "type": "sentence_transformers.sentence_transformer.modules.pooling.Pooling"},
+                    {"path": "2_Normalize", "type": "sentence_transformers.models.Normalize"},
+                ],
+                "1_Pooling/config.json": {"pooling_mode": "cls"},
+            },
+            (None, None),
+            ("cls", True),
+        ),
+        ({"config.json": {"pooling": "mean"}}, (None, None), ("avg", True)),
+        ({}, (None, None), ("avg", True)),
+        (_CLASSIC_LAST_TOKEN_BASE, ("avg", None), ("avg", False)),
+        ({**_CLASSIC_LAST_TOKEN_BASE, "1_Pooling/config.json": {"pooling_mode_max_tokens": True}}, (None, None), None),
+    ],
+    ids=["classic-last-token", "pooling-mode-cls", "config-pooling", "nothing-declared", "job-wins", "max-pooling"],
+)
+def test_embedder_pooling_follows_automodel(
+    tmp_path: Path, base_files: dict[str, Any], job: tuple[str | None, bool | None], expected: tuple[str, bool] | None
+):
+    """Helix asks the installed Automodel how a base pools; its private functions must still exist."""
+    import json
+
+    from nhx.automodel.tasks.training.backends.checkpoints import _automodel_bi_encoder_pooling
+
+    for name, content in {"config.json": {}, **base_files}.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(json.dumps(content))
+
+    if expected is None:
+        with pytest.raises(ValueError, match="pooling metadata"):
+            _automodel_bi_encoder_pooling(str(tmp_path), *job)
+    else:
+        assert _automodel_bi_encoder_pooling(str(tmp_path), *job) == expected

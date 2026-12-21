@@ -14,6 +14,7 @@ from typing import Any, Callable
 import httpx
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
+from nemo_helix_plugin.auth import SERVICE_ATTRIBUTES_CLAIM
 from nemo_helix_plugin.auth.access_keys.issuer import (
     AccessKeyFeatureDisabledError,
     AccessKeyIssuer,
@@ -45,7 +46,8 @@ from .token_claims import TokenClaims, groups_from_claim, scopes_from_claim
 ACCESS_KEY_TOKEN_TYPE = "access_key"
 ACCESS_KEY_TOKEN_TYPE_CLAIM = "nhx_token_type"
 ACCESS_KEY_METADATA_CLAIM = "nhx_access_key"
-ACCESS_KEY_SERVICE_ATTRIBUTES_CLAIM = "nhx_service_attributes"
+ACCESS_KEY_EMAIL_VERIFIED_CLAIM = "nhx_email_verified"
+ACCESS_KEY_SERVICE_ATTRIBUTES_CLAIM = SERVICE_ATTRIBUTES_CLAIM
 # Keys travel in an Authorization header; 7 KiB leaves room under the 8 KiB header line many proxies allow by default.
 ACCESS_KEY_TOKEN_MAX_BYTES = 7 * 1024
 ACCESS_KEY_JWKS_PATH = "/apis/auth/jwks"
@@ -103,6 +105,39 @@ class _AccessKeyTokenPayload:
     scope: list[str] = field(default_factory=list)
 
 
+# The UUID version nibble distinguishes a key that needs protected
+# resource metadata while preserving the public ak_<32 hex> grammar.
+_RESOURCE_KEY_UUID_VERSION = "8"
+
+
+def is_resource_restricted_jti(jti: object) -> bool:
+    return (
+        isinstance(jti, str) and _ACCESS_KEY_JTI_RE.fullmatch(jti) is not None and jti[15] == _RESOURCE_KEY_UUID_VERSION
+    )
+
+
+type AccessKeyResources = dict[str, list[str]]
+
+
+def validate_access_key_resources(value: object) -> AccessKeyResources:
+    """Validate the resource restrictions understood by this issuer and verifier."""
+    if not isinstance(value, dict) or value.keys() != {"workspace"}:
+        raise AccessKeyValidationError("Access key resources must specify supported entity types")
+    ids = value["workspace"]
+    if (
+        not isinstance(ids, list)
+        or not ids
+        or any(
+            not isinstance(item, str) or re.fullmatch(r"workspace-[1-9A-HJ-NP-Za-km-z]{1,22}", item) is None
+            for item in ids
+        )
+    ):
+        raise AccessKeyValidationError("Access key resources must contain immutable workspace IDs")
+    if len(set(ids)) != len(ids):
+        raise AccessKeyValidationError("Access key resources must not contain duplicate IDs")
+    return {"workspace": list(ids)}
+
+
 def clear_access_key_signing_key_cache() -> None:
     _ACCESS_KEY_SIGNING_KEY_CACHE.clear()
     _ACCESS_KEY_JWKS_CLIENTS.clear()
@@ -143,7 +178,7 @@ def _access_key_signing_key(config: AuthConfig) -> RSASigningKey:
     )
 
 
-async def _access_key_signing_key_async(config: AuthConfig) -> RSASigningKey:
+async def get_platform_signing_key(config: AuthConfig) -> RSASigningKey:
     return await _ACCESS_KEY_SIGNING_KEY_CACHE.get_from_file_async(
         kid=config.token_signing.key_id,
         private_key_file=config.token_signing.private_key_file,
@@ -161,7 +196,7 @@ def public_jwk_from_private_key_pem(config: AuthConfig) -> dict[str, Any]:
 
 
 async def public_jwk_from_private_key_pem_async(config: AuthConfig) -> dict[str, Any]:
-    signing_key = await _access_key_signing_key_async(config)
+    signing_key = await get_platform_signing_key(config)
     return dict(signing_key.public_jwk)
 
 
@@ -174,7 +209,7 @@ def _access_key_jwks_client(config: AuthConfig) -> AsyncJWKSClient:
     return client
 
 
-async def _access_key_signing_key_from_remote_jwks(config: AuthConfig, token: str) -> Any:
+async def platform_signing_key_from_jwks(config: AuthConfig, token: str) -> Any:
     return (await _access_key_jwks_client(config).get_signing_key_from_jwt(token)).key
 
 
@@ -232,8 +267,11 @@ class AccessKeyIssuerService(AccessKeyIssuer):
         *,
         allow_service_account: bool = False,
         inherited_service_attributes: dict[str, dict[str, Any]] | None = None,
+        resources: AccessKeyResources | None = None,
     ) -> AccessKeyCreateResponse:
         self._ensure_enabled()
+        if request.allowed_workspaces is not None and resources is None:
+            raise AccessKeyValidationError("Workspace limits must be resolved by the access-key service")
         service_attributes = self._service_attributes(request, inherited_service_attributes)
         expires_in_seconds = _resolve_expires_in_seconds(self._config, request)
         principal, entity_type = self._target_principal(request, allow_service_account=allow_service_account)
@@ -245,6 +283,7 @@ class AccessKeyIssuerService(AccessKeyIssuer):
             description=request.description,
             scope=request.scope,
             service_attributes=service_attributes,
+            resources=resources,
             expires_in_seconds=expires_in_seconds,
             now=self._now(),
         )
@@ -255,8 +294,11 @@ class AccessKeyIssuerService(AccessKeyIssuer):
         *,
         allow_service_account: bool = False,
         inherited_service_attributes: dict[str, dict[str, Any]] | None = None,
+        resources: AccessKeyResources | None = None,
     ) -> AccessKeyCreateResponse:
         self._ensure_enabled()
+        if request.allowed_workspaces is not None and resources is None:
+            raise AccessKeyValidationError("Workspace limits must be resolved by the access-key service")
         service_attributes = self._service_attributes(request, inherited_service_attributes)
         expires_in_seconds = _resolve_expires_in_seconds(self._config, request)
         principal, entity_type = self._target_principal(request, allow_service_account=allow_service_account)
@@ -268,6 +310,7 @@ class AccessKeyIssuerService(AccessKeyIssuer):
             description=request.description,
             scope=request.scope,
             service_attributes=service_attributes,
+            resources=resources,
             expires_in_seconds=expires_in_seconds,
             now=self._now(),
         )
@@ -342,6 +385,7 @@ def _create_access_key_token(
     description: str | None = None,
     scope: list[str] | None = None,
     service_attributes: dict[str, dict[str, Any]] | None = None,
+    resources: AccessKeyResources | None = None,
     expires_in_seconds: int | None = None,
     now: int,
 ) -> AccessKeyCreateResponse:
@@ -353,6 +397,7 @@ def _create_access_key_token(
         description=description,
         scope=scope,
         service_attributes=service_attributes,
+        resources=resources,
         expires_in_seconds=expires_in_seconds,
         now=now,
     )
@@ -368,6 +413,7 @@ async def _create_access_key_token_async(
     description: str | None = None,
     scope: list[str] | None = None,
     service_attributes: dict[str, dict[str, Any]] | None = None,
+    resources: AccessKeyResources | None = None,
     expires_in_seconds: int | None = None,
     now: int,
 ) -> AccessKeyCreateResponse:
@@ -379,10 +425,11 @@ async def _create_access_key_token_async(
         description=description,
         scope=scope,
         service_attributes=service_attributes,
+        resources=resources,
         expires_in_seconds=expires_in_seconds,
         now=now,
     )
-    signing_key = await _access_key_signing_key_async(config)
+    signing_key = await get_platform_signing_key(config)
     return _access_key_response_from_payload(payload, signing_key)
 
 
@@ -395,6 +442,7 @@ def _build_access_key_token_payload(
     description: str | None,
     scope: list[str] | None = None,
     service_attributes: dict[str, dict[str, Any]] | None = None,
+    resources: AccessKeyResources | None = None,
     expires_in_seconds: int | None,
     now: int,
 ) -> _AccessKeyTokenPayload:
@@ -404,10 +452,15 @@ def _build_access_key_token_payload(
         raise AccessKeyValidationError("Scoped Access Keys cannot be created for service principals")
 
     issued_at = now
-    jti = f"ak_{uuid.uuid4().hex}"
+    identifier = uuid.uuid4().hex
+    if resources is not None:
+        identifier = f"{identifier[:12]}{_RESOURCE_KEY_UUID_VERSION}{identifier[13:]}"
+    jti = f"ak_{identifier}"
     access_key_metadata: dict[str, Any] = {"version": ACCESS_KEY_METADATA_VERSION}
     if entity_type == "SERVICE_ACCOUNT":
         access_key_metadata["entity_type"] = entity_type
+    if resources is not None:
+        access_key_metadata["resources"] = validate_access_key_resources(resources)
     if name is not None:
         access_key_metadata["name"] = name
     issuer = access_key_issuer(config)
@@ -421,6 +474,8 @@ def _build_access_key_token_payload(
         "jti": jti,
         ACCESS_KEY_TOKEN_TYPE_CLAIM: ACCESS_KEY_TOKEN_TYPE,
         ACCESS_KEY_METADATA_CLAIM: access_key_metadata,
+        # Marks keys issued after the verified-email check; the principal's email, if any, was verified.
+        ACCESS_KEY_EMAIL_VERIFIED_CLAIM: True,
     }
     resolved_scope = list(dict.fromkeys(service.strip() for service in (scope or []) if service.strip()))
     if resolved_scope:
@@ -514,7 +569,7 @@ async def validate_access_key_token(
             return None
 
         if jwks_override is None:
-            signing_key = await _access_key_signing_key_from_remote_jwks(config, token)
+            signing_key = await platform_signing_key_from_jwks(config, token)
         else:
             signing_key = signing_jwk_from_jwks(token, jwks_override).key
 
@@ -551,11 +606,27 @@ async def validate_access_key_token(
         if entity_type not in {"USER", "SERVICE_ACCOUNT"}:
             return None
 
+        if ("resources" in metadata) != is_resource_restricted_jti(claims.get("jti")):
+            return None
+        if "resources" in metadata:
+            if metadata.get("version") != ACCESS_KEY_METADATA_VERSION:
+                return None
+            validate_access_key_resources(metadata["resources"])
+
         groups = groups_from_claim(claims.get("groups", []))
         scope_claim = claims.get("scope") or claims.get("scp")
+        email_claim = claims.get("email")
+        email = email_claim if isinstance(email_claim, str) else None
+        if claims.get(ACCESS_KEY_EMAIL_VERIFIED_CLAIM) is not True:
+            # Keys issued before email verification was enforced carry no marker. Their email is not
+            # trusted, and a key whose principal ID is an email must be reissued.
+            if "@" in subject or subject == email:
+                logger.warning("Access key principal is an unverified email; reissue the key")
+                return None
+            email = None
         return TokenClaims(
             subject=subject,
-            email=claims.get("email") if isinstance(claims.get("email"), str) else None,
+            email=email,
             groups=groups,
             scopes=scopes_from_claim(scope_claim),
             raw_claims=claims,

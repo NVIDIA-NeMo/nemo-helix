@@ -80,9 +80,11 @@ class AgentsService(NemoService):
             deployments,
             environments,
             gateway,
+            plugin_managed_agent_types,
             post_run_actions,
             sample_agent,
             sessions,
+            skills,
         )
 
         _prefix = "/v2/workspaces/{workspace}"
@@ -100,6 +102,12 @@ class AgentsService(NemoService):
                 prefix="/v2",
             ),
             RouterSpec(agents.router, tag="Agents", description="Agent CRUD", prefix=_prefix),
+            RouterSpec(
+                plugin_managed_agent_types.router,
+                tag="Plugin-Managed Agent Types",
+                description="Installed plugin-managed agent types",
+                prefix=_prefix,
+            ),
             RouterSpec(deployments.router, tag="Agent Deployments", description="Deployment lifecycle", prefix=_prefix),
             RouterSpec(sessions.router, tag="Agent Sessions", description="Session lifecycle", prefix=_prefix),
             RouterSpec(
@@ -108,6 +116,7 @@ class AgentsService(NemoService):
                 description="AgentEnvironment, EnvironmentSpec, and ComputeSpec CRUD",
                 prefix=_prefix,
             ),
+            RouterSpec(skills.router, tag="Agent Skills", description="Skill CRUD", prefix=_prefix),
             RouterSpec(
                 deployment_logs.router,
                 tag="Agent Deployments",

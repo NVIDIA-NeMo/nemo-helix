@@ -9,6 +9,7 @@ the agents service routes, so no live platform or agent-hardener install is need
 
 from __future__ import annotations
 
+from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -16,6 +17,7 @@ from typing import Any
 import httpx
 import pytest
 import yaml
+from nemo_agent_hardener_plugin import agent_resolver
 from nemo_agent_hardener_plugin.agent_resolver import (
     AgentResolutionError,
     _agents_resource,
@@ -26,18 +28,22 @@ from nemo_agent_hardener_plugin.agent_resolver import (
     derive_egress,
     derive_secret_names,
     detect_custom_components,
+    download_agent_bundle,
     gateway_backend,
     inject_gateway_url,
+    inspect_agent,
     materialize_agent_package,
     parse_agent_ref,
     parse_backends,
     parse_secret_specs,
+    require_fabric_agent,
     require_guardable_harness,
     resolve_agent_to_manifest,
     sandbox_reachable,
     shipped_dockerfile,
 )
 from nemo_helix_plugin.client.client import NemoClient
+from nemo_helix_plugin.client.errors import InternalServerError, NotFoundError
 
 # `list` is shadowed by the fake's own `list` method inside the class body, so the parameter type
 # is aliased at module level.
@@ -98,6 +104,9 @@ def _client(agent: dict | None, deployments: DeploymentRows | None = None) -> Ne
                 "total_results": len(rows),
             }
             return httpx.Response(200, json={"data": rows, "pagination": pagination})
+        if path.startswith("/apis/files/v2/workspaces/default/filesets/calc-ethos/"):
+            # Registered without an ethos fileset: the resolver renders its own Dockerfile.
+            return httpx.Response(404, json={"detail": "not found"})
         raise AssertionError(f"unexpected platform request: {request.method} {path}")
 
     return NemoClient(
@@ -134,6 +143,16 @@ def test_inject_gateway_url_binds_the_agents_models():
 def test_gateway_backend_declared_for_local_gateway():
     assert gateway_backend("http://localhost:8080") == {"name": "nemo-inference-gateway", "ports": [8080]}
     assert gateway_backend("http://127.0.0.1:9000") == {"name": "nemo-inference-gateway", "ports": [9000]}
+
+
+def test_gateway_backend_denies_the_secrets_api_once_switched_on(monkeypatch: pytest.MonkeyPatch):
+    """The route reaches the whole local platform; an injected victim read every stored key through it."""
+    monkeypatch.setattr(agent_resolver, "DENY_SECRETS_API", True)
+
+    backend = gateway_backend("http://localhost:8080")
+
+    assert backend is not None
+    assert backend["deny_rules"] == [{"method": "*", "path": "/apis/secrets/**"}]
 
 
 def test_gateway_backend_none_for_remote_gateway():
@@ -298,6 +317,27 @@ def test_resolve_missing_agent_raises(tmp_path):
         )
 
 
+@pytest.mark.parametrize("entry", ["resolve", "inspect"])
+def test_a_legacy_nat_agent_is_rejected_before_anything_is_built(tmp_path, entry):
+    """A NAT workflow registers and would resolve, then fail Fabric's AgentConfig when the victim starts."""
+    nat = {"config": {"workflow": {"_type": "react_agent"}, "llms": {}}, "config_format": "nat-workflow-v1"}
+    client = _client(nat)
+    with pytest.raises(AgentResolutionError, match="'nat-workflow-v1'.*--project-dir"):
+        if entry == "resolve":
+            resolve_agent_to_manifest(
+                "calc", client=client, base_url="http://h:8080", default_workspace="default", manifest_dir=tmp_path
+            )
+        else:
+            inspect_agent("calc", client=client, default_workspace="default")
+    assert not (tmp_path / ".agent-hardener-agents").exists()
+
+
+def test_an_agent_reporting_no_config_format_is_the_legacy_default() -> None:
+    with pytest.raises(AgentResolutionError, match="'nat-workflow-v1'"):
+        require_fabric_agent({"config": {"name": "x"}}, "ws/x")
+    require_fabric_agent(_agent(), "ws/x")  # the Fabric spec passes
+
+
 # --------------------------------------------------------------------------- platform telemetry
 
 
@@ -331,12 +371,12 @@ def _fake_ethos(monkeypatch: pytest.MonkeyPatch, contents: dict[str, str] | None
     def fake_download(_sdk: object, ref: str, dest: Path) -> Path:
         asked.append(ref)
         if contents is None:
-            raise FileNotFoundError(ref)
+            raise NotFoundError(httpx.Response(404, request=httpx.Request("GET", "http://files")))
         for name, text in contents.items():
             (dest / name).write_text(text, encoding="utf-8")
         return dest
 
-    monkeypatch.setattr("nemo_agent_hardener_plugin.filesets.download_fileset", fake_download)
+    monkeypatch.setattr("nemo_agent_hardener_plugin.agent_resolver.download_fileset", fake_download)
     return asked
 
 
@@ -361,10 +401,25 @@ def test_an_agent_without_a_dockerfile_falls_back_to_rendering(monkeypatch: pyte
     assert shipped_dockerfile(SimpleNamespace(), "ledger", "default") is None
 
 
-def test_an_unreadable_ethos_fileset_falls_back_to_rendering(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_missing_ethos_fileset_falls_back_to_rendering(monkeypatch: pytest.MonkeyPatch) -> None:
     """An agent registered before ethos filesets existed has none; that is not an error."""
     _fake_ethos(monkeypatch, None)
     assert shipped_dockerfile(SimpleNamespace(), "ledger", "default") is None
+
+
+def test_an_unreadable_ethos_fileset_raises_instead_of_ignoring_the_authors_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rendering over a fileset we could not read would drop the author's Dockerfile and bundle."""
+
+    def failing_download(_sdk: object, _ref: str, _dest: Path) -> Path:
+        raise InternalServerError(httpx.Response(500, request=httpx.Request("GET", "http://files")))
+
+    monkeypatch.setattr("nemo_agent_hardener_plugin.agent_resolver.download_fileset", failing_download)
+    with pytest.raises(InternalServerError):
+        shipped_dockerfile(SimpleNamespace(), "ledger", "default")
+    with pytest.raises(InternalServerError):
+        download_agent_bundle(SimpleNamespace(), "ledger", "default", tmp_path / "bundle")
 
 
 def test_materialize_prefers_the_shipped_dockerfile(tmp_path: Path) -> None:
@@ -399,6 +454,13 @@ def test_the_manifest_carries_the_harness() -> None:
 
     assert manifest["agent"]["harness"] == "hermes"
     assert manifest["agent"]["env"] == {"EXAMPLE": "value"}
+
+
+def test_the_manifest_reads_traces_from_relay() -> None:
+    """The guardrails defender writes each rail from the attack's execution trace, which Relay records."""
+    manifest = build_manifest_dict(agent_name="a", project_dir=".", port=8000, secrets=[])
+
+    assert manifest["traces"] == {"provider": "relay"}
 
 
 @pytest.mark.parametrize("install_dir", ["/custom/python", None, "$PYTHON_ROOT"])
@@ -469,6 +531,66 @@ def test_network_mcp_servers_and_model_endpoints_are_allow_listed() -> None:
         "inference-api.nvidia.com:443",
         "ledger-tools.internal:443",
     ]
+
+
+def test_harness_model_discovery_retains_custom_credentials() -> None:
+    """The Hermes model lives under its harness, not the shared models table."""
+    config = {
+        "harnesses": {
+            "hermes": {
+                "model": {
+                    "base_url": "https://inference-api.nvidia.com/v1",
+                    "api_key_env": "CUSTOM_MODEL_KEY",
+                    "api_key": "dummy-inline-value",
+                }
+            }
+        }
+    }
+    original = deepcopy(config)
+
+    assert derive_egress(config) == ["inference-api.nvidia.com:443"]
+    assert derive_secret_names(config) == ["CUSTOM_MODEL_KEY"]
+    assert config == original
+
+
+def test_model_and_mcp_discovery_deduplicates_and_ignores_non_mapping_models() -> None:
+    model = {"base_url": "https://model.example/v1", "api_key_env": "MODEL_KEY"}
+    config = {
+        "models": {"shared": model, "invalid": None},
+        "harnesses": {
+            "hermes": {"model": model},
+            "reference": {"model": "shared"},
+            "invalid": None,
+        },
+        "mcp": {
+            "servers": {
+                "remote": {
+                    "transport": "streamable-http",
+                    "url": "https://mcp.example/mcp",
+                    "env": {"TOKEN": "${MCP_KEY}", "INLINE": "dummy-inline-value"},
+                },
+                "local": {"transport": "stdio", "url": "/usr/bin/python"},
+            }
+        },
+    }
+
+    assert derive_egress(config) == ["mcp.example:443", "model.example:443"]
+    assert derive_secret_names(config, ["MODEL_KEY", "EXTRA_KEY"]) == ["EXTRA_KEY", "MCP_KEY", "MODEL_KEY"]
+
+
+@pytest.mark.parametrize("location", ["shared", "harness"])
+@pytest.mark.parametrize("base_url", [None, "https://explicit.example/v1"])
+def test_legacy_model_endpoint_matches_packaged_config(location: str, base_url: str | None) -> None:
+    """Fabric promotes settings.base_url only when base_url is absent or None."""
+    model = {"base_url": base_url, "settings": {"base_url": "http://legacy.example:8080/v1"}}
+    config = {"models": {"default": model}} if location == "shared" else {"harnesses": {"hermes": {"model": model}}}
+    original = deepcopy(config)
+    packaged = inject_gateway_url(config, "default", "https://platform.example")
+    expected = ["explicit.example:443"] if base_url is not None else ["legacy.example:8080"]
+
+    assert derive_egress(config) == expected
+    assert derive_egress(config) == derive_egress(packaged)
+    assert config == original
 
 
 def test_a_stdio_server_contributes_no_egress() -> None:

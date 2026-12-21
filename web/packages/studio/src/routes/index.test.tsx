@@ -60,6 +60,7 @@ const stubAllFeatureFlagsOff = () => {
 };
 
 const customizationRoutes = [
+  ROUTES.workspace.customization,
   ROUTES.workspace.customizationJobList,
   ROUTES.workspace.customizationJobDetails,
 ];
@@ -76,14 +77,9 @@ const evalRoutes = [
   ROUTES.workspace.evaluationResultDetails,
 ];
 
-const intakeRoutes = [
-  ROUTES.workspace.intake,
-  ROUTES.workspace.intakeTraces,
-  ROUTES.workspace.intakeSpans,
-  ROUTES.workspace.intakeSession,
-];
+const intakeRoutes = [ROUTES.workspace.intakeSession];
 
-const optimizerRoutes = [ROUTES.workspace.optimizer, ROUTES.workspace.optimizerInsight];
+const optimizerRoutes = [ROUTES.workspace.optimizerInsight];
 
 describe('Routes', () => {
   afterEach(() => {
@@ -123,7 +119,9 @@ describe('Routes', () => {
         ROUTES.workspace.agentEvaluationDetail,
         ROUTES.workspace.agentEvaluationNew,
         ROUTES.workspace.baseModels,
+        ROUTES.workspace.baseModelsNew,
         ROUTES.workspace.baseModelsModel,
+        ROUTES.workspace.dataDesigner,
         ROUTES.workspace.dataDesignerJobList,
         ROUTES.workspace.dataDesignerJobDetails,
         ROUTES.workspace.dataDesignerJobNew,
@@ -132,10 +130,14 @@ describe('Routes', () => {
         ROUTES.workspace.deployments,
         ROUTES.workspace.deploymentsNew,
         ROUTES.workspace.deploymentsDeployment,
+        ROUTES.workspace.datasets,
+        ROUTES.workspace.datasetDetail,
+        ROUTES.workspace.datasetDetailTab,
         ROUTES.workspace.filesets,
         ROUTES.workspace.filesetNew,
-        ROUTES.workspace.filesetDetails,
-        ROUTES.workspace.filesetFile,
+        ROUTES.workspace.filesetDetail,
+        ROUTES.workspace.filesetDetailTab,
+        ROUTES.workspace.inferenceProviders,
         ROUTES.workspace.jobs,
         ROUTES.workspace.jobDetail,
         ROUTES.workspace.modelCompare,
@@ -196,6 +198,29 @@ describe('Routes', () => {
       ).toBe(true);
     });
 
+    it.each([
+      ['false', 'true', false],
+      ['true', 'false', false],
+      ['true', 'true', true],
+    ])(
+      'includes taskset and task routes only with evals and tasksets on (tasksets=%s, evals=%s)',
+      async (tasksets, evals, expected) => {
+        vi.stubEnv('VITE_FF_TASKSETS_ENABLED', tasksets);
+        vi.stubEnv('VITE_FF_EVALS_ENABLED', evals);
+        const { routes } = await import('@studio/routes/index');
+        [
+          ROUTES.workspace.tasksets,
+          ROUTES.workspace.tasksetDetail,
+          ROUTES.workspace.tasksetDetailTab,
+          ROUTES.workspace.tasks,
+          ROUTES.workspace.taskDetail,
+          ROUTES.workspace.taskDetailTab,
+        ].forEach((route) => {
+          expect(findIfRouteExists(routes, route)).toBe(expected);
+        });
+      }
+    );
+
     it('should exclude intake routes if intake is disabled', async () => {
       vi.stubEnv('VITE_FF_CUSTOMIZER_ENABLED', 'true');
       vi.stubEnv('VITE_FF_INTAKE_ENABLED', 'false');
@@ -212,14 +237,14 @@ describe('Routes', () => {
       ).toBe(true);
     });
 
-    it('should include the dashboard route if assistant studio is enabled', async () => {
+    it('should exclude the dashboard route if only assistant studio is enabled', async () => {
       vi.stubEnv('VITE_FF_ASSISTANT_STUDIO_ENABLED', 'true');
       vi.stubEnv('VITE_FF_DASHBOARD_SANDBOX_ENABLED', 'false');
       const { routes } = await import('@studio/routes/index');
-      expect(findIfRouteExists(routes, ROUTES.workspace.dashboard)).toBe(true);
+      expect(findIfRouteExists(routes, ROUTES.workspace.dashboard)).toBe(false);
     });
 
-    it('should exclude the dashboard route if neither dashboard variant is enabled', async () => {
+    it('should exclude the dashboard route if the sandbox dashboard is disabled', async () => {
       vi.stubEnv('VITE_FF_ASSISTANT_STUDIO_ENABLED', 'false');
       vi.stubEnv('VITE_FF_DASHBOARD_SANDBOX_ENABLED', 'false');
       const { routes } = await import('@studio/routes/index');

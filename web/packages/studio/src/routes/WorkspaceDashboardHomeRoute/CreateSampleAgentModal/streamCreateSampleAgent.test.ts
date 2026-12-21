@@ -40,6 +40,9 @@ const respondWith = (body: string, status = 201) =>
     )
   );
 
+const absolute = (input: RequestInfo | URL) =>
+  typeof input === 'string' && input.startsWith('/') ? `${PLATFORM_BASE_URL}${input}` : input;
+
 const run = () =>
   streamCreateSampleAgent({ model: 'my-ws/my-model' }, 'token', new AbortController().signal);
 
@@ -48,7 +51,7 @@ beforeEach(() => {
   authMocks.platformFetch.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
     const headers = new Headers(init?.headers);
     headers.set('X-Source', 'NeMo Studio');
-    return fetch(input, { ...init, headers });
+    return fetch(absolute(input), { ...init, headers });
   });
 });
 
@@ -99,7 +102,7 @@ describe('streamCreateSampleAgent', () => {
       const headers = new Headers(init?.headers);
       headers.delete('Authorization');
       headers.set('X-Source', 'NeMo Studio');
-      return fetch(input, { ...init, credentials: 'include', headers });
+      return fetch(absolute(input), { ...init, credentials: 'include', headers });
     });
     server.use(
       http.post(URL, ({ request: req }) => {

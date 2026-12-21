@@ -18,8 +18,8 @@ import {
   type ExperimentSettingsValues,
   experimentSettingsFrom,
   experimentSettingsPayload,
-} from '@studio/components/evaluation/shared/experimentSettings';
-import { ExperimentSettingsFields } from '@studio/components/evaluation/shared/ExperimentSettingsFields';
+} from '@studio/components/evaluation/experimentSettings';
+import { ExperimentSettingsFields } from '@studio/components/evaluation/ExperimentSettingsFields';
 import { useLocalStorage } from '@studio/util/hooks/useLocalStorage';
 import { AxiosError } from 'axios';
 import { type FC, type FormEvent, useEffect, useMemo } from 'react';
@@ -44,7 +44,9 @@ export const ExperimentEditModal: FC<ExperimentEditModalProps> = ({
 
   // Reset form state whenever the modal (re)opens or points at a different group.
   useEffect(() => {
-    if (open) reset(experimentSettingsFrom(group));
+    if (open) {
+      reset(experimentSettingsFrom(group));
+    }
   }, [open, group, reset]);
 
   // Offer the group's discovered evaluators as first-class sort fields (only fetched while open).

@@ -14,12 +14,13 @@ from datetime import datetime, timedelta, timezone
 from enum import StrEnum
 from typing import Any, Literal, NamedTuple, Protocol
 
-from nemo_evals.jobs.harbor_task_dispatch import TASK_JOB_SOURCE, HarborTaskDispatchJob
+from nemo_evals.job_grants import ResultPublishGrant, ResultType, encode
+from nemo_evals.job_sources import TASK_JOB_SOURCE
+from nemo_evals.jobs.harbor_task_dispatch import HarborTaskDispatchJob
 from nemo_evals.jobs.harbor_task_spec import PreparedHarborEnvironment, build_task_job_input
 from nemo_evals.taskset_runs.entities import MemberPhase, TasksetRunEntity, TasksetRunMemberEntity
 from nemo_evals.taskset_runs.identifiers import task_job_name
 from nemo_evals.taskset_runs.specs import TasksetRunPlan
-from nemo_evals.taskset_runs.store import TasksetRunStore
 from nemo_helix_plugin.client.errors import (
     BadRequestError,
     ConflictError,
@@ -93,6 +94,8 @@ async def task_job_request(
             spec=spec, profile=plan.dispatcher_profile, gateway_url_override=plan.gateway_url_override
         ),
         source=TASK_JOB_SOURCE,
+        # The controller creates the Job as service:evals for the run's submitter, so Jobs accepts the grant.
+        service_attributes=encode(ResultPublishGrant(result_type=ResultType.AGENT_EVAL)),
     )
 
 
@@ -105,15 +108,17 @@ def member_environment(plan: TasksetRunPlan, member: TasksetRunMemberEntity) -> 
 
 
 def runs_request(job: HelixJobResponse, body: CreateHelixJobRequest) -> bool:
-    """True when ``job`` has ``body``'s ``source``, ``spec`` and ``platform_spec``: it runs what ``body`` asks for.
+    """True when ``job`` has ``body``'s ``source``, ``spec``, ``platform_spec`` and ``output_location``.
 
-    Jobs copies all three from the create request, so a Job someone else made under the same name differs
-    in at least one of them unless it runs exactly this work.
+    Jobs copies all four from the create request, so a Job someone else made under the same name differs
+    in at least one of them unless it runs exactly this work. ``output_location`` decides where the Job's
+    results go: a Job writing them to a fileset of its creator's choosing isn't ours.
     """
     return (
         job.source == body.source
         and job.spec == body.spec
         and job.platform_spec.model_dump(mode="json") == body.platform_spec.model_dump(mode="json")
+        and job.output_location == body.output_location
     )
 
 
@@ -133,6 +138,13 @@ def sent_at_after_refusal(overwritten: datetime | None, this_post: datetime) -> 
     return overwritten or this_post
 
 
+class MemberWrites(Protocol):
+    """Where a registration writes its member: ``TasksetRunStore``, or the run controller's per-run state, which
+    also applies each stored result to the members it holds for the cycle."""
+
+    async def update_member(self, member: TasksetRunMemberEntity, **changes: object) -> TasksetRunMemberEntity: ...
+
+
 class RegistrationJobs(Protocol):
     """The Jobs calls registration needs: creates act for the run's creator, reads as the evals service."""
 
@@ -140,7 +152,7 @@ class RegistrationJobs(Protocol):
 
     async def get(self, name: str) -> HelixJobResponse | None: ...
 
-    async def has_steps(self, name: str) -> bool: ...
+    async def has_job_steps(self, job_id: str) -> bool: ...
 
 
 async def adoption(
@@ -148,12 +160,12 @@ async def adoption(
 ) -> Literal["ours", "foreign", "stepless"]:
     """Whether the Job under ``request.name`` is the one this request creates.
 
-    ``foreign`` when it runs something else (``runs_request``). ``stepless`` when it is ours but its current
-    attempt has no step yet: a create still saving, or one that failed midway and will never run (AIRCORE-1379).
+    ``foreign`` when it runs something else (``runs_request``). ``stepless`` when it is ours but no
+    attempt has a step yet: a create still saving, or one that failed midway and will never run (AIRCORE-1379).
     """
     if not runs_request(job, request):
         return "foreign"
-    if not await jobs.has_steps(job.name):
+    if not await jobs.has_job_steps(job.id):
         return "stepless"
     return "ours"
 
@@ -180,7 +192,7 @@ async def register_member(
     run: TasksetRunEntity,
     plan: TasksetRunPlan,
     jobs: RegistrationJobs,
-    store: TasksetRunStore,
+    store: MemberWrites,
     *,
     now: datetime,
     grace: timedelta,
@@ -235,7 +247,7 @@ async def _after_conflict(
     member: TasksetRunMemberEntity,
     request: CreateHelixJobRequest,
     jobs: RegistrationJobs,
-    store: TasksetRunStore,
+    store: MemberWrites,
     *,
     now: datetime,
     grace: timedelta,
@@ -269,7 +281,7 @@ async def _after_conflict(
 
 async def _refused_retry(
     member: TasksetRunMemberEntity,
-    store: TasksetRunStore,
+    store: MemberWrites,
     *,
     now: datetime,
     grace: timedelta,

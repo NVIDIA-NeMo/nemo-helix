@@ -5,23 +5,70 @@
 
 from __future__ import annotations
 
+import posixpath
 from typing import Any, ClassVar, Literal, Self
 
 from nemo_evals.harbor.remote.profile import PINNED_IMAGE_REF_PATTERN, OpenSandboxClientSettings
+from nemo_evals.sandbox_quantity import quantity_bytes
 from nemo_helix_plugin.config import NemoConfig, get_platform_config
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from nhx_evals_sdk.agent_eval.runtimes.provenance import credential_shaped_settings
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic_settings import SettingsConfigDict
+
+#: Where the sandboxed Gym host finds the job's directories unless the deployment moves them.
+DEFAULT_SANDBOX_JOB_MOUNT_ROOT = "/job"
 
 
 class HarborSandboxProfileConfig(BaseModel):
-    """One named OpenSandbox profile for Harbor task Jobs (M2 story 3, trimmed for M2 story 0).
+    """One named sandbox profile for Harbor task Jobs (M2 story 3, trimmed for M2 story 0).
 
-    The server address and API key come from the platform's ``sandbox_*`` settings, not from here:
-    a profile only tunes the client and sets egress, resource ceilings and lifetimes. The sandbox template
-    is the OpenSandbox server's own: v0.2.1 can't select one per sandbox.
+    By default a profile's sandboxes run on the platform's OpenSandbox server. The server address and API key
+    come from the platform's ``sandbox_*`` settings, not from here: a profile only tunes the client and sets
+    egress, resource ceilings and lifetimes. The sandbox template is the OpenSandbox server's own: 1.1.1 can't
+    select one per sandbox.
+
+    A profile that names a ``backend`` runs them on that registered sandbox backend instead, so a deployment can
+    offer another sandbox service without changing how runs are submitted. The settings only OpenSandbox honours
+    are refused on such a profile, rather than silently ignored.
     """
 
-    model_config = ConfigDict(extra="forbid")
+    # A validation error would otherwise quote the input, which can be the very credential it's refusing.
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
+    #: Settings only the OpenSandbox path reads, refused on a profile that names a backend.
+    OPENSANDBOX_ONLY_FIELDS: ClassVar[tuple[str, ...]] = (
+        "connection",
+        "egress_verification",
+        "agent_setup_egress",
+        "gpu_types",
+    )
+
+    backend: str | None = Field(
+        default=None,
+        min_length=1,
+        description=(
+            "The name of a sandbox backend registered in the `nhx_sandbox.backends` entry-point group, to run this "
+            "profile's sandboxes on. The package that registers it must be installed where the task Job runs "
+            "Harbor. Unset runs them on the platform's OpenSandbox server."
+        ),
+    )
+    backend_options: dict[str, Any] = Field(
+        default={},
+        description=(
+            "The backend's own settings, passed to it as given. Every run's plan and Harbor's job files keep a "
+            "copy, so point to a file that holds a credential, by its absolute path under an option ending in "
+            "`_file` or `_path`, never to the credential itself."
+        ),
+    )
+    platform_egress: bool = Field(
+        default=False,
+        description=(
+            "Run the backend's sandboxes under their platform's own network rules instead of `egress_allow`, for a "
+            "backend that can't set egress per sandbox. Only public tasks run then, and the profile lists no "
+            "`egress_allow` or `agent_channel` hosts, since nothing would apply them. Off, such a backend refuses "
+            "every task. Only with `backend`."
+        ),
+    )
     connection: OpenSandboxClientSettings = Field(default_factory=OpenSandboxClientSettings)
     egress_allow: tuple[str, ...] = Field(
         default=(),
@@ -44,7 +91,25 @@ class HarborSandboxProfileConfig(BaseModel):
             "killed. Empty adds nothing to the task's policy during setup."
         ),
     )
-    egress_verification: Literal["default_action", "strict"] = "strict"
+    egress_verification: Literal["off", "default_action", "strict"] = Field(
+        default="strict",
+        description=(
+            "How a sandbox's egress policy is checked once it is created. `strict` and `default_action` read it "
+            "back from the sandbox and fail the trial on a mismatch. `off` reads nothing back and never changes "
+            "the policy: for a cluster whose sandboxes can't run the egress sidecar, where nothing enforces the "
+            "policy and a task's code reaches whatever the cluster's network lets it. Only for tasks and agents "
+            'you trust. Write it quoted, `"off"`: YAML reads a bare `off` as the boolean false.'
+        ),
+    )
+    restricted: bool = Field(
+        default=False,
+        description=(
+            "Only a caller who holds `evaluator.sandbox-profiles.restricted.admin` in the run's workspace may "
+            "submit a run with this profile: the workspace's Admin role and the `EvalsRestrictedSandbox` role "
+            "grant it. For a profile that relaxes egress or isolation. With authentication off nobody can be "
+            "granted the permission, so a restricted profile is refused for every caller."
+        ),
+    )
     max_sandbox_lifetime_s: int = Field(
         default=8 * 3600 + 30 * 60, ge=1, description="OpenSandbox TTL backstop: longest trial plus margin."
     )
@@ -101,6 +166,75 @@ class HarborSandboxProfileConfig(BaseModel):
         ),
     )
 
+    def storage_request_ceilings(self) -> list[tuple[str, int]]:
+        """The ceilings a request's ``execution.sandbox.storage_mb`` must stay within, each with its key.
+
+        ``max_storage_mb`` when set, and ``max_disk_mb`` while ``enforce_disk_limit`` is on: an override above
+        the enforced disk cap is refused, so the sandbox never gets less disk than the run asked for.
+        """
+        ceilings = [("max_storage_mb", self.max_storage_mb)]
+        if self.enforce_disk_limit:
+            ceilings.append(("max_disk_mb", self.max_disk_mb))
+        return [(name, limit) for name, limit in ceilings if limit is not None]
+
+    @field_validator("egress_verification", mode="before")
+    @classmethod
+    def _bare_off_is_a_yaml_boolean(cls, value: object) -> object:
+        # Helm values and the platform config are YAML 1.1, where a bare off, no or false is the boolean false.
+        if value is False:
+            raise ValueError(
+                'egress_verification came out of YAML as the boolean false: write "off" in quotes to turn the check off'
+            )
+        return value
+
+    @model_validator(mode="after")
+    def _backend_settings_fit_the_backend(self) -> Self:
+        """Refuse settings that would be silently ignored where the profile's sandboxes run.
+
+        Checked when the deployment starts, so a mistake fails once there rather than in every run.
+
+        Raises:
+            ValueError: An OpenSandbox profile sets backend settings, or a backend profile sets hosts its platform's
+                rules wouldn't apply, sets OpenSandbox-only settings, or holds something shaped like a credential.
+        """
+        # An OpenSandbox profile: the backend settings mean nothing there.
+        if self.backend is None:
+            if self.backend_options or self.platform_egress:
+                raise ValueError(
+                    "backend_options and platform_egress need a backend: OpenSandbox profiles take neither"
+                )
+            return self
+
+        # Under the platform's network rules, the profile's own hosts would never be applied.
+        if self.platform_egress and (self.egress_allow or self.agent_channel):
+            raise ValueError(
+                "platform_egress uses the platform's network rules, so the profile can't also list egress_allow or "
+                "agent_channel hosts: nothing would apply them"
+            )
+
+        # Settings only the OpenSandbox environment reads. Compared with their defaults rather than with what was set,
+        # because the platform's settings loader dumps and revalidates a profile, which sets every field.
+        fields = type(self).model_fields
+        if ignored := [
+            name
+            for name in self.OPENSANDBOX_ONLY_FIELDS
+            if getattr(self, name) != fields[name].get_default(call_default_factory=True)
+        ]:
+            raise ValueError(
+                f"{', '.join(ignored)} only apply to OpenSandbox; a profile on the {self.backend!r} backend can't "
+                "use them"
+            )
+
+        # The same rule the task Job's Harbor config applies later, checked here so a deployment that breaks it
+        # fails at startup rather than in every run's task Jobs.
+        if secrets := credential_shaped_settings(self.backend_options):
+            raise ValueError(
+                f"backend_options {', '.join(secrets)} look like credentials: every run's plan keeps these options, "
+                "so point to a file that holds the credential instead, by its absolute path under an option ending "
+                "in _file or _path"
+            )
+        return self
+
 
 class HarborTaskJobsConfig(BaseModel):
     """Operator settings that enable Kubernetes taskset runs (``evals.runs.harbor``)."""
@@ -129,7 +263,8 @@ class HarborTaskJobsConfig(BaseModel):
         default=None,
         pattern=PINNED_IMAGE_REF_PATTERN,
         description=(
-            "Task Job image, pinned by digest: nemo-evals plus the Harbor OpenSandbox environment. "
+            "Task Job image, pinned by digest: nemo-evals plus the Harbor OpenSandbox environment, and the package "
+            "of every sandbox backend a profile names. "
             "Unset uses the platform's nhx-tasks image, the same release as the API: the run plan stores "
             "nhx-tasks:<platform.image_tag> by tag, so image_tag must be immutable (a release tag, never re-pushed)."
         ),
@@ -288,11 +423,68 @@ class TasksetRunsConfig(BaseModel):
         return self
 
 
+#: Smallest container storage an operator may configure. It catches a unit typo such as "30" (30 bytes); a real
+#: environment needs as much as its images unpack to.
+MIN_CONTAINER_STORAGE_BYTES = 2**30
+
+
+class SandboxDockerProfile(BaseModel):
+    """What a Gym job that sets ``docker: true`` runs with, on top of the deployment's sandbox settings.
+
+    Only those jobs get the Docker-enabled image, its privileged setup, its container storage and the extra
+    egress. Every other Gym job keeps the deployment's plain Gym host.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    runtime_image: str = Field(
+        min_length=1,
+        description="The Docker-enabled Gym host image, such as `nhx-gym-host-podman`, fully qualified.",
+    )
+    host_provider_options: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Merged over `sandbox_host_provider_options`, nested keys included, for these jobs only. "
+        "The Docker-enabled image needs `create.extensions` to include `bootstrap.execd.isolation: enable`.",
+    )
+    egress_allow: tuple[str, ...] = Field(
+        default=(),
+        description="Added to `sandbox_egress_allow` for these jobs only, as `host:port`: every registry the "
+        "environment's images come from, including its blob storage hosts.",
+    )
+    resources: dict[str, str] | None = Field(
+        default=None,
+        description="Merged over `sandbox_resources` for these jobs only, for example a larger "
+        "`ephemeral-storage` request to hold the container storage.",
+    )
+    container_storage_size: str | None = Field(
+        default=None,
+        description="The most these jobs' containers, images and volumes may store, as a Kubernetes quantity "
+        "such as `100Gi`. The storage is a sparse file, so this is a ceiling, not an allocation. Unset keeps the "
+        "image's default of 30Gi. It does not reserve node disk; set `ephemeral-storage` in `resources` for that.",
+    )
+    container_storage_discard: bool = Field(
+        default=False,
+        description="Mount the container storage file with `discard`, so space freed by deleting images or "
+        "containers goes back to the node during the job instead of when the host ends, at the cost of extra "
+        "I/O on every delete.",
+    )
+
+    @field_validator("container_storage_size")
+    @classmethod
+    def _container_storage_size_is_a_quantity(cls, value: str | None) -> str | None:
+        if value is not None and quantity_bytes(value) < MIN_CONTAINER_STORAGE_BYTES:
+            raise ValueError(f"container_storage_size {value!r} is below the 1Gi minimum")
+        return value
+
+
 class EvaluatorConfig(NemoConfig):
     """Configuration namespace for the evals plugin."""
 
     plugin_name: ClassVar[str] = "evals"
     plugin_description: ClassVar[str] = "Configuration namespace for the evals plugin."
+
+    # Errors for nested settings are reported here, and their input can be a credential a profile is refusing.
+    model_config = SettingsConfigDict(hide_input_in_errors=True)
 
     runs: TasksetRunsConfig = Field(
         default_factory=TasksetRunsConfig,
@@ -321,15 +513,27 @@ class EvaluatorConfig(NemoConfig):
     # --- Sandboxed Gym execution -------------------------------------------------------------
     #
     # Whether a Gym evaluation runs its environment inside a sandbox is a property of the
-    # deployment, not of the job: the same submitted `GymRunnerTarget` runs colocated on a trusted
-    # dev box and sandboxed on a shared cluster. Customizer settled the same question the same way
-    # for GRPO (`NHX_RL_SANDBOXED_GYM_DEFAULT`), so the submit contract stays identical across both.
+    # deployment and selected execution profile, not a job-level sandbox switch: the same target
+    # runs colocated on a trusted dev box and sandboxed on a shared cluster. Profile overrides
+    # preserve one submit contract while administrators select each profile's execution policy.
 
     sandboxed_gym_default: bool = Field(
         default=False,
         description="Run Gym evaluations inside a sandboxed Gym host instead of the job container. "
         "Defaults off, unlike the RL equivalent: an existing evaluator deployment has no OpenSandbox "
         "to provision against, so defaulting on would break every one of them.",
+    )
+    sandboxed_gym_profiles: dict[str, bool] = Field(
+        default_factory=dict,
+        description="Administrator overrides for Gym sandbox execution by execution-profile name. "
+        "An unlisted profile inherits sandboxed_gym_default; an omitted profile uses the name default. "
+        "These overrides select execution mode only and do not bypass sandbox capability, credential "
+        "or storage checks. Provider, runtime image and sandbox policy remain deployment settings.",
+    )
+    gym_job_executor_profile: str = Field(
+        default="default",
+        min_length=1,
+        description="Execution profile for colocated Gym jobs submitted without one.",
     )
     sandbox_cluster_capable: bool = Field(
         default=False,
@@ -339,7 +543,21 @@ class EvaluatorConfig(NemoConfig):
     )
     sandbox_job_storage_pvc_claim: str | None = Field(
         default=None,
-        description="PVC claim the sandboxed Gym host mounts for the environment and dataset.",
+        description="PVC claim the sandboxed Gym host mounts for the environment and dataset. Not used by the "
+        "`docker` and `sandbox-backend` host providers, which read the job's files from the job's own storage.",
+    )
+    sandbox_job_mount_root: str = Field(
+        default=DEFAULT_SANDBOX_JOB_MOUNT_ROOT,
+        description="Directory in the Gym host's sandbox that holds the job's `environment`, `dataset` and "
+        "`work` directories. The `sandbox-backend` provider copies these in rather than mounting them, so on a "
+        "sandbox whose image filesystem is read-only, set this to a writable directory such as `/workspace/job`.",
+    )
+    sandbox_rollout_protocol: Literal["sync", "async"] = Field(
+        default="sync",
+        description="How a sandboxed Gym job sends rollouts to its Gym host. `sync` holds one request open per "
+        "chunk until it finishes. `async` submits each chunk under an id and collects its results in short "
+        "requests, so a dropped connection costs a retry instead of the chunk; it needs a Gym host image that "
+        "supports it.",
     )
     sandbox_runtime_image: str | None = Field(
         default=None,
@@ -362,11 +580,13 @@ class EvaluatorConfig(NemoConfig):
         default="opensandbox",
         description="Which job-host provider provisions the sandboxed Gym host. `docker` runs it as a "
         "local container for development: it executes the same runtime image contract but is not an "
-        "isolation boundary and enforces no egress policy, so it is not a shared-cluster option.",
+        "isolation boundary and enforces no egress policy, so it is not a shared-cluster option. "
+        "`sandbox-backend` runs it on a registered `nhx_sandbox` backend, named in the provider options.",
     )
     sandbox_host_provider_options: dict[str, Any] = Field(
         default_factory=dict,
-        description="Provider-specific settings, e.g. {'root_dir': '/tmp/nhx-gym-host'} for `docker`.",
+        description="Provider-specific settings, e.g. {'root_dir': '/tmp/nhx-gym-host'} for `docker`, or "
+        "{'backend': 'my-service', 'platform_egress': true} for `sandbox-backend`.",
     )
     sandbox_environment_sub_path: str = Field(
         default="environment",
@@ -381,10 +601,17 @@ class EvaluatorConfig(NemoConfig):
     )
     sandbox_resources: dict[str, str] | None = Field(
         default=None,
-        description="Resource requests for the sandboxed Gym host, e.g. {'cpu': '2', 'memory': '8Gi'}. "
+        description="Resource requests for the sandboxed Gym host, e.g. {'cpu': '2', 'memory': '8Gi', "
+        "'ephemeral-storage': '40Gi'}. `ephemeral-storage` is sent as a request in whole GiB, rounded up. "
         "Left unset the host is scheduled with no request, which on a shared cluster means it competes "
         "unbounded and is first to be evicted. No default is guessed: a Gym host's footprint depends on "
         "the environment it runs.",
+    )
+    sandbox_docker_profile: SandboxDockerProfile | None = Field(
+        default=None,
+        description="Lets Gym jobs that set `docker: true` run `docker` and `docker compose`: their Gym host "
+        "uses this profile's image, settings and extra egress. Unset refuses those jobs. Requires the "
+        "`opensandbox` host provider with a Kata runtime class.",
     )
     sandbox_policy_base_urls: tuple[str, ...] = Field(
         default=(),
@@ -404,6 +631,7 @@ class EvaluatorConfig(NemoConfig):
         "every episode create is refused, matching the broker's own closed default -- a run that needs "
         "episodes must be granted its images explicitly.",
     )
+
     allow_insecure_cloudpickle_metrics: bool = Field(
         default=False,
         description="Accept and run cloudpickle metric bundles. A cloudpickle bundle is arbitrary Python "
@@ -414,6 +642,27 @@ class EvaluatorConfig(NemoConfig):
         "`jobs.executor_defaults.<backend>.env` as well. This setting is the access control: submitters "
         "choose their job's executor profile, so opting in only some profiles restricts nothing.",
     )
+
+    @field_validator("sandbox_job_mount_root")
+    @classmethod
+    def _normalize_job_mount_root(cls, value: str) -> str:
+        """Store one spelling of the directory, so `/job/` and `/job` resolve to the same plan."""
+        normalized = posixpath.normpath(value)
+        if not normalized.startswith("/") or normalized in {"/", "//"}:
+            raise ValueError(f"must be an absolute directory other than the filesystem root, got {value!r}")
+        return normalized
+
+    @model_validator(mode="after")
+    def _gym_profile_runs_colocated(self) -> Self:
+        if self.sandboxed_gym_for_profile(self.gym_job_executor_profile) != self.sandboxed_gym_for_profile(None):
+            raise ValueError(
+                f"gym_job_executor_profile {self.gym_job_executor_profile!r} must have the default profile's sandbox mode"
+            )
+        return self
+
+    def sandboxed_gym_for_profile(self, profile: str | None) -> bool:
+        """Resolve administrator policy without changing the shared deployment configuration."""
+        return self.sandboxed_gym_profiles.get(profile or "default", self.sandboxed_gym_default)
 
 
 def get_config() -> EvaluatorConfig:

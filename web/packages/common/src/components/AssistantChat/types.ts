@@ -76,6 +76,8 @@ export interface AssistantChatProps {
    * Optional OpenAI-compatible tools for the request.
    */
   tools?: ChatCompletionTool[];
+  /** Extra headers sent with every completion request; memoize it. */
+  extraHeaders?: Record<string, string>;
   /**
    * Display name used in the composer placeholder.
    */
@@ -89,8 +91,8 @@ export interface AssistantChatProps {
   onError?: (error: Error) => void;
   /**
    * Explains a failed reply. Called with the raw error message; a returned title and hint become
-   * the message body, while the raw error stays in the error banner and is what "Copy error"
-   * copies. Omit it (or return `undefined`) to show the generic line above the raw error.
+   * the error banner's message, while the raw error sits behind the "Show details" row below it.
+   * Omit it (or return `undefined`) to show the generic line instead.
    */
   describeError?: DescribeChatError;
   /**
@@ -112,6 +114,8 @@ export interface AssistantChatProps {
    * parent derive seed-chip visibility from whether any messages exist.
    */
   onEmptyChange?: (isEmpty: boolean) => void;
+  /** Fires after the user resets the thread. */
+  onReset?: () => void;
   /**
    * Controls whether the internal composer is shown and how input is driven.
    * In `broadcast-all` mode the composer is suppressed; a page-level composer
@@ -177,4 +181,23 @@ export interface AssistantMessageCompletion {
    * the upstream model the request was sent to, not the VirtualModel's own name.
    */
   responseModel?: string;
+}
+
+export interface AgentStep {
+  readonly id: string;
+  readonly kind: 'model' | 'tool';
+  readonly name: string;
+  readonly status: 'running' | 'succeeded' | 'failed';
+  readonly agent?: string;
+  readonly agent_id?: string;
+  readonly duration_ms?: number;
+  readonly error_type?: string;
+  readonly http_status?: number;
+}
+
+export interface AgentStepArtifact {
+  readonly stepKind?: AgentStep['kind'];
+  readonly durationMs?: number;
+  readonly errorType?: string;
+  readonly httpStatus?: number;
 }

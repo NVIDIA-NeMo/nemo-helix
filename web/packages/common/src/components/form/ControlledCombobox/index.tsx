@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { TextInputSpinner } from '@nemo/common/src/components/form/TextInputSpinner';
 import type { UseControllerComponentProps } from '@nemo/common/src/types';
 import { Combobox, type ComboboxProps, FormField } from '@nvidia/foundations-react-core';
 import { type KeyboardEvent, type ReactNode, useState } from 'react';
@@ -26,7 +25,6 @@ interface Props<T extends 'single' | 'multiple' = 'single'>
     >,
     UseControllerComponentProps {
   label?: string;
-  loading?: boolean;
   onChange?: (value: ComboboxValue<T>) => void;
   width?: string;
   hideError?: boolean;
@@ -48,7 +46,6 @@ interface Props<T extends 'single' | 'multiple' = 'single'>
 export const ControlledCombobox = <T extends 'single' | 'multiple' = 'single'>({
   items = [],
   label,
-  loading,
   onChange,
   width,
   hideError = false,
@@ -82,7 +79,9 @@ export const ControlledCombobox = <T extends 'single' | 'multiple' = 'single'>({
 
   const handleTempValueChange = (newValue: string) => {
     onInputValueChange?.(newValue);
-    if (hasCallerInputValue) return;
+    if (hasCallerInputValue) {
+      return;
+    }
     if (addsOnEnter) {
       setTypedValue(newValue);
     } else if (freeForm) {
@@ -94,7 +93,9 @@ export const ControlledCombobox = <T extends 'single' | 'multiple' = 'single'>({
 
   const addTypedValue = () => {
     const entry = (hasCallerInputValue ? inputValue : typedValue)?.trim();
-    if (!entry) return false;
+    if (!entry) {
+      return false;
+    }
     const current = Array.isArray(value) ? (value as string[]) : [];
     if (!current.includes(entry)) {
       handleSelectedValueChange([...current, entry]);
@@ -105,8 +106,12 @@ export const ControlledCombobox = <T extends 'single' | 'multiple' = 'single'>({
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     comboboxProps.attributes?.ComboboxTrigger?.onKeyDown?.(event);
-    if (!addsOnEnter || event.key !== 'Enter' || event.defaultPrevented) return;
-    if (addTypedValue()) event.preventDefault();
+    if (!addsOnEnter || event.key !== 'Enter' || event.defaultPrevented) {
+      return;
+    }
+    if (addTypedValue()) {
+      event.preventDefault();
+    }
   };
 
   const resolvedInputValue = hasCallerInputValue
@@ -134,7 +139,6 @@ export const ControlledCombobox = <T extends 'single' | 'multiple' = 'single'>({
           inputValue: resolvedInputValue,
           onInputValueChange: handleTempValueChange,
           onBlur,
-          slotEnd: loading && <TextInputSpinner />,
           resetValueOnBlur: !freeForm,
           renderValue,
           ...comboboxProps,

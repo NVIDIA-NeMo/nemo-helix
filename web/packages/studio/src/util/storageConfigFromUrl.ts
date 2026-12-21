@@ -17,8 +17,8 @@ export interface StorageConfigInput {
   secretKey?: string;
 }
 
-const HF_DEFAULT_ENDPOINT = 'https://huggingface.co';
-const NGC_DEFAULT_HOST = 'https://api.ngc.nvidia.com';
+export const HF_DEFAULT_ENDPOINT = 'https://huggingface.co';
+export const NGC_DEFAULT_HOST = 'https://api.ngc.nvidia.com';
 
 /**
  * NGC catalog URL pattern: /orgs/{org}/teams/{team}/resources/{target}
@@ -83,8 +83,11 @@ export function parseHuggingFaceUrl(url: URL): {
   }
   const repoId = `${org}/${repo}`;
   let repoType: 'dataset' | 'model' | 'space' = 'model';
-  if (path.startsWith('/datasets/')) repoType = 'dataset';
-  else if (path.startsWith('/spaces/')) repoType = 'space';
+  if (path.startsWith('/datasets/')) {
+    repoType = 'dataset';
+  } else if (path.startsWith('/spaces/')) {
+    repoType = 'space';
+  }
   return { repoId, repoType };
 }
 

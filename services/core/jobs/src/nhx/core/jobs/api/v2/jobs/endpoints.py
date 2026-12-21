@@ -6,7 +6,7 @@
 import logging
 import math
 import re
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from typing import Annotated, Any, Optional
 
@@ -15,6 +15,7 @@ from fastapi.openapi.models import Example
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
 from nemo_helix_plugin.api.response_policy import PolicyRoutes
 from nemo_helix_plugin.auth.access import AuthContextResponsePolicy
+from nemo_helix_plugin.client.errors import HTTPClientError, NemoHTTPError
 from nemo_helix_plugin.entities.base import ID_PATTERN
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.jobs.result_manager import download_from_result_info
@@ -24,6 +25,8 @@ from nhx.common.api.common import Page, PaginationData
 from nhx.common.api.parsed_filter import ParsedFilter, make_filter_dep
 from nhx.common.api.utils import generate_openapi_extra_params, parse_deep_object
 from nhx.common.auth import AuthClient, AuthContext, get_auth_client
+from nhx.common.auth.target import workspace_scoped_access
+from nhx.common.auth.token_claims import RESERVED_SERVICE_ATTRIBUTE_NAMESPACES
 from nhx.common.config import get_platform_config
 from nhx.common.entities.client import EntityConflictError, EntityNotFoundError, EntityValidationError
 from nhx.common.jobs.docker import validate_gpu_available_for_docker
@@ -39,8 +42,15 @@ from nhx.common.jobs.schemas import (
     InvalidPageCursorError,
 )
 from nhx.common.observability import scoped_app_ctx
-from nhx.core.jobs.api.dependencies import dep_dispatcher, dep_files_client
+from nhx.core.jobs.api.dependencies import (
+    dep_dispatcher,
+    dep_files_client,
+    require_jobs_service,
+    require_member_lifecycle_service,
+)
 from nhx.core.jobs.api.v2.jobs.schemas import (
+    AttemptOperationConflictDetail,
+    AttemptOperationConflictResponse,
     CreateHelixJobRequest,
     HelixAttemptStepsListFilter,
     HelixJobAttemptResponse,
@@ -61,18 +71,22 @@ from nhx.core.jobs.api.v2.jobs.schemas import (
 )
 from nhx.core.jobs.app.ctx import JobContext
 from nhx.core.jobs.app.dispatcher import (
+    InlineJobSecretError,
     JobAlreadyExistsError,
     JobDeletionConflictError,
     JobDispatcher,
+    JobEnvironmentValidationError,
     JobHasNoAttemptError,
     JobOperationConflictError,
     JobOutputLocationError,
     JobSecretValidationError,
+    JobSetupFailedError,
     JobStatusUpdateSkippedError,
     JobStorageReclaimPendingError,
     PauseTTLLimitError,
     StateTransitionConflictError,
     create_attempt_response,
+    reject_inline_job_secrets,
 )
 from nhx.core.jobs.app.profiles import ExecutionProfileT
 from nhx.core.jobs.app.providers import CPUExecutionProvider, SubprocessExecutionProvider
@@ -80,7 +94,7 @@ from nhx.core.jobs.app.schemas import (
     HelixJobSpec,
 )
 from nhx.core.jobs.config import config, profiles
-from nhx.core.jobs.entities import HelixJobStep, HelixJobTask
+from nhx.core.jobs.entities import HelixJob, HelixJobAttempt, HelixJobStep, HelixJobTask
 from pydantic import ValidationError
 from starlette.responses import FileResponse
 
@@ -135,8 +149,8 @@ def job_operation_errors(operation: str, name: str, workspace: str) -> Iterator[
     """
     try:
         yield
-    except JobOperationConflictError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=exc.detail) from exc
+    except (JobOperationConflictError, JobHasNoAttemptError, JobSecretValidationError) as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except (StateTransitionConflictError, EntityConflictError) as exc:
         logger.info(
             "Cannot %s job '%s' in workspace '%s': its status changed during the request",
@@ -263,11 +277,37 @@ def get_platform_jobs_steps_list_filter(request: Request) -> HelixJobStepsListFi
         ) from exc
 
 
+def _job_setup_failed(exc: JobSetupFailedError) -> HTTPException:
+    """A 500 that names the stored Job and tells every client not to send the create again.
+
+    The Job is already stored as ``creation_pending``, so a resend would store a second Job (or fail on the
+    taken name). ``x-should-retry: false`` stops the retry policies of the caller and of any service that
+    relays this reply.
+    """
+    cause = exc.__cause__
+    if isinstance(cause, NemoHTTPError):
+        reason = f"a platform service it depends on answered HTTP {cause.status_code}: {cause.detail}"
+    else:
+        reason = "an unexpected error occurred"
+    return HTTPException(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        detail=f"{exc} Allocating its artifacts or starting it failed: {reason}. "
+        "Check this Job's status before submitting again: the platform cleans it up if it is still "
+        "creation_pending.",
+        headers={"x-should-retry": "false"},
+    )
+
+
 def validate_job_spec(
     job_spec: HelixJobSpec,
     execution_profiles: list[ExecutionProfileT],
 ) -> None:
-    """Validate that the job spec is compatible with the execution profile."""
+    """Validate the job spec before submission."""
+    try:
+        reject_inline_job_secrets(job_spec)
+    except InlineJobSecretError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+
     for step in job_spec.steps:
         profile_name = step.executor.profile
         execution_profile = next(
@@ -352,6 +392,31 @@ async def require_delegated_create_permission(auth_client: AuthClient, workspace
         )
 
 
+def creation_auth_context(auth_client: AuthClient, request: CreateHelixJobRequest) -> AuthContext:
+    """The new Job's auth context: the caller's identity plus any ``service_attributes`` it may set.
+
+    With auth on, only a platform service acting for a principal may set them, and they are stored
+    under the authenticated service's own name, never one from the request. ``service:auth`` and
+    ``service:jobs`` are refused: the exchange owns the ``auth`` namespace, and ``jobs`` is the controller's
+    own identity. With auth off they are ignored.
+    """
+    auth_context = AuthContext.from_principal(auth_client.principal)
+    if request.service_attributes is None or not auth_client.auth_enabled:
+        return auth_context
+    service_name = auth_client.caller_service_name
+    if (
+        service_name is None
+        or service_name in RESERVED_SERVICE_ATTRIBUTE_NAMESPACES
+        or not auth_client.principal.is_delegated
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only a platform service acting for a principal may set service_attributes.",
+        )
+    auth_context.service_attributes = {service_name: dict(request.service_attributes)}
+    return auth_context
+
+
 # Execution Profiles Endpoint
 @router.get("/v2/execution-profiles")
 async def get_execution_profiles() -> list[ExecutionProfileT]:
@@ -376,6 +441,7 @@ async def create_job(
     dispatcher: JobDispatcher = Depends(dep_dispatcher),
 ) -> HelixJobResponse:
     """Create a new platform job."""
+    auth_context = creation_auth_context(auth_client, request)
     await require_delegated_create_permission(auth_client, workspace)
     platform_spec = translate_cpu_container_steps_to_subprocess(
         request.platform_spec, configured_subprocess_translation_profiles()
@@ -384,13 +450,11 @@ async def create_job(
     validate_job_spec(request.platform_spec, profiles)
 
     try:
-        return await dispatcher.create_job(
-            request,
-            workspace,
-            auth_context=AuthContext.from_principal(auth_client.principal),
-        )
+        return await dispatcher.create_job(request, workspace, auth_context=auth_context)
     except PauseTTLLimitError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=exc.detail) from exc
+    except (InlineJobSecretError, JobEnvironmentValidationError) as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
     except JobOutputLocationError as exc:
         logger.info("Invalid output_location for workspace '%s'", sanitize_for_log(workspace), exc_info=True)
         raise HTTPException(
@@ -414,12 +478,21 @@ async def create_job(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=_format_entity_validation_error(exc, resource="job"),
         ) from exc
+    except JobSetupFailedError as exc:
+        logger.error(
+            "Setup of stored job '%s' in workspace '%s' failed",
+            sanitize_for_log(exc.job_name),
+            sanitize_for_log(workspace),
+            exc_info=True,
+        )
+        raise _job_setup_failed(exc) from exc
 
 
 @router.get(
     "/v2/workspaces/{workspace}/jobs",
     response_model=Page[HelixJobResponse],
     response_model_exclude_none=True,
+    dependencies=[workspace_scoped_access()],
     openapi_extra=generate_openapi_extra_params(
         filter_schema=HelixJobsListFilter,
         filter_description="Filter jobs by workspace, project, name, status, source, created_at, and updated_at.",
@@ -458,6 +531,7 @@ async def list_jobs(
 
 @router.get(
     "/v2/workspaces/{workspace}/jobs/{name}",
+    dependencies=[workspace_scoped_access()],
     status_code=status.HTTP_200_OK,
     responses={
         status.HTTP_200_OK: {"description": "Successful Response"},
@@ -518,9 +592,7 @@ async def update_job(
                 request,
                 auth_context=AuthContext.from_principal(auth_client.principal),
             )
-        except EntityConflictError as exc:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-        except JobHasNoAttemptError as exc:
+        except (EntityConflictError, JobHasNoAttemptError, JobOperationConflictError) as exc:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
         except (JobSecretValidationError, EntityValidationError) as exc:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
@@ -534,6 +606,7 @@ async def update_job(
 
 @router.post(
     "/v2/workspaces/{workspace}/jobs/{name}/cancel",
+    dependencies=[Depends(require_member_lifecycle_service)],
     responses={
         status.HTTP_200_OK: {"description": "Successful Response"},
         status.HTTP_404_NOT_FOUND: {"description": "Job not Found"},
@@ -559,6 +632,7 @@ async def cancel_job(
 
 @router.post(
     "/v2/workspaces/{workspace}/jobs/{name}/pause",
+    dependencies=[Depends(require_member_lifecycle_service)],
     responses={
         status.HTTP_200_OK: {"description": "Successful Response"},
         status.HTTP_404_NOT_FOUND: {"description": "Job not Found"},
@@ -586,6 +660,7 @@ async def pause_job(
 
 @router.post(
     "/v2/workspaces/{workspace}/jobs/{name}/resume",
+    dependencies=[Depends(require_member_lifecycle_service)],
     responses={
         status.HTTP_200_OK: {"description": "Successful Response"},
         status.HTTP_404_NOT_FOUND: {"description": "Job not Found"},
@@ -613,6 +688,7 @@ async def resume_job(
 
 @router.patch(
     "/v2/workspaces/{workspace}/jobs/{name}/control",
+    dependencies=[Depends(require_member_lifecycle_service)],
     responses={
         status.HTTP_200_OK: {"description": "Successful Response"},
         status.HTTP_404_NOT_FOUND: {"description": "Job not Found"},
@@ -655,13 +731,17 @@ async def update_job_control(
 async def delete_job(
     name: str,
     workspace: str,
+    member: HelixJob | None = Depends(require_member_lifecycle_service),
     dispatcher: JobDispatcher = Depends(dep_dispatcher),
 ) -> None:
     """Delete a platform job."""
     with scoped_app_ctx(JobContext(id=name)):
         try:
-            deleted = await dispatcher.delete_job(name, workspace)
-        except JobDeletionConflictError as exc:
+            if member is not None and member.parent is not None:
+                deleted = await dispatcher.delete_job(member.id, workspace, group_id=member.parent)
+            else:
+                deleted = await dispatcher.delete_job(name, workspace)
+        except (JobDeletionConflictError, EntityConflictError) as exc:
             logger.info(
                 "Cannot delete job '%s' in workspace '%s'",
                 sanitize_for_log(name),
@@ -766,7 +846,7 @@ async def get_job_attempt(
     with scoped_app_ctx(JobContext(id=job)):
         try:
             resolved = await dispatcher.resolve_attempt(job, attempt, workspace)
-        except JobHasNoAttemptError as exc:
+        except (JobHasNoAttemptError, JobOperationConflictError) as exc:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
         if resolved is None:
             raise HTTPException(
@@ -777,8 +857,107 @@ async def get_job_attempt(
         return create_attempt_response(attempt_entity, current_attempt_id=job_entity.current_attempt_id)
 
 
+@contextmanager
+def attempt_operation_errors() -> Generator[None]:
+    """Controller callers must distinguish a final refusal from a stale write."""
+    try:
+        yield
+    except (EntityConflictError, StateTransitionConflictError) as exc:
+        detail = AttemptOperationConflictDetail(code="concurrent_update", message=str(exc))
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=detail.model_dump()) from exc
+    except (JobOperationConflictError, JobHasNoAttemptError, JobSecretValidationError) as exc:
+        detail = AttemptOperationConflictDetail(code="operation_conflict", message=str(exc))
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=detail.model_dump()) from exc
+    except EntityNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Job or Attempt no longer exists") from exc
+
+
+async def owned_job(dispatcher: JobDispatcher, job: str, workspace: str) -> HelixJob:
+    entity = await dispatcher.resolve_job(job, workspace)
+    if entity is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Job not found")
+    if entity.parent is None or entity.status == HelixJobStatus.DELETION_PENDING:
+        raise JobOperationConflictError("Operation requires a group-owned Job not pending deletion.")
+    return entity
+
+
+async def owned_attempt(dispatcher: JobDispatcher, job: HelixJob, attempt: str) -> HelixJobAttempt:
+    # Unlike the public resolver, this also accepts an unpublished Job. Never accept the
+    # moving `current` selector: the controller must name the Attempt it recorded.
+    entity = await dispatcher.get_attempt(attempt)
+    if entity is None or entity.job != job.id or entity.workspace != job.workspace:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Attempt not found for this Job")
+    return entity
+
+
+@router.put(
+    "/v2/workspaces/{workspace}/jobs/{job}/attempts/{attempt}",
+    dependencies=[Depends(require_jobs_service)],
+    responses={409: {"model": AttemptOperationConflictResponse}},
+)
+async def prepare_job_attempt(
+    workspace: str,
+    job: str,
+    attempt: Annotated[str, Path(pattern=ID_PATTERN)],
+    dispatcher: JobDispatcher = Depends(dep_dispatcher),
+) -> HelixJobAttemptResponse:
+    """Ensure an unstarted, named Attempt exists on a group-owned Job."""
+    if attempt == "current":
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="An explicit Attempt name is required.")
+    with attempt_operation_errors():
+        entity = await owned_job(dispatcher, job, workspace)
+        prepared = await dispatcher.find_prepared_group_attempt(entity, attempt)
+        if prepared is None:
+            request = CreateHelixJobRequest(source=entity.source, spec=entity.spec, platform_spec=entity.platform_spec)
+            try:
+                prepared = await dispatcher.prepare_group_attempt(entity, request, attempt)
+            except EntityConflictError:
+                prepared = await dispatcher.find_prepared_group_attempt(entity, attempt)
+                if prepared is None:
+                    raise
+        return create_attempt_response(prepared, current_attempt_id=entity.current_attempt_id)
+
+
+@router.post(
+    "/v2/workspaces/{workspace}/jobs/{job}/attempts/{attempt}/publish",
+    dependencies=[Depends(require_jobs_service)],
+    responses={409: {"model": AttemptOperationConflictResponse}},
+)
+async def publish_job_attempt(
+    workspace: str, job: str, attempt: str, dispatcher: JobDispatcher = Depends(dep_dispatcher)
+) -> None:
+    """Publish the recorded Attempt and start its first Step, safely on repetition."""
+    with attempt_operation_errors():
+        entity = await owned_job(dispatcher, job, workspace)
+        prepared = await owned_attempt(dispatcher, entity, attempt)
+        # Delegated reads redact protected identity. Read it as Jobs only after the
+        # caller-authorized Job/Attempt lookup, retaining the original version fence.
+        stored = await dispatcher.store.as_service("jobs", internal=True).get_by_id(HelixJob, entity.id)
+        if stored.workspace != entity.workspace or stored.parent != entity.parent:
+            raise JobOperationConflictError("The member Job changed ownership.")
+        if stored.auth_context is None:
+            raise JobOperationConflictError("The saved submitter identity is unavailable.")
+        await dispatcher.publish_group_attempt(entity, prepared, stored.auth_context)
+
+
+@router.post(
+    "/v2/workspaces/{workspace}/jobs/{job}/attempts/{attempt}/cancel",
+    dependencies=[Depends(require_jobs_service)],
+    responses={409: {"model": AttemptOperationConflictResponse}},
+)
+async def cancel_job_attempt(
+    workspace: str, job: str, attempt: str, dispatcher: JobDispatcher = Depends(dep_dispatcher)
+) -> None:
+    """Cancel exactly this Attempt, including one that was never published."""
+    with attempt_operation_errors():
+        entity = await owned_job(dispatcher, job, workspace)
+        prepared = await owned_attempt(dispatcher, entity, attempt)
+        await dispatcher.cancel_prepared_group_attempt(entity, prepared)
+
+
 @router.patch(
     "/v2/workspaces/{workspace}/jobs/{job}/attempts/{attempt}/status-details",
+    dependencies=[Depends(require_member_lifecycle_service)],
     status_code=status.HTTP_200_OK,
     responses={
         status.HTTP_200_OK: {"description": "Successful Response"},
@@ -812,7 +991,7 @@ async def update_job_attempt_status_details(
                 expected_step_id=expected_step_id,
                 expected_step_status=expected_step_status,
             )
-        except JobHasNoAttemptError as exc:
+        except (JobHasNoAttemptError, JobOperationConflictError) as exc:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
         if result is None:
             raise HTTPException(
@@ -862,7 +1041,7 @@ async def page_job_logs(
                 detail="tail cannot be combined with page_cursor; pass the returned prev_page as page_cursor without tail.",
             )
 
-        job = await dispatcher.get_job(name, workspace)
+        job = await dispatcher.resolve_job(name, workspace)
         if not job:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -870,19 +1049,20 @@ async def page_job_logs(
             )
 
         try:
-            resolved_attempt_id = job.attempt_id
-            if attempt_id is not None:
-                resolved = await dispatcher.resolve_attempt(name, str(attempt_id), workspace)
-                if resolved is None:
-                    raise HTTPException(
-                        status_code=status.HTTP_404_NOT_FOUND,
-                        detail=f"Attempt '{attempt_id}' for job '{name}' not found in workspace '{workspace}'.",
-                    )
-                resolved_attempt_id = resolved[1].id
-            filters: dict[str, str] = {
-                "job": job.name,
-                "job_attempt": resolved_attempt_id,
-            }
+            if job.status in HelixJobStatus.lifecycle_pending():
+                raise JobOperationConflictError(f"Job '{job.name}' has creation or deletion pending.")
+            selected_attempt = job.current_attempt_id if attempt_id in (None, "current") else str(attempt_id)
+            if selected_attempt is None:
+                raise JobHasNoAttemptError(f"Job '{job.name}' has not run yet.")
+            attempt = await dispatcher.get_attempt(selected_attempt)
+            if attempt is None or attempt.job != job.id or attempt.workspace != workspace:
+                if attempt_id is None:
+                    raise JobHasNoAttemptError(f"Current attempt for job '{job.name}' does not exist.")
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Attempt '{attempt_id}' for job '{name}' not found in workspace '{workspace}'.",
+                )
+            filters = {"job": job.id if job.parent is not None else job.name, "job_attempt": attempt.id}
             if step_id:
                 filters["job_step"] = step_id
             if task_id:
@@ -898,11 +1078,13 @@ async def page_job_logs(
             )
         except HTTPException:
             raise
-        except JobHasNoAttemptError as exc:
+        except (JobHasNoAttemptError, JobOperationConflictError) as exc:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
         except InvalidPageCursorError as e:
             logger.error(f"Invalid page cursor: {str(e)}")
             raise HTTPException(status_code=422, detail=str(e))
+        except HTTPClientError:
+            raise
         except Exception as e:
             logger.error(f"Unexpected error when querying logs: {str(e)}")
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to query job logs")
@@ -926,7 +1108,7 @@ async def create_job_result(
     dispatcher: JobDispatcher = Depends(dep_dispatcher),
 ) -> HelixJobResultResponse:
     """Create a new result for a job."""
-    with scoped_app_ctx(JobContext(id=job, result_name=name)):
+    with scoped_app_ctx(JobContext(id=job, result_name=name)), job_operation_errors("create result", job, workspace):
         job_entity = await dispatcher.get_job(job, workspace)
         if not job_entity:
             raise HTTPException(
@@ -971,7 +1153,7 @@ async def list_job_results(
     dispatcher: JobDispatcher = Depends(dep_dispatcher),
 ) -> HelixJobListResultResponse:
     """List results for a job."""
-    with scoped_app_ctx(JobContext(id=name)):
+    with scoped_app_ctx(JobContext(id=name)), job_operation_errors("list results", name, workspace):
         job_entity = await dispatcher.get_job(name, workspace)
         if not job_entity:
             raise HTTPException(
@@ -982,8 +1164,8 @@ async def list_job_results(
         resolved_attempt_id = None
         if attempt_id is not None:
             try:
-                resolved = await dispatcher.resolve_attempt(name, attempt_id, workspace)
-            except JobHasNoAttemptError as exc:
+                resolved = await dispatcher.resolve_attempt_by_id(job_entity.id, attempt_id, workspace)
+            except (JobHasNoAttemptError, JobOperationConflictError) as exc:
                 raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
             if resolved is None:
                 raise HTTPException(
@@ -1017,7 +1199,7 @@ async def get_job_result(
     dispatcher: JobDispatcher = Depends(dep_dispatcher),
 ) -> HelixJobResultResponse:
     """Get a specific job result by its job-wide unique name."""
-    with scoped_app_ctx(JobContext(id=job, result_name=name)):
+    with scoped_app_ctx(JobContext(id=job, result_name=name)), job_operation_errors("read result", job, workspace):
         result = await dispatcher.get_result(job, name, workspace)
         if not result:
             raise HTTPException(
@@ -1050,7 +1232,7 @@ async def download_job_result(
     files_client: AsyncFilesClient = Depends(dep_files_client),
 ) -> FileResponse:
     """Download a job result file."""
-    with scoped_app_ctx(JobContext(id=job, result_name=name)):
+    with scoped_app_ctx(JobContext(id=job, result_name=name)), job_operation_errors("download result", job, workspace):
         result = await dispatcher.get_result(job, name, workspace)
         if not result:
             raise HTTPException(
@@ -1128,7 +1310,7 @@ async def get_job_step(
     dispatcher: JobDispatcher = Depends(dep_dispatcher),
 ) -> HelixJobStep:
     """Get a specific job step."""
-    with scoped_app_ctx(JobContext(id=job, step_name=name)):
+    with scoped_app_ctx(JobContext(id=job, step_name=name)), job_operation_errors("read step", job, workspace):
         step = await dispatcher.get_current_job_step_by_name(job, name, workspace)
         if not step:
             raise HTTPException(
@@ -1140,6 +1322,7 @@ async def get_job_step(
 
 @router.patch(
     "/v2/workspaces/{workspace}/jobs/{job}/steps/{name}/status",
+    dependencies=[Depends(require_member_lifecycle_service)],
     status_code=status.HTTP_200_OK,
     responses={
         status.HTTP_200_OK: {"description": "Successful Response"},
@@ -1155,7 +1338,7 @@ async def update_job_step_status(
     dispatcher: JobDispatcher = Depends(dep_dispatcher),
 ) -> HelixJobStep:
     """Update a job step status."""
-    with scoped_app_ctx(JobContext(id=job, step_name=name)):
+    with scoped_app_ctx(JobContext(id=job, step_name=name)), job_operation_errors("update step", job, workspace):
         step_entity = await dispatcher.get_current_job_step_by_name(job, name, workspace)
         if not step_entity:
             raise HTTPException(
@@ -1239,7 +1422,7 @@ async def list_attempt_steps(
                 page_size=page_params.page_size,
                 sort=sort,
             )
-        except JobHasNoAttemptError as exc:
+        except (JobHasNoAttemptError, JobOperationConflictError) as exc:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
         if result is None:
             raise HTTPException(
@@ -1277,7 +1460,7 @@ async def get_attempt_step(
     with scoped_app_ctx(JobContext(id=job, step_name=name)):
         try:
             step = await dispatcher.get_attempt_step_by_name(job, attempt, name, workspace)
-        except JobHasNoAttemptError as exc:
+        except (JobHasNoAttemptError, JobOperationConflictError) as exc:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
         if step is None:
             raise HTTPException(
@@ -1289,6 +1472,7 @@ async def get_attempt_step(
 
 @router.patch(
     "/v2/workspaces/{workspace}/jobs/{job}/attempts/{attempt}/steps/{name}/status",
+    dependencies=[Depends(require_member_lifecycle_service)],
     status_code=status.HTTP_200_OK,
 )
 async def update_attempt_step_status(
@@ -1303,7 +1487,7 @@ async def update_attempt_step_status(
     with scoped_app_ctx(JobContext(id=job, step_name=name)):
         try:
             step = await dispatcher.get_attempt_step_by_name(job, attempt, name, workspace)
-        except JobHasNoAttemptError as exc:
+        except (JobHasNoAttemptError, JobOperationConflictError) as exc:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
         if step is None:
             raise HTTPException(
@@ -1318,7 +1502,7 @@ async def update_attempt_step_status(
                 error_details=request.error_details,
                 expected_step_id=request.expected_step_id,
             )
-        except (StateTransitionConflictError, EntityConflictError) as exc:
+        except (StateTransitionConflictError, EntityConflictError, JobOperationConflictError) as exc:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Conflict updating job step. Refresh the step and retry.",
@@ -1352,7 +1536,7 @@ async def list_job_step_tasks(
     dispatcher: JobDispatcher = Depends(dep_dispatcher),
 ) -> HelixJobListTaskResponse:
     """List tasks for a job step."""
-    with scoped_app_ctx(JobContext(id=job, step_name=name)):
+    with scoped_app_ctx(JobContext(id=job, step_name=name)), job_operation_errors("list tasks", job, workspace):
         job_entity = await dispatcher.get_job(job, workspace)
         if not job_entity:
             raise HTTPException(
@@ -1360,7 +1544,8 @@ async def list_job_step_tasks(
                 detail=f"Job '{job}' not found in workspace '{workspace}'.",
             )
 
-        step_entity = await dispatcher.get_current_job_step_by_name(job, name, workspace)
+        resolved = await dispatcher.resolve_attempt_by_id(job_entity.id, "current", workspace)
+        step_entity = None if resolved is None else await dispatcher.get_step_for_attempt(*resolved, name)
         if not step_entity:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -1386,7 +1571,10 @@ async def get_job_step_task(
     dispatcher: JobDispatcher = Depends(dep_dispatcher),
 ) -> HelixJobTask:
     """Get a specific job step task."""
-    with scoped_app_ctx(JobContext(id=job, step_name=step, task_id=name)):
+    with (
+        scoped_app_ctx(JobContext(id=job, step_name=step, task_id=name)),
+        job_operation_errors("read task", job, workspace),
+    ):
         step_entity = await dispatcher.get_current_job_step_by_name(job, step, workspace)
         if not step_entity:
             raise HTTPException(
@@ -1417,7 +1605,7 @@ async def list_attempt_step_tasks(
     """List tasks after validating the job, attempt, and step chain."""
     try:
         step_entity = await dispatcher.get_attempt_step_by_name(job, attempt, step, workspace)
-    except JobHasNoAttemptError as exc:
+    except (JobHasNoAttemptError, JobOperationConflictError) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     if step_entity is None:
         raise HTTPException(
@@ -1444,8 +1632,11 @@ async def update_attempt_step_task(
     """Create or update a task under one concrete attempt step."""
     try:
         resolved = await dispatcher.resolve_attempt(job, attempt, workspace)
-        step_entity = await dispatcher.get_attempt_step_by_name(job, attempt, step, workspace)
-    except JobHasNoAttemptError as exc:
+        step_entity = None
+        if resolved is not None:
+            selected_job, selected_attempt = resolved
+            step_entity = await dispatcher.get_step_for_attempt(selected_job, selected_attempt, step)
+    except (JobHasNoAttemptError, JobOperationConflictError) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     if resolved is None or step_entity is None:
         raise HTTPException(
@@ -1453,7 +1644,8 @@ async def update_attempt_step_task(
             detail=f"Step '{step}' for attempt '{attempt}' of job '{job}' not found.",
         )
     job_entity, _ = resolved
-    return await dispatcher.create_or_update_task(job_entity.name, name, workspace, update, step_entity)
+    with job_operation_errors("update task", job_entity.id, workspace):
+        return await dispatcher.create_or_update_task(job_entity.id, name, workspace, update, step_entity)
 
 
 @router.get(
@@ -1472,7 +1664,7 @@ async def get_attempt_step_task(
     """Get a task under one concrete attempt step."""
     try:
         step_entity = await dispatcher.get_attempt_step_by_name(job, attempt, step, workspace)
-    except JobHasNoAttemptError as exc:
+    except (JobHasNoAttemptError, JobOperationConflictError) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     if step_entity is None:
         raise HTTPException(

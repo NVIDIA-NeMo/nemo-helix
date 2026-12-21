@@ -34,7 +34,7 @@ Example::
 
     # my_plugin/jobs/train.py
     from nemo_helix_plugin.job import NemoJob
-    from pydantic import BaseModel
+    from pydantic import BaseModel, JsonValue
 
     class TrainSpec(BaseModel):
         model: str
@@ -74,8 +74,8 @@ from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.job_context import JobContext
 from nemo_helix_plugin.jobs.list_filter import BaseJobsListFilter
 from nemo_helix_plugin.jobs.spec import HelixJobSpec
-from nemo_helix_plugin.jobs.types import JobDryRunCheck
-from pydantic import BaseModel
+from nemo_helix_plugin.jobs.types import JobDryRunCheck, StoredJobSpec
+from pydantic import BaseModel, JsonValue
 
 logger = logging.getLogger(__name__)
 
@@ -169,6 +169,7 @@ class NemoJob(_NamedPlugin):
 
     name: ClassVar[str]
     description: ClassVar[str] = ""
+    profile_help: ClassVar[str | None] = None  # replaces the generic ``--profile`` help in the submit CLI
     container: ClassVar[str] = "cpu-tasks"
     execution_provider: ClassVar[str] = "cpu"
 
@@ -178,6 +179,12 @@ class NemoJob(_NamedPlugin):
 
     spec_schema: ClassVar[type[BaseModel] | None] = None
     input_spec_schema: ClassVar[type[BaseModel] | None] = None
+    #: What the job routes store and return, when it differs from ``spec_schema``. Requires
+    #: ``input_spec_schema``. ``to_spec`` and ``compile`` still see ``spec_schema``. A job type that sets
+    #: it stores each new job's spec through :meth:`store_spec`, and refuses spec updates, since an
+    #: update would store a canonical spec as is. It must also accept the canonical spec: a dry run
+    #: shows that spec, since it stores nothing, and jobs created before the job type set it keep it.
+    stored_spec_schema: ClassVar[type[BaseModel] | None] = None
 
     # ------------------------------------------------------------------ #
     # API routes                                                         #
@@ -348,6 +355,65 @@ class NemoJob(_NamedPlugin):
         """
         del spec, platform_spec, workspace, async_sdk, full
         return []
+
+    @classmethod
+    async def store_spec(
+        cls,
+        spec: BaseModel,
+        *,
+        workspace: str,
+        job_name: str | None,
+        async_sdk: AsyncNemoClient,
+    ) -> StoredJobSpec | None:
+        """The spec a new job stores, when it isn't ``spec`` itself.
+
+        The job route calls this on a create for a job type that sets :attr:`stored_spec_schema`, after
+        :meth:`to_spec` and :meth:`compile`, and never on a dry run. Override it to keep part of a large spec out
+        of the job record, such as in a file the job reads back when it runs. The stored spec is an instance of
+        :attr:`stored_spec_schema`, and the job still runs what :meth:`compile` compiled from ``spec``.
+
+        Args:
+            spec: Canonical :attr:`spec_schema` instance, as :meth:`compile` received it.
+            workspace: Workspace scope.
+            job_name: The new job's name, or ``None`` when it was submitted without one and the Jobs service
+                will name it.
+            async_sdk: The request-scoped :class:`AsyncNemoClient`.
+
+        Returns:
+            What to store, and how to undo its writes when no job will own them (see ``StoredJobSpec``).
+            ``None``, the default, stores ``spec`` as is.
+        """
+        del spec, workspace, job_name, async_sdk
+        return None
+
+    @classmethod
+    def service_attributes(
+        cls,
+        spec: BaseModel,
+        *,
+        workspace: str,
+        job_name: str | None,
+    ) -> dict[str, JsonValue] | None:
+        """The ``service_attributes`` a new job is created with, such as a grant for the job's own tokens.
+
+        The job route calls this on a create, after :meth:`to_spec` and :meth:`compile`, and never on a dry run.
+        A job that sets attributes is created by the plugin's service acting for the submitter
+        (``add_job_routes(..., acting_service=...)``), which the Jobs service requires before it accepts them. It
+        stores them under that service's name, and Auth signs them into the job's workload access tokens in the
+        ``nhx_service_attributes`` claim, so the plugin's own routes can tell a job it submitted from any other.
+
+        Args:
+            spec: Canonical :attr:`spec_schema` instance, as :meth:`compile` received it.
+            workspace: Workspace scope.
+            job_name: The new job's name, or ``None`` when it was submitted without one and the Jobs service
+                will name it.
+
+        Returns:
+            The attributes, within the limits ``CreateHelixJobRequest.service_attributes`` states. ``None``, the
+            default, sends none, and the submitter creates the job.
+        """
+        del spec, workspace, job_name
+        return None
 
     # ------------------------------------------------------------------ #
     # Progress reporting (virtual; default = log only)                   #

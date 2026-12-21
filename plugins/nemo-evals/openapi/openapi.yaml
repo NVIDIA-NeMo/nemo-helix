@@ -188,6 +188,46 @@ paths:
         schema:
           type: string
           title: Workspace
+      - name: dry_run
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Check the job without creating it. The job is validated, its
+            references resolved and its steps compiled, as create does. The dry run
+            then checks that each step's execution profile exists and runs the job
+            type's own checks, such as reading the first rows of each dataset file.
+            If every check passes, returns 200 with the unsaved job, named as requested
+            or dry-run-job, and the checks in status_details.checks. If a check fails,
+            returns 422 with detail.message naming the failed checks and detail.checks
+            listing all of them. Errors before the checks, such as an invalid spec
+            or a missing reference, are the same as create's.
+          default: false
+          title: Dry Run
+        description: Check the job without creating it. The job is validated, its
+          references resolved and its steps compiled, as create does. The dry run
+          then checks that each step's execution profile exists and runs the job type's
+          own checks, such as reading the first rows of each dataset file. If every
+          check passes, returns 200 with the unsaved job, named as requested or dry-run-job,
+          and the checks in status_details.checks. If a check fails, returns 422 with
+          detail.message naming the failed checks and detail.checks listing all of
+          them. Errors before the checks, such as an invalid spec or a missing reference,
+          are the same as create's.
+      - name: dry_run_full
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: With dry_run=true, run the job type's checks in full rather
+            than on a sample, such as checking every row of each dataset file instead
+            of the first rows. The response comes only after every row is read and
+            checked, so the larger the data, the longer it takes.
+          default: false
+          title: Dry Run Full
+        description: With dry_run=true, run the job type's checks in full rather than
+          on a sample, such as checking every row of each dataset file instead of
+          the first rows. The response comes only after every row is read and checked,
+          so the larger the data, the longer it takes.
       requestBody:
         required: true
         content:
@@ -201,12 +241,18 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AgentEvaluateJob'
-        '422':
-          description: Validation Error
+        '200':
+          description: 'Dry run passed: the job that would be created, unsaved.'
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
+                $ref: '#/components/schemas/AgentEvaluateJob'
+        '422':
+          description: Validation error, or a dry run whose checks fail.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobDryRunValidationErrorResponse'
     get:
       tags:
       - Evals Plugin Agent Eval Jobs Routes
@@ -730,6 +776,52 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /apis/evals/v2/workspaces/{workspace}/agent-evaluate/run-controller:
+    get:
+      tags:
+      - Evals Plugin Taskset Run Routes
+      summary: Get Taskset Run Controller Status
+      description: "Say whether the run controller is keeping run progress current,\
+        \ so a client can tell when it may be stale.\n\nA run's ``progress`` is rewritten\
+        \ only when one of its counts changes, so it can't show a controller that\n\
+        stopped, or one that can no longer store that run's snapshot. Poll this beside\
+        \ the run list: an open run's\nprogress may be behind its tasks when ``stale``\
+        \ is true or the run is in ``stale_runs``. One record read;\nit lists no run\
+        \ and no task.\n\nArgs:\n    workspace: A workspace whose runs the caller\
+        \ may list. The cycle fields and ``stale`` are the same for\n        every\
+        \ workspace; ``stale_runs`` names this workspace's runs only. The all-workspaces\
+        \ wildcard is\n        refused: no permission is checked for it, and it names\
+        \ no workspace whose runs could be returned.\n    store: Run store acting\
+        \ as the evals service, which owns the controller's record.\n\nReturns:\n\
+        \    The controller's last finished cycle, whether it is recent enough, and\
+        \ this workspace's runs whose\n    progress it could not keep current, excluding\
+        \ null optionals.\n\nRaises:\n    HTTPException: Permission denied or the\
+        \ wildcard workspace (403), or an unexpected storage failure\n        (sanitized\
+        \ 500)."
+      operationId: get_taskset_run_controller_apis_evals_v2_workspaces__workspace__agent_evaluate_run_controller_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TasksetRunControllerStatus'
+        '403':
+          description: Caller lacks permission to list runs in this workspace, or
+            asked for the all-workspaces wildcard.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /apis/evals/v2/workspaces/{workspace}/agent-evaluate/runs:
     post:
       tags:
@@ -742,15 +834,19 @@ paths:
         \ this workspace's files or jobs can read the copy, even without access to\n\
         the source workspaces.\n\nArgs:\n    workspace: Workspace that owns the run.\n\
         \    req: Validated stored Harbor taskset and execution inputs.\n    response:\
-        \ HTTP response whose status distinguishes acceptance from replay.\n    caller:\
-        \ Effective authenticated principal, supplied by the platform dependency.\n\
+        \ HTTP response whose status distinguishes acceptance from replay.\n    dry_run:\
+        \ Check the submission as submit would, and accept and write nothing.\n  \
+        \  caller: Effective authenticated principal, supplied by the platform dependency.\n\
         \    service: Caller-delegated request-scoped acceptance service.\n\nReturns:\n\
         \    Public run status with advisory notices; 201 for acceptance or 200 for\
         \ replay. Submission starts\n    no task Jobs (the run controller does) and\
         \ no image builds: a task whose image isn't built yet is\n    rejected (422).\
-        \ A keyed replay returns the stored status.\n\nRaises:\n    RequestValidationError:\
-        \ The execution budget exceeds the operator maximum.\n    HTTPException: Source\
-        \ denial (403), conflicting key or Evaluation dataset (409), resolution rejection\n\
+        \ A keyed replay returns the stored status. With ``dry_run``, 200 with what\
+        \ submitting\n    would run (:class:`TasksetRunDryRunResponse`).\n\nRaises:\n\
+        \    RequestValidationError: The execution budget exceeds the operator maximum.\n\
+        \    HTTPException: Source denial (403), a restricted sandbox profile the\
+        \ caller wasn't granted (403,\n        ``restricted_sandbox_profile``, not\
+        \ retried), conflicting key or Evaluation dataset (409), resolution rejection\n\
         \        (422), an unavailable image build service before acceptance (503,\
         \ safe to resend), an Intake\n        Evaluation that couldn't be created\
         \ before acceptance (503), an Intake Evaluation refused\n        before acceptance\
@@ -767,6 +863,24 @@ paths:
         schema:
           type: string
           title: Workspace
+      - name: dry_run
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: 'Check the submission without accepting it. Every check submit
+            runs is run, and nothing is written: no run, plan, Intake Evaluation,
+            agent layer or copy of a registered agent''s files. If every check passes,
+            returns 200 with the taskset revision the run would pin, its task count
+            and the warnings submitting would give. Otherwise returns the error submit
+            would.'
+          default: false
+          title: Dry Run
+        description: 'Check the submission without accepting it. Every check submit
+          runs is run, and nothing is written: no run, plan, Intake Evaluation, agent
+          layer or copy of a registered agent''s files. If every check passes, returns
+          200 with the taskset revision the run would pin, its task count and the
+          warnings submitting would give. Otherwise returns the error submit would.'
       requestBody:
         required: true
         content:
@@ -781,13 +895,20 @@ paths:
               schema:
                 $ref: '#/components/schemas/TasksetRunSubmitResponse'
         '200':
-          description: Replay an identical existing run.
+          description: Replay an identical existing run, or, with dry_run=true, what
+            submitting would run.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/TasksetRunSubmitResponse'
+                anyOf:
+                - $ref: '#/components/schemas/TasksetRunSubmitResponse'
+                - $ref: '#/components/schemas/TasksetRunDryRunResponse'
+                title: Response 200 Submit Taskset Run Apis Evals V2 Workspaces  Workspace  Agent
+                  Evaluate Runs Post
         '403':
-          description: Caller lacks permission to access a source or run resource.
+          description: Caller lacks permission to access a source or run resource,
+            or the sandbox profile is restricted and the caller wasn't granted it
+            (`restricted_sandbox_profile`).
         '409':
           description: The idempotency key already belongs to a different request,
             or the run's Intake Evaluation exists with different dataset metadata.
@@ -844,11 +965,13 @@ paths:
         schema:
           type: boolean
           description: Include each run's progress (task and trial counts), the same
-            as getting a single run does.
+            as getting a single run does. It is the snapshot stored on each run, so
+            it adds no reads to the request.
           default: false
           title: Progress
         description: Include each run's progress (task and trial counts), the same
-          as getting a single run does.
+          as getting a single run does. It is the snapshot stored on each run, so
+          it adds no reads to the request.
       - name: page
         in: query
         required: false
@@ -890,11 +1013,11 @@ paths:
       tags:
       - Evals Plugin Taskset Run Routes
       summary: Get Taskset Run
-      description: "Read one stored run and its progress, counted from its members,\
-        \ without loading its plan or reading Jobs.\n\nArgs:\n    workspace: Workspace\
+      description: "Read one stored run and its stored progress snapshot, without\
+        \ reading its members, its plan or Jobs.\n\nArgs:\n    workspace: Workspace\
         \ that scopes the record lookup.\n    run_id: Public run name in that workspace.\n\
         \    service: Shared request-scoped run service.\n\nReturns:\n    Current\
-        \ stored status with ``progress`` (omitted while the run has no members),\
+        \ stored status with ``progress`` (omitted while the run has no snapshot),\
         \ excluding null\n    optionals and internal metadata.\n\nRaises:\n    HTTPException:\
         \ Permission denied (403), the record is absent (404), or an unexpected\n\
         \        storage or projection failure occurs (sanitized 500)."
@@ -987,14 +1110,15 @@ paths:
       description: "Read stored run members in numeric task-index order without inspecting\
         \ Jobs.\n\nArgs:\n    workspace: Workspace containing the run and its children.\n\
         \    run_id: Public run name whose persisted entity ID scopes the members.\n\
-        \    phase: Optional stored member phase filter.\n    page: One-based page\
-        \ number, validated by FastAPI.\n    page_size: Maximum page size, from 1\
-        \ to 1000.\n    service: Shared request-scoped run service.\n\nReturns:\n\
-        \    Stored task page and filtered counts; existing runs with no members return\n\
-        \    an empty page. Null Job, Job status and error details are omitted.\n\n\
-        Raises:\n    HTTPException: Permission denied (403), the parent run is absent\
-        \ (404), or an unexpected\n        storage or projection failure occurs (sanitized\
-        \ 500)."
+        \    phase: Optional stored member phase filter.\n    include_model_usage:\
+        \ Read saved gateway counts and routing decisions once the merged bundle is\
+        \ ready.\n    page: One-based page number, validated by FastAPI.\n    page_size:\
+        \ Maximum page size, from 1 to 1000.\n    service: Shared request-scoped run\
+        \ service.\n\nReturns:\n    Stored task page and filtered counts; existing\
+        \ runs with no members return\n    an empty page. Null Job, Job status and\
+        \ error details are omitted.\n\nRaises:\n    HTTPException: Permission denied\
+        \ (403), the parent run is absent (404), or an unexpected\n        storage\
+        \ or projection failure occurs (sanitized 500)."
       operationId: list_taskset_run_tasks_apis_evals_v2_workspaces__workspace__agent_evaluate_runs__run_id__tasks_get
       parameters:
       - name: workspace
@@ -1018,6 +1142,15 @@ paths:
           description: Include only members in this stored phase.
           title: Phase
         description: Include only members in this stored phase.
+      - name: include_model_usage
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Read saved per-model gateway usage after bundle finalization.
+          default: false
+          title: Include Model Usage
+        description: Read saved per-model gateway usage after bundle finalization.
       - name: page
         in: query
         required: false
@@ -1064,12 +1197,13 @@ paths:
       description: "Read one task of a run with each of its trials, as its task Job\
         \ reports them while it runs.\n\nArgs:\n    workspace: Workspace containing\
         \ the run and its children.\n    run_id: Public run name.\n    task_index:\
-        \ Zero-based task index, as the run's task list gives it.\n    service: Shared\
-        \ request-scoped run service.\n\nReturns:\n    The stored task with ``trials``\
-        \ read from its task Job now; omitted before the task has a Job,\n    when\
-        \ the Job reported no trials, or when the caller can't read it.\n\nRaises:\n\
-        \    HTTPException: Permission denied (403), the run or task is absent (404),\
-        \ or an unexpected failure (500)."
+        \ Zero-based task index, as the run's task list gives it.\n    include_model_usage:\
+        \ Read saved gateway counts and routing decisions once the merged bundle is\
+        \ ready.\n    service: Shared request-scoped run service.\n\nReturns:\n  \
+        \  The stored task with ``trials`` read from its task Job now; omitted before\
+        \ the task has a Job,\n    when the Job reported no trials, or when the caller\
+        \ can't read it.\n\nRaises:\n    HTTPException: Permission denied (403), the\
+        \ run or task is absent (404), or an unexpected failure (500)."
       operationId: get_taskset_run_task_apis_evals_v2_workspaces__workspace__agent_evaluate_runs__run_id__tasks__task_index__get
       parameters:
       - name: workspace
@@ -1093,6 +1227,15 @@ paths:
           description: Zero-based index of the task in the run's resolved task list.
           title: Task Index
         description: Zero-based index of the task in the run's resolved task list.
+      - name: include_model_usage
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Read saved per-model gateway usage after bundle finalization.
+          default: false
+          title: Include Model Usage
+        description: Read saved per-model gateway usage after bundle finalization.
       responses:
         '200':
           description: Successful Response
@@ -1110,6 +1253,159 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /apis/evals/v2/workspaces/{workspace}/agent-evaluate/sandbox-profiles:
+    get:
+      tags:
+      - Evals Plugin Sandbox Profile Routes
+      summary: List Sandbox Profiles
+      description: 'List the sandbox profiles a taskset run may name as `execution.sandbox.profile`,
+        in name order.
+
+
+        Profiles belong to the deployment, not to a workspace: every workspace gets
+        the same list, and the
+
+        workspace only decides who may read it. Exactly one profile has `is_default`:
+        the one a run gets when
+
+        it names none. A ceiling the operator left unset is `null`.
+
+
+        A profile with `restricted` needs a permission to submit with, which a workspace
+        admin grants;
+
+        `can_use` says whether the caller passes that profile check in this workspace,
+        the same check submit
+
+        runs. It covers the profile only: submitting a run needs its own permission
+        as well. With
+
+        authentication off no restricted profile can be used.
+
+
+        Each profile shows its rules, not what one task gets: a task''s own network
+        policy can narrow its
+
+        sandbox''s access further. Only a profile''s public fields are returned.
+
+
+        The cross-workspace path (`-` as the workspace) is refused with 400: the caller''s
+        permission is
+
+        checked in the workspace the path names.
+
+
+        When Kubernetes taskset runs aren''t configured in this deployment, `data`
+        is empty. A deployment that
+
+        has them on always offers at least one profile, so an empty list means submit
+        would be refused.'
+      operationId: list_sandbox_profiles_apis_evals_v2_workspaces__workspace__agent_evaluate_sandbox_profiles_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HarborSandboxProfileList'
+        '400':
+          description: 'The workspace is `-`: name the workspace to list the profiles
+            in.'
+        '403':
+          description: Caller lacks permission to list sandbox profiles in this workspace.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/evals/v2/workspaces/{workspace}/agent-evaluate/sandbox-profiles/{profile}/network:
+    get:
+      tags:
+      - Evals Plugin Sandbox Profile Routes
+      summary: Preview Sandbox Network
+      description: "Preview the network each task of a taskset would get under a sandbox\
+        \ profile, before submitting a run.\n\nA profile's listing shows its configured\
+        \ rules. What one task's sandbox may reach also depends on the\nnetwork mode\
+        \ in its `task.toml`: a `public` task gets the profile's `egress_allow`, an\
+        \ `allowlist` task\nits own hosts plus the profile's `agent_channel`, and\
+        \ a `no-network` task the `agent_channel` only.\nThis combines them with the\
+        \ code task Jobs build each sandbox's policy with, for the deployment's\n\
+        current configuration, and writes nothing.\n\nEach task lists the sandboxes\
+        \ a trial creates, each with the one network it keeps: the agent's\nsandbox,\
+        \ and a verifier's own sandbox when the task gives its verifier a separate\
+        \ environment. A task\nis `refused`, with every reason in `refusals`, when\
+        \ its trials would fail:\n\n- a sandbox, or a phase that overrides its sandbox's\
+        \ policy, asks for allowlist hosts the profile\n  doesn't cover (`uncovered_hosts`);\n\
+        - `task.toml` gives the agent's run or the verifier a network policy that\
+        \ differs from the one its\n  sandbox starts with. A sandbox's network can't\
+        \ change after it starts, so such a trial is refused\n  whichever step sets\
+        \ it.\n\nA submit does not check either: they are reported here so they can\
+        \ be fixed first. A task that isn't\n`refused` passes these network checks\
+        \ only; it can still fail to run for other reasons, such as its\nimage build.\n\
+        \nOnly host names are reported. The policy a sandbox is sent also denies private\
+        \ address ranges,\nexcept addresses the profile allows and the cluster's DNS\
+        \ resolver addresses, which aren't listed, so\nthe preview doesn't show which\
+        \ private addresses a sandbox can reach. The one exception is a\n`no-network`\
+        \ task under a profile with no `agent_channel`: its sandbox is denied everything.\
+        \ When\n`enforced` is false the profile's rules are never read back from the\
+        \ sandbox, so treat the hosts as\nunenforced. With `egress_verification` `default_action`,\
+        \ a sandbox that allows more than the hosts\nlisted is only logged, so the\
+        \ list is what was requested, not a verified complete one.\n\nThe caller must\
+        \ be able to read the taskset and each of its tasks."
+      operationId: preview_sandbox_profile_network_apis_evals_v2_workspaces__workspace__agent_evaluate_sandbox_profiles__profile__network_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: profile
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Profile
+      - name: taskset
+        in: query
+        required: true
+        schema:
+          type: string
+          description: 'The stored Harbor taskset to preview: `name` or `workspace/name`,
+            optionally with `#revision` (a tag or content digest). Without a revision,
+            the latest.'
+          examples:
+          - default/sort-suite
+          title: Taskset
+        description: 'The stored Harbor taskset to preview: `name` or `workspace/name`,
+          optionally with `#revision` (a tag or content digest). Without a revision,
+          the latest.'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SandboxNetworkPreview'
+        '400':
+          description: 'The workspace is `-`: name the workspace to preview in.'
+        '403':
+          description: Caller lacks permission to preview, or to read the taskset
+            or one of its tasks.
+        '404':
+          description: The deployment has no sandbox profile of that name.
+        '422':
+          description: Kubernetes taskset runs aren't configured, the taskset or one
+            of its tasks is missing or isn't a Harbor task, or a task's task.toml
+            config is invalid.
   /apis/evals/v2/workspaces/{workspace}/eval-results:
     get:
       tags:
@@ -3597,6 +3893,99 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /apis/evals/v2/workspaces/{workspace}/tasksets/{name}/revisions/{revision}/image-builds:
+    get:
+      tags:
+      - Evals Plugin Task Image Build Routes
+      summary: List Taskset Image Builds
+      description: 'List the newest container image build of every member of a taskset
+        revision, one row per member.
+
+
+        Each row holds the member''s newest build for the deployment''s default platform,
+        the build a run submit
+
+        takes, re-read at submit time. When every row is `ready`, a submit that follows
+        finds every task''s images
+
+        built unless a build has since been deleted or replaced by a newer attempt,
+        such as a rebuild someone else
+
+        requested, which sends that member back to `pending`. Submit still applies
+        its other checks, such as the
+
+        sandbox profile''s resource limits. A row whose `unavailable` is null and
+        that showed a build but now shows none, or an older attempt,
+
+        means that build was deleted.
+
+
+        A member whose builds the caller may not read is marked `forbidden`, and one
+        whose task or task revision
+
+        no longer exists is marked `missing`; neither fails the request.'
+      operationId: list_taskset_image_builds_apis_evals_v2_workspaces__workspace__tasksets__name__revisions__revision__image_builds_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          maxLength: 255
+          pattern: ^[\w\-\.]+$
+          title: Name
+      - name: revision
+        in: path
+        required: true
+        schema:
+          type: string
+          maxLength: 255
+          pattern: ^[\w\-\.]+$
+          description: Revision digest or tag.
+          title: Revision
+        description: Revision digest or tag.
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          description: Page number.
+          default: 1
+          title: Page
+        description: Page number.
+      - name: page_size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 1000
+          minimum: 1
+          description: Page size.
+          default: 100
+          title: Page Size
+        description: Page size.
+      responses:
+        '200':
+          description: The newest image build of each member, in taskset order
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TasksetMemberImageBuildsPage'
+        '404':
+          description: Taskset or revision not found
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /apis/evals/v2/workspaces/{workspace}/tasksets/{name}/tags/{tag}:
     put:
       tags:
@@ -3781,6 +4170,94 @@ components:
       type: object
       title: AgentEvalMetricOutputCoverage
       description: Coverage counts for one metric output across scored trials.
+    AgentEvalOutputSpec:
+      properties:
+        target:
+          anyOf:
+          - $ref: '#/components/schemas/ModelTarget'
+          - $ref: '#/components/schemas/AgentTarget'
+          - $ref: '#/components/schemas/FabricRunnerTarget'
+          - $ref: '#/components/schemas/GymRunnerTarget'
+          - $ref: '#/components/schemas/HarborRunnerTarget'
+          title: Target
+          description: 'What generates trials online: a Model or Agent endpoint, or
+            an agent runner (e.g. a Fabric harness). Endpoint targets carry their
+            own request config (prompt template / inference params). Mutually exclusive
+            with `trials`.'
+        trials:
+          title: Trials
+          description: Precomputed trials to score directly (offline eval), instead
+            of generating them from a `target`. Mutually exclusive with `target`.
+          items:
+            $ref: '#/components/schemas/AgentEvalTrial'
+          type: array
+        max_concurrent_tasks:
+          type: integer
+          minimum: 1.0
+          title: Max Concurrent Tasks
+          description: 'Concurrency for this evaluation''s SDK work. Harbor and Gym:
+            concurrent scoring calls only (trials are bounded by the runner). Other
+            runners: concurrent trials and scoring calls. For model and agent targets,
+            target.params.parallelism bounds concurrent inference requests during
+            trial generation. On Kubernetes runs it applies per task Job; the task-Job
+            cap is execution.max_concurrent_task_jobs.'
+          default: 4
+        fail_fast:
+          type: boolean
+          title: Fail Fast
+          description: Fail on the first metric error instead of recording an errored
+            score. On Kubernetes runs it fails that task's Job.
+          default: false
+        labels:
+          additionalProperties:
+            type: string
+          type: object
+          title: Labels
+          description: Caller-supplied tags recorded on the run's metadata (e.g. benchmark,
+            mode, backend).
+        result_ignore_patterns:
+          items:
+            type: string
+            minLength: 1
+          type: array
+          title: Result Ignore Patterns
+          description: Files to leave out of the saved result bundle. `*.ext` and
+            `name` match files at any depth, `name/` matches directories with that
+            name at any depth (folder globs allowed), and `dir/sub/` matches that
+            directory at the bundle root, with each folder name a glob such as `sub*`.
+            Omit to keep every file.
+        publication:
+          allOf:
+          - $ref: '#/components/schemas/PublicationSpec'
+          description: Where the completed run publishes its results, beyond its own
+            result bundle. Omit to publish nowhere.
+        tasks:
+          title: Tasks
+          description: Resolved task snapshots in execution order. Only archive materialization
+            remains on the worker.
+          items:
+            $ref: '#/components/schemas/ResolvedTask'
+          type: array
+          minItems: 1
+        task_count:
+          title: Task Count
+          description: Number of tasks the job runs, set when `tasks` is omitted because
+            the job keeps its tasks outside its record.
+          type: integer
+          minimum: 1.0
+        frozen_tasks:
+          allOf:
+          - $ref: '#/components/schemas/FrozenTasksRef'
+          description: The file that holds the job's tasks and trials, set when the
+            job keeps them outside its record. Helix deletes it once the job succeeds;
+            the result bundle keeps a copy, `frozen_tasks.json`.
+      type: object
+      title: AgentEvalOutputSpec
+      description: 'An agent evaluation as its job stores and returns it.
+
+
+        It holds the resolved tasks, or, for a job that keeps them in a file, their
+        count and that file.'
     AgentEvalResult:
       properties:
         id:
@@ -3904,110 +4381,27 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
       title: AgentEvalResultsPage
-    AgentEvalSpec:
-      oneOf:
-      - properties:
-          target:
-            not:
-              type: 'null'
-        required:
-        - target
-      - properties:
-          trials:
-            not:
-              type: 'null'
-        required:
-        - trials
-      properties:
-        target:
-          anyOf:
-          - $ref: '#/components/schemas/ModelTarget'
-          - $ref: '#/components/schemas/AgentTarget'
-          - $ref: '#/components/schemas/FabricRunnerTarget'
-          - $ref: '#/components/schemas/GymRunnerTarget'
-          - $ref: '#/components/schemas/HarborRunnerTarget'
-          title: Target
-          description: 'What generates trials online: a Model or Agent endpoint, or
-            an agent runner (e.g. a Fabric harness). Endpoint targets carry their
-            own request config (prompt template / inference params). Mutually exclusive
-            with `trials`.'
-        trials:
-          title: Trials
-          description: Precomputed trials to score directly (offline eval), instead
-            of generating them from a `target`. Mutually exclusive with `target`.
-          items:
-            $ref: '#/components/schemas/AgentEvalTrial'
-          type: array
-        max_concurrent_tasks:
-          type: integer
-          minimum: 1.0
-          title: Max Concurrent Tasks
-          description: 'Concurrency for this evaluation''s SDK work. Harbor and Gym:
-            concurrent scoring calls only (trials are bounded by the runner). Other
-            runners: concurrent trials and scoring calls. For model and agent targets,
-            target.params.parallelism bounds concurrent inference requests during
-            trial generation. On Kubernetes runs it applies per task Job; the task-Job
-            cap is execution.max_concurrent_task_jobs.'
-          default: 4
-        fail_fast:
-          type: boolean
-          title: Fail Fast
-          description: Fail on the first metric error instead of recording an errored
-            score. On Kubernetes runs it fails that task's Job.
-          default: false
-        labels:
-          additionalProperties:
-            type: string
-          type: object
-          title: Labels
-          description: Caller-supplied tags recorded on the run's metadata (e.g. benchmark,
-            mode, backend).
-        result_ignore_patterns:
-          items:
-            type: string
-            minLength: 1
-          type: array
-          title: Result Ignore Patterns
-          description: Files to leave out of the saved result bundle. `*.ext` and
-            `name` match files at any depth, `name/` matches directories with that
-            name at any depth (folder globs allowed), and `dir/sub/` matches that
-            directory at the bundle root, with each folder name a glob such as `sub*`.
-            Omit to keep every file.
-        publication:
-          allOf:
-          - $ref: '#/components/schemas/PublicationSpec'
-          description: Where the completed run publishes its results, beyond its own
-            result bundle. Omit to publish nowhere.
-        tasks:
-          items:
-            $ref: '#/components/schemas/ResolvedTask'
-          type: array
-          minItems: 1
-          title: Tasks
-          description: Resolved task snapshots in execution order. Only archive materialization
-            remains on the worker.
-      additionalProperties: false
-      type: object
-      required:
-      - tasks
-      title: AgentEvalSpec
-      description: Canonical evaluation containing self-contained, resolved task snapshots.
     AgentEvalTaskInput:
       properties:
         id:
@@ -4145,7 +4539,7 @@ components:
           type: string
           format: date-time
         spec:
-          $ref: '#/components/schemas/AgentEvalSpec'
+          $ref: '#/components/schemas/AgentEvalOutputSpec'
         status:
           $ref: '#/components/schemas/HelixJobStatus'
         status_details:
@@ -4189,7 +4583,7 @@ components:
           type: integer
           title: Seq
         spec:
-          $ref: '#/components/schemas/AgentEvalSpec'
+          $ref: '#/components/schemas/AgentEvalOutputSpec'
         status:
           $ref: '#/components/schemas/HelixJobStatus'
         status_details:
@@ -4232,18 +4626,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -4343,18 +4742,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -5161,18 +5565,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -5272,18 +5681,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -5416,18 +5830,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -5753,6 +6172,25 @@ components:
       title: FilesetRef
       description: Reference to a persisted platform fileset, optionally with a file
         fragment.
+    FilesetSkillSource:
+      properties:
+        fileset:
+          type: string
+          title: Fileset
+          description: The FileSet that holds the skill, as `workspace/name`, or `name`
+            in the workspace of whatever names this source.
+        path:
+          title: Path
+          description: The folder of the FileSet that holds the skill's `SKILL.md`.
+            Unset, the skill is the whole FileSet.
+          type: string
+      additionalProperties: false
+      type: object
+      required:
+      - fileset
+      title: FilesetSkillSource
+      description: 'Where an agent skill''s files live: a folder of a FileSet that
+        holds a ``SKILL.md``.'
     FilesetTaskSource:
       properties:
         fileset:
@@ -5795,6 +6233,25 @@ components:
       title: FilesetTaskSource
       description: A Gym jsonl dataset file in a FileSet, converted into tasks at
         submission, optionally published first.
+    FrozenTasksRef:
+      properties:
+        ref:
+          type: string
+          minLength: 1
+          title: Ref
+          description: The file, as `<workspace>/<fileset>#tasks.json`.
+        digest:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          title: Digest
+          description: SHA-256 of the file's exact bytes, in hex.
+      type: object
+      required:
+      - ref
+      - digest
+      title: FrozenTasksRef
+      description: The file a job keeps its resolved tasks and trials in, and the
+        SHA-256 of its exact bytes.
     GenericAgent:
       properties:
         url:
@@ -5928,9 +6385,11 @@ components:
           additionalProperties: true
           type: object
         resources_server:
-          type: string
           title: Resources Server
-          description: Resources-server (environment) name, e.g. 'mcqa' (--resources-server).
+          description: Resources server to select, e.g. 'mcqa'. Omit for a self-scoring
+            Gym agent; required for registered agents.
+          type: string
+          minLength: 1
         model_type:
           type: string
           title: Model Type
@@ -5940,19 +6399,24 @@ components:
         bind_resources_server:
           type: boolean
           title: Bind Resources Server
-          description: Auto-bind the agent's `resources_server.name` via a Hydra override.
-            Set False for self-contained agents that already bind their own resources-server.
+          description: Bind the selected resources server to the agent. Set the environment
+            verifier separately. Disable for agents that supply their own binding.
           default: true
+        docker:
+          type: boolean
+          title: Docker
+          description: Let the environment's resources servers and agents run `docker`
+            and `docker compose`. Requires sandboxed Gym and the deployment's `sandbox_docker_profile`;
+            a deployment without them refuses the job at submit.
+          default: false
         hydra_params:
           additionalProperties: true
           type: object
           title: Hydra Params
-          description: "Parameters merged into Gym's Hydra config, as nested data\
-            \ \u2014 {'model': {'temperature': 0.7}} rather than pre-serialized Hydra\
-            \ strings \u2014 so a spec survives being sent as JSON. Flattened to Hydra's\
-            \ grammar at invocation, after the auto-derived resources-server binding.\
-            \ Distinct from `env_vars`: these configure the Gym environment, not the\
-            \ OS environment."
+          description: Gym overrides applied after agent binding. Use nested mappings
+            for portability. Dots denote paths on the CLI and are literal in sandbox
+            keys. For direct Codex set model_server to null and supply the model and
+            endpoint explicitly. Credentials alone do not change routing.
         env_vars:
           additionalProperties:
             type: string
@@ -5993,7 +6457,7 @@ components:
           description: 'Max wait for the Gym servers to report ready: `gym env start`
             colocated, the host''s bootstrap when sandboxed. Excludes pulling a sandboxed
             host''s image.'
-          default: 240.0
+          default: 600.0
         collection_timeout_s:
           title: Collection Timeout S
           description: Max wait for rollout collection, measured from when it starts;
@@ -6011,13 +6475,26 @@ components:
         reward_key:
           type: string
           title: Reward Key
-          description: Key read from each rollout record.
+          description: Finite numeric field to read from a scored rollout. Flat replies
+            require an object response and a finite numeric reward even for a custom
+            selector. Only execute_only=true permits an absent reward, which suppresses
+            all scores. Missing or invalid selected values are unscored.
           default: reward
+        scoring:
+          type: string
+          enum:
+          - gym
+          - external
+          title: Scoring
+          description: Both modes keep Gym's configured verification. 'gym' reports
+            eligible scores. 'external' captures nonblank answers without a reported
+            failure for outside grading and suppresses Gym rewards, components and
+            aggregates. It does not set execute_only.
+          default: gym
       additionalProperties: false
       type: object
       required:
       - source
-      - resources_server
       title: GymRunnerTarget
       description: "Generate trials by driving a NeMo Gym environment through the\
         \ SDK's :class:`GymAgentTaskRunner`.\n\nThe deployment chooses colocated execution\
@@ -6086,6 +6563,35 @@ components:
           oneOf:
           - $ref: '#/components/schemas/HarborModelName'
           - $ref: '#/components/schemas/HarborGatewayModel'
+        mcp_servers:
+          items:
+            $ref: '#/components/schemas/HarborMcpServer'
+          type: array
+          title: Mcp Servers
+          description: 'MCP servers the agent gets in every trial of this run, on
+            top of the ones a task declares; a server named like a task''s replaces
+            it. Harbor gives these servers no environment variables or headers, so
+            they carry no secrets: an MCP server that needs one belongs to a registered
+            agent. A task that restricts network access must itself allow a server''s
+            host. The agent must support MCP servers.'
+        skills:
+          items:
+            $ref: '#/components/schemas/HarborSkillRef'
+          type: array
+          title: Skills
+          description: Agent skills the agent gets in every trial of this run, each
+            a registered Skill. Their files are copied at submit, so a later change
+            to a Skill or to the files it points to doesn't change the run. Skill
+            names must be unique. The agent must support skills.
+        files:
+          allOf:
+          - $ref: '#/components/schemas/FilesetRef'
+          description: 'Set at submit, never by the submitter: the job-owned copy
+            of the `skills` the run stages.'
+        fileset_id:
+          title: Fileset Id
+          description: ID of the copy's allocation.
+          type: string
       additionalProperties: false
       type: object
       required:
@@ -6098,11 +6604,13 @@ components:
           allOf:
           - $ref: '#/components/schemas/ModelRef'
           description: 'A model the Inference Gateway serves, as `workspace/name`:
-            a model or a VirtualModel. The agent must declare an OpenAI- or Anthropic-style
-            model connection, or take its provider from the model name, as `codex`,
-            `claude-code`, `aider`, `goose` and `openhands` do; an agent of that last
-            kind calls the gateway''s OpenAI-style route and is given the model as
-            `openai/<name>`. Other agents are refused.'
+            a model or a VirtualModel. A LoRA adapter is named by its base model and
+            the adapter, `workspace/name&adapters/workspace/adapter`; it needs an
+            OpenAI-style agent and cannot be used with `closed_book`. The agent must
+            declare an OpenAI- or Anthropic-style model connection, or take its provider
+            from the model name, as `codex`, `claude-code`, `aider`, `goose` and `openhands`
+            do; an agent of that last kind calls the gateway''s OpenAI-style route
+            and is given the model as `openai/<name>`. Other agents are refused.'
       additionalProperties: false
       type: object
       required:
@@ -6127,6 +6635,46 @@ components:
       - import_path
       title: HarborImportedAgentSource
       description: A Harbor agent class the run environment can already import.
+    HarborMcpServer:
+      properties:
+        name:
+          type: string
+          minLength: 1
+          title: Name
+          description: Name the agent knows the server by.
+        transport:
+          type: string
+          enum:
+          - sse
+          - streamable-http
+          - stdio
+          title: Transport
+          description: 'How the agent talks to the server: `sse` or `streamable-http`
+            to a `url`, or `stdio` to a `command` the agent starts in the task container.
+            `http` is read as `streamable-http`.'
+          default: sse
+        url:
+          title: Url
+          description: The server's URL, for `sse` and `streamable-http`.
+          type: string
+        command:
+          title: Command
+          description: Program that starts the server, for `stdio`. The task's image
+            must have it.
+          type: string
+        args:
+          items:
+            type: string
+          type: array
+          title: Args
+          description: Arguments to `command`.
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      title: HarborMcpServer
+      description: 'One MCP server the agent can call: reached at a URL, or started
+        by a command in the task container.'
     HarborModelName:
       properties:
         name:
@@ -6154,13 +6702,13 @@ components:
           - $ref: '#/components/schemas/RegisteredAgentSource'
           title: Source
           description: "The agent Harbor runs in each task container: a built-in agent\
-            \ by `name` (with an optional `model`, by name or as a gateway model ref),\
-            \ your own by `import_path`, or a registered platform `agent` (with an\
-            \ optional `environment`). A registered agent is resolved at submit into\
-            \ the SDK's installed Fabric agent with the agent's translated config\
-            \ in `agent_kwargs.fabric_config`, so it runs as registered \u2014 identity,\
-            \ skills, MCP servers, and telemetry included \u2014 and stays, qualified,\
-            \ as the run's provenance."
+            \ by `name` (with an optional `model`, by name or as a gateway model ref,\
+            \ and optional `mcp_servers` and `skills` for this run), your own by `import_path`,\
+            \ or a registered platform `agent` (with an optional `environment`). A\
+            \ registered agent is resolved at submit into the SDK's installed Fabric\
+            \ agent with the agent's translated config in `agent_kwargs.fabric_config`,\
+            \ so it runs as registered \u2014 identity, skills, MCP servers, and telemetry\
+            \ included \u2014 and stays, qualified, as the run's provenance."
         agent_kwargs:
           additionalProperties:
             $ref: '#/components/schemas/JsonValue'
@@ -6250,6 +6798,12 @@ components:
           description: Harbor agent-phase timeout multiplier, applied to every trial.
           type: number
           exclusiveMinimum: 0.0
+        verifier_timeout_multiplier:
+          title: Verifier Timeout Multiplier
+          description: Harbor verifier-phase timeout multiplier, applied to every
+            trial.
+          type: number
+          exclusiveMinimum: 0.0
       additionalProperties: false
       type: object
       title: HarborRunnerTarget
@@ -6270,6 +6824,204 @@ components:
 
         injected from the job''s storage at run time; only the harness-selection and
         run knobs live here.'
+    HarborSandboxProfile:
+      properties:
+        name:
+          type: string
+          title: Name
+          description: The name to pass as execution.sandbox.profile (`--sandbox-profile`).
+        is_default:
+          type: boolean
+          title: Is Default
+          description: True for the one profile a run gets when it names none.
+        restricted:
+          type: boolean
+          title: Restricted
+          description: 'True when the operator limits who may use the profile: submitting
+            with it needs the permission evaluator.sandbox-profiles.restricted.admin
+            in the run''s workspace, which the workspace Admin role and the EvalsRestrictedSandbox
+            role grant.'
+        can_use:
+          type: boolean
+          title: Can Use
+          description: 'Whether the caller passes this profile''s access check in
+            this workspace, the check submit runs: always true for a profile that
+            isn''t restricted, and for a restricted one true only when the caller
+            holds the permission. It answers for the profile only: submitting a run
+            also needs the permission to create taskset runs. With authentication
+            off no restricted profile can be used.'
+        backend:
+          oneOf:
+          - type: string
+          - type: 'null'
+          title: Backend
+          description: 'Where the profile''s sandboxes run: a registered sandbox backend,
+            by name, or null for the platform''s OpenSandbox server. A backend runs
+            single-container tasks only.'
+        platform_egress:
+          type: boolean
+          title: Platform Egress
+          description: True when the profile's sandboxes run under their platform's
+            own network rules rather than egress_allow and agent_channel, which are
+            then empty. Only tasks with public network access run on it.
+          default: false
+        egress_allow:
+          items:
+            type: string
+          type: array
+          title: Egress Allow
+          description: 'Configured egress rule: the hostnames, IPs or CIDRs the sandbox
+            of a public task is allowed to reach, with everything else denied. An
+            allowlist task is allowed its own hosts instead, and every one of them
+            must be covered by an entry here or the trial fails; the agent_channel
+            hosts are added on top. How far the rules are checked on each sandbox
+            is egress_verification.'
+        agent_channel:
+          items:
+            type: string
+          type: array
+          title: Agent Channel
+          description: 'Configured egress rule: hosts the sandbox of a no-network
+            or allowlist task is also allowed to reach, so an agent in the sandbox
+            can call its model. Empty leaves no-network tasks no host.'
+        agent_setup_egress:
+          items:
+            type: string
+          type: array
+          title: Agent Setup Egress
+          description: 'Configured egress rule: hosts opened in the sandbox only while
+            the agent installs itself, such as package registries, in any network
+            mode, and removed before the agent runs. They aren''t opened when the
+            agent is already installed on the task''s image, or when egress_verification
+            is off.'
+        egress_verification:
+          oneOf:
+          - type: string
+            enum:
+            - 'off'
+            - default_action
+            - strict
+          - type: 'null'
+          title: Egress Verification
+          description: 'How the egress rules are checked on each OpenSandbox sandbox
+            after it is created; null on a backend profile, whose backend applies
+            the rules itself and isn''t read back. With strict and default_action
+            the sandbox''s egress policy is read back, and the trial fails if it can''t
+            be read or its default isn''t deny. strict also fails the trial if a requested
+            rule is missing or the sandbox allows a host that wasn''t requested; an
+            extra deny rule is accepted. default_action only logs those two differences.
+            off: the rules are still sent to the sandbox, but its policy is never
+            read back, so nothing confirms the sandbox enforces them; it is for a
+            cluster whose sandboxes can''t run the egress sidecar. Treat such a profile''s
+            rules as unenforced.'
+        max_cpus:
+          oneOf:
+          - type: integer
+          - type: 'null'
+          title: Max Cpus
+          description: Most CPUs a sandbox may ask for; null means no ceiling.
+        max_memory_mb:
+          oneOf:
+          - type: integer
+          - type: 'null'
+          title: Max Memory Mb
+          description: Most memory, in MB, a sandbox may ask for; null means no ceiling.
+        max_storage_mb:
+          oneOf:
+          - type: integer
+          - type: 'null'
+          title: Max Storage Mb
+          description: 'Most storage, in MB, a run may request for a sandbox (execution.sandbox.storage_mb):
+            the lower of the profile''s storage ceiling and its enforced disk cap,
+            as submit checks it. null means no ceiling.'
+        max_gpus:
+          type: integer
+          title: Max Gpus
+          description: Most GPUs a task's sandbox may ask for (task.toml gpus); 0
+            means the profile refuses GPU tasks.
+        gpu_types:
+          items:
+            type: string
+          type: array
+          title: Gpu Types
+          description: GPU types the profile's sandboxes get, as tasks name them in
+            gpu_types. A task that accepts only other types is refused; a task that
+            names no type accepts any.
+        max_sandbox_lifetime_s:
+          type: integer
+          title: Max Sandbox Lifetime S
+          description: Longest a sandbox lives, in seconds; it is deleted after that,
+            whatever is still running in it.
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      - is_default
+      - restricted
+      - can_use
+      - egress_allow
+      - agent_channel
+      - agent_setup_egress
+      - egress_verification
+      - max_cpus
+      - max_memory_mb
+      - max_storage_mb
+      - max_gpus
+      - gpu_types
+      - max_sandbox_lifetime_s
+      title: HarborSandboxProfile
+      description: 'One sandbox profile a taskset run may name as `execution.sandbox.profile`:
+        the rules the operator configured.
+
+
+        A task''s own network policy (`task.toml`) can narrow what its sandbox reaches
+        further, never widen it.'
+    HarborSandboxProfileList:
+      properties:
+        data:
+          items:
+            $ref: '#/components/schemas/HarborSandboxProfile'
+          type: array
+          title: Data
+      additionalProperties: false
+      type: object
+      required:
+      - data
+      title: HarborSandboxProfileList
+      description: Every sandbox profile the deployment offers, by name; empty when
+        Kubernetes taskset runs are off.
+    HarborSkillRef:
+      properties:
+        skill:
+          type: string
+          pattern: ^[\w\-.]+(/[\w\-.]+)?$
+          title: Skill
+          description: A registered Skill, as `workspace/name` or `name` in the submission
+            workspace. Rewritten to the qualified form at submit. The skill keeps
+            the Skill's name.
+        source:
+          allOf:
+          - $ref: '#/components/schemas/FilesetSkillSource'
+          description: 'Set at submit, never by the submitter: where the Skill''s
+            files lived when the run was submitted.'
+        digest:
+          title: Digest
+          description: 'Set at submit, never by the submitter: SHA-256 of the skill''s
+            files as copied for the run.'
+          type: string
+      additionalProperties: false
+      type: object
+      required:
+      - skill
+      title: HarborSkillRef
+      description: 'One agent skill a run gives a built-in Harbor agent, by the name
+        of a registered Skill.
+
+
+        A run names Skills only. Where a skill''s files live is the Skill''s to say,
+        so a new kind of source
+
+        changes no run request.'
     HarborTaskDefinition:
       properties:
         kind:
@@ -6532,6 +7284,8 @@ components:
     HelixJobStatus:
       type: string
       enum:
+      - creation_pending
+      - deletion_pending
       - created
       - queued
       - pending
@@ -6824,6 +7578,34 @@ components:
       type: object
       title: ImageBuildRequest
       description: Options for an image build of one task revision.
+    ImageBuildSummary:
+      properties:
+        id:
+          type: string
+          pattern: ^[1-9][0-9]*$
+          title: Id
+          description: The build's attempt number for its task revision.
+        status:
+          type: string
+          enum:
+          - pending
+          - running
+          - ready
+          - failed
+          title: Status
+        error:
+          oneOf:
+          - type: string
+          - type: 'null'
+          title: Error
+      type: object
+      required:
+      - id
+      - status
+      - error
+      title: ImageBuildSummary
+      description: The attempt number, status and error of one container image build,
+        without its per-image details.
     ImageBuildsPage:
       properties:
         data:
@@ -6832,18 +7614,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -6960,10 +7747,10 @@ components:
         built-in metric types.'
     IntakePublicationSpec:
       properties:
-        evaluation_id:
+        evaluation_name:
           type: string
           minLength: 1
-          title: Evaluation Id
+          title: Evaluation Name
           description: Name of the existing Evaluation to publish under. Must already
             exist; the job does not create it.
         agent_name:
@@ -7005,16 +7792,17 @@ components:
       additionalProperties: false
       type: object
       required:
-      - evaluation_id
+      - evaluation_name
       title: IntakePublicationSpec
       description: "Publish this run's trials and scores to Intake, under an Evaluation\
-        \ that already exists.\n\n``evaluation_id`` is the *name* of a ``client.evaluations``\
-        \ record. Intake stores that record as\nits ``Experiment`` entity and the\
-        \ SDK's ``publish_to_intake`` calls the argument\n``experiment_id``, but the\
-        \ value is the same one either way \u2014 the parent ``client.experiments``\n\
-        group is a different resource and is not what goes here. The job never creates\
-        \ the Evaluation: a\nmissing one is an error, because nothing in an eval spec\
-        \ can supply the dataset identity\n``evaluations.create`` requires."
+        \ that already exists.\n\n``evaluation_name`` is the *name* of a ``client.evaluations``\
+        \ record \u2014 not an entity id, and not\nthe parent ``client.experiments``\
+        \ group, which is a different resource. The job never creates\nthe Evaluation:\
+        \ a missing one is an error, because nothing in an eval spec can supply the\n\
+        dataset identity ``evaluations.create`` requires.\n\n``evaluation_id`` is\
+        \ the former name of this field and is still accepted on input as a\ndeprecated\
+        \ alias, because saved job specs and older clients send it. Output always\
+        \ uses\n``evaluation_name``."
     JobControl:
       properties:
         pause_ttl_seconds:
@@ -7039,8 +7827,85 @@ components:
         a
 
         control update, an omitted or null value keeps the job''s current value.'
+    JobDryRunCheck:
+      properties:
+        name:
+          type: string
+          title: Name
+          description: What was checked.
+        passed:
+          type: boolean
+          title: Passed
+        message:
+          type: string
+          title: Message
+          description: What the check found; on failure, what to fix.
+      type: object
+      required:
+      - name
+      - passed
+      - message
+      title: JobDryRunCheck
+      description: One check a dry run (create with ``?dry_run=true``) made.
+    JobDryRunFailure:
+      properties:
+        detail:
+          $ref: '#/components/schemas/JobDryRunFailureDetail'
+      type: object
+      required:
+      - detail
+      title: JobDryRunFailure
+      description: The 422 body of a dry run whose checks fail.
+    JobDryRunFailureDetail:
+      properties:
+        message:
+          type: string
+          title: Message
+          description: The checks that failed.
+        checks:
+          items:
+            $ref: '#/components/schemas/JobDryRunCheck'
+          type: array
+          title: Checks
+          description: Every check the dry run made, passed and failed.
+      type: object
+      required:
+      - message
+      - checks
+      title: JobDryRunFailureDetail
+      description: What a dry run whose checks fail returns in ``detail``.
+    JobDryRunValidationErrorResponse:
+      anyOf:
+      - $ref: '#/components/schemas/HTTPValidationError'
+      - $ref: '#/components/schemas/JobDryRunFailure'
+      title: JobDryRunValidationErrorResponse
+      description: 'Request validation error, or a dry run whose checks fail.
+
+
+        Create routes that take ``?dry_run=true`` declare this for 422. Declaring
+        any 422 model
+
+        replaces FastAPI''s request-validation schema, so the union keeps both shapes.'
     JsonValue:
       title: JsonValue
+    JudgeVerdict:
+      properties:
+        score:
+          type: number
+          maximum: 1.0
+          minimum: 0.0
+          title: Score
+        threshold:
+          type: number
+          maximum: 1.0
+          minimum: 0.0
+          title: Threshold
+      type: object
+      required:
+      - score
+      - threshold
+      title: JudgeVerdict
+      description: Switchyard's capability classifier evidence, when reported.
     LiveMetricResult:
       properties:
         metric:
@@ -7453,18 +8318,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -7549,11 +8419,12 @@ components:
         a non-IGW external provider endpoint.'
     ModelRef:
       type: string
-      pattern: ^[a-z](?:[a-z0-9@.+_]|-[a-z0-9@.+_]){1,62}/[a-z](?:[a-z0-9@.+_]|-[a-z0-9@.+_]){1,62}$
+      pattern: ^[a-z](?:[a-z0-9@.+_]|-[a-z0-9@.+_]){1,62}/[a-z](?:[a-z0-9@.+_]|-[a-z0-9@.+_]){1,62}(?:&adapters/[a-z](?:[a-z0-9@.+_]|-[a-z0-9@.+_]){1,62}/[a-z](?:[a-z0-9@.+_]|-[a-z0-9@.+_]){1,62})?$
       title: ModelRef
       description: Reference to a model that can be resolved by an evaluator backend.
       examples:
       - workspace/model_name
+      - workspace/model_name&adapters/workspace/adapter_name
     ModelTarget:
       properties:
         kind:
@@ -7587,6 +8458,32 @@ components:
 
         The prompt template *is* the request sent to the model, so it lives here with
         the endpoint.'
+    ModelUsage:
+      properties:
+        calls:
+          type: integer
+          title: Calls
+          default: 0
+        uncached_input_tokens:
+          title: Uncached Input Tokens
+          type: integer
+        cached_input_tokens:
+          title: Cached Input Tokens
+          type: integer
+        cache_write_input_tokens:
+          title: Cache Write Input Tokens
+          type: integer
+        output_tokens:
+          title: Output Tokens
+          type: integer
+        calls_missing_usage:
+          type: integer
+          title: Calls Missing Usage
+          default: 0
+      type: object
+      title: ModelUsage
+      description: Subtotals of reported provider counts. An unreported class stays
+        absent, an explicit zero stays zero.
     NatAgentConfig:
       properties:
         endpoint:
@@ -7664,6 +8561,51 @@ components:
       - format
       title: NemoAgentToolkitAgent
       description: NeMo Agent Toolkit target normalized to the shared streaming transport.
+    NetworkRefusal:
+      properties:
+        reason:
+          type: string
+          enum:
+          - uncovered_hosts
+          - unsupported_network_change
+          title: Reason
+          description: 'uncovered_hosts: a sandbox, or a phase that overrides its
+            sandbox''s policy, asks for allowlist hosts the profile doesn''t cover.
+            unsupported_network_change: task.toml gives the agent''s run or the verifier
+            a network policy that differs from the one its sandbox starts with, and
+            a sandbox''s network can''t change after it starts.'
+        step:
+          oneOf:
+          - type: string
+          - type: 'null'
+          title: Step
+          description: The step whose phase sets the policy, for a multi-step task.
+            Null for a sandbox's own policy, and for a phase override of a task without
+            steps.
+        role:
+          type: string
+          enum:
+          - agent
+          - verifier
+          title: Role
+          description: 'Whose policy it is: the agent''s or the verifier''s. For unsupported_network_change
+            it is the phase that asks for the change. For uncovered_hosts it is either
+            that role''s sandbox or that role''s phase override, and detail says which:
+            a verifier phase that overrides the agent''s sandbox, which it shares,
+            is reported as verifier.'
+        detail:
+          type: string
+          title: Detail
+          description: The reason in words, with the modes or hosts involved.
+      additionalProperties: false
+      type: object
+      required:
+      - reason
+      - step
+      - role
+      - detail
+      title: NetworkRefusal
+      description: One reason a task's trials would be refused under the profile.
     PaginationData:
       properties:
         page:
@@ -7778,10 +8720,10 @@ components:
           - $ref: '#/components/schemas/HelixJobStatus'
           description: 'Platform job status vocabulary: COMPLETED when everything
             published, ERROR otherwise. Only those two are ever emitted here.'
-        evaluation_id:
+        evaluation_name:
           type: string
-          title: Evaluation Id
-          description: Evaluation the results were published under.
+          title: Evaluation Name
+          description: Name of the Evaluation the results were published under.
         trial_count:
           type: integer
           title: Trial Count
@@ -7807,18 +8749,15 @@ components:
       type: object
       required:
       - status
-      - evaluation_id
+      - evaluation_name
       title: PublicationOutcome
       description: 'What publication did, as reported in the job output.
 
 
-        Deliberately not ``PublishReport``: that is the publisher''s internal shape
-        and names the
+        Deliberately not ``PublishReport``: that is the publisher''s internal shape.
+        This is the public
 
-        Evaluation ``experiment_id``, which contradicts the ``evaluation_id`` the
-        job API accepts. This
-
-        is the public contract, so it uses the API''s vocabulary and omits the rest.'
+        contract, so it carries only what the job API reports and omits the rest.'
     PublicationSpec:
       properties:
         intake:
@@ -8160,13 +9099,15 @@ components:
           type: string
           title: Query Prefix
           description: Literal prefix prepended to each query. Empty string disables
-            prefixing.
+            prefixing. An embedder scores best with the query prefix it was trained
+            with.
           default: 'query: '
         passage_prefix:
           type: string
           title: Passage Prefix
           description: Literal prefix prepended to each passage. Empty string disables
-            prefixing.
+            prefixing. An embedder scores best with the passage prefix it was trained
+            with.
           default: 'passage: '
       additionalProperties: false
       type: object
@@ -8226,13 +9167,15 @@ components:
           type: string
           title: Query Prefix
           description: Literal prefix prepended to each query. Empty string disables
-            prefixing.
+            prefixing. An embedder scores best with the query prefix it was trained
+            with.
           default: 'query: '
         passage_prefix:
           type: string
           title: Passage Prefix
           description: Literal prefix prepended to each passage. Empty string disables
-            prefixing.
+            prefixing. An embedder scores best with the passage prefix it was trained
+            with.
           default: 'passage: '
       additionalProperties: false
       type: object
@@ -8396,18 +9339,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -8507,18 +9455,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -8599,28 +9552,83 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
       title: RevisionsPage
+    RoutingDecision:
+      properties:
+        selected_model:
+          type: string
+          title: Selected Model
+        provider_model:
+          title: Provider Model
+          description: Served model when the decision has exactly one observed provider
+            model.
+          type: string
+        models:
+          additionalProperties:
+            $ref: '#/components/schemas/ModelUsage'
+          type: object
+          title: Models
+          description: Usage on this native call or linked callback descendants, by
+            served model.
+        judge_verdict:
+          $ref: '#/components/schemas/JudgeVerdict'
+      type: object
+      required:
+      - selected_model
+      title: RoutingDecision
+    RoutingSession:
+      properties:
+        session_id:
+          type: string
+          title: Session Id
+        router_session_id:
+          title: Router Session Id
+          type: string
+        virtual_model:
+          title: Virtual Model
+          type: string
+        decisions:
+          items:
+            $ref: '#/components/schemas/RoutingDecision'
+          type: array
+          title: Decisions
+        switches:
+          type: integer
+          title: Switches
+      type: object
+      required:
+      - session_id
+      - decisions
+      - switches
+      title: RoutingSession
+      description: Selections in request order within one trial and optional router
+        affinity session.
     RowIntakePublicationSpec:
       properties:
-        evaluation_id:
+        evaluation_name:
           type: string
           minLength: 1
-          title: Evaluation Id
+          title: Evaluation Name
           description: Name of the existing Evaluation to publish under. Must already
             exist; the job does not create it.
         agent_name:
@@ -8673,7 +9681,7 @@ components:
       additionalProperties: false
       type: object
       required:
-      - evaluation_id
+      - evaluation_name
       title: RowIntakePublicationSpec
       description: Intake publication for a dataset-driven evaluation, where a trial
         is a dataset row.
@@ -8730,6 +9738,16 @@ components:
             samples from the dataset.
           type: integer
           minimum: 1.0
+        backoff_initial_ms:
+          title: Backoff Initial Ms
+          description: Initial exponential backoff for retries in milliseconds.
+          type: number
+          minimum: 0.0
+        backoff_cap_ms:
+          title: Backoff Cap Ms
+          description: Cap on exponential backoff before jitter and endpoint adjustments.
+          type: number
+          minimum: 0.0
       additionalProperties: false
       type: object
       title: RunConfig
@@ -8749,6 +9767,16 @@ components:
             samples from the dataset.
           type: integer
           minimum: 1.0
+        backoff_initial_ms:
+          title: Backoff Initial Ms
+          description: Initial exponential backoff for retries in milliseconds.
+          type: number
+          minimum: 0.0
+        backoff_cap_ms:
+          title: Backoff Cap Ms
+          description: Cap on exponential backoff before jitter and endpoint adjustments.
+          type: number
+          minimum: 0.0
         ignore_request_failure:
           type: boolean
           title: Ignore Request Failure
@@ -8784,6 +9812,16 @@ components:
             samples from the dataset.
           type: integer
           minimum: 1.0
+        backoff_initial_ms:
+          title: Backoff Initial Ms
+          description: Initial exponential backoff for retries in milliseconds.
+          type: number
+          minimum: 0.0
+        backoff_cap_ms:
+          title: Backoff Cap Ms
+          description: Cap on exponential backoff before jitter and endpoint adjustments.
+          type: number
+          minimum: 0.0
         ignore_request_failure:
           type: boolean
           title: Ignore Request Failure
@@ -8822,6 +9860,72 @@ components:
       type: object
       title: RunConfigOnlineModel
       description: Job parameters for model online evaluation.
+    SandboxNetworkPreview:
+      properties:
+        profile:
+          type: string
+          title: Profile
+          description: The sandbox profile the preview is for.
+        taskset:
+          type: string
+          title: Taskset
+          description: The taskset revision previewed, pinned as workspace/name#digest.
+        egress_verification:
+          type: string
+          enum:
+          - strict
+          - default_action
+          - 'off'
+          title: Egress Verification
+          description: How the profile's rules are checked on each sandbox; see the
+            profile listing.
+        enforced:
+          type: boolean
+          title: Enforced
+          description: 'False when egress_verification is off: the rules are sent
+            to each sandbox but never read back, so nothing confirms them. True otherwise:
+            each sandbox''s policy is read back and must deny by default. True does
+            not mean the listed hosts were verified as complete: only strict fails
+            a trial whose sandbox allows a host that wasn''t requested, and default_action
+            only logs it.'
+        agent_setup_hosts:
+          items:
+            type: string
+          type: array
+          title: Agent Setup Hosts
+          description: 'Hosts opened on top of the agent sandbox''s allowed_hosts
+            only while the agent installs itself, then removed. Empty when the profile
+            configures none or egress_verification is off. The preview doesn''t know
+            the run''s agent, so the hosts are listed even when a trial wouldn''t
+            open them: on an agent layer, for an agent loaded from agent_dir, or for
+            an agent that installs nothing, such as oracle.'
+        tasks:
+          items:
+            $ref: '#/components/schemas/TaskSandboxNetwork'
+          type: array
+          title: Tasks
+          description: Every task of the taskset, in taskset order.
+      additionalProperties: false
+      type: object
+      required:
+      - profile
+      - taskset
+      - egress_verification
+      - enforced
+      - agent_setup_hosts
+      - tasks
+      title: SandboxNetworkPreview
+      description: 'The network each task of a taskset would get under one sandbox
+        profile, as the deployment is configured now.
+
+
+        Host names only: the policy a sandbox is sent also denies private address
+        ranges, except addresses the
+
+        profile allows. Those rules depend on DNS answers inside the task Job and
+        aren''t reproduced here, so the
+
+        preview doesn''t show which private addresses a sandbox can reach.'
     SandboxSelection:
       properties:
         cpus:
@@ -9116,6 +10220,63 @@ components:
 
         Additional task- or runtime-specific inputs, such as `gym_row` for Gym tasks,
         are also accepted fields.'
+    TaskModelUsage:
+      properties:
+        status:
+          type: string
+          enum:
+          - observed
+          - partial
+          - unavailable
+          title: Status
+          default: unavailable
+        collection_error:
+          title: Collection Error
+          type: string
+          enum:
+          - timeout
+          - read_failed
+          - missing_attempt
+          - snapshot_unavailable
+        models:
+          additionalProperties:
+            $ref: '#/components/schemas/ModelUsage'
+          type: object
+          title: Models
+        unattributed:
+          additionalProperties:
+            type: integer
+          type: object
+          title: Unattributed
+          description: Gateway calls by exclusion reason.
+        unattributed_routing:
+          additionalProperties:
+            type: integer
+          type: object
+          title: Unattributed Routing
+          description: Excluded callback routing decisions by reason; excludes token
+            totals.
+        routing:
+          items:
+            $ref: '#/components/schemas/RoutingSession'
+          type: array
+          title: Routing
+        missing_sessions:
+          items:
+            type: string
+          type: array
+          title: Missing Sessions
+          description: Intake sessions with no readable gateway calls.
+        incomplete_sessions:
+          items:
+            type: string
+          type: array
+          title: Incomplete Sessions
+          description: Intake sessions with incomplete reads.
+      type: object
+      title: TaskModelUsage
+      description: A best-effort snapshot. No readable gateway calls does not imply
+        a free run.
     TaskProvenance:
       properties:
         entity_name:
@@ -9149,6 +10310,107 @@ components:
         \ It may name a tag or a content\ndigest. Anything **persisted** as a published\
         \ snapshot must carry a resolved digest: tags move,\nand a stored tag fragment\
         \ would silently re-point published membership."
+    TaskSandbox:
+      properties:
+        sandbox:
+          type: string
+          enum:
+          - agent
+          - verifier
+          title: Sandbox
+          description: 'agent: the sandbox the agent is set up and runs in, and the
+            verifier too unless it has its own. verifier: a verifier''s own sandbox,
+            for a task that gives its verifier a separate environment.'
+        steps:
+          items:
+            type: string
+          type: array
+          title: Steps
+          description: For a verifier sandbox of a multi-step task, the steps whose
+            verifier starts with this network. Empty for the agent sandbox, which
+            every step shares, and for a task without steps.
+        network_mode:
+          type: string
+          enum:
+          - public
+          - allowlist
+          - no-network
+          title: Network Mode
+          description: The network mode task.toml gives the sandbox's environment.
+        allowed_hosts:
+          items:
+            type: string
+          type: array
+          title: Allowed Hosts
+          description: 'The hosts requested for the sandbox, with everything else
+            denied: the profile''s egress_allow for a public task, the task''s own
+            hosts plus the profile''s agent_channel for an allowlist task, and the
+            agent_channel alone for a no-network task. Empty means no host. Not listed:
+            the cluster''s DNS resolver addresses, which a sandbox may also reach
+            in every case but one: a no-network task under a profile with no agent_channel
+            is denied everything, the resolvers included. Whether a sandbox is checked
+            to allow exactly what was requested is egress_verification: only strict
+            fails a trial whose sandbox allows more.'
+        uncovered_hosts:
+          items:
+            type: string
+          type: array
+          title: Uncovered Hosts
+          description: 'Hosts an allowlist task asks for that no egress_allow entry
+            of the profile covers. Any entry here fails the trial: a task may narrow
+            the profile''s hosts, never extend them.'
+      additionalProperties: false
+      type: object
+      required:
+      - sandbox
+      - steps
+      - network_mode
+      - allowed_hosts
+      - uncovered_hosts
+      title: TaskSandbox
+      description: What one sandbox of a task's trials may reach under the profile,
+        from creation to the end of the trial.
+    TaskSandboxNetwork:
+      properties:
+        task:
+          type: string
+          title: Task
+          description: The stored task, as workspace/name.
+        task_index:
+          type: integer
+          title: Task Index
+          description: The task's position in the taskset, as a run numbers its tasks.
+        refused:
+          type: boolean
+          title: Refused
+          description: 'True when refusals isn''t empty, so the task''s trials would
+            fail. False means only that these network checks pass: a task can still
+            fail to run for other reasons, such as its image build.'
+        refusals:
+          items:
+            $ref: '#/components/schemas/NetworkRefusal'
+          type: array
+          title: Refusals
+          description: Every reason the task's trials would be refused, over all its
+            steps. Empty when none.
+        sandboxes:
+          items:
+            $ref: '#/components/schemas/TaskSandbox'
+          type: array
+          title: Sandboxes
+          description: The sandboxes a trial of the task creates, the agent's first,
+            each with the one network it keeps. Steps whose verifier sandboxes start
+            with the same network share an entry.
+      additionalProperties: false
+      type: object
+      required:
+      - task
+      - task_index
+      - refused
+      - refusals
+      - sandboxes
+      title: TaskSandboxNetwork
+      description: The network one task of the taskset gets under the profile.
     TaskSort:
       type: string
       enum:
@@ -9168,18 +10430,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -9369,6 +10636,75 @@ components:
       description: "Create/replace body for a stored taskset (the name comes from\
         \ the path).\n\nThe authorable subset of :class:`Taskset` \u2014 minus server-owned\
         \ fields (id, name, workspace,\ntimestamps)."
+    TasksetMemberImageBuild:
+      properties:
+        task:
+          type: string
+          pattern: ^[\w\-\.]+/[\w\-\.]+$
+          title: Task
+          description: '`<workspace>/<name>` of the member task.'
+        revision:
+          type: string
+          maxLength: 64
+          minLength: 64
+          pattern: ^[0-9a-f]{64}$
+          title: Revision
+          description: Content digest of the member's task revision.
+        build:
+          oneOf:
+          - $ref: '#/components/schemas/ImageBuildSummary'
+          - type: 'null'
+          description: The member's newest build, the one a run submit takes. None
+            when the member has none, or when `unavailable` says why it can't be read.
+        unavailable:
+          oneOf:
+          - type: string
+            enum:
+            - forbidden
+            - missing
+          - type: 'null'
+          title: Unavailable
+          description: 'Why the member''s builds can''t be read: `forbidden`, the
+            caller may not read image builds in the member''s workspace; `missing`,
+            the member''s task or task revision no longer exists.'
+      type: object
+      required:
+      - task
+      - revision
+      - build
+      - unavailable
+      title: TasksetMemberImageBuild
+      description: The newest image build of one taskset member, for the deployment's
+        default platform.
+    TasksetMemberImageBuildsPage:
+      properties:
+        data:
+          items:
+            $ref: '#/components/schemas/TasksetMemberImageBuild'
+          type: array
+          title: Data
+        pagination:
+          oneOf:
+          - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
+          description: Pagination information.
+        sort:
+          oneOf:
+          - type: string
+          - type: 'null'
+          title: Sort
+          description: The field on which the results are sorted.
+        filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Filter
+          description: Filtering information.
+      type: object
+      required:
+      - data
+      title: TasksetMemberImageBuildsPage
     TasksetRef:
       type: string
       pattern: ^[\w\-.]+(/[\w\-.]+)?(#[\w\-.]+)?$
@@ -9387,6 +10723,124 @@ components:
         \ resolve to, even if the\nsubmitted member names were identical. A **pinned**\
         \ ref is fixed against that too, and is what an\nevaluation needs to stay\
         \ comparable across a ``replace``."
+    TasksetRunControllerStatus:
+      properties:
+        cycle_started_at:
+          title: Cycle Started At
+          description: When the controller's last finished cycle began; None when
+            none was recorded.
+          type: string
+          format: date-time
+        cycle_finished_at:
+          title: Cycle Finished At
+          description: When the controller last finished a cycle, after writing its
+            progress snapshots; None when none was recorded.
+          type: string
+          format: date-time
+        interval_seconds:
+          title: Interval Seconds
+          description: The controller's time between cycle starts, as it reported
+            it.
+          type: number
+        stale_after_seconds:
+          title: Stale After Seconds
+          description: 'How long without a finished cycle, or without an update a
+            run''s progress needed, before progress counts as possibly stale: 3 intervals.'
+          type: number
+        as_of:
+          type: string
+          format: date-time
+          title: As Of
+          description: The server's time for this answer; compare it with cycle_finished_at.
+        stale:
+          type: boolean
+          title: Stale
+          description: 'True when any open run''s progress may be behind its tasks:
+            no cycle finished within stale_after_seconds of as_of, or none was ever
+            recorded (the controller is stopped, starting, unable to list its runs,
+            or in a cycle longer than that); or more runs than it can name have gone
+            without a progress update they needed for that long. False: the controller''s
+            cycle record is recent and it can name every run it has not kept current.
+            It does not mean that cycle stored every changed snapshot: a failed write
+            is retried, and a run is listed in stale_runs only once its failure is
+            older than stale_after_seconds and spans more than one cycle.'
+        stale_runs:
+          items:
+            type: string
+          type: array
+          title: Stale Runs
+          description: 'Runs in this workspace, by run_id, that were open in the cycle
+            that finished at cycle_finished_at and whose stored progress the controller
+            has failed to bring up to date for longer than stale_after_seconds: a
+            snapshot it could not count or store, or had no time left to store, in
+            that cycle and the ones before it, counted from the start of the first
+            of them. Their counts may be behind their tasks. A run leaves the list
+            with the next finished cycle that stored its snapshot or found it ended.
+            Empty when there are none. A run with no stored progress is never listed:
+            its progress is unavailable, not stale.'
+      additionalProperties: false
+      type: object
+      required:
+      - as_of
+      - stale
+      title: TasksetRunControllerStatus
+      description: 'Whether the run controller is keeping run progress current, to
+        tell possibly stale progress from current.
+
+
+        A run''s ``progress`` changes only when one of its counts does, so unchanged
+        counts, or an old
+
+        ``progress.changed_at``, say nothing about the controller. This does. While
+        ``stale`` is false, the
+
+        controller finished a cycle at ``cycle_finished_at`` that listed every open
+        run''s tasks. That confirms a
+
+        recent cycle, not a stored snapshot for every run: one a cycle could not count
+        or store is retried by each
+
+        later cycle;
+
+        a run in this workspace whose stored progress has gone without an update that
+        way for longer than
+
+        ``stale_after_seconds`` is named in ``stale_runs``. So an open run''s stored
+        progress may be behind its
+
+        tasks when ``stale`` is true or the run is in ``stale_runs``. One limit remains:
+        a task Job the controller
+
+        could not read keeps the status it last read. A run that has ended needs none
+        of this: its progress no
+
+        longer changes.'
+    TasksetRunDryRunResponse:
+      properties:
+        taskset:
+          type: string
+          title: Taskset
+          description: The taskset revision the run would pin, as `workspace/name#digest`.
+        task_count:
+          type: integer
+          minimum: 1.0
+          title: Task Count
+          description: The tasks the run would run, one task Job each.
+        warnings:
+          items:
+            type: string
+          type: array
+          title: Warnings
+          description: 'What submitting would warn about: this caller''s active runs
+            on the same taskset revision, a run this idempotency_key already accepted,
+            sandbox defaults applied, and what tasks ask for that the run does differently.'
+      type: object
+      required:
+      - taskset
+      - task_count
+      title: TasksetRunDryRunResponse
+      description: 'A submission''s dry run that passed: what submitting it would
+        run. Nothing was accepted or written.'
     TasksetRunInput:
       properties:
         spec:
@@ -9496,8 +10950,10 @@ components:
         tasks:
           type: integer
           title: Tasks
-          description: Members created; the plan's task count from the controller's
-            first cycle on.
+          description: 'Members created. On an open run this is the plan''s task count:
+            its first snapshot is taken only in a cycle that read the plan and created
+            every member. A run that ended on an unreadable plan counts the members
+            it had.'
         members:
           additionalProperties:
             type: integer
@@ -9529,6 +10985,16 @@ components:
             of how many trials it ran. None when any task has no counts, as in a run
             that was already going when trial counts were added: a total over only
             some of its tasks would read as the whole run''s.'
+        changed_at:
+          title: Changed At
+          description: 'When the controller last saw these counts change: the time
+            of the cycle that stored them. It moves only when one of the counts here
+            changes, so an old value means the totals have not changed since, not
+            that no task did (two tasks can swap states and leave every count as it
+            was), and not that the controller stopped. None on a count that was never
+            stored.'
+          type: string
+          format: date-time
       type: object
       required:
       - tasks
@@ -9536,8 +11002,8 @@ components:
       - queued
       - task_jobs
       title: TasksetRunProgress
-      description: How far a run's tasks got, as of the controller's last writes to
-        its members.
+      description: 'How far a run''s tasks got: the controller''s snapshot of its
+        members, stored on the run.'
     TasksetRunPublicationInput:
       properties:
         intake:
@@ -9566,6 +11032,11 @@ components:
           title: Taskset Ref
           description: Pinned taskset revision this run evaluates, for example default/sort-suite#<64-hex
             digest>.
+        frozen_tasks_digest:
+          title: Frozen Tasks Digest
+          description: SHA-256 hex digest of frozen_tasks.json at submission, even
+            when excluded from the bundle. Absent on older runs.
+          type: string
         phase:
           allOf:
           - $ref: '#/components/schemas/TasksetRunPhase'
@@ -9627,9 +11098,25 @@ components:
         progress:
           allOf:
           - $ref: '#/components/schemas/TasksetRunProgress'
-          description: Counted from the run's members on each GET of this run, and
-            in run lists that ask for it; None before the controller creates them,
-            and in other run lists and submit responses.
+          description: 'The run controller''s stored count of the run''s tasks, returned
+            by a GET of this run and by run lists that ask for it; reading it counts
+            nothing. The controller rewrites it in each cycle that changed one of
+            the run''s tasks (a create intent, a registration, a Job status, trial
+            counts, a settle), at the latest when that cycle''s task Job creates are
+            over. It also writes it with the run''s first slot and, as the final counts,
+            with the run''s terminal phase. A change in a task Job shows once the
+            next cycle has read that Job and finished: up to one controller interval
+            later, or the length of the previous cycle when that ran longer, plus
+            that cycle''s own length. A Job read, task write or snapshot write that
+            fails is made again in the next cycle. Its changed_at says when the counts
+            last changed, not whether they are current: GET .../agent-evaluate/run-controller
+            says that. None means no snapshot, not zero progress: an open run whose
+            first snapshot the controller has not stored yet (it stores one in the
+            first cycle that reads the run''s plan with all of its tasks created),
+            one that ended before snapshots were stored, one that ended before any
+            of its tasks was created, or one whose final counts could not be taken
+            when it ended (it ends without progress, never with counts from before
+            it ended). Also None in other run lists and in submit and cancel responses.'
       additionalProperties: false
       type: object
       required:
@@ -9657,18 +11144,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -9688,6 +11180,11 @@ components:
           title: Taskset Ref
           description: Pinned taskset revision this run evaluates, for example default/sort-suite#<64-hex
             digest>.
+        frozen_tasks_digest:
+          title: Frozen Tasks Digest
+          description: SHA-256 hex digest of frozen_tasks.json at submission, even
+            when excluded from the bundle. Absent on older runs.
+          type: string
         phase:
           allOf:
           - $ref: '#/components/schemas/TasksetRunPhase'
@@ -9749,9 +11246,25 @@ components:
         progress:
           allOf:
           - $ref: '#/components/schemas/TasksetRunProgress'
-          description: Counted from the run's members on each GET of this run, and
-            in run lists that ask for it; None before the controller creates them,
-            and in other run lists and submit responses.
+          description: 'The run controller''s stored count of the run''s tasks, returned
+            by a GET of this run and by run lists that ask for it; reading it counts
+            nothing. The controller rewrites it in each cycle that changed one of
+            the run''s tasks (a create intent, a registration, a Job status, trial
+            counts, a settle), at the latest when that cycle''s task Job creates are
+            over. It also writes it with the run''s first slot and, as the final counts,
+            with the run''s terminal phase. A change in a task Job shows once the
+            next cycle has read that Job and finished: up to one controller interval
+            later, or the length of the previous cycle when that ran longer, plus
+            that cycle''s own length. A Job read, task write or snapshot write that
+            fails is made again in the next cycle. Its changed_at says when the counts
+            last changed, not whether they are current: GET .../agent-evaluate/run-controller
+            says that. None means no snapshot, not zero progress: an open run whose
+            first snapshot the controller has not stored yet (it stores one in the
+            first cycle that reads the run''s plan with all of its tasks created),
+            one that ended before snapshots were stored, one that ended before any
+            of its tasks was created, or one whose final counts could not be taken
+            when it ended (it ends without progress, never with counts from before
+            it ended). Also None in other run lists and in submit and cancel responses.'
         warnings:
           items:
             type: string
@@ -9819,6 +11332,16 @@ components:
           - $ref: '#/components/schemas/TrialCounts'
           description: The task Job's trials counted by phase, as the controller last
             read them; every planned trial counts as pending until the Job reports.
+        bundle_ref:
+          title: Bundle Ref
+          description: The task's result bundle, accepted from its Job when the task
+            succeeded.
+          type: string
+        model_usage:
+          allOf:
+          - $ref: '#/components/schemas/TaskModelUsage'
+          description: Saved gateway usage when include_model_usage is requested and
+            the merged bundle is ready.
       additionalProperties: false
       type: object
       required:
@@ -9877,6 +11400,16 @@ components:
           - $ref: '#/components/schemas/TrialCounts'
           description: The task Job's trials counted by phase, as the controller last
             read them; every planned trial counts as pending until the Job reports.
+        bundle_ref:
+          title: Bundle Ref
+          description: The task's result bundle, accepted from its Job when the task
+            succeeded.
+          type: string
+        model_usage:
+          allOf:
+          - $ref: '#/components/schemas/TaskModelUsage'
+          description: Saved gateway usage when include_model_usage is requested and
+            the merged bundle is ready.
         trials:
           title: Trials
           description: Each of the task's trials, read from its Job on this request;
@@ -9902,18 +11435,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -9937,18 +11475,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -9986,9 +11529,15 @@ components:
           title: Errors
           description: 'Errored trials by exception type, for example {''AgentTimeoutError'':
             1}.'
+        completed:
+          type: integer
+          title: Completed
+          description: Finished trials, including trials that ended with an error.
+          readOnly: true
       type: object
       required:
       - total
+      - completed
       title: TrialCounts
       description: 'A task''s trials counted by phase, with their mean reward: what
         run and task lists show per task.'

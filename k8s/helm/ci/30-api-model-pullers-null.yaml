@@ -13,3 +13,7 @@ networkPolicies:
     managedJobs:
       enabled: false
     modelPullers: null
+    modelAdapters:
+      enabled: false
+    deployedAgents:
+      enabled: false

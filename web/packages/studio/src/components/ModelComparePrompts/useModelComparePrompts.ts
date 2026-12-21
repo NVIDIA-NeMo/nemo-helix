@@ -58,17 +58,14 @@ export function useModelComparePrompts({
   const [promptKeyAutoDetected, setPromptKeyAutoDetected] = useState(false);
   const { mutateAsync: createCompletion } = useChatCompletion();
 
-  // Monotonic run id. Incremented on invalidation; guards stale writeCell calls.
-  const runIdRef = useRef(0);
-  // AbortController for the active run; aborted when a new run starts,
-  // dataset/sampling changes, or the component unmounts.
-  const runAbortRef = useRef<AbortController | null>(null);
+  // Aborted when a new run starts, dataset/sampling changes, or the component unmounts.
+  const abortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => abortRef.current?.abort(), []);
 
   const rowCount = fileResult?.rowCount ?? 0;
 
   const handleFileChange = useCallback((result: DatasetInputFileResult | null) => {
-    runIdRef.current += 1;
-    runAbortRef.current?.abort();
+    abortRef.current?.abort();
     setFileResult(result);
     setPromptRows([]);
     setPromptKeyAutoDetected(result?.keyMapping.promptKey != null);
@@ -107,30 +104,34 @@ export function useModelComparePrompts({
   const runInference = useCallback(async () => {
     const activeModels = models
       .map((m) => {
-        if (!m.modelURN) return null;
+        if (!m.modelURN) {
+          return null;
+        }
         const { workspace: modelWorkspace, name } = getPartsFromReference(m.modelURN);
         return { id: m.id, modelWorkspace, name };
       })
       .filter((m): m is { id: number; modelWorkspace: string; name: string } => m !== null);
 
-    if (activeModels.length === 0 || promptRows.length === 0) return;
+    if (activeModels.length === 0 || promptRows.length === 0) {
+      return;
+    }
 
     // Snapshot inputs at start of run; any later change invalidates this run.
     const snapshotPromptRows = promptRows;
     const snapshotActiveModels = activeModels;
-    runIdRef.current += 1;
-    const myRunId = runIdRef.current;
 
-    runAbortRef.current?.abort();
-    const runController = new AbortController();
-    runAbortRef.current = runController;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
 
     setIsRunning(true);
     clearResponses();
 
     // Writes a single cell's result, but only if this run is still current.
     const writeCell = (sourceIndex: number, modelId: number, result: ResponseResult | null) => {
-      if (runIdRef.current !== myRunId) return;
+      if (controller.signal.aborted) {
+        return;
+      }
       setPromptRows((prev) =>
         prev.map((row) =>
           row.sourceIndex === sourceIndex
@@ -152,7 +153,7 @@ export function useModelComparePrompts({
             workspace: model.modelWorkspace || workspace,
             messages: [{ role: 'user', content: row.prompt }],
             stream: false,
-            signal: runController.signal,
+            signal: controller.signal,
           })
             .then((result) => {
               const totalMs = performance.now() - startTime;
@@ -186,25 +187,22 @@ export function useModelComparePrompts({
     // Run tasks in capped-size batches so we don't flood the gateway.
     try {
       for (let i = 0; i < taskFactories.length; i += INFERENCE_BATCH_SIZE) {
-        if (runController.signal.aborted) break;
+        if (controller.signal.aborted) {
+          break;
+        }
         const batch = taskFactories.slice(i, i + INFERENCE_BATCH_SIZE).map((fn) => fn());
         await Promise.allSettled(batch);
       }
     } finally {
-      if (runAbortRef.current === runController) {
-        runAbortRef.current = null;
+      if (abortRef.current === controller) {
         setIsRunning(false);
       }
     }
   }, [models, promptRows, workspace, createCompletion, clearResponses]);
 
-  // Cancel an in-flight run without clearing results. Bumping the run id makes
-  // any writes from aborted (rejected) requests no-op, so completed cells keep
-  // their results and still-pending cells stay blank. A later Run clears all.
+  // Keeps finished cells; a later Run clears all.
   const cancelRun = useCallback(() => {
-    runIdRef.current += 1;
-    runAbortRef.current?.abort();
-    runAbortRef.current = null;
+    abortRef.current?.abort();
     setIsRunning(false);
   }, []);
 
@@ -226,7 +224,9 @@ export function useModelComparePrompts({
       let count = 0;
       promptRows.forEach((row) => {
         const r = row.responses[m.id];
-        if (!r) return;
+        if (!r) {
+          return;
+        }
         totalMs += r.stats.totalMs;
         totalTokens += r.stats.completionTokens;
         count += 1;
@@ -254,19 +254,13 @@ export function useModelComparePrompts({
     onReadyChange?.(isReady);
   }, [isReady, onReadyChange]);
 
-  // Abort any active run on unmount (e.g. tab switch, navigation).
-  useEffect(() => {
-    return () => {
-      runAbortRef.current?.abort();
-    };
-  }, []);
-
   // Drive the prompt table from parsed preview rows + sampling controls (no separate file preview).
   useEffect(() => {
-    if (!fileResult?.keyMapping.promptKey || !fileResult.parsedRows?.length) return;
+    if (!fileResult?.keyMapping.promptKey || !fileResult.parsedRows?.length) {
+      return;
+    }
 
-    runIdRef.current += 1;
-    runAbortRef.current?.abort();
+    abortRef.current?.abort();
     setPromptRows(buildPromptRowsFromParsedRows(fileResult, sampleSize, sampleMethod));
   }, [fileResult, sampleSize, sampleMethod]);
 
@@ -279,9 +273,13 @@ export function useModelComparePrompts({
       autoSelectedAgentRef.current = null;
       return;
     }
-    if (autoSelectedAgentRef.current === agentName) return;
+    if (autoSelectedAgentRef.current === agentName) {
+      return;
+    }
     const match = SAMPLE_DATASETS.find((s) => s.id === agentName);
-    if (!match) return;
+    if (!match) {
+      return;
+    }
     autoSelectedAgentRef.current = agentName;
     setPickerValue(match.id);
     setUploadedFileName(null);
@@ -303,15 +301,21 @@ export function useModelComparePrompts({
    */
   const handleDatasetSelect = useCallback(
     (value: string) => {
-      if (!value) return;
-      if (value === UPLOADED_FILE_VALUE) return;
+      if (!value) {
+        return;
+      }
+      if (value === UPLOADED_FILE_VALUE) {
+        return;
+      }
       if (value === FILESET_PICKER_VALUE) {
         setIsFilesetPickerOpen(true);
         setPickerSelectKey((k) => k + 1);
         return;
       }
       const sample = SAMPLE_DATASETS.find((s) => s.id === value);
-      if (!sample) return;
+      if (!sample) {
+        return;
+      }
       setParseError(null);
       setUploadedFileName(null);
       setPickerValue(value);
@@ -322,7 +326,9 @@ export function useModelComparePrompts({
 
   const handleFilesetPickerSubmit = useCallback(
     async (data: SubmitUploadType) => {
-      if (data.type !== 'dataset') return;
+      if (data.type !== 'dataset') {
+        return;
+      }
       setIsFilesetPickerOpen(false);
       setParseError(null);
       try {

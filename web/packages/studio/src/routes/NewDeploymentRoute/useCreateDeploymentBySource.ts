@@ -35,12 +35,12 @@ import {
   modelsCreateModel,
   modelsGetModel,
 } from '@nemo/sdk/generated/platform/models';
-import {
-  Engine,
-  type ContainerExecutorConfig,
-  type CreateFilesetRequest,
-  type ModelDeploymentConfig,
+import type {
+  ContainerExecutorConfig,
+  CreateFilesetRequest,
+  ModelDeploymentConfig,
 } from '@nemo/sdk/generated/platform/schema';
+import { Engine } from '@nemo/sdk/generated/platform/schema/Engine';
 import {
   HUGGING_FACE_DEPLOYMENT_SOURCE_FIELD,
   HUGGING_FACE_DEPLOYMENT_SOURCE_VALUE,
@@ -149,7 +149,9 @@ async function isModelNameTaken(workspace: string, name: string): Promise<boolea
     await modelsGetModel(workspace, name);
     return true;
   } catch (error) {
-    if (isNotFoundError(error)) return false;
+    if (isNotFoundError(error)) {
+      return false;
+    }
     throw error;
   }
 }
@@ -503,7 +505,9 @@ async function ensureDeploymentConfig(
   try {
     return { config: await create(), reused: false };
   } catch (error) {
-    if (!isVersionConflictError(error)) throw error;
+    if (!isVersionConflictError(error)) {
+      throw error;
+    }
 
     reportStage('Reusing the existing deployment configuration…');
     const existing = await modelsGetLatestDeploymentConfig(workspace, configName);

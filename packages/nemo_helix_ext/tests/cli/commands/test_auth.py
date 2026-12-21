@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 import httpx
 import pytest
 import yaml
+from nemo_helix_ext.auth.device_flow import TokenResponse
 from nemo_helix_ext.auth.helpers import decode_jwt_claims, generate_unsigned_jwt
 from nemo_helix_ext.cli.app import app
 from nemo_helix_ext.cli.core.context import CLIContext
@@ -27,6 +28,7 @@ from nemo_helix_plugin.auth.access_keys.types import (
     AccessKeyStatusChangeResponse,
     AccessKeyWorkspaceGrant,
 )
+from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.client.constants import WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR
 from nemo_helix_plugin.client.errors import NotFoundError
 from nemo_helix_plugin.client.oidc import AdvertisedOidcClient, BearerTokenSource, NHXOIDCConfig
@@ -762,6 +764,38 @@ def test_auth_access_keys_create_sends_scope_rotation_and_workspace_grants(
     )
 
 
+def test_auth_access_keys_create_sends_repeated_workspace_limits() -> None:
+    requests: list[httpx.Request] = []
+    created = _created_access_key("workspace-worker")
+
+    def record(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json=created.model_dump(mode="json"))
+
+    with httpx.Client(transport=httpx.MockTransport(record)) as http_client:
+        client = NemoClient(base_url="http://test", http_client=http_client)
+        result = runner.invoke(
+            app,
+            ["auth", "access-keys", "create", "--allow-workspace", "team-a", "--allow-workspace", "team-b"],
+            obj=CLIContext(_client=client),
+        )
+
+    assert_exit_code(result, 0)
+    (request,) = requests
+    assert request.method == "POST"
+    assert request.url.path == "/apis/auth/v2/access-keys"
+    assert json.loads(request.content) == {
+        "name": None,
+        "description": None,
+        "service_account_id": None,
+        "scope": None,
+        "rotates": None,
+        "workspaces": None,
+        "allowed_workspaces": ["team-a", "team-b"],
+    }
+    assert result.stdout == f"{created.token}\n"
+
+
 @pytest.mark.parametrize("workspace_value", ["team-a:", "team-a:,,"])
 def test_auth_access_keys_create_rejects_workspace_grant_with_empty_roles(
     monkeypatch: pytest.MonkeyPatch, workspace_value: str
@@ -1386,10 +1420,12 @@ def test_auth_login_passes_device_compatibility_settings(
             scope_prefix=None,
         )
 
-    async def device_flow(**kwargs) -> SimpleNamespace:
+    async def device_flow(**kwargs) -> TokenResponse:
         calls.append(kwargs)
-        return SimpleNamespace(
-            token_for_nhx="opaque-access-token",
+        return TokenResponse(
+            access_token="opaque-access-token",
+            id_token=None,
+            token_type="Bearer",
             refresh_token="refresh-token",
             scope="openid profile email offline_access",
             expires_in=3600,
@@ -1428,15 +1464,21 @@ def test_auth_login_passes_device_compatibility_settings(
 def test_auth_login_without_refresh_token_uses_provider_neutral_guidance(
     oauth_config_file: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def device_flow(**_kwargs) -> SimpleNamespace:
-        return SimpleNamespace(
-            token_for_nhx="signed-id-token",
+    async def device_flow(**_kwargs) -> TokenResponse:
+        return TokenResponse(
+            access_token="opaque-access-token",
+            id_token=generate_unsigned_jwt("alice", expires_in_seconds=3600),
+            token_type="Bearer",
+            bearer_token_source="id_token",
             refresh_token=None,
             scope=None,
             expires_in=3600,
         )
 
-    monkeypatch.setattr("nemo_helix_ext.cli.commands.auth.discover_nhx_config", _discover_oidc_config)
+    monkeypatch.setattr(
+        "nemo_helix_ext.cli.commands.auth.discover_nhx_config",
+        lambda *_args, **_kwargs: _mock_oidc_config(bearer_token_source="id_token"),
+    )
     monkeypatch.setattr("nemo_helix_ext.auth.device_flow.authenticate_with_device_flow", device_flow)
     monkeypatch.setattr("nemo_helix_ext.auth.login.decode_jwt_claims", _decode_jwt_noop)
 
@@ -1449,9 +1491,11 @@ def test_auth_login_without_refresh_token_uses_provider_neutral_guidance(
 
 
 def test_auth_login_with_base_url_updates_selected_context(oauth_config_file: Path, monkeypatch: pytest.MonkeyPatch):
-    def password_grant(**kwargs) -> SimpleNamespace:
-        return SimpleNamespace(
-            token_for_nhx="foo-access-token",
+    def password_grant(**kwargs) -> TokenResponse:
+        return TokenResponse(
+            access_token="foo-access-token",
+            id_token=None,
+            token_type="Bearer",
             refresh_token="foo-refresh-token",
             scope=None,
             expires_in=3600,
@@ -1494,9 +1538,11 @@ def test_auth_login_with_base_url_updates_selected_context(oauth_config_file: Pa
 
 
 def test_auth_login_context_flag_updates_selected_context(oauth_config_file: Path, monkeypatch: pytest.MonkeyPatch):
-    def password_grant(**kwargs) -> SimpleNamespace:
-        return SimpleNamespace(
-            token_for_nhx="foo-access-token",
+    def password_grant(**kwargs) -> TokenResponse:
+        return TokenResponse(
+            access_token="foo-access-token",
+            id_token=None,
+            token_type="Bearer",
             refresh_token="foo-refresh-token",
             scope=None,
             expires_in=3600,
@@ -1541,9 +1587,11 @@ def test_auth_login_context_flag_updates_selected_context(oauth_config_file: Pat
 def test_auth_login_warns_when_env_access_token_will_override_saved_credentials(
     oauth_config_file: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def password_grant(**kwargs) -> SimpleNamespace:
-        return SimpleNamespace(
-            token_for_nhx="foo-access-token",
+    def password_grant(**kwargs) -> TokenResponse:
+        return TokenResponse(
+            access_token="foo-access-token",
+            id_token=None,
+            token_type="Bearer",
             refresh_token="foo-refresh-token",
             scope=None,
             expires_in=3600,
@@ -1609,10 +1657,12 @@ def test_auth_login_uses_context_certificate_authority(
         discovered_with.append(http_client)
         return _mock_oidc_config()
 
-    def password_grant(**kwargs) -> SimpleNamespace:
+    def password_grant(**kwargs) -> TokenResponse:
         password_grant_calls.append(kwargs)
-        return SimpleNamespace(
-            token_for_nhx="foo-access-token",
+        return TokenResponse(
+            access_token="foo-access-token",
+            id_token=None,
+            token_type="Bearer",
             refresh_token="foo-refresh-token",
             scope=None,
             expires_in=3600,
@@ -1644,9 +1694,11 @@ def test_auth_login_uses_context_certificate_authority(
 
 
 def test_auth_login_with_base_url_creates_selected_context(oauth_config_file: Path, monkeypatch: pytest.MonkeyPatch):
-    def password_grant(**kwargs) -> SimpleNamespace:
-        return SimpleNamespace(
-            token_for_nhx="dev-access-token",
+    def password_grant(**kwargs) -> TokenResponse:
+        return TokenResponse(
+            access_token="dev-access-token",
+            id_token=None,
+            token_type="Bearer",
             refresh_token="dev-refresh-token",
             scope=None,
             expires_in=3600,

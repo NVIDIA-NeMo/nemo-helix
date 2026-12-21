@@ -16,7 +16,12 @@ from nhx.common.jobs.constants import EPHEMERAL_TASK_STORAGE_PATH_ENVVAR, PERSIS
 from nhx.common.jobs.schemas import HelixJobStatus
 from nhx.core.jobs.api.v2.jobs.schemas import HelixJobStepWithContext
 from nhx.core.jobs.app.providers import ContainerSpec, CPUExecutionProvider
-from nhx.core.jobs.app.schemas import HelixJobStepSpec, StepLifecycle
+from nhx.core.jobs.app.schemas import (
+    HelixJobEnvironmentVariable,
+    HelixJobSecretEnvironmentVariableRef,
+    HelixJobStepSpec,
+    StepLifecycle,
+)
 from nhx.core.jobs.controllers.backends.base import (
     JOB_LOGS_ENDPOINT_ENVVAR,
     NHX_JOB_LAUNCHER_OTLP_LOGS_ENDPOINT_ENVVAR,
@@ -34,7 +39,9 @@ from nhx.core.jobs.controllers.backends.base import (
     resolve_task_image,
     step_ttl_seconds_active,
     validate_no_reserved_managed_job_environment_variable_names,
+    validate_step_environment,
 )
+from nhx.core.jobs.controllers.backends.subprocess_runtime import parse_secret_references
 from nhx.core.jobs.controllers.backends.test import MockKubernetesCPUJobBackend
 from pydantic import ValidationError
 
@@ -77,6 +84,48 @@ class TestManagedJobReservedEnvironment:
                 [JOB_LOGS_ENDPOINT_ENVVAR],
                 source="Job step environment keys",
             )
+
+    @pytest.mark.parametrize("name", ["NHX_PRINCIPAL", "NEMO_JOB_SECRETS"])
+    def test_step_validation_rejects_platform_injected_identity_and_secret_names(self, name):
+        assert find_reserved_managed_job_environment_variable_names([name]) == [name]
+        with pytest.raises(ValueError, match=name):
+            validate_no_reserved_managed_job_environment_variable_names([name], source="Job step environment keys")
+
+    @pytest.mark.parametrize(
+        "name",
+        ["X=default/a,NHX_PRINCIPAL", "A,B", "A=B", "1BAD", "BAD-NAME", "", "A B"],
+    )
+    def test_step_validation_rejects_malformed_secret_names(self, name):
+        environment = [
+            HelixJobEnvironmentVariable(name=name, from_secret=HelixJobSecretEnvironmentVariableRef(name="s"))
+        ]
+        with pytest.raises(ValueError, match="must match"):
+            validate_step_environment(environment, source="Job step environment keys")
+
+    @pytest.mark.parametrize("name", ["my-var", "foo.bar"])
+    def test_step_validation_allows_non_identifier_plain_value_names(self, name):
+        validate_step_environment(
+            [HelixJobEnvironmentVariable(name=name, value="x")], source="Job step environment keys"
+        )
+
+    @pytest.mark.parametrize(
+        "name",
+        ["A=B", 'NHX_PRINCIPAL={"id":"service:jobs","x":"', "NEMO_JOB_SECRETS=A=ws/k", "A\x00B"],
+    )
+    def test_step_validation_rejects_plain_value_names_that_could_spoof_reserved_names(self, name):
+        with pytest.raises(ValueError, match="must not contain"):
+            validate_step_environment(
+                [HelixJobEnvironmentVariable(name=name, value="x")], source="Job step environment keys"
+            )
+
+    @pytest.mark.parametrize("name", ["NHX_PRINCIPAL", "NEMO_JOB_SECRETS"])
+    def test_step_validation_rejects_reserved_names_for_plain_and_secret_entries(self, name):
+        for entry in (
+            HelixJobEnvironmentVariable(name=name, value="x"),
+            HelixJobEnvironmentVariable(name=name, from_secret=HelixJobSecretEnvironmentVariableRef(name="s")),
+        ):
+            with pytest.raises(ValueError, match=name):
+                validate_step_environment([entry], source="Job step environment keys")
 
     def test_profile_env_rejects_access_token(self):
         with pytest.raises(ValidationError, match="NHX_ACCESS_TOKEN"):
@@ -710,6 +759,23 @@ class TestCheckTaskStaleness:
             )
             assert backend.check_step_is_stale(step) is True
 
+    def test_not_stale_when_the_leader_just_completed_and_the_workers_are_idle(self):
+        """Only the leader reports progress. Its completion is the newest update, so the idle workers are not stale."""
+        now = datetime.datetime.now(datetime.timezone.utc)
+        backend = _make_backend()
+        step = _make_step(staleness_timeout=60, created_at=now - datetime.timedelta(seconds=7200))
+
+        with _patched_jobs_client(backend) as mock_jobs:
+            _set_tasks(
+                mock_jobs,
+                [
+                    _make_task(status="completed", updated_at=now),
+                    _make_task(status="active", updated_at=now - datetime.timedelta(seconds=7000)),
+                    _make_task(status="active", updated_at=now - datetime.timedelta(seconds=7000)),
+                ],
+            )
+            assert backend.check_step_is_stale(step) is False
+
     def test_not_stale_when_one_active_task_is_fresh(self):
         now = datetime.datetime.now(datetime.timezone.utc)
         backend = _make_backend()
@@ -781,3 +847,73 @@ class TestResolveTaskImage:
         with patch("nemo_helix_plugin.jobs.image.get_platform_config") as mock_config:
             mock_config.return_value = MagicMock(image_registry="my-registry", image_tag="v1.0")
             assert resolve_task_image(None, None) == "my-registry/nhx-tasks:v1.0"
+
+
+def test_secrets_injection_env_carries_the_secret_id_recorded_at_authorization() -> None:
+    """Each from_secret entry names the Secret's ID, so the launcher can refuse a Secret recreated under the name."""
+    step_spec = HelixJobStepSpec(
+        name="test-step",
+        executor=CPUExecutionProvider(provider="cpu", profile="default", container=ContainerSpec(image="img")),
+        config={},
+        environment=[
+            HelixJobEnvironmentVariable(name="HF_TOKEN", from_secret=HelixJobSecretEnvironmentVariableRef(name="hf")),
+            HelixJobEnvironmentVariable(
+                name="NGC_API_KEY", from_secret=HelixJobSecretEnvironmentVariableRef(name="system/ngc-api-key")
+            ),
+            HelixJobEnvironmentVariable(
+                name="LEGACY", from_secret=HelixJobSecretEnvironmentVariableRef(name="other/legacy")
+            ),
+        ],
+        secret_ids={"default/hf": "secret-abc", "system/ngc-api-key": None},
+    )
+
+    env = _make_backend().get_secrets_environment_variable_for_injection(_make_step(step_spec=step_spec))
+
+    # The env-backed default NGC key has no ID; a step authorized before IDs were recorded has no entry.
+    assert env == "HF_TOKEN=default/hf#secret-abc,NGC_API_KEY=system/ngc-api-key#,LEGACY=other/legacy"
+
+
+def test_secrets_injection_env_round_trips_names_with_delimiters_through_the_parser() -> None:
+    """A configured default NGC key name may hold the format's delimiters; percent-encoding keeps them in the name."""
+    name = "ngc=api key#x,y$$z@q+r"
+    step_spec = HelixJobStepSpec(
+        name="test-step",
+        executor=CPUExecutionProvider(provider="cpu", profile="default", container=ContainerSpec(image="img")),
+        config={},
+        environment=[
+            HelixJobEnvironmentVariable(
+                name="NGC_API_KEY", from_secret=HelixJobSecretEnvironmentVariableRef(name=f"system/{name}")
+            ),
+            HelixJobEnvironmentVariable(name="HF_TOKEN", from_secret=HelixJobSecretEnvironmentVariableRef(name="hf")),
+        ],
+        secret_ids={f"system/{name}": None, "default/hf": "secret-abc"},
+    )
+
+    env = _make_backend().get_secrets_environment_variable_for_injection(_make_step(step_spec=step_spec))
+
+    assert "$" not in env  # Kubernetes would expand or collapse it in a container's environment.
+    assert [
+        (ref.env_var_name, ref.workspace, ref.secret_name, ref.secret_id) for ref in parse_secret_references(env)
+    ] == [
+        ("NGC_API_KEY", "system", name, None),
+        ("HF_TOKEN", "default", "hf", "secret-abc"),
+    ]
+
+
+def test_secrets_injection_env_never_emits_an_unbound_reference_that_parses_as_bound() -> None:
+    """A step authorized before IDs were recorded stays refused even if its saved name ends in '#'."""
+    step_spec = HelixJobStepSpec(
+        name="test-step",
+        executor=CPUExecutionProvider(provider="cpu", profile="default", container=ContainerSpec(image="img")),
+        config={},
+        environment=[
+            HelixJobEnvironmentVariable(
+                name="TOKEN", from_secret=HelixJobSecretEnvironmentVariableRef(name="system/ngc-api-key#")
+            ),
+        ],
+    )
+
+    env = _make_backend().get_secrets_environment_variable_for_injection(_make_step(step_spec=step_spec))
+
+    with pytest.raises(ValueError, match="no Secret ID was recorded"):
+        parse_secret_references(env)

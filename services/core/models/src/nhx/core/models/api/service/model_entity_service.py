@@ -12,6 +12,7 @@ from nemo_helix_plugin.client.errors import NotFoundError, PermissionDeniedError
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.files.storage_config import HuggingfaceStorageConfig, NGCStorageConfig
 from nemo_helix_plugin.files.types import FilesetFileOutput, FilesetOutput
+from nemo_helix_plugin.models.types import UpdateModelMetadataRequest
 from nhx.common.api.common import Page, PaginationData
 from nhx.common.api.filter import ComparisonOperation, FilterOperation, FilterOperator, LogicalOperation
 from nhx.common.api.parsed_filter import ParsedFilter
@@ -20,6 +21,7 @@ from nhx.common.entities import ALL_WORKSPACES, ListResponse
 from nhx.common.entities.client import EntityClient, EntityConflictError, EntityNotFoundError
 from nhx.core.models.api.permissions import can_set_tool_call_plugin, check_fileset_access
 from nhx.core.models.config import config
+from nhx.core.models.constants import MODEL_METADATA_TARGET_NOT_FOUND
 from nhx.core.models.entities import Adapter, Model, ModelDeploymentConfig
 from nhx.core.models.schemas import Adapter as AdapterSchema
 from nhx.core.models.schemas import (
@@ -78,6 +80,49 @@ def _expand_bare_fileset_equality(operation: FilterOperation, workspace: str) ->
             operations=[_expand_bare_fileset_equality(child, workspace) for child in operation.operations],
         )
     return operation
+
+
+_MODEL_PROVIDERS_FILTER_FIELD = "data.model_providers"
+
+
+def expand_bare_provider_names(operation: FilterOperation | None, workspace: str) -> FilterOperation | None:
+    """Match a bare provider name against that name and ``workspace/name``.
+
+    Listing across every workspace has no single workspace to qualify with, so those filters stay exact.
+    """
+    if operation is None or not workspace or workspace == ALL_WORKSPACES:
+        return operation
+    return _expand_bare_provider_names(operation, workspace)
+
+
+def _provider_names(operation: ComparisonOperation) -> list[str]:
+    value = operation.value
+    if operation.operator == FilterOperator.CONTAINS and isinstance(value, str):
+        return [value]
+    if operation.operator == FilterOperator.ELEM_MATCH and isinstance(value, dict):
+        names = value.get(FilterOperator.IN.value)
+        if isinstance(names, list):
+            return [name for name in names if isinstance(name, str)]
+    return []
+
+
+def _expand_bare_provider_names(operation: FilterOperation, workspace: str) -> FilterOperation:
+    if isinstance(operation, LogicalOperation):
+        return LogicalOperation(
+            operator=operation.operator,
+            operations=[_expand_bare_provider_names(child, workspace) for child in operation.operations],
+        )
+    if not isinstance(operation, ComparisonOperation) or operation.field != _MODEL_PROVIDERS_FILTER_FIELD:
+        return operation
+    names = _provider_names(operation)
+    qualified = [f"{workspace}/{name}" for name in names if "/" not in name]
+    if not qualified:
+        return operation
+    return ComparisonOperation(
+        operator=FilterOperator.ELEM_MATCH,
+        field=operation.field,
+        value={FilterOperator.IN.value: [*names, *qualified]},
+    )
 
 
 class InvalidFilterError(ValueError):
@@ -182,6 +227,7 @@ def _model_to_model_entity(
         project=model.project,
         description=model.description,
         spec=spec,
+        metadata=model.metadata,
         fileset=model.fileset,
         finetuning_type=model.finetuning_type,
         base_model=model.base_model,
@@ -319,10 +365,12 @@ class ModelEntityService:
         ids: list[str],
         model_name_map: dict[str, str] | None = None,
         schema: bool = True,
+        *,
+        workspace_only: bool = False,
     ) -> dict[str, list[Adapter]] | dict[str, list[AdapterSchema]]:
         """Resolve adapters parented to the given model entity ``ids``.
 
-        Adapters are queried with ``ALL_WORKSPACES`` because cross-workspace
+        Unrestricted callers query ``ALL_WORKSPACES`` because cross-workspace
         adapters can be parented to a base model in a different workspace.
         Constraining the entity-store query to a single
         ``workspace`` would silently drop those rows from the response, so the
@@ -341,7 +389,8 @@ class ModelEntityService:
             return {}
 
         adapter_filter = json.dumps({"parent": {"$in": ids}})
-        all_adapters = await self._fetch_all_entities(Adapter, ALL_WORKSPACES, filter_str=adapter_filter)
+        adapter_workspace = workspace if workspace_only else ALL_WORKSPACES
+        all_adapters = await self._fetch_all_entities(Adapter, adapter_workspace, filter_str=adapter_filter)
 
         adapter_map = defaultdict(list)
         for a in all_adapters:
@@ -407,6 +456,7 @@ class ModelEntityService:
             project=request.project,
             description=request.description,
             spec=request.spec,
+            metadata=request.metadata,
             finetuning_type=request.finetuning_type,
             fileset=request.fileset,
             base_model=str(request.base_model) if request.base_model else None,
@@ -427,7 +477,9 @@ class ModelEntityService:
             logger.warning(f"Model already exists: {workspace}/{request.name}")
             raise ValueError(f"Model with name '{request.name}' already exists in workspace '{workspace}'") from e
 
-    async def get_model_entity(self, workspace: str, name: str, verbose: bool = True) -> ModelEntity | None:
+    async def get_model_entity(
+        self, workspace: str, name: str, verbose: bool = True, *, workspace_only: bool = False
+    ) -> ModelEntity | None:
         """Get a model entity by workspace and name."""
         logger.debug(f"Getting model entity: {workspace}/{name}")
 
@@ -440,6 +492,7 @@ class ModelEntityService:
                 [model.id],
                 model_name_map=model_name_map,
                 schema=True,
+                workspace_only=workspace_only,
             )
             return _model_to_model_entity(model, adapters_map, verbose)
         except EntityNotFoundError:
@@ -454,6 +507,8 @@ class ModelEntityService:
         page_size: int = 100,
         sort: str = "created_at",
         verbose: bool = True,
+        *,
+        workspace_only: bool = False,
     ) -> Page[ModelEntity]:
         """List model entities with filtering and pagination."""
         logger.debug(f"Listing model entities: page={page}, page_size={page_size}, sort={sort}")
@@ -493,23 +548,12 @@ class ModelEntityService:
                 parsed_filter.and_with(_build_lora_filter_operation(all_lora_ids, lora_exclude=True))
             # If no models have lora and lora_enabled=false, all models qualify — no extra filter.
 
-        model_provider = parsed_filter.remove("model_providers")
-        if parsed_filter.has("model_providers"):
-            raise InvalidFilterError(
-                "model_providers is only supported as a top-level equality filter; "
-                "remove it from $or, $not, or nested expressions."
-            )
-        if model_provider is not None:
-            parsed_filter.and_with(
-                ComparisonOperation(
-                    operator=FilterOperator.CONTAINS, field="data.model_providers", value=model_provider
-                )
-            )
-
         result: ListResponse[Model] = await self.entity_client.list(
             Model,
             workspace=workspace,
-            filter_operation=expand_bare_fileset_equality(parsed_filter.operation, workspace),
+            filter_operation=expand_bare_provider_names(
+                expand_bare_fileset_equality(parsed_filter.operation, workspace), workspace
+            ),
             sort=sort,
             page=page,
             page_size=page_size,
@@ -523,6 +567,7 @@ class ModelEntityService:
             [r.id for r in result.data],
             model_name_map=model_name_map,
             schema=True,
+            workspace_only=workspace_only,
         )
 
         # Convert to ModelEntity
@@ -555,16 +600,19 @@ class ModelEntityService:
             schema=True,
         )
 
-        # Apply updates (only non-None values). ``backend_format`` is nullable by
-        # contract, so preserve an explicit null when the client wants to clear it.
+        # Apply updates (only non-None values). ``backend_format`` and ``metadata`` are nullable by
+        # contract, so preserve an explicit null when the client wants to clear them.
         update_data = request.model_dump(exclude_none=True)
-        if "backend_format" in request.model_fields_set:
-            update_data["backend_format"] = request.backend_format
+        for nullable_field in ("backend_format", "metadata"):
+            if nullable_field in request.model_fields_set:
+                update_data[nullable_field] = getattr(request, nullable_field)
 
         if "description" in update_data:
             model.description = update_data["description"]
         if "spec" in update_data:
             model.spec = update_data["spec"]
+        if "metadata" in update_data:
+            model.metadata = request.metadata
         if "fileset" in update_data:
             await get_fileset_and_files_list(self.files, workspace, update_data["fileset"])
             model.fileset = update_data["fileset"]
@@ -591,6 +639,27 @@ class ModelEntityService:
         updated: Model = await self.entity_client.update(model)
         logger.info(f"Successfully updated model entity: {workspace}/{name}")
         return _model_to_model_entity(updated, adapters_map, verbose)
+
+    async def get_model_by_id(self, workspace: str, model_id: str) -> Model:
+        try:
+            model: Model = await self.entity_client.get_by_id(Model, model_id)
+        except EntityNotFoundError as exc:
+            raise EntityNotFoundError("Model not found", code=MODEL_METADATA_TARGET_NOT_FOUND) from exc
+        if model.workspace != workspace:
+            raise EntityNotFoundError("Model not found", code=MODEL_METADATA_TARGET_NOT_FOUND)
+        return model
+
+    async def update_model_metadata(self, workspace: str, model_id: str, request: UpdateModelMetadataRequest) -> None:
+        model = await self.get_model_by_id(workspace, model_id)
+        if model.db_version != request.expected_db_version:
+            raise EntityConflictError("Model changed since it was read")
+
+        model.metadata = request.metadata
+        # The entity update checks this model's ID and database version again at write time.
+        try:
+            await self.entity_client.update(model)
+        except EntityNotFoundError as exc:
+            raise EntityNotFoundError("Model not found", code=MODEL_METADATA_TARGET_NOT_FOUND) from exc
 
     async def delete_model_entity(self, workspace: str, name: str) -> bool:
         """Delete a model entity by workspace and name."""

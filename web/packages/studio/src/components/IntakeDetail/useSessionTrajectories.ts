@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { type Span, SpanStatus, type Trace } from '@nemo/sdk/generated/platform/schema';
+import type { Span, Trace } from '@nemo/sdk/generated/platform/schema';
+import { SpanStatus } from '@nemo/sdk/generated/platform/schema/SpanStatus';
 import { useGetSession } from '@nemo/sdk/generated/platform/sessions';
 import { useListSpans } from '@nemo/sdk/generated/platform/spans';
 import { useListTraces } from '@nemo/sdk/generated/platform/traces';
@@ -58,7 +59,9 @@ export function useSessionTrajectories(workspace: string, sessionId: string) {
   const trajectories = useMemo<SessionTrajectory[]>(() => {
     const groupedSpans = new Map<string, Span[]>();
     for (const span of sessionSpansResponse?.data ?? []) {
-      if (!span.trace_id) continue;
+      if (!span.trace_id) {
+        continue;
+      }
       const traceSpans = groupedSpans.get(span.trace_id) ?? [];
       traceSpans.push(span);
       groupedSpans.set(span.trace_id, traceSpans);
@@ -67,7 +70,9 @@ export function useSessionTrajectories(workspace: string, sessionId: string) {
     const traceSummaries: Trace[] = [...traces];
     const knownTraceIds = new Set(traces.map((trace) => trace.id));
     for (const [traceId, spans] of groupedSpans) {
-      if (knownTraceIds.has(traceId)) continue;
+      if (knownTraceIds.has(traceId)) {
+        continue;
+      }
       const earliestSpan = spans.reduce((earliest, span) =>
         compareSpansByStartedAt(span, earliest) < 0 ? span : earliest
       );

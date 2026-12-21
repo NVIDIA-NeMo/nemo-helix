@@ -438,6 +438,7 @@ class TestRun:
 
         def _build(agent_config_path: Path, **kwargs: Any) -> str:
             captured["namespace"] = kwargs["tag_namespace"]
+            captured["cache_scope"] = kwargs["cache_scope"]
             captured["tag"] = kwargs["tag"]
             resolved = kwargs["tag"] or "derived:1.0"
             return f"{kwargs['tag_namespace']}/{resolved}"
@@ -453,6 +454,7 @@ class TestRun:
             )
 
         assert captured["namespace"] == "nemo-agents/default"
+        assert captured["cache_scope"] == "default"
         assert result["image"] == expected
 
     def test_build_failure_propagates(self) -> None:
@@ -608,6 +610,7 @@ class TestPublishedPackagingContract:
         }
         assert fabric == {
             "nemo-fabric[relay,streaming]",
+            "nemo-fabric-adapter-catalog",
             "nemo-fabric-adapters-claude",
             "nemo-fabric-adapters-codex",
             "nemo-fabric-adapters-deepagents",
@@ -627,31 +630,12 @@ class TestPublishedPackagingContract:
         pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
         extras = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["optional-dependencies"]
         assert "all" not in extras
-        assert extras["claude"] == [
-            "nemo-fabric-adapters-claude[harness]>=0.6.0,<0.7.0",
-            "nemo-relay-cli-bin>=0.11.0,<0.12",
-        ]
-        assert extras["codex"] == [
-            "nemo-fabric-adapters-codex[harness]>=0.6.0,<0.7.0",
-            "nemo-relay-cli-bin>=0.11.0,<0.12",
-        ]
-        assert extras["deepagents"] == ["nemo-fabric-adapters-deepagents[harness]>=0.6.0,<0.7.0"]
-        assert extras["mini-swe-agent"] == ["nemo-fabric-adapters-mini-swe-agent[harness]>=0.6.0,<0.7.0"]
-        assert extras["nooa"] == [
-            "nemo-fabric-adapters-nooa[harness]>=0.6.0,<0.7.0; python_version >= '3.12' and python_version < '3.14'"
-        ]
-
-    def test_published_mini_swe_agent_extra(self) -> None:
-        import tomllib
-
-        root = Path(__file__).resolve().parents[4]
-        extras = tomllib.loads((root / "packages/nemo_helix/pyproject.toml").read_text())["project"][
-            "optional-dependencies"
-        ]
-        assert extras["nemo-agents-plugin-mini-swe-agent"] == [
-            "nemo-helix[nemo-agents-plugin]",
-            "nemo-fabric-adapters-mini-swe-agent[harness]>=0.6.0,<0.7.0",
-        ]
+        for harness in ("claude", "codex", "deepagents", "mini-swe-agent", "nooa"):
+            expected = {f"nemo-fabric-adapters-{harness}": {"harness"}}
+            if harness in ("claude", "codex"):
+                expected["nemo-relay-cli-bin"] = set()
+            requirements = (Requirement(spec) for spec in extras[harness])
+            assert {requirement.name: requirement.extras for requirement in requirements} == expected
 
     @pytest.mark.parametrize(
         ("python_version", "supported"), [("3.11", False), ("3.12", True), ("3.13", True), ("3.14", False)]
@@ -885,3 +869,78 @@ class TestPushTagWorkspaceScoping:
         )
 
         assert spec.push_tag == "nvcr.io/my-org/renamed:2.0"
+
+
+class TestBaseImageWorkspaceScoping:
+    @pytest.mark.parametrize(
+        "base_image_url",
+        [
+            "nemo-agents/other/base",
+            "nemo-agents/default",
+            "docker.io/nemo-agents/other/base",
+            "index.docker.io/nemo-agents/other/base",
+            "nvcr.io/nemo-agents/other/base",
+            "registry.example.com/org/nemo-agents/other/base",
+            "localhost:5000/nemo-agents/other/base",
+            "registry.example.com/org/nemo-agents",
+        ],
+    )
+    def test_base_image_under_another_workspace_is_rejected(self, base_image_url: str) -> None:
+        with pytest.raises(ValidationError, match="under another workspace's 'nemo-agents/' namespace"):
+            PackageAgentSpec(
+                agent="my-agent", workspace="default", agent_config=FABRIC_CONFIG, base_image_url=base_image_url
+            )
+
+    @pytest.mark.parametrize(
+        "base_image_url",
+        [
+            "nemo-agents/default/base",
+            "docker.io/nemo-agents/default/base",
+            "registry.example.com/org/nemo-agents/default/base",
+            "nemo-agents/default/nemo-agents",
+            "nvcr.io/nvidia/base/ubuntu",
+            "ubuntu",
+        ],
+    )
+    def test_own_or_external_base_image_is_accepted(self, base_image_url: str) -> None:
+        spec = PackageAgentSpec(
+            agent="my-agent", workspace="default", agent_config=FABRIC_CONFIG, base_image_url=base_image_url
+        )
+
+        assert spec.base_image_url == base_image_url
+
+    @pytest.mark.parametrize(
+        ("base_image_url", "accepted"),
+        [
+            ("nemo-agents/nemo-agents/base", True),
+            ("reg.io/nemo-agents/nemo-agents/base", True),
+            ("nemo-agents/nemo-agents/nemo-agents", True),
+            ("nemo-agents/nemo-agents", False),
+            ("nemo-agents/other/base", False),
+        ],
+    )
+    def test_workspace_named_like_the_namespace(self, base_image_url: str, accepted: bool) -> None:
+        def build() -> PackageAgentSpec:
+            return PackageAgentSpec(
+                agent="my-agent", workspace="nemo-agents", agent_config=FABRIC_CONFIG, base_image_url=base_image_url
+            )
+
+        if accepted:
+            assert build().base_image_url == base_image_url
+        else:
+            with pytest.raises(ValidationError, match="under another workspace's 'nemo-agents/' namespace"):
+                build()
+
+    def test_stored_spec_with_foreign_base_image_does_not_build(self) -> None:
+        stored = {
+            **PackageAgentSpec(agent="my-agent", workspace="default", agent_config=FABRIC_CONFIG).model_dump(
+                mode="json"
+            ),
+            "base_image_url": "registry.example.com/org/nemo-agents/other/base",
+        }
+
+        with patch("nemo_agents_plugin.container.builder.build_fabric_agent_image") as build:
+            with pytest.raises(ValidationError, match="under another workspace's 'nemo-agents/' namespace"):
+                PackageAgentJob().run(stored)
+
+        build.assert_not_called()

@@ -1,17 +1,28 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-from unittest.mock import patch
+from collections.abc import Iterator
+from datetime import datetime, timedelta, timezone
+from unittest.mock import Mock, patch
 
 import httpx
+import pytest
+import time_machine
 from nemo_helix_plugin.client.errors import ConflictError, NemoTransportError
+from nemo_helix_plugin.jobs.types import AuthContext
+from nemo_helix_plugin.jobs.types import HelixJobStepWithContext as SDKJobStepWithContext
 from nhx.common.jobs.schemas import HelixJobStatus
 from nhx.core.jobs.api.v2.jobs.schemas import HelixJobStepWithContext
+from nhx.core.jobs.app.constants import RESUMED_AT
+from nhx.core.jobs.controllers import scheduler as scheduler_module
 from nhx.core.jobs.controllers.admission import AdmissionDecision
 from nhx.core.jobs.controllers.backends.exceptions import ResourceAllocationError, SchedulingDeferred
 from nhx.core.jobs.controllers.backends.registry import BackendRegistry
 from nhx.core.jobs.controllers.backends.test import MockDockerCPUJobBackend
+from nhx.core.jobs.controllers.job_group_admission import JobGroupAdmission, JobGroupAdmissionDeferred
 from nhx.core.jobs.controllers.scheduler import JobScheduler
+from opentelemetry.sdk.metrics import MeterProvider
+from opentelemetry.sdk.metrics.export import Gauge, InMemoryMetricReader
 from pytest import fixture
 
 from services.core.jobs.tests.controllers.client_mocks import data_response, paginated_response
@@ -56,7 +67,7 @@ def test_does_schedule_job(
 
     # Verify the typed Jobs client was called with the correct deepObject filter.
     # The status list is encoded as ``filter[status]=created,resuming`` (comma form).
-    mock_jobs_client.list_steps.assert_called_once_with(
+    mock_jobs_client.list_steps.assert_any_call(
         workspace="-",
         name="-",
         query_params={
@@ -69,6 +80,28 @@ def test_does_schedule_job(
     assert len(test_backend.mock.schedule_calls) == 1
     assert test_backend.mock.schedule_calls[0]["step"].id == test_step_created.id
     assert test_backend.mock.sync_calls == []
+
+
+def test_scheduler_does_not_dispatch_until_group_admission_succeeds(
+    backend_registry: BackendRegistry,
+    mock_nemo_client,
+    mock_jobs_client,
+    test_step_created: HelixJobStepWithContext,
+) -> None:
+    group_admission = Mock(spec=JobGroupAdmission)
+    group_admission.reserve.side_effect = JobGroupAdmissionDeferred("Waiting for JobGroup capacity")
+    admission = _DeferringAdmission(set())
+    scheduler = JobScheduler(backend_registry, mock_nemo_client, group_admission=group_admission, admission=admission)
+    mock_jobs_client.list_steps.return_value = paginated_response([test_step_created])
+    backend = backend_registry.get_backend(provider="cpu", profile="default")
+    assert isinstance(backend, MockDockerCPUJobBackend)
+
+    scheduler.step()
+
+    group_admission.reserve.assert_called_once()
+    assert admission.released == [test_step_created.id]
+    assert backend.mock.schedule_calls == []
+    assert mock_jobs_client.update_attempt_step_status.call_args.kwargs["body"].status == HelixJobStatus.QUEUED
 
 
 def test_scheduling_deferred_keeps_step_created_with_visible_status_details(
@@ -263,6 +296,61 @@ def test_scheduler_does_not_ignore_pending_update_conflict_when_step_remains_res
     )
 
 
+@pytest.mark.parametrize("stopped_status", [HelixJobStatus.PAUSED, HelixJobStatus.CANCELLED])
+def test_scheduler_stops_workload_when_step_stops_while_it_is_scheduled(
+    job_scheduler: JobScheduler,
+    backend_registry: BackendRegistry,
+    mock_jobs_client,
+    test_step_created: HelixJobStepWithContext,
+    stopped_status: HelixJobStatus,
+):
+    # A pause or cancel lands between the scheduler listing the step and persisting PENDING.
+    # The backend has already started the workload, and neither controller syncs a stopped
+    # step again, so the scheduler must stop the workload itself.
+    mock_jobs_client.list_steps.return_value = paginated_response([test_step_created])
+    mock_jobs_client.update_job_step_status.side_effect = [
+        _conflict_error(f"Invalid status transition from {stopped_status} to HelixJobStatus.PENDING")
+    ]
+    mock_jobs_client.get_job_step.return_value.data.return_value = test_step_created.model_copy(
+        update={"status": stopped_status}
+    )
+    backend = backend_registry.get_backend(provider="cpu", profile="default")
+    assert isinstance(backend, MockDockerCPUJobBackend)
+
+    job_scheduler.step()
+
+    assert len(backend.mock.schedule_calls) == 1
+    assert [call["step"].status for call in backend.mock.sync_calls] == [HelixJobStatus.CANCELLING]
+    assert backend.mock.sync_calls[0]["step"].id == test_step_created.id
+    # The stopped status stands: no ERROR write follows the conflicting PENDING write.
+    mock_jobs_client.update_job_step_status.assert_called_once()
+    mock_jobs_client.get_job_step.assert_called_once()
+
+
+def test_scheduler_settles_resuming_step_cancelled_while_it_is_scheduled(
+    job_scheduler: JobScheduler,
+    backend_registry: BackendRegistry,
+    mock_jobs_client,
+    test_step_resuming: HelixJobStepWithContext,
+):
+    # resuming -> cancelling -> cancelled is not a direct edge from resuming, so the stopgap
+    # used to treat the conflict as fatal and write ERROR, which also conflicts. The second
+    # ConflictError escaped JobScheduler.step and the started workload kept running.
+    mock_jobs_client.list_steps.return_value = paginated_response([test_step_resuming])
+    conflict = _conflict_error("Invalid status transition from HelixJobStatus.CANCELLED to HelixJobStatus.PENDING")
+    mock_jobs_client.update_job_step_status.side_effect = [conflict, conflict]
+    mock_jobs_client.get_job_step.return_value.data.return_value = test_step_resuming.model_copy(
+        update={"status": HelixJobStatus.CANCELLED}
+    )
+    backend = backend_registry.get_backend(provider="cpu", profile="default")
+    assert isinstance(backend, MockDockerCPUJobBackend)
+
+    job_scheduler.step()
+
+    assert [call["step"].status for call in backend.mock.sync_calls] == [HelixJobStatus.CANCELLING]
+    mock_jobs_client.update_job_step_status.assert_called_once()
+
+
 def test_scheduler_marks_itself_unhealthy_after_transport_failure(
     job_scheduler: JobScheduler,
     mock_jobs_client,
@@ -286,12 +374,16 @@ class _DeferringAdmission:
     def __init__(self, deferred_names: set[str]) -> None:
         self._deferred_names = deferred_names
         self.checked: list[str] = []
+        self.released: list[str] = []
 
-    def check(self, step: HelixJobStepWithContext) -> AdmissionDecision:
+    def check(self, step: SDKJobStepWithContext) -> AdmissionDecision:
         self.checked.append(step.name)
         if step.name in self._deferred_names:
             return AdmissionDecision.defer("waiting for capacity")
         return AdmissionDecision.admit()
+
+    def release(self, step: SDKJobStepWithContext) -> None:
+        self.released.append(step.id)
 
 
 def test_default_admission_dispatches_every_ready_step(
@@ -435,3 +527,297 @@ def test_admission_deferral_rewrites_when_reason_changes(
     body = mock_jobs_client.update_job_step_status.call_args.kwargs["body"]
     assert body.status == HelixJobStatus.QUEUED
     assert body.status_details == {"message": "waiting for capacity"}
+
+
+def _gauge_points(reader) -> dict[str, dict[tuple[str, str], int]]:
+    """Collect gauge data points keyed by metric name, then by (workspace, user)."""
+    points: dict[str, dict[tuple[str, str], int]] = {}
+    data = reader.get_metrics_data()
+    for rm in data.resource_metrics if data else []:
+        for sm in rm.scope_metrics:
+            for metric in sm.metrics:
+                if metric.name not in {"nhx.jobs.scheduler.queued", "nhx.jobs.scheduler.running"}:
+                    continue
+                points[metric.name] = {
+                    (p.attributes["workspace"], p.attributes["user"]): p.value for p in metric.data.data_points
+                }
+    return points
+
+
+def test_queued_and_running_gauges_report_counts_by_workspace_and_user(
+    backend_registry: BackendRegistry,
+    mock_nemo_client,
+    mock_jobs_client,
+    test_step_created: HelixJobStepWithContext,
+):
+    reader = InMemoryMetricReader()
+    provider = MeterProvider(metric_readers=[reader])
+    with patch.object(scheduler_module, "meter", provider.get_meter("test")):
+        scheduler = JobScheduler(
+            backend_registry, mock_nemo_client, admission=_DeferringAdmission({"q1", "q2", "q3", "q4", "q5"})
+        )
+
+    def _step(name: str, workspace: str, status: HelixJobStatus, user: str | None) -> HelixJobStepWithContext:
+        auth_context = AuthContext(principal_id=user) if user is not None else None
+        return test_step_created.model_copy(
+            update={"id": name, "name": name, "workspace": workspace, "status": status, "auth_context": auth_context}
+        )
+
+    waiting = [
+        _step("q1", "ws-a", HelixJobStatus.QUEUED, "alice"),
+        _step("q2", "ws-a", HelixJobStatus.QUEUED, "bob"),
+        _step("q3", "ws-a", HelixJobStatus.QUEUED, "bob"),
+        _step("q4", "ws-b", HelixJobStatus.QUEUED, None),
+        _step("q5", "ws-a", HelixJobStatus.RESUMING, "alice"),
+    ]
+    running = [
+        _step("r1", "ws-a", HelixJobStatus.ACTIVE, "alice"),
+        _step("r2", "ws-a", HelixJobStatus.ACTIVE, "bob"),
+        _step("r3", "ws-b", HelixJobStatus.ACTIVE, None),
+    ]
+    mock_jobs_client.list_steps.side_effect = [paginated_response(waiting), paginated_response(running)]
+
+    scheduler.step()
+
+    points = _gauge_points(reader)
+    assert points["nhx.jobs.scheduler.queued"] == {
+        ("ws-a", "alice"): 2,
+        ("ws-a", "bob"): 2,
+        ("ws-b", "unknown"): 1,
+    }
+    assert points["nhx.jobs.scheduler.running"] == {
+        ("ws-a", "alice"): 1,
+        ("ws-a", "bob"): 1,
+        ("ws-b", "unknown"): 1,
+    }
+
+
+_BACKLOG_OLDEST_AGE = "nhx.jobs.scheduler.backlog.oldest_age"
+_BACKLOG_SNAPSHOT_TIMESTAMP = "nhx.jobs.scheduler.backlog.snapshot_timestamp"
+_BACKLOG_TEST_TIME = datetime(2026, 8, 15, 12, tzinfo=timezone.utc)
+
+
+@fixture
+def scheduler_with_backlog_metrics(
+    backend_registry: BackendRegistry,
+    mock_nemo_client,
+    test_step_created: HelixJobStepWithContext,
+) -> Iterator[tuple[JobScheduler, InMemoryMetricReader]]:
+    reader = InMemoryMetricReader()
+    provider = MeterProvider(metric_readers=[reader], shutdown_on_exit=False)
+    try:
+        with patch.object(scheduler_module, "meter", provider.get_meter("test")):
+            scheduler = JobScheduler(
+                backend_registry,
+                mock_nemo_client,
+                admission=_DeferringAdmission({test_step_created.name, "resumed-step", "unknown-step"}),
+            )
+            yield scheduler, reader
+    finally:
+        provider.shutdown()
+
+
+def _backlog_points(reader: InMemoryMetricReader) -> dict[str, float]:
+    points: dict[str, float] = {}
+    data = reader.get_metrics_data()
+    for resource in data.resource_metrics if data else []:
+        for scope in resource.scope_metrics:
+            for metric in scope.metrics:
+                if metric.name not in {_BACKLOG_OLDEST_AGE, _BACKLOG_SNAPSHOT_TIMESTAMP}:
+                    continue
+                assert metric.unit == "s"
+                assert isinstance(metric.data, Gauge)
+                (point,) = metric.data.data_points
+                assert not point.attributes
+                points[metric.name] = point.value
+    return points
+
+
+@pytest.mark.parametrize(
+    ("waiting_status", "waiting_age", "oldest_age"),
+    [(HelixJobStatus.CREATED, 45, 45), (HelixJobStatus.QUEUED, 20, 30)],
+)
+def test_backlog_age_uses_creation_or_latest_resume(
+    scheduler_with_backlog_metrics: tuple[JobScheduler, InMemoryMetricReader],
+    mock_jobs_client,
+    test_step_created: HelixJobStepWithContext,
+    waiting_status: HelixJobStatus,
+    waiting_age: int,
+    oldest_age: int,
+):
+    scheduler, reader = scheduler_with_backlog_metrics
+    now = _BACKLOG_TEST_TIME
+    waiting = test_step_created.model_copy(
+        update={
+            "status": waiting_status,
+            "created_at": now - timedelta(seconds=waiting_age),
+            "updated_at": now - timedelta(seconds=1),
+            "workspace": "workspace-one",
+            "auth_context": AuthContext(principal_id="user-one"),
+        }
+    )
+    resumed = test_step_created.model_copy(
+        update={
+            "id": "resumed-step",
+            "name": "resumed-step",
+            "status": HelixJobStatus.RESUMING,
+            "created_at": now - timedelta(hours=1),
+            "updated_at": now - timedelta(seconds=2),
+            "status_details": {RESUMED_AT: (now - timedelta(seconds=30)).isoformat()},
+            "workspace": "workspace-two",
+            "auth_context": AuthContext(principal_id="user-two"),
+        }
+    )
+    mock_jobs_client.list_steps.side_effect = [paginated_response([waiting, resumed]), paginated_response([])]
+
+    with time_machine.travel(now, tick=False):
+        scheduler.step()
+        calls = mock_jobs_client.mock_calls.copy()
+        assert _backlog_points(reader) == {
+            _BACKLOG_OLDEST_AGE: oldest_age,
+            _BACKLOG_SNAPSHOT_TIMESTAMP: now.timestamp(),
+        }
+        assert mock_jobs_client.mock_calls == calls
+
+
+def test_empty_backlog_reports_zero_but_failed_scan_retains_previous_snapshot(
+    scheduler_with_backlog_metrics: tuple[JobScheduler, InMemoryMetricReader],
+    mock_jobs_client,
+    test_step_created: HelixJobStepWithContext,
+):
+    scheduler, reader = scheduler_with_backlog_metrics
+    now = _BACKLOG_TEST_TIME
+    request = httpx.Request("GET", "http://localhost/apis/jobs/v2/workspaces/-/jobs/-/steps")
+    failed_scan = NemoTransportError(httpx.ConnectError("Connection refused", request=request))
+    backlog = test_step_created.model_copy(update={"created_at": now - timedelta(seconds=35)})
+    empty_scan = paginated_response([])
+    mock_jobs_client.list_steps.side_effect = [
+        failed_scan,
+        paginated_response([backlog]),
+        empty_scan,
+        failed_scan,
+        empty_scan,
+        empty_scan,
+    ]
+
+    with time_machine.travel(now, tick=False) as clock:
+        assert _backlog_points(reader) == {}
+        mock_jobs_client.list_steps.assert_not_called()
+        scheduler.step()
+        assert _backlog_points(reader) == {}
+        clock.shift(timedelta(seconds=10))
+        scheduler.step()
+        points = {_BACKLOG_OLDEST_AGE: 45, _BACKLOG_SNAPSHOT_TIMESTAMP: now.timestamp() + 10}
+        assert _backlog_points(reader) == points
+        clock.shift(timedelta(seconds=10))
+        scheduler.step()
+        assert _backlog_points(reader) == points
+        clock.shift(timedelta(seconds=10))
+        scheduler.step()
+        assert _backlog_points(reader) == {_BACKLOG_OLDEST_AGE: 0, _BACKLOG_SNAPSHOT_TIMESTAMP: now.timestamp() + 30}
+        assert mock_jobs_client.list_steps.call_count == 6
+
+
+def test_backlog_reports_snapshot_without_age_if_a_candidate_has_no_anchor(
+    scheduler_with_backlog_metrics: tuple[JobScheduler, InMemoryMetricReader],
+    mock_jobs_client,
+    test_step_created: HelixJobStepWithContext,
+):
+    scheduler, reader = scheduler_with_backlog_metrics
+    now = _BACKLOG_TEST_TIME
+    waiting = test_step_created.model_copy(update={"created_at": now - timedelta(seconds=30)})
+    unknown = test_step_created.model_copy(
+        update={
+            "id": "unknown-step",
+            "name": "unknown-step",
+            "created_at": None,
+            "updated_at": now,
+            "status_details": {},
+        }
+    )
+    mock_jobs_client.list_steps.side_effect = [
+        paginated_response([waiting]),
+        paginated_response([]),
+        paginated_response([waiting, unknown]),
+        paginated_response([]),
+    ]
+
+    with time_machine.travel(now, tick=False) as clock:
+        scheduler.step()
+        assert _backlog_points(reader) == {_BACKLOG_OLDEST_AGE: 30, _BACKLOG_SNAPSHOT_TIMESTAMP: now.timestamp()}
+        clock.shift(timedelta(seconds=10))
+        scheduler.step()
+        assert _backlog_points(reader) == {_BACKLOG_SNAPSHOT_TIMESTAMP: now.timestamp() + 10}
+
+
+@pytest.mark.parametrize("pending_status", HelixJobStatus.lifecycle_pending())
+def test_pending_job_cannot_reach_backend(
+    job_scheduler: JobScheduler,
+    backend_registry: BackendRegistry,
+    mock_jobs_client,
+    test_step_created: HelixJobStepWithContext,
+    pending_status: HelixJobStatus,
+):
+    job = mock_jobs_client.get_job.return_value.data.return_value
+    job.status = pending_status
+    backend = backend_registry.get_backend(provider="cpu", profile="default")
+    assert isinstance(backend, MockDockerCPUJobBackend)
+
+    with pytest.raises(SchedulingDeferred, match="pending"):
+        job_scheduler.schedule_step(test_step_created)
+
+    assert backend.mock.schedule_calls == []
+
+
+@pytest.mark.parametrize("status_code", [0, 429, 503, 403])
+def test_job_lookup_failure_defers_only_retryable_errors(
+    job_scheduler, mock_jobs_client, test_step_created, status_code
+):
+    from nemo_helix_plugin.client.errors import NemoHTTPError
+
+    request = httpx.Request("GET", "http://jobs.test/job")
+    error = (
+        NemoHTTPError(httpx.Response(status_code, request=request))
+        if status_code
+        else NemoTransportError(httpx.ConnectTimeout("lookup timed out", request=request))
+    )
+    mock_jobs_client.get_job.side_effect = error
+    expected = NemoHTTPError if status_code == 403 else SchedulingDeferred
+    with pytest.raises(expected):
+        job_scheduler.schedule_step(test_step_created)
+
+
+@pytest.mark.parametrize(
+    ("status_code", "headers", "deferred"),
+    [
+        (408, {}, True),
+        (409, {}, True),
+        (500, {}, True),
+        (403, {}, False),
+        (403, {"x-should-retry": "true"}, True),
+        (503, {"x-should-retry": "false"}, False),
+    ],
+)
+def test_scheduler_pass_uses_controller_retry_policy(
+    job_scheduler,
+    backend_registry,
+    mock_jobs_client,
+    test_step_created,
+    status_code,
+    headers,
+    deferred,
+):
+    from nemo_helix_plugin.client.errors import NemoHTTPError
+    from nemo_helix_plugin.client.types import PLATFORM_DEFAULT_RETRY_POLICY
+
+    job_scheduler._nemo_client = job_scheduler._nemo_client.with_retry(PLATFORM_DEFAULT_RETRY_POLICY)
+    mock_jobs_client.list_steps.return_value = paginated_response([test_step_created])
+    mock_jobs_client.get_job.side_effect = NemoHTTPError(
+        httpx.Response(status_code, headers=headers, request=httpx.Request("GET", "http://jobs.test/job"))
+    )
+    job_scheduler.step()
+
+    backend = backend_registry.get_backend(provider="cpu", profile="default")
+    assert backend.mock.schedule_calls == []
+    body = mock_jobs_client.update_job_step_status.call_args.kwargs["body"]
+    assert body.status == (HelixJobStatus.CREATED if deferred else HelixJobStatus.ERROR)

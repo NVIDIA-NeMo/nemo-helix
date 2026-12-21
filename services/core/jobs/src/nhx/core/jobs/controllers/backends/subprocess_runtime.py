@@ -6,19 +6,23 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from http.client import HTTPException
 from pathlib import Path
 from time import time_ns
 from typing import IO, Any
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, unquote, urlparse
 from urllib.request import Request, urlopen
 
 import httpx
 import requests
+from nemo_helix_plugin.auth import ServiceAttributes
+from nemo_helix_plugin.client.auth import TokenProvider
 from nemo_helix_plugin.client.constants import (
     ACCESS_TOKEN_ENVVAR,
     ACCESS_TOKEN_FILE_ENVVAR,
@@ -26,9 +30,10 @@ from nemo_helix_plugin.client.constants import (
 )
 from nemo_helix_plugin.client.oidc_factory import resolve_workload_exchange_provider
 from nhx.common.auth.models import NHX_PRINCIPAL_ENVVAR, Principal
-from nhx.common.auth.workload_tokens import ServiceWorkloadAccessTokenProvider
+from nhx.common.auth.workload_tokens import ServiceWorkloadAccessTokenProvider, issue_subprocess_job_access_token
 from nhx.common.config import get_auth_config
 from nhx.common.jobs.constants import NEMO_JOB_SECRETS_ENVVAR
+from nhx.common.platform_endpoint import parse_platform_endpoint, require_authorization_header_endpoint
 from opentelemetry._logs import Logger
 from opentelemetry._logs.severity import SeverityNumber
 from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
@@ -40,6 +45,7 @@ from opentelemetry.sdk.environment_variables import (
     OTEL_BLRP_SCHEDULE_DELAY,
 )
 from opentelemetry.sdk.resources import Resource
+from pydantic import BaseModel, StrictStr, ValidationError
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +61,6 @@ DEFAULT_LOG_EXPORT_INTERVAL_MS = 5_000
 DEFAULT_LOG_EXPORT_MAX_BATCH_SIZE = 2048
 # The batch size comes from the job env but the logger runs in the controller; the queue is 4x this.
 MAX_LOG_EXPORT_MAX_BATCH_SIZE = 8192
-SERVICE_JOBS_BEARER_HEADERS = {"Authorization": "Bearer service:jobs"}
 
 
 @dataclass(frozen=True)
@@ -63,6 +68,18 @@ class SecretReference:
     env_var_name: str
     workspace: str
     secret_name: str
+    secret_id: str | None
+    """The ID the Secret had when the Job was authorized; ``None`` for the environment-backed default NGC API key."""
+
+
+class _SecretAccess(BaseModel):
+    """The fields of a Secrets ``/access`` response that injection uses.
+
+    ``id`` is required: a response that omits it is malformed, not the explicit null of the env-backed default NGC key.
+    """
+
+    id: StrictStr | None
+    value: StrictStr
 
 
 @dataclass
@@ -86,12 +103,29 @@ class SubprocessOtelLogger:
         self.provider.shutdown()
 
 
-class _UnixSocketOTLPSession(requests.Session):
+class _OTLPLogSession(requests.Session):
+    token_provider: TokenProvider | None = None
+
+    def _with_bearer(self, headers: Any) -> Any:
+        if self.token_provider is None:
+            return headers
+        # OTel 1.45 merges ambient OTEL_EXPORTER_OTLP_*_HEADERS in, so drop principal headers riding along.
+        kept = {key: value for key, value in (headers or {}).items() if not key.lower().startswith("x-nhx-")}
+        # A job may run longer than the token TTL. Resolve a bearer for each batch, including retries.
+        return {**kept, "Authorization": f"Bearer {self.token_provider.get_access_token()}"}
+
+    # OTel's exporter calls request() directly since 1.45, so post() alone would miss it.
+    def request(self, method: Any, url: Any, *args: Any, **kwargs: Any) -> requests.Response:
+        kwargs["headers"] = self._with_bearer(kwargs.get("headers"))
+        return super().request(method, url, *args, **kwargs)
+
+
+class _UnixSocketOTLPSession(_OTLPLogSession):
     def __init__(self, socket_path: str) -> None:
         super().__init__()
         self._client = httpx.Client(
             transport=httpx.HTTPTransport(uds=socket_path),
-            follow_redirects=True,
+            max_redirects=0,
         )
 
     def request(
@@ -119,7 +153,7 @@ class _UnixSocketOTLPSession(requests.Session):
                 str(url),
                 params=params,
                 content=data,
-                headers=_merge_headers(self.headers, headers),
+                headers=_merge_headers(self.headers, self._with_bearer(headers)),
                 json=json,
                 timeout=timeout,
                 follow_redirects=allow_redirects,
@@ -159,35 +193,81 @@ def _to_requests_response(response: httpx.Response) -> requests.Response:
     return requests_response
 
 
+# The names the Jobs service accepts for from_secret variables, and the IDs the entity store generates (empty is
+# the env-backed default NGC key's binding). ASCII only, as in the Go jobs-launcher.
+_ENVIRONMENT_VARIABLE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*", re.ASCII)
+_RECORDED_SECRET_ID = re.compile(r"[A-Za-z0-9_.-]*", re.ASCII)
+# A percent-encoded workspace or name: unreserved characters and %XX escapes only.
+_ENCODED_REFERENCE_SEGMENT = re.compile(r"(?:[A-Za-z0-9_.~-]|%[0-9A-Fa-f]{2})+", re.ASCII)
+
+
 def parse_secret_references(secrets_env: str) -> list[SecretReference]:
+    """Parse ``NEMO_JOB_SECRETS``: ``ENV=workspace/name#id`` entries separated by commas.
+
+    The grammar matches the Go jobs-launcher's exactly, and both run the cases in
+    ``jobs-launcher/cmd/testdata/secret_references.json``: entries may be padded with spaces and tabs only, the
+    reference has exactly one ``=`` and one ``/``, the workspace and name are percent-encoded (and decode to valid
+    UTF-8 with no ``/``), and the ID after the ``#`` holds only the characters the entity
+    store uses. An entry without ``#`` was authorized before Jobs recorded Secret IDs and is refused.
+    """
     if not secrets_env:
         return []
 
     references: list[SecretReference] = []
     for pair in secrets_env.split(","):
-        pair = pair.strip()
+        pair = pair.strip(" \t")
         if not pair:
             continue
-        env_var_name, sep, secret_ref = pair.partition("=")
-        if sep != "=" or not env_var_name.strip():
-            raise ValueError(f"invalid secret reference format: {pair} (expected ENV_VAR=workspace/secret_name)")
-        workspace, slash, secret_name = secret_ref.strip().partition("/")
-        workspace = workspace.strip()
-        secret_name = secret_name.strip()
-        if slash != "/" or not workspace or not secret_name:
-            raise ValueError(f"invalid secret reference format: {secret_ref.strip()} (expected workspace/secret_name)")
+        if pair.count("=") != 1:
+            raise ValueError(
+                f"invalid secret reference format: {pair} (expected ENV_VAR=workspace/secret_name#secret_id)"
+            )
+        env_var_name, _, reference = pair.partition("=")
+        if not _ENVIRONMENT_VARIABLE_NAME.fullmatch(env_var_name):
+            raise ValueError(f"invalid environment variable name in secret reference: {env_var_name!r}")
+        secret_ref, bound, secret_id = reference.rpartition("#")
+        if not bound:
+            raise ValueError(
+                f"secret {reference} for {env_var_name}: no Secret ID was recorded when the job was authorized, so it "
+                "cannot be confirmed as the Secret the job was given. Resubmit the job."
+            )
+        if not _RECORDED_SECRET_ID.fullmatch(secret_id):
+            raise ValueError(f"invalid secret ID in secret reference for {env_var_name}: {secret_id!r}")
+        encoded_workspace, slash, encoded_name = secret_ref.partition("/")
+        workspace = _decode_reference_segment(encoded_workspace)
+        secret_name = _decode_reference_segment(encoded_name)
+        if not slash or workspace is None or secret_name is None:
+            raise ValueError(f"invalid secret reference format: {secret_ref!r} (expected workspace/secret_name)")
         references.append(
             SecretReference(
-                env_var_name=env_var_name.strip(),
+                env_var_name=env_var_name,
                 workspace=workspace,
                 secret_name=secret_name,
+                secret_id=secret_id or None,
             )
         )
     return references
 
 
-def _mint_task_access_token(principal: Principal | None) -> str | None:
-    """A ``jobs`` service token delegated to *principal*, or ``None`` without workload token exchange."""
+def _decode_reference_segment(segment: str) -> str | None:
+    """Decode a percent-encoded workspace or name, or ``None`` if it is malformed.
+
+    Malformed: anything but unreserved characters and ``%XX`` escapes, invalid UTF-8, or a decoded ``/``. The Go
+    jobs-launcher applies the same rules. Other decoded characters are allowed: the fetch encodes them again.
+    """
+    if not _ENCODED_REFERENCE_SEGMENT.fullmatch(segment):
+        return None
+    try:
+        decoded = unquote(segment, errors="strict")
+    except UnicodeDecodeError:
+        return None
+    if "/" in decoded:
+        return None
+    return decoded
+
+
+def _mint_secret_fetch_access_token(principal: Principal | None) -> str | None:
+    """Mint the controller credential for secret retrieval."""
     auth_config = get_auth_config()
     if not (auth_config.enabled and auth_config.oidc.workload is not None):
         return None
@@ -195,9 +275,33 @@ def _mint_task_access_token(principal: Principal | None) -> str | None:
     return ServiceWorkloadAccessTokenProvider(auth_config, "jobs", on_behalf_of).get_access_token()
 
 
-def _delegable_principal(env: dict[str, str]) -> Principal | None:
+def _mint_task_access_token(
+    env: dict[str, str],
+    task_id: str,
+    service_attributes: ServiceAttributes,
+    *,
+    job_id: str | None,
+    attempt_id: str | None,
+) -> str | None:
+    """The child's own credential: its task as the actor, its submitter as the subject, the Job's grant.
+
+    *job_id* and *attempt_id* come from the step, never from *env*: the step's environment can set
+    ``NEMO_JOB_UID`` and ``NEMO_JOB_ATTEMPT_ID``.
+    """
+    auth_config = get_auth_config()
+    if not (auth_config.enabled and auth_config.oidc.workload is not None):
+        return None
     principal = _principal_from_env(env)
-    return principal if principal is not None and principal.id else None
+    if principal is None or not principal.id:
+        return None
+    return issue_subprocess_job_access_token(
+        auth_config,
+        task_id=task_id,
+        submitter=principal,
+        job_id=job_id,
+        attempt_id=attempt_id,
+        service_attributes=service_attributes,
+    )
 
 
 def write_task_access_token(token_file: Path, token: str) -> None:
@@ -212,16 +316,25 @@ def write_task_access_token(token_file: Path, token: str) -> None:
     os.replace(tmp, token_file)
 
 
-def inject_subprocess_task_auth(env: dict[str, str], token_file: Path) -> dict[str, str]:
+def inject_subprocess_task_auth(
+    env: dict[str, str],
+    token_file: Path,
+    service_attributes: ServiceAttributes,
+    *,
+    task_id: str,
+    job_id: str | None,
+    attempt_id: str | None,
+) -> dict[str, str]:
     """Give the child a short-lived bearer token delegated from its job principal, via a rotatable file.
 
-    Without workload token exchange, or without a principal to delegate from, the child gets no
-    token: it must never hold an undelegated service identity.
+    The token identifies the task as the caller and the submitter as the delegated subject. It carries
+    *service_attributes*, the step's grant, when it has one, and names the step's Job and attempt when
+    it has both.
+    Without workload token exchange or a submitter, the child gets no token.
     """
     env.pop(ACCESS_TOKEN_ENVVAR, None)
     env.pop(ACCESS_TOKEN_FILE_ENVVAR, None)
-    principal = _delegable_principal(env)
-    if principal is None or not (token := _mint_task_access_token(principal)):
+    if not (token := _mint_task_access_token(env, task_id, service_attributes, job_id=job_id, attempt_id=attempt_id)):
         return env
     write_task_access_token(token_file, token)
     env[ACCESS_TOKEN_FILE_ENVVAR] = str(token_file)
@@ -234,13 +347,23 @@ def task_access_token_refresh_interval() -> float:
     return (workload.token_ttl_seconds if workload is not None else 300) / 2
 
 
-def refresh_subprocess_task_auth(env: dict[str, str], token_file: Path) -> bool:
+def refresh_subprocess_task_auth(
+    env: dict[str, str],
+    token_file: Path,
+    service_attributes: ServiceAttributes,
+    *,
+    task_id: str,
+    job_id: str | None,
+    attempt_id: str | None,
+) -> bool:
     """Re-mint the child's delegated token into *token_file*; the child re-reads it on each request.
+
+    *service_attributes*, *job_id* and *attempt_id* are the controller's snapshot from step start, so a
+    refresh signs the same grant, Job and attempt.
 
     ``False`` when there was nothing to mint, so the caller keeps retrying instead of treating it as rotated.
     """
-    principal = _delegable_principal(env)
-    if principal is None or not (token := _mint_task_access_token(principal)):
+    if not (token := _mint_task_access_token(env, task_id, service_attributes, job_id=job_id, attempt_id=attempt_id)):
         return False
     write_task_access_token(token_file, token)
     return True
@@ -275,6 +398,7 @@ def inject_secret_env_vars(env: dict[str, str], *, secrets_url: str | None = Non
             access_token=_access_token_from_env(env),
             workspace=reference.workspace,
             secret_name=reference.secret_name,
+            secret_id=reference.secret_id,
         )
     return env
 
@@ -414,37 +538,43 @@ def _positive_int_env(env: dict[str, str], key: str, default: int) -> int:
 
 
 def _build_otlp_log_exporter(env: dict[str, str], endpoint: str) -> OTLPLogExporter:
-    headers = _otlp_log_auth_headers(env)
     transport = env.get(NHX_JOB_LAUNCHER_OTLP_LOGS_TRANSPORT_ENVVAR, "tcp")
+    # Neither HTTP client strips principal headers on redirects. Only send to the configured Files endpoint.
     if transport == "tcp":
-        return OTLPLogExporter(endpoint=endpoint, headers=headers)
-    if transport != "uds":
+        session = _OTLPLogSession()
+        session.max_redirects = 0
+    elif transport == "uds":
+        socket_path = env.get(NHX_JOB_LAUNCHER_OTLP_LOGS_SOCKET_PATH_ENVVAR)
+        if not socket_path:
+            raise ValueError(f"{NHX_JOB_LAUNCHER_OTLP_LOGS_SOCKET_PATH_ENVVAR} is required for UDS OTLP logs")
+        session = _UnixSocketOTLPSession(socket_path)
+    else:
         raise ValueError(f"unsupported OTLP logs transport: {transport!r}")
+    session.token_provider = _otlp_log_token_provider(env)
+    if session.token_provider is None:
+        headers = Principal(id="service:jobs").get_headers()
+    else:
+        if transport == "tcp":
+            require_authorization_header_endpoint(parse_platform_endpoint(endpoint), purpose="subprocess log export")
+        # The SDK loads ambient OTLP headers if passed an empty mapping. The session supplies auth instead.
+        headers = {"Content-Type": "application/x-protobuf"}
+    return OTLPLogExporter(endpoint=endpoint, headers=headers, session=session)
 
-    socket_path = env.get(NHX_JOB_LAUNCHER_OTLP_LOGS_SOCKET_PATH_ENVVAR)
-    if not socket_path:
-        raise ValueError(f"{NHX_JOB_LAUNCHER_OTLP_LOGS_SOCKET_PATH_ENVVAR} is required for UDS OTLP logs")
-    return OTLPLogExporter(
-        endpoint=endpoint,
-        headers=headers,
-        session=_UnixSocketOTLPSession(socket_path),
-    )
 
+def _otlp_log_token_provider(env: dict[str, str]) -> TokenProvider | None:
+    if subject_token_file := env.get(WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR):
+        base_url = env.get("NHX_AUTH_URL") or env.get("NHX_BASE_URL")
+        if not base_url:
+            raise ValueError(
+                f"NHX_AUTH_URL or NHX_BASE_URL is required when {WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR} is set"
+            )
+        return resolve_workload_exchange_provider(base_url=base_url, subject_token_file=Path(subject_token_file))
 
-def _otlp_log_auth_headers(env: dict[str, str]) -> dict[str, str]:
-    subject_token_file = env.get(WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR)
-    if not subject_token_file:
-        return dict(SERVICE_JOBS_BEARER_HEADERS)
-
-    base_url = env.get("NHX_AUTH_URL") or env.get("NHX_BASE_URL")
-    if not base_url:
-        raise ValueError(f"NHX_AUTH_URL or NHX_BASE_URL is required when {WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR} is set")
-
-    provider = resolve_workload_exchange_provider(
-        base_url=base_url,
-        subject_token_file=Path(subject_token_file),
-    )
-    return {"Authorization": f"Bearer {provider.get_access_token()}"}
+    config = get_auth_config()
+    if config.enabled and config.oidc.workload is not None:
+        # The controller reports logs as itself, never as the child or on behalf of the submitter.
+        return ServiceWorkloadAccessTokenProvider(config, "jobs")
+    return None
 
 
 def _principal_from_env(env: dict[str, str]) -> Principal | None:
@@ -464,6 +594,7 @@ def _fetch_secret(
     access_token: str | None,
     workspace: str,
     secret_name: str,
+    secret_id: str | None,
 ) -> str:
     request = Request(
         url=f"{api_base_url}/apis/secrets/v2/workspaces/{quote(workspace, safe='')}/secrets/{quote(secret_name, safe='')}/access",
@@ -474,16 +605,30 @@ def _fetch_secret(
 
     try:
         with urlopen(request, timeout=10) as response:
-            payload = json.loads(response.read().decode("utf-8"))
+            try:
+                body = response.read()
+            except (OSError, HTTPException, ValueError):
+                # Without the cause: it can quote the response, and the scheduler stores the traceback.
+                raise RuntimeError(
+                    f"failed to fetch secret {workspace}/{secret_name}: failed to read the access response"
+                ) from None
     except HTTPError as exc:
         raise RuntimeError(f"failed to fetch secret {workspace}/{secret_name}: status code {exc.code}") from exc
     except URLError as exc:
         raise RuntimeError(f"failed to fetch secret {workspace}/{secret_name}: {exc.reason}") from exc
 
-    value = payload.get("value")
-    if not isinstance(value, str):
-        raise RuntimeError(f"failed to fetch secret {workspace}/{secret_name}: missing string value field")
-    return value
+    try:
+        secret = _SecretAccess.model_validate(json.loads(body.decode("utf-8")))
+    except (ValueError, ValidationError):
+        # Without the cause: it can quote the response, and the scheduler stores the traceback.
+        raise RuntimeError(f"failed to fetch secret {workspace}/{secret_name}: malformed access response") from None
+    # An empty binding (the default NGC key) matches only an explicit null ID.
+    if secret.id != secret_id:
+        raise RuntimeError(
+            f"secret {workspace}/{secret_name} was replaced after the job was submitted: it no longer has the ID the "
+            "job was authorized with. Resubmit the job to use the new Secret."
+        )
+    return secret.value
 
 
 def _validate_http_url(url: str, field_name: str) -> None:
@@ -496,7 +641,7 @@ def _secret_request_headers(principal: Principal | None, *, access_token: str | 
     if access_token:
         return {"Authorization": f"Bearer {access_token}"}
 
-    if token := _mint_task_access_token(principal):
+    if token := _mint_secret_fetch_access_token(principal):
         return {"Authorization": f"Bearer {token}"}
 
     if principal is None or not principal.id:

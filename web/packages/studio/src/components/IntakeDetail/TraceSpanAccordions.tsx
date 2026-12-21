@@ -4,13 +4,13 @@
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
 import { useListAnnotations } from '@nemo/sdk/generated/platform/annotations';
-import {
-  AnnotationSortField,
-  type FeedbackAnnotationInputValue,
-  type Span,
-  SpanStatus,
-  type Trace,
+import type {
+  FeedbackAnnotationInputValue,
+  Span,
+  Trace,
 } from '@nemo/sdk/generated/platform/schema';
+import { AnnotationSortField } from '@nemo/sdk/generated/platform/schema/AnnotationSortField';
+import { SpanStatus } from '@nemo/sdk/generated/platform/schema/SpanStatus';
 import {
   type ListSpansQueryError,
   useGetSpan,
@@ -114,7 +114,9 @@ export const TraceSpanAccordions: FC<TraceSpanAccordionsProps> = ({
   const treeTrajectories = useMemo(() => {
     const selectedTrajectory = { trace, spans, spanTree: buildSpanTree(spans) };
     const traceIndex = trajectories.findIndex(({ trace: item }) => item.id === trace.id);
-    if (traceIndex === -1) return [...trajectories, selectedTrajectory];
+    if (traceIndex === -1) {
+      return [...trajectories, selectedTrajectory];
+    }
     return trajectories.map((trajectory, index) =>
       index === traceIndex ? selectedTrajectory : trajectory
     );
@@ -136,9 +138,12 @@ export const TraceSpanAccordions: FC<TraceSpanAccordionsProps> = ({
     data: linkedSpanDetail,
     error: linkedSpanError,
     isLoading: isLinkedSpanLoading,
-  } = useGetSpan(workspace, linkedSpanId ?? '', {
-    query: { enabled: shouldFetchLinkedSpan },
-  });
+  } = useGetSpan(
+    workspace,
+    linkedSpanId ?? '',
+    { session_id: trace.session_id },
+    { query: { enabled: shouldFetchLinkedSpan } }
+  );
   const linkedSpanMatchesTrace =
     linkedSpanDetail === undefined ||
     ((linkedSpanDetail.trace_id === undefined || linkedSpanDetail.trace_id === trace.id) &&
@@ -174,9 +179,13 @@ export const TraceSpanAccordions: FC<TraceSpanAccordionsProps> = ({
     const counts = new Map<string, number>();
     const notes = new Set<string>();
     for (const annotation of annotationsResponse?.data ?? []) {
-      if (!annotation.span_id) continue;
+      if (!annotation.span_id) {
+        continue;
+      }
       counts.set(annotation.span_id, (counts.get(annotation.span_id) ?? 0) + 1);
-      if (annotation.kind === 'note') notes.add(annotation.span_id);
+      if (annotation.kind === 'note') {
+        notes.add(annotation.span_id);
+      }
       if (annotation.kind === 'feedback' && !feedback.has(annotation.span_id)) {
         feedback.set(annotation.span_id, annotation.value);
       }
@@ -188,8 +197,11 @@ export const TraceSpanAccordions: FC<TraceSpanAccordionsProps> = ({
     (spanId: string | null) => {
       setSearchParams((prev) => {
         const next = new URLSearchParams(prev);
-        if (spanId) next.set(QUERY_PARAMETERS.spanId, spanId);
-        else next.delete(QUERY_PARAMETERS.spanId);
+        if (spanId) {
+          next.set(QUERY_PARAMETERS.spanId, spanId);
+        } else {
+          next.delete(QUERY_PARAMETERS.spanId);
+        }
         return next;
       });
     },
@@ -213,7 +225,9 @@ export const TraceSpanAccordions: FC<TraceSpanAccordionsProps> = ({
   const handleAccordionChange = useCallback(
     (next: string[]) => {
       const opened = next.find((id) => !openSpanIds.includes(id));
-      if (opened) updateLinkedSpanId(opened);
+      if (opened) {
+        updateLinkedSpanId(opened);
+      }
       setOpenSpanIds(next);
     },
     [openSpanIds, updateLinkedSpanId]
@@ -234,12 +248,18 @@ export const TraceSpanAccordions: FC<TraceSpanAccordionsProps> = ({
   // In list view, expand/collapse opens every span row; in tree view it opens
   // every section of the one selected span.
   const expandAll = useCallback(() => {
-    if (viewMode === 'list') setOpenSpanIds(listSpanRows.map((span) => span.span_id));
-    else setSectionExpandToken((token) => token + 1);
+    if (viewMode === 'list') {
+      setOpenSpanIds(listSpanRows.map((span) => span.span_id));
+    } else {
+      setSectionExpandToken((token) => token + 1);
+    }
   }, [viewMode, listSpanRows]);
   const collapseAll = useCallback(() => {
-    if (viewMode === 'list') setOpenSpanIds([]);
-    else setSectionCollapseToken((token) => token + 1);
+    if (viewMode === 'list') {
+      setOpenSpanIds([]);
+    } else {
+      setSectionCollapseToken((token) => token + 1);
+    }
   }, [viewMode]);
 
   // "Add note" reveals the span (selecting it in tree view, expanding its row in

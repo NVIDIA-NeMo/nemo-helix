@@ -27,6 +27,7 @@ def _create_service_principal_auth_client() -> AuthClient:
     auth_client = MagicMock(spec=AuthClient)
     auth_client.principal = principal
     auth_client.auth_enabled = False
+    auth_client.resolved_bearer_token = None
     auth_client.wait_role = AsyncMock(return_value=True)
     auth_client.has_permissions = AsyncMock(return_value=True)
     auth_client.on_behalf_of_has_permissions = AsyncMock(return_value=True)

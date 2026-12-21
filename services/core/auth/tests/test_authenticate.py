@@ -3,11 +3,13 @@
 
 import asyncio
 import contextlib
+import json
 import logging
 import threading
 import traceback
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
@@ -17,11 +19,11 @@ import pytest
 import respx
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from nhx.common.auth.jwt import JWTValidator
 from nhx.common.auth.token_claims import ActorClaims, TokenClaims
-from nhx.common.auth.token_resolver import ResolvedBearerToken
+from nhx.common.auth.token_resolver import ResolvedBearerToken, ResolvedTokenKind
 from nhx.common.config import AuthConfig, Configuration, HelixConfig
 from nhx.common.config.base import (
     AccessKeyConfig,
@@ -33,14 +35,18 @@ from nhx.common.config.base import (
     TokenSigningConfig,
 )
 from nhx.core.auth.api.v2 import authenticate as authenticate_module
-from nhx.core.auth.api.v2.authenticate import TokenIssuerBoundaryMisconfigurationError, router
+from nhx.core.auth.api.v2.authenticate import TokenIssuerBoundaryMisconfigurationError, callout_router, router
 from nhx.core.auth.api.v2.workload_token_exchange import (
     WorkloadTokenExchangeService,
     get_workload_token_exchange_service,
 )
 from nhx.core.auth.app.access_keys import get_access_key_registry
-from nhx.core.auth.oidc_broker.routes import get_credential_store
+from nhx.core.auth.config import AuthServiceConfig
+from nhx.core.auth.oidc_broker.routes import _provider_binding, get_credential_store
+from nhx.core.auth.oidc_broker.web_session import principal_from_record
+from nhx.core.auth.service import AuthService
 from nhx.core.entities.app.repository import AccountCredentialRecord, AccountCredentialStore
+from nhx.platform_runner.server import create_app
 
 
 def _private_key_pem() -> bytes:
@@ -98,6 +104,7 @@ def _test_client(
 ) -> Iterator[TestClient]:
     app = FastAPI()
     app.include_router(router)
+    app.include_router(callout_router)
     registry = access_key_registry or AlwaysActiveAccessKeyRegistry()
     app.dependency_overrides[get_access_key_registry] = lambda: registry
     if credential_store is None:
@@ -114,6 +121,7 @@ def _test_client(
         # request gets its own loop and background work started by one request dies with it.
         with (
             patch("nhx.core.auth.api.v2.authenticate.get_auth_config", return_value=config),
+            patch("nhx.core.auth.oidc_broker.routes.get_auth_config", return_value=config),
             TestClient(app) as client,
         ):
             yield client
@@ -167,7 +175,7 @@ def test_authenticate_access_key_returns_principal_json(tmp_path):
         scopes=["models:read"],
         raw_claims={"jti": "ak_example", "nhx_token_type": "access_key"},
     )
-    resolved = ResolvedBearerToken(claims=claims, token_kind="access_key")
+    resolved = ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.ACCESS_KEY)
     with (
         _test_client(config) as client,
         patch(
@@ -222,7 +230,7 @@ def test_authenticate_passes_access_key_claims_for_legacy_record_backfill(tmp_pa
             "nhx_access_key": {"version": 1, "name": "legacy"},
         },
     )
-    resolved = ResolvedBearerToken(claims=claims, token_kind="access_key")
+    resolved = ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.ACCESS_KEY)
     registry = ClaimAwareAccessKeyRegistry()
     with (
         _test_client(config, access_key_registry=registry) as client,
@@ -248,7 +256,7 @@ def test_authenticate_rejects_revoked_access_key(tmp_path):
         scopes=[],
         raw_claims={"jti": "ak_revoked", "nhx_token_type": "access_key"},
     )
-    resolved = ResolvedBearerToken(claims=claims, token_kind="access_key")
+    resolved = ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.ACCESS_KEY)
     with (
         _test_client(config, access_key_registry=RevokedAccessKeyRegistry()) as client,
         patch("nhx.core.auth.api.v2.authenticate.resolve_bearer_token", new=AsyncMock(return_value=resolved)),
@@ -259,7 +267,10 @@ def test_authenticate_rejects_revoked_access_key(tmp_path):
     assert response.json()["detail"] == "Invalid bearer token"
 
 
-def test_ext_authz_accepts_original_request_methods_and_returns_principal_headers(tmp_path):
+@pytest.mark.parametrize("method", ["DELETE", "HEAD"])
+@pytest.mark.parametrize("path", ["/ext-authz", "/ext-authz/apis/entities/v2/workspaces/default"])
+@pytest.mark.parametrize("restricted", [False, True])
+def test_ext_authz_preserves_the_credential_for_resource_checks(tmp_path, method: str, path: str, restricted: bool):
     config = AuthConfig(
         enabled=True,
         token_signing=TokenSigningConfig(private_key_file=str(tmp_path / "private.pem")),
@@ -273,7 +284,9 @@ def test_ext_authz_accepts_original_request_methods_and_returns_principal_header
         scopes=["models:write"],
         raw_claims={"jti": "ak_writer", "nhx_token_type": "access_key"},
     )
-    resolved = ResolvedBearerToken(claims=claims, token_kind="access_key")
+    if restricted:
+        claims.raw_claims["nhx_access_key"] = {"resources": {"workspace": ["workspace-123"]}}
+    resolved = ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.ACCESS_KEY)
     with (
         _test_client(config) as client,
         patch(
@@ -281,17 +294,38 @@ def test_ext_authz_accepts_original_request_methods_and_returns_principal_header
             new=AsyncMock(return_value=resolved),
         ) as resolver,
     ):
-        response = client.delete(
-            "/ext-authz/apis/entities/v2/workspaces/default",
+        response = client.request(
+            method,
+            path,
             headers={"Authorization": "Bearer signed.jwt.token"},
         )
 
     assert response.status_code == 200
     assert response.content == b""
-    assert response.headers["X-NHX-Principal-Id"] == "writer@example.com"
-    assert response.headers["X-NHX-Actor-Aliases"] == "writer@example.com"
-    assert response.headers["X-NHX-Scopes"] == "models:write"
+    if restricted:
+        _assert_no_principal_response_headers(response)
+    else:
+        assert response.headers["X-NHX-Principal-Id"] == "writer@example.com"
+        assert response.headers["X-NHX-Actor-Aliases"] == "writer@example.com"
+        assert response.headers["X-NHX-Scopes"] == "models:write"
     resolver.assert_awaited_once()
+
+
+def test_ext_authz_leaves_direct_access_grant_for_service_authorization():
+    config = AuthConfig(enabled=True)
+    claims = TokenClaims(subject="reader@example.com", email=None, groups=[], scopes=["platform:read"], raw_claims={})
+    resolved = ResolvedBearerToken(
+        claims=claims, token_kind=ResolvedTokenKind.OIDC_ACCESS_TOKEN, require_api_scope=True
+    )
+    with (
+        _test_client(config) as client,
+        patch("nhx.core.auth.api.v2.authenticate.resolve_bearer_token", new=AsyncMock(return_value=resolved)),
+    ):
+        response = client.get("/ext-authz", headers={"Authorization": "Bearer access-token"})
+
+    assert response.status_code == 200
+    assert "X-NHX-Principal-Id" not in response.headers
+    assert "X-NHX-Scopes" not in response.headers
 
 
 @pytest.mark.parametrize(
@@ -317,7 +351,7 @@ def test_ext_authz_reads_x_api_key_only_for_model_routes(tmp_path, path: str, ac
         scopes=["inference"],
         raw_claims={"jti": "ak_writer", "nhx_token_type": "access_key"},
     )
-    resolved = ResolvedBearerToken(claims=claims, token_kind="access_key")
+    resolved = ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.ACCESS_KEY)
     with (
         _test_client(config) as client,
         patch(
@@ -330,6 +364,7 @@ def test_ext_authz_reads_x_api_key_only_for_model_routes(tmp_path, path: str, ac
     if accepted:
         assert response.status_code == 200
         assert response.headers["X-NHX-Principal-Id"] == "writer@example.com"
+        assert resolver.await_args is not None
         assert resolver.await_args.args[1] == "signed.jwt.token"
     else:
         assert response.status_code == 401
@@ -350,7 +385,7 @@ def _web_session_config(tmp_path) -> AuthConfig:
                 client_secret_env_var="NHX_OIDC_CLIENT_SECRET",
                 login_redirect_uri="https://platform.example.com/apis/auth/v2/login/callback",
                 authorization_endpoint="https://sso.example.com/authorize",
-                token_endpoint="http://sso.example.com/token",
+                token_endpoint="https://sso.example.com/token",
             ),
             server_sessions=OIDCServerSessionsConfig(encryption_key_env_var="NHX_AUTH_SESSION_ENCRYPTION_KEY"),
         ),
@@ -375,6 +410,13 @@ def _web_session_record() -> AccountCredentialRecord:
         public_metadata={
             "principal_id": "user-1",
             "email": "user@example.com",
+            "session_version": 1,
+            "oidc_client": "confidential",
+            "client_id": "studio",
+            "login_token_source": "access_token",
+            "provider_binding": _provider_binding("https://sso.example.com", "https://sso.example.com/token"),
+            "provider_grant_expires_at": int((now + timedelta(hours=1)).timestamp()),
+            "scopes": ["platform:read"],
             "groups": ["users"],
             "authz_aliases": ["user-1", "user@example.com"],
         },
@@ -383,72 +425,175 @@ def _web_session_record() -> AccountCredentialRecord:
     )
 
 
-def test_ext_authz_resolves_web_session_to_principal_headers(tmp_path):
+def test_direct_studio_session_uses_policy_without_exposing_a_bearer(tmp_path, monkeypatch):
+    settings = _web_session_config(tmp_path).model_dump()
+    settings.update(direct_bearer_ingress=True, policy_decision_point_base_url="https://pdp.example")
+    settings["oidc"]["workload"] = {"client_id": "workload"}
+    (tmp_path / "private.pem").write_bytes(_private_key_pem())
+    store = AsyncMock(spec=AccountCredentialStore)
+    store.get_active.return_value = _web_session_record()
+    monkeypatch.setattr("nhx.core.auth.oidc_broker.session_auth.get_credential_store", AsyncMock(return_value=store))
+    monkeypatch.setattr(JWTValidator, "jwks_uri", AsyncMock(return_value="https://sso.example.com/jwks"))
+    monkeypatch.setattr(JWTValidator, "jwks", AsyncMock(return_value={"keys": []}))
+
+    decisions = []
+
+    def pdp(request: httpx.Request) -> httpx.Response:
+        inputs = json.loads(request.content)["input"]
+        decisions.append(inputs)
+        return httpx.Response(
+            200, json={"result": {"allowed": inputs["principal_id"] == "user-1" and inputs["method"] != "DELETE"}}
+        )
+
+    Configuration.set_override(HelixConfig(base_url="https://studio.example.com"))
+    Configuration.set_override(AuthConfig.model_validate(settings))
+    Configuration.set_override(AuthServiceConfig.model_validate(settings))
+    try:
+        app = create_app([AuthService()], http_client=httpx.AsyncClient(transport=httpx.MockTransport(pdp)))
+
+        @app.api_route("/apis/example", methods=["GET", "POST", "DELETE"])
+        async def echo(request: Request):
+            return {"authorization": request.headers.get("authorization")}
+
+        client = TestClient(app, base_url="https://studio.example.com")
+        client.cookies.set("nhx_session", "session-handle")
+        for method, headers, status in [
+            ("GET", {}, 200),
+            ("POST", {}, 403),
+            ("POST", {"Origin": "https://other.example", "X-Source": "NeMo Studio"}, 403),
+            ("POST", {"Origin": "https://studio.example.com", "X-Source": "NeMo Studio"}, 200),
+            ("DELETE", {"Origin": "https://studio.example.com", "X-Source": "NeMo Studio"}, 403),
+        ]:
+            response = client.request(method, "/apis/example", headers=headers)
+            assert response.status_code == status, response.text
+            assert "authorization" not in response.headers
+            _assert_no_principal_response_headers(response)
+            if status == 200:
+                assert response.json() == {"authorization": None}
+        assert [d["method"] for d in decisions] == ["GET", "POST", "DELETE"]
+        assert all(d["scopes"] == ["platform:read"] and d["principal_id"] == "user-1" for d in decisions)
+
+        store.get_active.reset_mock()
+        assert client.get("/apis/example", headers={"Authorization": "Bearer invalid"}).status_code == 401
+        assert client.get("/apis/auth/ext-authz").status_code == 404
+        assert client.get("/apis/auth/discovery").status_code == 200
+        store.get_active.assert_not_awaited()
+        store.get_active.return_value = None
+        assert client.get("/apis/example").status_code == 401
+    finally:
+        Configuration.clear_overrides()
+
+
+def test_web_session_without_session_version_is_rejected():
+    record = _web_session_record()
+    del record.public_metadata["session_version"]
+
+    assert principal_from_record(record) is None
+
+
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+@pytest.mark.parametrize("path", ["/ext-authz", "/ext-authz/apis/entities/v2/workspaces/default"])
+@pytest.mark.parametrize("with_external_exchange", [False, True])
+def test_ext_authz_resolves_web_session_to_principal_headers(
+    tmp_path, method: str, path: str, with_external_exchange: bool
+):
     config = _web_session_config(tmp_path)
+    config.oidc.public_client = OIDCPublicClientConfig(client_id="public", token_exchange=with_external_exchange)
     (tmp_path / "private.pem").write_bytes(_private_key_pem())
     credential_store = AsyncMock(spec=AccountCredentialStore)
     credential_store.get_active.return_value = _web_session_record()
 
     with _test_client(config, credential_store=credential_store) as client:
-        response = client.get(
-            "/ext-authz/apis/entities/v2/workspaces/default",
+        response = client.request(
+            method,
+            path,
             cookies={"nhx_session": "session-handle"},
         )
 
     assert response.status_code == 200
+    assert "Authorization" not in response.headers
     assert response.content == b""
     assert response.headers["X-NHX-Principal-Id"] == "user-1"
     assert response.headers["X-NHX-Actor-Account-Id"] == "account-1"
     assert response.headers["X-NHX-Principal-Email"] == "user@example.com"
     assert response.headers["X-NHX-Principal-Groups"] == "users"
+    assert response.headers["X-NHX-Scopes"] == "platform:read"
     assert response.headers["X-NHX-Actor-Aliases"] == "user-1,user@example.com"
     credential_store.get_active.assert_awaited_once_with("web_session", "session-handle")
 
 
-def test_ext_authz_web_session_requires_studio_source_for_mutations(tmp_path):
+def test_ext_authz_web_session_rejects_expired_provider_grant_without_refresh(tmp_path):
     config = _web_session_config(tmp_path)
+    credential_store = AsyncMock(spec=AccountCredentialStore)
+    record = replace(_web_session_record(), encrypted_payload=None)
+    record.public_metadata["provider_grant_expires_at"] = int(datetime.now(tz=UTC).timestamp()) - 1
+    credential_store.get_active.return_value = record
+
+    with _test_client(config, credential_store=credential_store) as client:
+        response = client.get("/ext-authz", cookies={"nhx_session": "session-handle"})
+
+    assert response.status_code == 401
+    credential_store.update.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected_status"),
+    [
+        ({}, 403),
+        ({"Origin": "http://testserver", "X-Source": "Other Client"}, 403),
+        ({"X-Source": "NeMo Studio"}, 403),
+        ({"Origin": "null", "X-Source": "NeMo Studio"}, 403),
+        ({"Origin": "http://testserver:18443", "X-Source": "NeMo Studio"}, 403),
+        ({"Origin": "http://testserver", "X-Source": "NeMo Studio"}, 200),
+        ({"Origin": "https://studio.example.com:9443", "X-Source": "NeMo Studio"}, 200),
+    ],
+)
+def test_ext_authz_web_session_requires_trusted_studio_origin_for_mutations(
+    tmp_path, headers: dict[str, str], expected_status: int
+) -> None:
+    config = _web_session_config(tmp_path)
+    sessions = config.oidc.server_sessions
+    assert sessions is not None
+    sessions.web_session_allowed_origins = ["https://studio.example.com:9443"]
     (tmp_path / "private.pem").write_bytes(_private_key_pem())
     credential_store = AsyncMock(spec=AccountCredentialStore)
     credential_store.get_active.return_value = _web_session_record()
 
     with _test_client(config, credential_store=credential_store) as client:
-        rejected = client.post(
+        response = client.post(
             "/ext-authz/apis/entities/v2/workspaces",
             cookies={"nhx_session": "session-handle"},
-        )
-        rejected_source = client.post(
-            "/ext-authz/apis/entities/v2/workspaces",
-            cookies={"nhx_session": "session-handle"},
-            headers={"X-Source": "Other Client"},
-        )
-        accepted = client.post(
-            "/ext-authz/apis/entities/v2/workspaces",
-            cookies={"nhx_session": "session-handle"},
-            headers={"X-Source": "NeMo Studio"},
+            headers=headers,
         )
 
-    assert rejected.status_code == 403
-    assert rejected_source.status_code == 403
-    assert accepted.status_code == 200
+    assert response.status_code == expected_status
+    if expected_status == 403:
+        credential_store.get_active.assert_not_awaited()
 
 
-def test_ext_authz_rejects_invalid_web_session(tmp_path):
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+@pytest.mark.parametrize("path", ["/ext-authz", "/ext-authz/apis/entities/v2/workspaces/default"])
+def test_ext_authz_rejects_invalid_web_session(tmp_path, method: str, path: str):
     config = _web_session_config(tmp_path)
     (tmp_path / "private.pem").write_bytes(_private_key_pem())
     credential_store = AsyncMock(spec=AccountCredentialStore)
     credential_store.get_active.return_value = None
 
     with _test_client(config, credential_store=credential_store) as client:
-        response = client.get(
-            "/ext-authz/apis/entities/v2/workspaces/default",
+        response = client.request(
+            method,
+            path,
             cookies={"nhx_session": "invalid-session"},
         )
 
     assert response.status_code == 401
-    assert response.json()["detail"] == "Invalid session"
+    _assert_no_principal_response_headers(response)
+    if method == "GET":
+        assert response.json()["detail"] == "Invalid session"
 
 
-def test_internal_ext_authz_mints_token_for_web_session_in_workload_mode(tmp_path):
+def test_internal_ext_authz_mints_token_for_web_session_in_workload_mode(tmp_path, time_machine):
+    time_machine.move_to(datetime(2026, 1, 1, tzinfo=UTC), tick=False)
     config = _web_session_config(tmp_path)
     config = config.model_copy(
         update={
@@ -466,6 +611,7 @@ def test_internal_ext_authz_mints_token_for_web_session_in_workload_mode(tmp_pat
             "/ext-authz/apis/entities/v2/workspaces/default",
             cookies={"nhx_session": "session-handle"},
         )
+        authenticated = client.get("/authenticate", headers={"Authorization": response.headers["Authorization"]})
 
     assert response.status_code == 200
     _assert_no_principal_response_headers(response)
@@ -473,10 +619,13 @@ def test_internal_ext_authz_mints_token_for_web_session_in_workload_mode(tmp_pat
     assert authorization.startswith("Bearer ")
     claims = jwt.decode(authorization.removeprefix("Bearer "), options={"verify_signature": False})
     assert claims["sub"] == "user-1"
-    assert claims["aud"] == "nemo-helix"
+    assert claims["aud"] == "http://testserver"
     assert claims["nhx_actor_account_id"] == "account-1"
     assert claims["nhx_actor_aliases"] == ["user-1", "user@example.com"]
+    assert claims["scope"] == ["platform:read"]
     assert claims["exp"] - claims["iat"] == 60
+    assert authenticated.status_code == 200
+    assert authenticated.json()["principal"] == "user-1"
 
 
 @pytest.mark.parametrize("workload_mode", [False, True])
@@ -553,7 +702,7 @@ def test_authenticate_oidc_access_token_with_actor_returns_direct_principal_json
         },
         actor=ActorClaims(subject="service:jobs", groups=["system:serviceaccounts"]),
     )
-    resolved = ResolvedBearerToken(claims=claims, token_kind="oidc_access_token")
+    resolved = ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.OIDC_ACCESS_TOKEN)
 
     with (
         _test_client(config) as client,
@@ -929,7 +1078,7 @@ def test_authenticate_allows_same_kid_when_oidc_jwks_key_material_differs(tmp_pa
         scopes=[],
         raw_claims={},
     )
-    resolved = ResolvedBearerToken(claims=claims, token_kind="oidc_access_token")
+    resolved = ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.OIDC_ACCESS_TOKEN)
 
     with (
         _test_client(config, workload_token_exchange_service=service) as client,

@@ -40,7 +40,6 @@ export const CreateSampleAgentModal: FC<CreateSampleAgentModalProps> = ({
 
   const [model, setModel] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
-
   useEffect(() => () => abortRef.current?.abort(), []);
 
   const {
@@ -77,7 +76,9 @@ export const CreateSampleAgentModal: FC<CreateSampleAgentModalProps> = ({
       submitButtonText="Create"
       onSubmit={(e) => {
         e.preventDefault();
-        if (model) createSample(model);
+        if (model) {
+          createSample(model);
+        }
       }}
       disabled={isPending}
       loading={isPending}

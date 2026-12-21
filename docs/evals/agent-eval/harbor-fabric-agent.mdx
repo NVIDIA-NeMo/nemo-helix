@@ -22,8 +22,8 @@ metrics, and a per-trial container would add nothing.
 <Warning>
 
 Prerequisites are the Harbor runner's (Python ≥ 3.12, Docker, the `harbor` extra),
-Harbor `>=0.24,<0.25`, and Fabric `>=0.6.0,<0.7.0` (the checkout locks
-`0.6.0`), plus:
+Harbor `>=0.24,<0.25`, and Fabric `>=0.7.0,<0.8.0` (the checkout locks
+`0.7.0`), plus:
 
 - **`NVIDIA_API_KEY`** for build.nvidia.com, exported in the process that runs the evaluation.
 - A task image with **CPython and bash**. `NemoFabricAgent` installs Fabric and the harness into the
@@ -76,9 +76,16 @@ The config is used verbatim — harness, models, instructions, skills, MCP serve
 telemetry all come from it, and so does the agent's identity (`metadata.name`, the Relay `agent_name`).
 Harbor decides only where a trial lives: the workspace and artifact paths inside the container, the
 `text`/`message` runner schemas, and where Relay writes so the trajectory is collected with the trial.
-Upstream `FabricAgent`'s flat keywords that *describe* an agent (`fabric_adapter_id`,
-`fabric_system_instruction`, `fabric_max_turns`, …) are refused: build the whole config and pass it in.
-The install/run keywords (`fabric_package`, `fabric_workspace`, `fabric_config_bundle`, …) are unchanged.
+
+For `NemoFabricAgent` and `FabricInstalledAgent`, Helix rejects flat agent settings such as
+`agent_kwargs.fabric_telemetry`, `fabric_adapter_id` and `fabric_max_turns` at submission.
+Configure `telemetry` and `relay` inside `agent_kwargs.fabric_config`. For a
+[registered agent](#run-a-registered-agent), set `telemetry.enabled` in its definition.
+Installation and runtime options such as `fabric_package`, `fabric_workspace` and
+`fabric_config_bundle` still go in `agent_kwargs`.
+
+If you import the upstream `nemo_fabric.integrations.harbor:FabricAgent` directly, it accepts
+`agent_kwargs.fabric_telemetry` with the value `"relay"` or `"none"`.
 
 `agent_model_name`, when given, swaps `models.default.model` only; the endpoint and credential wiring
 stay the config's. Files the config refers to by relative path (`skills.paths`) resolve against
@@ -175,7 +182,7 @@ config = HarborRuntimeConfig(
     agent_import_path="nhx_evals_sdk.agent_eval.runtimes.harbor.fabric_installed_agent:FabricInstalledAgent",
     agent_kwargs={
         "fabric_config": fabric_config,
-        "fabric_package": "nemo-fabric[deepagents,relay]==0.6.0",
+        "fabric_package": "nemo-fabric[deepagents,relay]==0.7.0",
         "fabric_workspace": "/app",
     },
     # Standalone, an uppercase ref names the process env var directly: this reads NVIDIA_API_KEY.
@@ -257,7 +264,7 @@ async def main() -> None:
         agent_import_path="nhx_evals_sdk.agent_eval.runtimes.harbor.fabric_agent:NemoFabricAgent",
         agent_kwargs={
             "fabric_config": fabric_config,  # the mapping from "The agent" above
-            "fabric_package": "nemo-fabric[deepagents]==0.6.0",
+            "fabric_package": "nemo-fabric[deepagents]==0.7.0",
             "fabric_workspace": "/app",  # the task image's working directory
         },
         # Standalone, an uppercase ref names the process env var directly: this reads NVIDIA_API_KEY.
@@ -296,7 +303,7 @@ key travels through `env_secrets` instead. Inspect the persisted agent entry aft
   "import_path": "nhx_evals_sdk.agent_eval.runtimes.harbor.fabric_agent:NemoFabricAgent",
   "kwargs": {
     "fabric_config": {"metadata": {"name": "hello-world-deepagents"}, "harness": {"...": "..."}, "models": {"...": "..."}},
-    "fabric_package": "nemo-fabric[deepagents]==0.6.0",
+    "fabric_package": "nemo-fabric[deepagents]==0.7.0",
     "fabric_workspace": "/app"
   },
   "env": {"NVIDIA_API_KEY": "${NVIDIA_API_KEY}"}
@@ -324,7 +331,7 @@ Then reference it as `my-workspace/nvidia-api-key`:
     "source": {"import_path": "nhx_evals_sdk.agent_eval.runtimes.harbor.fabric_agent:NemoFabricAgent"},
     "agent_kwargs": {
       "fabric_config": {"metadata": {"name": "hello-world-deepagents"}, "harness": {"...": "..."}, "models": {"...": "..."}},
-      "fabric_package": "nemo-fabric[deepagents]==0.6.0",
+      "fabric_package": "nemo-fabric[deepagents]==0.7.0",
       "fabric_workspace": "/app"
     },
     "env_secrets": {
@@ -427,12 +434,16 @@ not declare is rejected. `env` is plain process environment, `secrets` binds an 
 Secrets entry by name (the value never enters the spec), and `model_provider_override.base_url` is the
 laptop case described above.
 
-One limitation inside the task container: a secret bound to a **stdio** MCP server through
-`mcp.<name>.secrets` reaches the agent's environment but not the server itself. On the host Fabric
-runner the resolver names it in the server's `env` as a `${NAME}` template and the runner fills it at
-launch; the runner inside a task container expands no templates, so for a Harbor target the template
-is dropped rather than handed to the server as a literal string. Use a network-transport server, or
-pass the value another way, until that runner learns to.
+A secret bound to a **stdio** MCP server through `mcp.<name>.secrets` reaches the server itself. A
+stdio server doesn't inherit the agent's environment, so the resolver names the secret in the server's
+`env` as a `${NAME}` template. Harbor puts the value in the environment of the Fabric runner inside the
+task container, and the runner fills the template in when it starts the server. With the Hermes harness
+(`nvidia.fabric.hermes`), the runner leaves the template to Hermes, which fills it in itself when it
+starts the server: Hermes writes each server's `env` to a file the trial's logs keep. The spec, Harbor's
+job files and the trial's logs keep only the template. A template that names a variable the job doesn't
+set is refused at submit, or, in a local SDK run, when `HarborRuntimeConfig` is built: bind it in the
+target's `env_secrets` (`HarborRuntimeConfig.env_secrets` locally), or in `env_vars` for a value that
+isn't secret.
 
 ## Next steps
 

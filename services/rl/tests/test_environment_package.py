@@ -64,13 +64,22 @@ def test_write_adapter_package_layout(tmp_path: Path) -> None:
     wheels = tmp_path / "src_wheels"
     wheels.mkdir()
     (wheels / "fake-1.0.0-py3-none-any.whl").write_bytes(b"PK\x03\x04")
+    pool = tmp_path / "src_pool"
+    pool.mkdir()
+    (pool / "VENDORED_SERVER_LOCKS.txt").write_text("simple_agent\n", encoding="utf-8")
+    (pool / "fake-0.9.tar.gz").write_bytes(b"x")
 
     env_root = tmp_path / "env"
     manifest = write_adapter_wheels_package(
         out_dir=env_root,
         hub_id="primeintellect/ascii-tree",
         wheels_src=wheels,
+        server_wheels_src=pool,
     )
+    assert sorted(p.name for p in (env_root / "server-wheels").iterdir()) == [
+        "VENDORED_SERVER_LOCKS.txt",
+        "fake-0.9.tar.gz",
+    ]
     assert (env_root / "nemo-environment.yaml").is_file()
     assert (env_root / "configs" / "verifiers_agent.yaml").is_file()
     assert list((env_root / "wheels").glob("*.whl"))
@@ -1411,6 +1420,29 @@ def test_setuptools_override_keeps_the_pkg_resources_ceiling(tmp_path: Path) -> 
     overrides, _constraints = rl_dependency_policy(rl)
 
     assert overrides == ["setuptools<81,>=80.10.2", "fastapi[standard]>=0.133.0,<0.137.0"]
+
+
+def test_rl_dependency_policy_skips_package_scoped_overrides(tmp_path: Path) -> None:
+    from nhx.rl.tasks.environment.convert import rl_dependency_policy
+
+    rl = tmp_path / "RL"
+    rl.mkdir()
+    (rl / "pyproject.toml").write_text(
+        """
+[tool.uv]
+override-dependencies = [
+  "setuptools>=80.10.2",
+  { package = { name = "vllm", version = "0.29.0" }, dependencies = ["flashinfer-python==0.6.18.post1"] },
+]
+constraint-dependencies = ["urllib3>=2.7.0"]
+""",
+        encoding="utf-8",
+    )
+
+    overrides, constraints = rl_dependency_policy(rl)
+
+    assert overrides == ["setuptools<81,>=80.10.2"]
+    assert constraints == ["urllib3>=2.7.0"]
 
 
 def test_rl_dependency_policy_rejects_a_checkout_without_uv_limits(tmp_path: Path) -> None:

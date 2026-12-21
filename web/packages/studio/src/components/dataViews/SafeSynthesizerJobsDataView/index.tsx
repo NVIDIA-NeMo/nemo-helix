@@ -3,7 +3,8 @@
 
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import { withOperators } from '@nemo/common/src/api/filterOperators';
-import { CancelJobModal } from '@nemo/common/src/components/CancelJobModal';
+import { CancelConfirmationModal } from '@nemo/common/src/components/CancelConfirmationModal';
+import { CANCEL_JOB_DESCRIPTION } from '@nemo/common/src/components/CancelConfirmationModal/constants';
 import { dateTimeFilter } from '@nemo/common/src/components/DataView/dateTimeFilter';
 import type * as DataView from '@nemo/common/src/components/DataView/internal';
 import {
@@ -11,15 +12,17 @@ import {
   ROW_SELECTION_COLUMN_SIZE,
   StudioDataView,
 } from '@nemo/common/src/components/DataView/StudioDataView';
+import { DeleteConfirmationModal } from '@nemo/common/src/components/DeleteConfirmationModal';
 import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
 import { ErrorPanel } from '@nemo/common/src/components/ErrorPanel';
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { QuickActionsMenuRoot } from '@nemo/common/src/components/QuickActionsMenu/QuickActionsMenuRoot';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import { ScoreGauge } from '@nemo/common/src/components/ScoreGauge';
 import { StatusBadge } from '@nemo/common/src/components/StatusBadge';
 import { JOB_POLLING_INTERVAL_MS } from '@nemo/common/src/constants';
 import { useAnnounceCancellation } from '@nemo/common/src/hooks/useAnnounceCancellation';
-import { useRowNavigation } from '@nemo/common/src/hooks/useRowNavigation';
+import { useRowLinks } from '@nemo/common/src/hooks/useRowNavigation';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import { getSortParam } from '@nemo/common/src/utils/query';
 import { Trash } from '@nemo/icons/icons';
@@ -35,10 +38,12 @@ import type {
   GenerateJobsSortField,
 } from '@nemo/sdk/generated/safe-synthesizer/schema';
 import { Button, Stack } from '@nvidia/foundations-react-core';
-import { BulkDeleteModal } from '@studio/components/BulkDeleteModal';
-import { isCancellableJob } from '@studio/components/dataViews/SafeSynthesizerJobsDataView/utils';
+import {
+  isCancellableJob,
+  isDeletableJob,
+} from '@studio/components/dataViews/SafeSynthesizerJobsDataView/utils';
 import { FilesetFilePreviewLink } from '@studio/components/SafeSynthesizerFilesetPreview/FilesetFilePreviewLink';
-import { STATUS_FILTER_OPTIONS } from '@studio/constants/platformJobs';
+import { getDeleteJobsDescription, STATUS_FILTER_OPTIONS } from '@studio/constants/platformJobs';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import {
   getNewSafeSynthesizerRoute,
@@ -47,13 +52,15 @@ import {
 } from '@studio/routes/utils';
 import { keepPreviousData, useQueries, useQueryClient } from '@tanstack/react-query';
 import { type ComponentProps, type FC, useCallback, useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router';
+import { useNavigate } from 'react-router';
 
 type GenerateJobWithId = GenerateJob & { id: string };
 
 export const GenerateJobsDataView: FC = () => {
   const navigate = useNavigate();
-  const openRow = useRowNavigation();
+  const rowLinks = useRowLinks((row: GenerateJobWithId) =>
+    row.name ? getGenerateJobRoute(workspace, row.name) : undefined
+  );
   const workspace = useWorkspaceFromPath();
   const queryClient = useQueryClient();
 
@@ -74,15 +81,15 @@ export const GenerateJobsDataView: FC = () => {
     },
   });
 
-  const handleDeleteJobs = async (jobsToDelete: GenerateJob[]) => {
-    const invalid = jobsToDelete.filter((job) => !job.workspace || !job.name);
+  const handleDeleteJobs = async () => {
+    const invalid = deleteJobs.filter((job) => !job.workspace || !job.name);
     if (invalid.length > 0) {
       throw new Error(
         `Cannot delete ${invalid.length} job${invalid.length !== 1 ? 's' : ''}: missing workspace or name.`
       );
     }
     await Promise.all(
-      jobsToDelete.map(async (job) => {
+      deleteJobs.map(async (job) => {
         try {
           await deleteJobMutation.mutateAsync({ workspace: job.workspace!, name: job.name });
         } catch (error) {
@@ -92,6 +99,7 @@ export const GenerateJobsDataView: FC = () => {
         }
       })
     );
+    return true;
   };
 
   // Cancel job mutation
@@ -182,7 +190,7 @@ export const GenerateJobsDataView: FC = () => {
   }, [jobsWithIds]);
 
   const hasActiveFilters =
-    !!dataViewState.debouncedSearchBar || dataViewState.debouncedColumnFilters.length > 0;
+    !!dataViewState.searchBar.state || dataViewState.columnFiltering.state.length > 0;
 
   // Column definitions
   const makeColumns: ComponentProps<typeof StudioDataView<GenerateJobWithId>>['makeColumns'] =
@@ -301,16 +309,17 @@ export const GenerateJobsDataView: FC = () => {
                       },
                     ]
                   : []),
-                ...(isCancellableJob(row.original.status)
-                  ? [
-                      {
-                        label: 'Cancel',
-                        onSelect: () => setCancelTarget(row.original),
-                      },
-                    ]
-                  : []),
               ]}
-              deleteAction={{ onSelect: () => setDeleteJobs([row.original]) }}
+              cancelAction={
+                isCancellableJob(row.original.status)
+                  ? { onSelect: () => setCancelTarget(row.original) }
+                  : undefined
+              }
+              deleteAction={
+                isDeletableJob(row.original.status)
+                  ? { onSelect: () => setDeleteJobs([row.original]) }
+                  : undefined
+              }
             />
           ),
         }),
@@ -326,11 +335,7 @@ export const GenerateJobsDataView: FC = () => {
         dataViewState={dataViewState}
         searchField="name"
         makeColumns={makeColumns}
-        onRowClick={(row: GenerateJobWithId, _index, event) => {
-          if (row.name) {
-            openRow(event, getGenerateJobRoute(workspace, row.name));
-          }
-        }}
+        {...rowLinks}
         renderBulkActions={({ selectedRows }) => (
           <Button
             kind="tertiary"
@@ -388,23 +393,28 @@ export const GenerateJobsDataView: FC = () => {
         }}
       />
 
-      <BulkDeleteModal
-        items={deleteJobs}
-        open={deleteJobs.length > 0}
-        onDelete={handleDeleteJobs}
-        title={(count) => `Delete ${count} Safe Synthesizer Job${count !== 1 ? 's' : ''}`}
-        onClose={() => {
-          setDeleteJobs([]);
-          dataViewState.rowSelection.set({});
-        }}
-      />
+      {deleteJobs.length > 0 && (
+        <DeleteConfirmationModal
+          open
+          entity="Safe Synthesizer job"
+          ids={deleteJobs.map((job) => job.name)}
+          description={getDeleteJobsDescription(deleteJobs.length)}
+          onDelete={handleDeleteJobs}
+          onClose={() => {
+            setDeleteJobs([]);
+            dataViewState.rowSelection.set({});
+          }}
+        />
+      )}
 
       {cancelTarget && (
-        <CancelJobModal
+        <CancelConfirmationModal
           open
-          jobName={cancelTarget.name ?? ''}
+          entity="Safe Synthesizer job"
+          id={cancelTarget.name ?? ''}
+          description={CANCEL_JOB_DESCRIPTION}
           onClose={() => setCancelTarget(undefined)}
-          onConfirm={async () => {
+          onCancel={async () => {
             if (cancelTarget.workspace && cancelTarget.name) {
               await cancelJobMutation.mutateAsync({
                 workspace: cancelTarget.workspace,

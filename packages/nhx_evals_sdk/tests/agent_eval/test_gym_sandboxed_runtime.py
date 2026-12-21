@@ -98,7 +98,7 @@ class _FakeHost:
                     # caller failed to send would hide exactly the bug this mirrors.
                     NG_ROLLOUT_INDEX: example.get(NG_ROLLOUT_INDEX),
                     "reward": rewards.get(example[NG_TASK_INDEX], 1.0),
-                    "response": f"answer-{example[NG_TASK_INDEX]}",
+                    "response": {"output": f"answer-{example[NG_TASK_INDEX]}"},
                     **({MODEL_CALLS_RESULT_KEY: self._model_calls} if self._model_calls else {}),
                 }
                 for example in self.posted
@@ -148,6 +148,22 @@ async def test_the_examples_posted_carry_the_index_we_stamped(tasks, tmp_path, m
 
     assert [example[NG_TASK_INDEX] for example in host.posted] == [0, 1]
     assert all("responses_create_params" in example for example in host.posted)
+
+
+async def test_mcqa_preserves_bundled_route_and_defaults_only_unassigned_rows(tmp_path, monkeypatch) -> None:
+    dataset = tmp_path / "mcqa.jsonl"
+    row = {"task_source": "mcqa", "responses_create_params": {"input": "Choose A or B"}}
+    bundled = {**row, "agent_ref": {"name": "mcqa_simple_agent"}}
+    dataset.write_text(json.dumps(bundled) + "\n" + json.dumps(row) + "\n")
+    host = _FakeHost()
+    runner = runner_against(host, monkeypatch, agent_ref_name="simple_agent")
+
+    await runner.run_tasks(discover_gym_tasks(dataset), AgentEvalRunConfig(work_dir=tmp_path))
+
+    assert [(r["task_source"], r["agent_ref"]["name"]) for r in host.posted] == [
+        ("mcqa", "mcqa_simple_agent"),
+        ("mcqa", "simple_agent"),
+    ]
 
 
 async def test_each_repeat_becomes_its_own_trial(tasks, tmp_path, monkeypatch) -> None:
@@ -421,7 +437,7 @@ async def test_a_gym_failure_record_is_a_failed_trial_not_a_zero_score(tasks, tm
         "_ng_failure_class": "remote_agent_error",
         "error": "RuntimeError: customer workload failed",
     }
-    _host_answering(monkeypatch, {0: {"reward": 0.0, "response": "answer-0"}, 1: failure})
+    _host_answering(monkeypatch, {0: {"reward": 0.0, "response": {"output": "answer-0"}}, 1: failure})
     runner = SandboxedGymAgentTaskRunner(config=SandboxedGymRuntimeConfig(rollout_url=ROLLOUT_URL))
 
     trials = await runner.run_tasks(tasks, AgentEvalRunConfig(work_dir=tmp_path))
@@ -441,6 +457,67 @@ async def test_a_gym_failure_record_is_a_failed_trial_not_a_zero_score(tasks, tm
     assert failed.evidence.require("rollout_failures").ref == str(tmp_path / "gym_run" / "rollouts_failures.jsonl")
 
 
+@pytest.mark.parametrize("scoring", ["gym", "external"])
+async def test_marked_failure_preserves_diagnostics_and_only_scores_in_gym(tasks, tmp_path, monkeypatch, scoring):
+    from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
+    from nhx_evals_sdk.metrics.string_check import StringCheckMetric
+
+    failure = {
+        "reward": 0.0,
+        "mask_sample": True,
+        "_ng_failure_class": "model_timeout",
+        "_ng_failure_counts_as_zero": True,
+        "error": "timed out",
+    }
+    _host_answering(monkeypatch, {0: failure, 1: {"reward": 1.0, "response": {"output": "answer"}}})
+    runner = SandboxedGymAgentTaskRunner(config=SandboxedGymRuntimeConfig(rollout_url=ROLLOUT_URL, scoring=scoring))
+    trials = await runner.run_tasks(tasks, AgentEvalRunConfig(work_dir=tmp_path))
+    failed = next(trial for trial in trials if trial.task_id == tasks[0].id)
+    assert failed.status == AgentEvalTrialStatus.FAILED
+    assert failed.error == TrialError(type="model_timeout", message="timed out")
+    assert failed.metadata["reward"] is None
+    assert failed.metadata[GYM_FAILURE_RECORD]["_ng_failure_counts_as_zero"] is True
+    check = StringCheckMetric(operation="equals", left_template="a", right_template="a")
+    tasks[0] = tasks[0].model_copy(update={"metrics": [*tasks[0].metrics, check]})
+    result = await AgentEvaluator().run(tasks=tasks, trials=trials)
+    scores = [score for score in result.scores if score.trial_id == failed.id]
+    assert len(scores) == 2
+    assert [(s.metric_type, o.value) for s in scores for o in s.outputs] == (
+        [("gym_reward", 0.0)] if scoring == "gym" else []
+    )
+
+
+async def test_a_routed_run_failure_is_a_failed_trial_that_names_its_cause(tasks, tmp_path, monkeypatch) -> None:
+    """What Gym 0.7 builds for a failed agent `/run` once the host routes failures: no reward, no response.
+
+    Gym's message is the transport error, which names only the status and URL; the cause is in the reply
+    the agent's server sent, here the Inference Gateway refusing a missing image.
+    """
+    cause = '{"detail":"Image file default/finance-ocr-test#images/missing.png not found."}'
+    failure = {
+        "_ng_failure_class": "agent_run_error",
+        "_ng_failure_type": "ClientResponseError",
+        "_ng_failure_message": "500, message='Internal Server Error', url='http://127.0.0.1:5106/run'",
+        "_ng_failure_http_status": 500,
+        "_ng_failure_response_body": cause,
+    }
+    _host_answering(monkeypatch, {0: {"reward": 1.0, "response": {"output": "answer-0"}}, 1: failure})
+    runner = SandboxedGymAgentTaskRunner(config=SandboxedGymRuntimeConfig(rollout_url=ROLLOUT_URL))
+
+    trials = await runner.run_tasks(tasks, AgentEvalRunConfig(work_dir=tmp_path))
+
+    by_task = {trial.task_id: trial for trial in trials}
+    scored, failed = by_task[tasks[0].id], by_task[tasks[1].id]
+    assert scored.status == AgentEvalTrialStatus.COMPLETED
+    assert scored.metadata["reward"] == 1.0
+    assert failed.status == AgentEvalTrialStatus.FAILED
+    assert failed.metadata["reward"] is None
+    assert failed.error is not None
+    assert failed.error.type == "ClientResponseError"
+    assert failed.error.message is not None
+    assert "missing.png not found" in failed.error.message
+
+
 async def test_a_kill_shaped_gym_record_keeps_its_diagnosis(tasks, tmp_path, monkeypatch) -> None:
     """Gym drops a kill-shaped failure so it can retry it on resume; nothing retries it here.
 
@@ -449,7 +526,7 @@ async def test_a_kill_shaped_gym_record_keeps_its_diagnosis(tasks, tmp_path, mon
     _host_answering(
         monkeypatch,
         {
-            0: {"reward": 1.0, "response": "answer-0"},
+            0: {"reward": 1.0, "response": {"output": "answer-0"}},
             1: {"_ng_failure_class": "oom", "_ng_no_persist": True, "_ng_failure_message": "OOMKilled"},
         },
     )
@@ -637,3 +714,50 @@ async def test_a_503_bootstrap_failure_renders_the_envelope_it_carried(tasks, tm
     assert "gym host output" in message, "the tail must be labelled, not left as raw JSON"
     assert "bootstrap line 0" in message, "the oldest line is where the traceback starts"
     assert "bootstrap line 79" in message
+
+
+@pytest.mark.parametrize("injected", [False, True])
+@pytest.mark.parametrize("scoring", ["gym", "external"])
+async def test_execute_only_selection_and_protocol_failure(tmp_path, monkeypatch, injected, scoring):
+    dataset = tmp_path / "dataset.jsonl"
+    dataset.write_text("".join(json.dumps({"responses_create_params": {"input": str(i)}}) + "\n" for i in range(3)))
+    tasks = discover_gym_tasks(dataset)
+    completion = {
+        "response": {"output": "Paris"},
+        "score": 0.8,
+        "execute_only": True,
+        "reward_components": {"correctness": 0.6},
+    }
+    records = {
+        0: completion,
+        1: {**completion, "reward": 0.0},
+        2: {
+            "_ng_failure_class": "environment_protocol_violation",
+            "_ng_failure_type": "InvalidRolloutResult",
+            "_ng_failure_terminal": True,
+            "_ng_failure_message": "invalid reward",
+        },
+    }
+    _host_answering(monkeypatch, records)
+
+    async def collect(examples):
+        return [{**row, **records[row[NG_TASK_INDEX]]} for row in examples]
+
+    runner = SandboxedGymAgentTaskRunner(
+        config=SandboxedGymRuntimeConfig(rollout_url=ROLLOUT_URL, scoring=scoring, reward_key="score"),
+        collect=collect if injected else None,
+    )
+    unscored, scored, invalid = await runner.run_tasks(tasks, AgentEvalRunConfig(work_dir=tmp_path))
+    for trial in (unscored, scored):
+        assert trial.status == AgentEvalTrialStatus.COMPLETED and trial.error is None
+        assert trial.output is not None and trial.output.response == {"output": "Paris"}
+    assert unscored.metadata["reward"] is None and "reward_components" not in unscored.metadata
+    assert scored.metadata["reward"] == (0.8 if scoring == "gym" else None)
+    assert scored.metadata.get("reward_components") == ({"correctness": 0.6} if scoring == "gym" else None)
+    assert invalid.status == AgentEvalTrialStatus.FAILED
+    assert invalid.output is not None and invalid.output.response is None
+    assert (
+        invalid.error is not None
+        and invalid.error.type == "InvalidRolloutResult"
+        and invalid.metadata["reward"] is None
+    )

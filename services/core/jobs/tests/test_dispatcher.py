@@ -12,10 +12,13 @@ import gc
 import re
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from typing import TypeVar
+from typing import Any, TypeVar
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
+from nemo_helix_plugin.client.errors import NotFoundError as ClientNotFoundError
+from nemo_helix_plugin.client.errors import PermissionDeniedError as ClientPermissionDeniedError
 from nemo_helix_plugin.entity_naming import NAME_MAX_LENGTH, NAME_PATTERN
 from nemo_helix_plugin.files.types import CreateFilesetRequest
 from nemo_helix_plugin.jobs.constants import PERSISTENT_JOB_STORAGE_PATH_ENVVAR
@@ -53,13 +56,19 @@ from nhx.core.jobs.app.constants import (
 from nhx.core.jobs.app.dispatcher import (
     JobDeletionConflictError,
     JobDispatcher,
+    JobEnvironmentValidationError,
     JobOperationConflictError,
+    JobSecretValidationError,
+    JobSetupFailedError,
     JobStatusUpdateSkippedError,
     JobStorageReclaimPendingError,
+    StateTransitionConflictError,
+    create_platform_job_response,
     generate_job_name,
 )
 from nhx.core.jobs.app.schemas import (
     HelixJobEnvironmentVariable,
+    HelixJobSecretEnvironmentVariableRef,
     HelixJobStepSpec,
     StepLifecycle,
 )
@@ -363,6 +372,64 @@ async def test_cancel_request_does_not_finalize_running_task(mock_dispatcher, mo
     assert (await mock_store.get_by_id(HelixJobStep, step.id)).status == HelixJobStatus.CANCELLING
 
 
+async def created_step_test_data(store: EntityClient, job_name: str) -> tuple[str, HelixJobStep]:
+    """A job whose current attempt and only step are still created, as just submitted."""
+    _, job_name, attempt_id, step_id, _, _ = await create_test_job_data(store, job_name)
+    attempt = await store.get_by_id(HelixJobAttempt, attempt_id)
+    attempt.status = HelixJobStatus.CREATED
+    await store.update(attempt)
+    step = await store.get_by_id(HelixJobStep, step_id)
+    step.status = HelixJobStatus.CREATED
+    return job_name, await store.update(step)
+
+
+@pytest.mark.asyncio
+async def test_cancel_of_created_job_cancels_it_directly(mock_dispatcher, mock_store):
+    job_name, step = await created_step_test_data(mock_store, "created-cancel-job")
+
+    await mock_dispatcher.cancel_job(job_name, DEFAULT_WORKSPACE)
+
+    assert (await mock_store.get_by_id(HelixJobStep, step.id)).status == HelixJobStatus.CANCELLED
+
+
+@pytest.mark.asyncio
+async def test_cancel_takes_the_stopping_path_when_scheduler_starts_the_step_after_the_read(
+    mock_dispatcher, mock_store
+):
+    # cancel_job reads the steps without the job lock. If the scheduler starts the workload and
+    # persists PENDING after that read, writing CANCELLED directly would skip CANCELLING, the
+    # only status the reconciler stops a workload from.
+    job_name, created_step = await created_step_test_data(mock_store, "started-after-read-job")
+    read_steps = mock_dispatcher._list_all_entities
+    stale_read_pending = True
+
+    async def list_then_scheduler_starts_step(entity_type, **kwargs):
+        nonlocal stale_read_pending
+        entities = await read_steps(entity_type, **kwargs)
+        if entity_type is HelixJobStep and stale_read_pending:
+            stale_read_pending = False
+            await mock_dispatcher.update_job_status_from_step(created_step, HelixJobStatus.PENDING)
+        return entities
+
+    with patch.object(mock_dispatcher, "_list_all_entities", side_effect=list_then_scheduler_starts_step):
+        await mock_dispatcher.cancel_job(job_name, DEFAULT_WORKSPACE)
+
+    assert (await mock_store.get_by_id(HelixJobStep, created_step.id)).status == HelixJobStatus.CANCELLING
+
+
+@pytest.mark.asyncio
+async def test_update_with_expected_status_rejects_a_step_that_moved(mock_dispatcher, mock_store):
+    _, step = await created_step_test_data(mock_store, "expected-status-job")
+    await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.PENDING)
+
+    with pytest.raises(StateTransitionConflictError):
+        await mock_dispatcher.update_job_status_from_step(
+            step, HelixJobStatus.CANCELLED, expected_status=HelixJobStatus.CREATED
+        )
+
+    assert (await mock_store.get_by_id(HelixJobStep, step.id)).status == HelixJobStatus.PENDING
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("final_status", [HelixJobStatus.CANCELLED, HelixJobStatus.ERROR])
 async def test_repeat_cancel_repairs_only_current_attempt_tasks(mock_dispatcher, mock_store, final_status):
@@ -653,6 +720,10 @@ async def test_rerun_completes_pending_child_cleanup_before_archiving(mock_dispa
     attempt = await mock_store.get_by_id(HelixJobAttempt, step.attempt_id)
     attempt.status = final_status
     await mock_store.update(attempt)
+    # A legacy attempt still relies on the Job's identity until the rerun can proceed.
+    owner = AuthContext(principal_id="owner@example.com")
+    job = await mock_store.get_by_id(HelixJob, attempt.job)
+    await mock_store.update(job.with_auth_context(owner))
     original_update = mock_store.update
 
     async def fail_cleanup(entity, *args, **kwargs):
@@ -668,8 +739,10 @@ async def test_rerun_completes_pending_child_cleanup_before_archiving(mock_dispa
 
     current_attempt = await mock_dispatcher.get_current_attempt(job_name, step.workspace)
     assert current_attempt.id == step.attempt_id
-    rerun = await mock_dispatcher.rerun_job(job_name, step.workspace)
+    assert current_attempt.auth_context is None
+    rerun = await mock_dispatcher.rerun_job(job_name, step.workspace, auth_context=AuthContext(principal_id="other"))
     assert rerun.attempt_id != step.attempt_id
+    assert (await mock_store.get_by_id(HelixJobAttempt, step.attempt_id)).auth_context == owner
     assert rerun.status == HelixJobStatus.CREATED
     assert (await mock_store.get_by_id(HelixJobTask, task.id)).status == final_status
     assert (await mock_store.get_by_id(HelixJobStep, step.id)).status_details[JOB_TASK_CLEANUP_PENDING_KEY] is False
@@ -708,12 +781,18 @@ async def test_delete_job_success(mock_dispatcher: JobDispatcher, mock_store: En
     deleted = await mock_dispatcher.delete_job(job_name, DEFAULT_WORKSPACE)
     assert deleted is True
 
-    # Verify all data is deleted
-    await verify_job_data_exists(mock_store, job_id, should_exist=False)
-    assert await count_entities(mock_store, HelixJobAttempt, {"job": job_id}) == 0
-    assert await count_entities(mock_store, HelixJobStep, {"attempt_id": attempt_id}) == 0
-    assert await count_entities(mock_store, HelixJobTask, {"step_id": step_id}) == 0
-    assert await count_entities(mock_store, HelixJobResult, {"job": job_id}) == 0
+    # The endpoint retains the owner and children until controller cleanup.
+    await verify_job_data_exists(mock_store, job_id, should_exist=True)
+    assert await count_entities(mock_store, HelixJobAttempt, {"job": job_id}) == 1
+    assert await count_entities(mock_store, HelixJobStep, {"attempt_id": attempt_id}) == 1
+    assert await count_entities(mock_store, HelixJobTask, {"step_id": step_id}) == 1
+    assert await count_entities(mock_store, HelixJobResult, {"job": job_id}) == 1
+
+    owner = await mock_store.get_by_id(HelixJob, job_id)
+    assert owner.status == HelixJobStatus.DELETION_PENDING
+    version = owner.db_version
+    assert await mock_dispatcher.delete_job(job_id, DEFAULT_WORKSPACE)
+    assert (await mock_store.get_by_id(HelixJob, job_id)).db_version == version
 
 
 @pytest.mark.asyncio
@@ -728,11 +807,14 @@ async def test_delete_job_multiple_jobs(mock_dispatcher: JobDispatcher, mock_sto
     assert deleted is True
 
     # Verify job-1 is deleted but job-2 remains
-    await verify_job_data_exists(mock_store, job1_id, should_exist=False)
+    await verify_job_data_exists(mock_store, job1_id, should_exist=True)
     await verify_job_data_exists(mock_store, job2_id, should_exist=True)
 
     # Verify job2's related data still exists
     assert await count_entities(mock_store, HelixJobAttempt, {"job": job2_id}) == 1
+
+    assert (await mock_store.get_by_id(HelixJob, job1_id)).status == HelixJobStatus.DELETION_PENDING
+    assert (await mock_store.get_by_id(HelixJob, job2_id)).status != HelixJobStatus.DELETION_PENDING
 
 
 @pytest.mark.asyncio
@@ -744,25 +826,29 @@ async def test_delete_job_nonexistent_job(mock_dispatcher: JobDispatcher):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("active_attempt", [False, True])
 async def test_delete_job_non_terminal_job_raises_without_deleting_data(
     mock_dispatcher: JobDispatcher,
     mock_store: EntityClient,
     mock_files_client,
+    active_attempt: bool,
 ):
     """Deleting an active job is refused before metadata or fileset cleanup."""
     job_id, job_name, attempt_id, step_id, _, _ = await create_test_job_data(mock_store, "active-delete-test-job")
 
     attempt = await mock_store.get_by_id(HelixJobAttempt, attempt_id)
-    attempt.status = HelixJobStatus.ACTIVE
+    attempt.status = HelixJobStatus.ACTIVE if active_attempt else HelixJobStatus.COMPLETED
     await mock_store.update(attempt)
 
     step = await mock_store.get_by_id(HelixJobStep, step_id)
     step.status = HelixJobStatus.ACTIVE
     await mock_store.update(step)
 
-    with pytest.raises(JobDeletionConflictError, match="Cancel the job and wait"):
+    with pytest.raises(JobDeletionConflictError, match="Cancel the job and wait") as conflict:
         await mock_dispatcher.delete_job(job_name, DEFAULT_WORKSPACE)
 
+    if not active_attempt:
+        assert f"step '{step.name}' is 'active'" in str(conflict.value)
     await verify_job_data_exists(mock_store, job_id, should_exist=True)
     assert await count_entities(mock_store, HelixJobAttempt, {"job": job_id}) == 1
     assert await count_entities(mock_store, HelixJobStep, {"attempt_id": attempt_id}) == 1
@@ -772,12 +858,12 @@ async def test_delete_job_non_terminal_job_raises_without_deleting_data(
 
 
 @pytest.mark.asyncio
-async def test_delete_job_deletes_related_entities_across_all_pages(
+async def test_delete_job_checks_all_pages_and_retains_children_for_cleanup(
     mock_dispatcher: JobDispatcher,
     mock_store: EntityClient,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """Deleting a terminal job visits every attempt, step, task, and result page."""
+    """Deletion checks every Attempt and Step page and retains the tree for cleanup."""
     from nhx.core.jobs.app import dispatcher as dispatcher_module
 
     monkeypatch.setattr(dispatcher_module, "_DELETE_PAGE_SIZE", 1)
@@ -838,205 +924,60 @@ async def test_delete_job_deletes_related_entities_across_all_pages(
         (HelixJobResult, result_id),
         (HelixJobResult, second_result.id),
     ):
-        with pytest.raises(EntityNotFoundError):
-            await mock_store.get_by_id(entity_type, entity_id)
+        assert await mock_store.get_by_id(entity_type, entity_id) is not None
+
+    assert (await mock_store.get_by_id(HelixJob, job_id)).status == HelixJobStatus.DELETION_PENDING
 
 
 @pytest.mark.asyncio
-async def test_delete_job_serializes_with_rerun_job(
-    mock_dispatcher: JobDispatcher,
-    mock_store: EntityClient,
-    mock_files_client,
-):
-    """A rerun request cannot create a new attempt while deletion is cleaning up."""
-    _, job_name, _, _, _, _ = await create_test_job_data(mock_store, "delete-rerun-lock-test-job")
-    other_dispatcher = JobDispatcher(store=mock_store, files=mock_files_client, secrets=AsyncMock())
-
-    delete_started = asyncio.Event()
-    allow_delete = asyncio.Event()
-    original_delete_by_id = mock_store.delete_by_id
-
-    async def blocking_delete_by_id(entity_type, entity_id):
-        if entity_type is HelixJobResult and not delete_started.is_set():
-            delete_started.set()
-            await allow_delete.wait()
-        return await original_delete_by_id(entity_type, entity_id)
-
-    with patch.object(mock_store, "delete_by_id", side_effect=blocking_delete_by_id):
-        delete_task = asyncio.create_task(mock_dispatcher.delete_job(job_name, DEFAULT_WORKSPACE))
-        rerun_task = None
-        try:
-            await wait_until_reached(delete_started, delete_task)
-
-            rerun_task = asyncio.create_task(other_dispatcher.rerun_job(job_name, DEFAULT_WORKSPACE))
-            await asyncio.sleep(0.05)
-            assert not rerun_task.done()
-
-            allow_delete.set()
-            assert await delete_task is True
-            assert await rerun_task is None
-        finally:
-            allow_delete.set()
-            if rerun_task is not None:
-                await asyncio.gather(delete_task, rerun_task, return_exceptions=True)
-            else:
-                await asyncio.gather(delete_task, return_exceptions=True)
+async def test_deletion_pending_blocks_rerun(mock_dispatcher: JobDispatcher, mock_store: EntityClient):
+    job_id, job_name, _, _, _, _ = await create_test_job_data(mock_store, "delete-rerun")
+    assert await mock_dispatcher.delete_job(job_name, DEFAULT_WORKSPACE)
+    with pytest.raises(JobOperationConflictError, match="pending"):
+        await mock_dispatcher.rerun_job(job_id, DEFAULT_WORKSPACE)
+    assert (await mock_store.get_by_id(HelixJob, job_id)).status == HelixJobStatus.DELETION_PENDING
 
 
 @pytest.mark.asyncio
-async def test_delete_job_serializes_with_same_name_create(
-    mock_dispatcher: JobDispatcher,
-    mock_store: EntityClient,
-    mock_files_client,
-    sample_platform_job_request: CreateHelixJobRequest,
+async def test_deletion_pending_holds_the_job_name(
+    mock_dispatcher: JobDispatcher, mock_store: EntityClient, sample_platform_job_request: CreateHelixJobRequest
 ):
-    """A same-name create waits until delete finishes all cleanup for the old job."""
-    job_id, job_name, _, _, _, _ = await create_test_job_data(mock_store, "delete-create-lock-test-job")
-    other_dispatcher = JobDispatcher(store=mock_store, files=mock_files_client, secrets=AsyncMock())
-    create_request = sample_platform_job_request.model_copy(update={"name": job_name})
-
-    delete_started = asyncio.Event()
-    allow_delete = asyncio.Event()
-    original_delete_by_id = mock_store.delete_by_id
-
-    async def blocking_delete_by_id(entity_type, entity_id):
-        if entity_type is HelixJobResult and not delete_started.is_set():
-            delete_started.set()
-            await allow_delete.wait()
-        return await original_delete_by_id(entity_type, entity_id)
-
-    with patch.object(mock_store, "delete_by_id", side_effect=blocking_delete_by_id):
-        delete_task = asyncio.create_task(mock_dispatcher.delete_job(job_name, DEFAULT_WORKSPACE))
-        create_task = None
-        try:
-            await wait_until_reached(delete_started, delete_task)
-
-            create_task = asyncio.create_task(other_dispatcher.create_job(create_request, DEFAULT_WORKSPACE))
-            await asyncio.sleep(0.05)
-            assert not create_task.done()
-
-            allow_delete.set()
-            assert await delete_task is True
-            recreated = await create_task
-        finally:
-            allow_delete.set()
-            if create_task is not None:
-                await asyncio.gather(delete_task, create_task, return_exceptions=True)
-            else:
-                await asyncio.gather(delete_task, return_exceptions=True)
-
-    await verify_job_data_exists(mock_store, job_id, should_exist=False)
-    assert recreated.name == job_name
-    assert recreated.id != job_id
+    job_id, job_name, _, _, _, _ = await create_test_job_data(mock_store, "delete-create")
+    assert await mock_dispatcher.delete_job(job_name, DEFAULT_WORKSPACE)
+    with pytest.raises(ValueError, match="already exists"):
+        await mock_dispatcher.create_job(
+            sample_platform_job_request.model_copy(update={"name": job_name}), DEFAULT_WORKSPACE
+        )
+    assert (await mock_store.get_by_id(HelixJob, job_id)).status == HelixJobStatus.DELETION_PENDING
 
 
 @pytest.mark.asyncio
-async def test_delete_job_serializes_with_task_creation(
-    mock_dispatcher: JobDispatcher,
-    mock_store: EntityClient,
-    mock_files_client,
-):
-    """A task update cannot create a late child row after delete cleanup starts."""
-    job_id, job_name, _, step_id, _, _ = await create_test_job_data(mock_store, "delete-task-lock-test-job")
+async def test_deletion_pending_blocks_task_creation(mock_dispatcher: JobDispatcher, mock_store: EntityClient):
+    job_id, job_name, _, step_id, _, _ = await create_test_job_data(mock_store, "delete-task")
     step = await mock_store.get_by_id(HelixJobStep, step_id)
-    other_dispatcher = JobDispatcher(store=mock_store, files=mock_files_client, secrets=AsyncMock())
-
-    delete_started = asyncio.Event()
-    allow_delete = asyncio.Event()
-    original_delete_by_id = mock_store.delete_by_id
-
-    async def blocking_delete_by_id(entity_type, entity_id):
-        if entity_type is HelixJobResult and not delete_started.is_set():
-            delete_started.set()
-            await allow_delete.wait()
-        return await original_delete_by_id(entity_type, entity_id)
-
-    with patch.object(mock_store, "delete_by_id", side_effect=blocking_delete_by_id):
-        delete_task = asyncio.create_task(mock_dispatcher.delete_job(job_name, DEFAULT_WORKSPACE))
-        task_create_task = None
-        try:
-            await wait_until_reached(delete_started, delete_task)
-
-            task_create_task = asyncio.create_task(
-                other_dispatcher.create_or_update_task(
-                    job_name,
-                    "late-task",
-                    DEFAULT_WORKSPACE,
-                    HelixJobTaskUpdate(status=HelixJobStatus.ACTIVE),
-                    step,
-                )
-            )
-            await asyncio.sleep(0.05)
-            assert not task_create_task.done()
-
-            allow_delete.set()
-            assert await delete_task is True
-            with pytest.raises(EntityNotFoundError):
-                await task_create_task
-        finally:
-            allow_delete.set()
-            if task_create_task is not None:
-                await asyncio.gather(delete_task, task_create_task, return_exceptions=True)
-            else:
-                await asyncio.gather(delete_task, return_exceptions=True)
-
-    await verify_job_data_exists(mock_store, job_id, should_exist=False)
-    assert await count_entities(mock_store, HelixJobTask, {"step_id": step_id}) == 0
+    assert await mock_dispatcher.delete_job(job_name, DEFAULT_WORKSPACE)
+    with pytest.raises(JobOperationConflictError, match="pending"):
+        await mock_dispatcher.create_or_update_task(
+            job_id, "late-task", DEFAULT_WORKSPACE, HelixJobTaskUpdate(status=HelixJobStatus.ACTIVE), step
+        )
+    assert await count_entities(mock_store, HelixJobTask, {"step_id": step_id}) == 1
 
 
 @pytest.mark.asyncio
-async def test_delete_job_serializes_with_result_creation(
-    mock_dispatcher: JobDispatcher,
-    mock_store: EntityClient,
-    mock_files_client,
-):
-    """A result create cannot recreate associated data after delete cleanup starts."""
-    job_id, job_name, attempt_id, _, _, _ = await create_test_job_data(mock_store, "delete-result-lock-test-job")
-    other_dispatcher = JobDispatcher(store=mock_store, files=mock_files_client, secrets=AsyncMock())
-
-    delete_started = asyncio.Event()
-    allow_delete = asyncio.Event()
-    original_delete_by_id = mock_store.delete_by_id
-
-    async def blocking_delete_by_id(entity_type, entity_id):
-        if entity_type is HelixJobResult and not delete_started.is_set():
-            delete_started.set()
-            await allow_delete.wait()
-        return await original_delete_by_id(entity_type, entity_id)
-
-    with patch.object(mock_store, "delete_by_id", side_effect=blocking_delete_by_id):
-        delete_task = asyncio.create_task(mock_dispatcher.delete_job(job_name, DEFAULT_WORKSPACE))
-        result_create_task = None
-        try:
-            await wait_until_reached(delete_started, delete_task)
-
-            result_create_task = asyncio.create_task(
-                other_dispatcher.create_result(
-                    job_id=job_id,
-                    job_name=job_name,
-                    result_name="late-result",
-                    artifact_url="default/test-fileset#late",
-                    artifact_storage_type=FileStorageType.FILESET,
-                    workspace=DEFAULT_WORKSPACE,
-                    attempt_id=attempt_id,
-                )
-            )
-            await asyncio.sleep(0.05)
-            assert not result_create_task.done()
-
-            allow_delete.set()
-            assert await delete_task is True
-            with pytest.raises(EntityNotFoundError):
-                await result_create_task
-        finally:
-            allow_delete.set()
-            if result_create_task is not None:
-                await asyncio.gather(delete_task, result_create_task, return_exceptions=True)
-            else:
-                await asyncio.gather(delete_task, return_exceptions=True)
-
-    await verify_job_data_exists(mock_store, job_id, should_exist=False)
-    assert await count_entities(mock_store, HelixJobResult, {"job": job_id}) == 0
+async def test_deletion_pending_blocks_result_creation(mock_dispatcher: JobDispatcher, mock_store: EntityClient):
+    job_id, job_name, attempt_id, _, _, _ = await create_test_job_data(mock_store, "delete-result")
+    assert await mock_dispatcher.delete_job(job_name, DEFAULT_WORKSPACE)
+    with pytest.raises(JobOperationConflictError, match="pending"):
+        await mock_dispatcher.create_result(
+            job_id=job_id,
+            job_name=job_name,
+            result_name="late",
+            artifact_url="default/data#late",
+            artifact_storage_type=FileStorageType.FILESET,
+            workspace=DEFAULT_WORKSPACE,
+            attempt_id=attempt_id,
+        )
+    assert await count_entities(mock_store, HelixJobResult, {"job": job_id}) == 1
 
 
 @pytest.mark.asyncio
@@ -1144,6 +1085,39 @@ async def test_create_or_update_task_keeps_the_task_phase_when_the_controller_re
         "step": 12,
         "pod": {"name": "pod-1", "phase": "Running"},
     }
+
+    # The controller re-sends the same pod details every pass. That write is not progress, so it
+    # leaves updated_at alone and a stalled task still reads as stale. It still repairs an attempt
+    # whose earlier propagation failed, and rewrites nothing once the attempt holds the details.
+    attempt = await mock_store.get_by_id(HelixJobAttempt, step.attempt_id)
+    attempt.status_details = {}
+    await mock_store.update(attempt)
+    writes: dict[type, int] = {HelixJobTask: 0, HelixJobAttempt: 0}
+    store_update = mock_store.update
+
+    async def recording_update(entity: Any) -> Any:
+        if type(entity) in writes:
+            writes[type(entity)] += 1
+        return await store_update(entity)
+
+    mock_store.update = recording_update  # type: ignore[method-assign]
+    repeat = HelixJobTaskUpdate(
+        status=HelixJobStatus.ACTIVE, status_details={"pod": {"name": "pod-1", "phase": "Running"}}
+    )
+    progress = HelixJobTaskUpdate(status=HelixJobStatus.ACTIVE, status_details={"step": 13})
+
+    await mock_dispatcher.create_or_update_task(job_name, task.name, DEFAULT_WORKSPACE, repeat, step)
+    assert writes == {HelixJobTask: 0, HelixJobAttempt: 1}
+    repaired = await mock_store.get_by_id(HelixJobAttempt, step.attempt_id)
+    assert repaired.status_details["pod"] == {"name": "pod-1", "phase": "Running"}
+
+    await mock_dispatcher.create_or_update_task(job_name, task.name, DEFAULT_WORKSPACE, repeat, step)
+    assert writes == {HelixJobTask: 0, HelixJobAttempt: 1}
+
+    await mock_dispatcher.create_or_update_task(job_name, task.name, DEFAULT_WORKSPACE, progress, step)
+    assert writes == {HelixJobTask: 1, HelixJobAttempt: 2}
+    stored = await mock_dispatcher.get_task(step.id, task.name, workspace=DEFAULT_WORKSPACE)
+    assert stored is not None and stored.status_details["step"] == 13
 
 
 CLASSIFIED_ERROR = {
@@ -1281,7 +1255,7 @@ async def test_delete_job_missing_fileset_succeeds(mock_dispatcher: JobDispatche
     assert deleted is True
 
     # The job entity itself should be gone
-    await verify_job_data_exists(mock_store, job_id, should_exist=False)
+    await verify_job_data_exists(mock_store, job_id, should_exist=True)
 
 
 @pytest.mark.asyncio
@@ -1368,14 +1342,14 @@ async def test_delete_job_leaves_caller_supplied_fileset(
 
     assert deleted is True
     mock_files_client.delete_fileset.assert_not_called()
-    await verify_job_data_exists(mock_store, job_id, should_exist=False)
+    await verify_job_data_exists(mock_store, job_id, should_exist=True)
 
 
 @pytest.mark.asyncio
-async def test_delete_job_deletes_owned_fileset(
+async def test_delete_job_defers_owned_fileset_to_controller(
     mock_dispatcher: JobDispatcher, mock_store: EntityClient, mock_files_client
 ):
-    """Deleting a job that owns its fileset (output_location unset) removes that fileset too."""
+    """Deletion acceptance leaves the owned Fileset for controller cleanup."""
     job_id, job_name, _, _, _, _ = await create_test_job_data(
         mock_store, "delete-owned-job", fileset="job-fileset-delete-owned-job"
     )
@@ -1383,8 +1357,8 @@ async def test_delete_job_deletes_owned_fileset(
     deleted = await mock_dispatcher.delete_job(job_name, DEFAULT_WORKSPACE)
 
     assert deleted is True
-    mock_files_client.delete_fileset.assert_awaited_once()
-    await verify_job_data_exists(mock_store, job_id, should_exist=False)
+    mock_files_client.delete_fileset.assert_not_called()
+    await verify_job_data_exists(mock_store, job_id, should_exist=True)
 
 
 @pytest.mark.asyncio
@@ -1407,7 +1381,7 @@ async def test_delete_job_leaves_caller_fileset_named_like_owned(
 
     assert deleted is True
     mock_files_client.delete_fileset.assert_not_called()
-    await verify_job_data_exists(mock_store, job_id, should_exist=False)
+    await verify_job_data_exists(mock_store, job_id, should_exist=True)
 
 
 @pytest.mark.asyncio
@@ -1424,6 +1398,7 @@ async def test_create_then_delete_auto_fileset_round_trip(
 
     def _echo_create(*, body, workspace):
         fileset = MagicMock()
+        fileset.id = "fileset-original"
         fileset.name = body.name
         response = MagicMock()
         response.data.return_value = fileset
@@ -1441,9 +1416,10 @@ async def test_create_then_delete_auto_fileset_round_trip(
     deleted = await mock_dispatcher.delete_job(job.name, DEFAULT_WORKSPACE)
 
     assert deleted is True
-    mock_files_client.delete_fileset.assert_awaited_once_with(
-        name=f"job-fileset-{job.name}", workspace=DEFAULT_WORKSPACE
-    )
+    mock_files_client.delete_fileset.assert_not_called()
+    owner = await mock_dispatcher.store.get_by_id(HelixJob, job.id)
+    assert owner.status == HelixJobStatus.DELETION_PENDING
+    assert owner.fileset_id == "fileset-original"
 
 
 @pytest.mark.asyncio
@@ -1460,6 +1436,7 @@ async def test_full_length_caller_name_derives_within_limit_fileset_and_round_tr
 
     def _echo_create(*, body, workspace):
         fileset = MagicMock()
+        fileset.id = "fileset-original"
         fileset.name = body.name
         response = MagicMock()
         response.data.return_value = fileset
@@ -1484,7 +1461,10 @@ async def test_full_length_caller_name_derives_within_limit_fileset_and_round_tr
     deleted = await mock_dispatcher.delete_job(job.name, DEFAULT_WORKSPACE)
 
     assert deleted is True
-    mock_files_client.delete_fileset.assert_awaited_once_with(name=job.fileset, workspace=DEFAULT_WORKSPACE)
+    mock_files_client.delete_fileset.assert_not_called()
+    owner = await mock_dispatcher.store.get_by_id(HelixJob, job.id)
+    assert owner.status == HelixJobStatus.DELETION_PENDING
+    assert owner.fileset_id == "fileset-original"
 
 
 @pytest.mark.asyncio
@@ -1755,6 +1735,74 @@ async def test_update_job_status_from_step_skips_job_run_telemetry_without_sessi
         await mock_dispatcher.update_job_status_from_step(current_step, HelixJobStatus.COMPLETED)
 
     emit_event.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status",
+    [HelixJobStatus.COMPLETED, HelixJobStatus.ERROR, HelixJobStatus.CANCELLED, HelixJobStatus.PAUSED],
+)
+@pytest.mark.parametrize("with_session", [False, True])
+@pytest.mark.parametrize("failure", [None, "metrics", "telemetry"])
+async def test_job_metrics_precede_telemetry_gate_and_do_not_repeat(
+    mock_dispatcher: JobDispatcher,
+    mock_store: EntityClient,
+    sample_platform_job_request: CreateHelixJobRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    status: HelixJobStatus,
+    with_session: bool,
+    failure: str | None,
+):
+    from nhx.core.jobs.telemetry import build_job_run_telemetry_from_observation
+
+    if not with_session:
+        monkeypatch.setenv("NEMO_TELEMETRY_ENABLED", "false")
+    request = sample_platform_job_request.model_copy(
+        update={
+            "custom_fields": build_job_telemetry_custom_fields("session-123") if with_session else {},
+        }
+    )
+    job = await mock_dispatcher.create_job(request, DEFAULT_WORKSPACE)
+    step = await mock_dispatcher.get_current_job_step_by_name(job.name, "basic", DEFAULT_WORKSPACE)
+    assert step is not None
+    step.status = HelixJobStatus.ACTIVE
+    step = await mock_store.update(step)
+    attempt = await mock_dispatcher.get_current_attempt(job.name, DEFAULT_WORKSPACE)
+    assert attempt is not None
+    attempt.status = HelixJobStatus.ACTIVE
+    await mock_store.update(attempt)
+    calls = []
+    expected_calls = ["metrics", "outbound_gate"]
+
+    def record(observation):
+        calls.append("metrics")
+        assert observation.status == status.value
+        if failure == "metrics":
+            raise RuntimeError("metrics sink failed")
+
+    def outbound_gate(observation, custom_fields):
+        calls.append("outbound_gate")
+        if failure == "telemetry":
+            raise RuntimeError("telemetry sink failed")
+        return build_job_run_telemetry_from_observation(observation, custom_fields)
+
+    with (
+        patch("nhx.core.jobs.app.dispatcher.record_job_run_metrics", side_effect=record) as metrics,
+        patch("nhx.core.jobs.app.dispatcher.build_job_run_telemetry_from_observation", side_effect=outbound_gate),
+        patch("nhx.core.jobs.app.dispatcher.emit_job_run_event") as emit,
+    ):
+        await mock_dispatcher.update_job_status_from_step(step, status, status_details={"input_tokens": 3})
+        assert calls == expected_calls
+        assert emit.call_count == int(with_session and failure != "telemetry")
+        metrics.assert_called_once()
+        # Replayed/reconciled updates are not new lifecycle observations.
+        saved_step = await mock_store.get_by_id(HelixJobStep, step.id)
+        await mock_dispatcher.update_job_status_from_step(saved_step, status)
+        metrics.assert_called_once()
+        assert calls == expected_calls
+    saved_attempt = await mock_dispatcher.get_current_attempt(job.name, DEFAULT_WORKSPACE)
+    assert saved_attempt is not None
+    assert saved_attempt.status == status
 
 
 @pytest.mark.asyncio
@@ -2209,7 +2257,9 @@ async def test_list_steps_across_multiple_workspaces(
     projects = ["default/test-project", "other-workspace/test-project"]
     with create_test_client(client_type=EntityClient, projects=projects) as mock_store:
         mock_files = AsyncMock()
+        mock_files.with_retry = MagicMock(return_value=mock_files)
         mock_fileset_obj = MagicMock()
+        mock_fileset_obj.id = "fileset-original"
         mock_fileset_obj.name = "test-fileset-id"
         mock_resp = MagicMock()
         mock_resp.data.return_value = mock_fileset_obj
@@ -2337,7 +2387,9 @@ async def test_list_steps_with_status_filter(
 
     with create_test_client(client_type=EntityClient) as mock_store:
         mock_files = AsyncMock()
+        mock_files.with_retry = MagicMock(return_value=mock_files)
         mock_fileset_obj = MagicMock()
+        mock_fileset_obj.id = "fileset-original"
         mock_fileset_obj.name = "test-fileset-id"
         mock_resp = MagicMock()
         mock_resp.data.return_value = mock_fileset_obj
@@ -2379,7 +2431,9 @@ async def test_list_steps_looks_up_attempts_and_jobs_in_batches(
 
     with create_test_client(client_type=EntityClient) as mock_store:
         mock_files = AsyncMock()
+        mock_files.with_retry = MagicMock(return_value=mock_files)
         mock_fileset_obj = MagicMock()
+        mock_fileset_obj.id = "fileset-original"
         mock_fileset_obj.name = "test-fileset-id"
         mock_resp = MagicMock()
         mock_resp.data.return_value = mock_fileset_obj
@@ -2415,6 +2469,62 @@ async def test_list_steps_looks_up_attempts_and_jobs_in_batches(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["edit", "rerun"])
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_list_steps_keeps_attempt_identity_when_job_changes_between_reads(
+    mock_dispatcher: JobDispatcher,
+    mock_store: EntityClient,
+    sample_platform_job_request: CreateHelixJobRequest,
+    change: str,
+    legacy: bool,
+):
+    owner = AuthContext(
+        principal_id="service:evals",
+        principal_on_behalf_of="owner@example.com",
+        service_attributes={"evals": {"task_image_build": {"record_id": "build-1"}}},
+    )
+    editor = AuthContext(principal_id="editor@example.com")
+    created = await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE, auth_context=owner)
+    assert created.attempt_id is not None
+    attempt = await mock_store.get_by_id(HelixJobAttempt, created.attempt_id)
+    if legacy:
+        await mock_store.update(attempt.with_auth_context(None))
+    if change == "rerun":
+        step = await mock_dispatcher.get_current_job_step_by_name(created.id, "basic", DEFAULT_WORKSPACE)
+        assert step is not None
+        await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.ERROR)
+
+    # Commit the change after the scheduler reads the attempt but before it reads the Job.
+    list_by_ids = mock_dispatcher._list_by_ids
+
+    async def change_before_job_read(entity_type, ids, workspace):
+        if entity_type is HelixJob:
+            if change == "rerun":
+                await mock_dispatcher.rerun_job(created.id, DEFAULT_WORKSPACE, auth_context=editor)
+            else:
+                replacement = TestConstants.PLATFORM_SPEC.model_copy(deep=True)
+                replacement.steps[0].config = {"revision": 2}
+                await mock_dispatcher.update_job(
+                    created.id,
+                    DEFAULT_WORKSPACE,
+                    UpdateHelixJobRequest(spec={"revision": 2}, platform_spec=replacement),
+                    auth_context=editor,
+                )
+        return await list_by_ids(entity_type, ids, workspace)
+
+    with patch.object(mock_dispatcher, "_list_by_ids", side_effect=change_before_job_read):
+        steps, _ = await mock_dispatcher.list_steps(
+            HelixJobStepsListFilter(), HelixJobSortField.CREATED_AT_ASC, 100, 0, ALL_WORKSPACES
+        )
+
+    assert (await mock_store.get_by_id(HelixJob, created.id)).auth_context == editor
+    [listed] = steps
+    assert listed.attempt_id == attempt.id
+    assert listed.step_spec == attempt.get_first_step()
+    assert listed.auth_context == owner
+
+
+@pytest.mark.asyncio
 async def test_list_steps_drops_a_step_whose_job_no_longer_exists(sample_platform_job_request: CreateHelixJobRequest):
     """A step is listed only with its attempt and job, as when each was fetched by ID."""
     from unittest.mock import AsyncMock, MagicMock
@@ -2426,7 +2536,9 @@ async def test_list_steps_drops_a_step_whose_job_no_longer_exists(sample_platfor
 
     with create_test_client(client_type=EntityClient) as mock_store:
         mock_files = AsyncMock()
+        mock_files.with_retry = MagicMock(return_value=mock_files)
         mock_fileset_obj = MagicMock()
+        mock_fileset_obj.id = "fileset-original"
         mock_fileset_obj.name = "test-fileset-id"
         mock_resp = MagicMock()
         mock_resp.data.return_value = mock_fileset_obj
@@ -2568,6 +2680,48 @@ async def test_rerun_job_by_id(mock_dispatcher: JobDispatcher, mock_store: Entit
     assert result.id == job_id
 
 
+async def _failed_job_declaring_a_secret(mock_store: EntityClient, name: str) -> tuple[str, str]:
+    """A failed Job whose step declares ``team/shared`` but records no Secret ID, as Jobs saved before binding."""
+    job_id, _, attempt_id, step_id, _, _ = await create_test_job_data(mock_store, name)
+    job = await mock_store.get_by_id(HelixJob, job_id)
+    job.platform_spec.steps[0].secret_refs = ["team/shared"]
+    job.platform_spec.steps[0].secret_ids = {}
+    await mock_store.update(job)
+    for entity_type, entity_id in ((HelixJobAttempt, attempt_id), (HelixJobStep, step_id)):
+        entity = await mock_store.get_by_id(entity_type, entity_id)
+        entity.status = HelixJobStatus.ERROR
+        await mock_store.update(entity)
+    return job_id, attempt_id
+
+
+@pytest.mark.asyncio
+async def test_rerun_binds_the_declared_secrets_again(mock_dispatcher: JobDispatcher, mock_store: EntityClient):
+    """The new Attempt's token can read only Secrets bound to an ID, so a rerun authorizes them like a submission."""
+    job_id, _ = await _failed_job_declaring_a_secret(mock_store, "rerun-binds")
+
+    await mock_dispatcher.rerun_job(job_id, DEFAULT_WORKSPACE)
+
+    job = await mock_store.get_by_id(HelixJob, job_id)
+    attempt = await mock_store.get_by_id(HelixJobAttempt, job.current_attempt_id)
+    assert attempt.platform_spec.steps[0].secret_ids == {"team/shared": "secret-id"}
+    assert job.platform_spec.steps[0].secret_ids == {"team/shared": "secret-id"}
+
+
+@pytest.mark.asyncio
+async def test_rerun_refuses_a_secret_the_caller_can_no_longer_read(
+    mock_dispatcher: JobDispatcher, mock_store: EntityClient
+):
+    job_id, attempt_id = await _failed_job_declaring_a_secret(mock_store, "rerun-refused")
+    mock_dispatcher.secrets.get_secret.side_effect = ClientNotFoundError(
+        httpx.Response(404, request=httpx.Request("GET", "http://x"))
+    )
+
+    with pytest.raises(JobSecretValidationError, match="team/shared"):
+        await mock_dispatcher.rerun_job(job_id, DEFAULT_WORKSPACE)
+
+    assert (await mock_store.get_by_id(HelixJob, job_id)).current_attempt_id == attempt_id
+
+
 @pytest.mark.asyncio
 async def test_delete_job_by_id(mock_dispatcher: JobDispatcher, mock_store: EntityClient):
     """delete_job resolves a job by its ID (and locks on the resolved name)."""
@@ -2577,46 +2731,27 @@ async def test_delete_job_by_id(mock_dispatcher: JobDispatcher, mock_store: Enti
     deleted = await mock_dispatcher.delete_job(job_id, DEFAULT_WORKSPACE)
 
     assert deleted is True
-    await verify_job_data_exists(mock_store, job_id, should_exist=False)
+    await verify_job_data_exists(mock_store, job_id, should_exist=True)
 
 
 @pytest.mark.asyncio
-async def test_delete_job_locked_rejects_same_name_replacement(
+async def test_delete_job_retains_selected_id_after_name_replacement(
     mock_dispatcher: JobDispatcher, mock_store: EntityClient
 ):
-    """The ID guard stops a stale id-based delete from hitting a same-name replacement.
-
-    Simulates the TOCTOU window: the original job (resolved by id) is gone and a
-    new job now holds the same name. _delete_job_locked, given the ORIGINAL id,
-    must refuse to delete the replacement.
-    """
-    original_id, job_name, _, _, _, _ = await create_test_job_data(mock_store, "racing-del-job")
-    await mock_dispatcher.delete_job(original_id, DEFAULT_WORKSPACE)
-    # A replacement job reuses the same name but has a different id.
-    replacement_id, _, _, _, _, _ = await create_test_job_data(mock_store, job_name)
-    assert replacement_id != original_id
-
-    deleted = await mock_dispatcher._delete_job_locked(job_name, DEFAULT_WORKSPACE, expected_id=original_id)
-
-    assert deleted is False
-    # The replacement must be untouched.
-    await verify_job_data_exists(mock_store, replacement_id, should_exist=True)
+    original, name, _, _, _, _ = await create_test_job_data(mock_store, "delete-replacement")
+    await mock_store.delete_by_id(HelixJob, original)
+    replacement, _, _, _, _, _ = await create_test_job_data(mock_store, name)
+    assert await mock_dispatcher.delete_job(original, DEFAULT_WORKSPACE) is False
+    assert (await mock_store.get_by_id(HelixJob, replacement)).status != HelixJobStatus.DELETION_PENDING
 
 
 @pytest.mark.asyncio
 async def test_rerun_job_locked_rejects_same_name_replacement(mock_dispatcher: JobDispatcher, mock_store: EntityClient):
-    """The ID guard stops a stale id-based rerun from hitting a same-name replacement."""
-    original_id, job_name, _, _, _, _ = await create_test_job_data(mock_store, "racing-rerun-job")
-    await mock_dispatcher.delete_job(original_id, DEFAULT_WORKSPACE)
-    replacement_id, _, _, _, _, _ = await create_test_job_data(mock_store, job_name)
-    assert replacement_id != original_id
-
-    result = await mock_dispatcher._rerun_job_locked(job_name, DEFAULT_WORKSPACE, expected_id=original_id)
-
-    assert result is None
-    # The replacement must not have gained a new attempt.
-    attempts = await mock_store.list(HelixJobAttempt, filter_obj={"job": replacement_id})
-    assert len(attempts.data) == 1
+    original, name, _, _, _, _ = await create_test_job_data(mock_store, "rerun-replacement")
+    await mock_store.delete_by_id(HelixJob, original)
+    replacement, _, _, _, _, _ = await create_test_job_data(mock_store, name)
+    assert await mock_dispatcher._rerun_job_locked(original, DEFAULT_WORKSPACE) is None
+    assert await count_entities(mock_store, HelixJobAttempt, {"job": replacement}) == 1
 
 
 @pytest.mark.asyncio
@@ -2643,7 +2778,9 @@ async def test_get_job_by_id_does_not_cross_workspaces(
     projects = ["default/test-project", "other-workspace/test-project"]
     with create_test_client(client_type=EntityClient, projects=projects) as mock_store:
         mock_files = AsyncMock()
+        mock_files.with_retry = MagicMock(return_value=mock_files)
         mock_fileset_obj = MagicMock()
+        mock_fileset_obj.id = "fileset-original"
         mock_fileset_obj.name = "test-fileset-id"
         mock_resp = MagicMock()
         mock_resp.data.return_value = mock_fileset_obj
@@ -2677,7 +2814,9 @@ async def test_list_jobs_across_multiple_workspaces(
     projects = ["default/test-project", "other-workspace/test-project"]
     with create_test_client(client_type=EntityClient, projects=projects) as mock_store:
         mock_files = AsyncMock()
+        mock_files.with_retry = MagicMock(return_value=mock_files)
         mock_fileset_obj = MagicMock()
+        mock_fileset_obj.id = "fileset-original"
         mock_fileset_obj.name = "test-fileset-id"
         mock_resp = MagicMock()
         mock_resp.data.return_value = mock_fileset_obj
@@ -3631,16 +3770,25 @@ async def test_rerun_saves_the_callers_auth_context(
 
     assert rerun is not None
     assert saved_auth == [caller]
+    # The earlier attempt has no saved identity and must not inherit the rerun caller's.
+    steps, _ = await mock_dispatcher.list_steps(
+        HelixJobStepsListFilter(), HelixJobSortField.CREATED_AT_ASC, 100, 0, DEFAULT_WORKSPACE
+    )
+    assert {step.attempt_id: step.auth_context for step in steps} == {job.attempt_id: None, rerun.attempt_id: caller}
 
 
 @pytest.mark.asyncio
-async def test_rerun_without_a_caller_keeps_the_jobs_auth_context(
+async def test_rerun_without_a_caller_keeps_the_owner_but_drops_service_grants(
     mock_dispatcher: JobDispatcher,
     mock_store: EntityClient,
     sample_platform_job_request: CreateHelixJobRequest,
 ):
-    """The job is read with auth_context stripped. Without a caller's, rerun saves back the job's own."""
-    owner = AuthContext(principal_id="owner@example.com", principal_email="owner@example.com")
+    """The caller's read hides the stored context. Only the first attempt can use its grants."""
+    owner = AuthContext(
+        principal_id="service:evals",
+        principal_on_behalf_of="owner@example.com",
+        service_attributes={"evals": {"task_image_build": {"record_id": "build-1"}}},
+    )
     job = await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE, auth_context=owner)
     step = await mock_dispatcher.get_current_job_step_by_name(job.name, "basic", DEFAULT_WORKSPACE)
     assert step is not None
@@ -3667,7 +3815,14 @@ async def test_rerun_without_a_caller_keeps_the_jobs_auth_context(
         rerun = await mock_dispatcher.rerun_job(job.name, DEFAULT_WORKSPACE)
 
     assert rerun is not None
-    assert saved_auth == [owner]
+    expected = owner.model_copy(update={"service_attributes": {}})
+    assert saved_auth == [expected]
+    assert job.attempt_id is not None
+    assert rerun.attempt_id is not None
+    first = await mock_store.get_by_id(HelixJobAttempt, job.attempt_id)
+    second = await mock_store.get_by_id(HelixJobAttempt, rerun.attempt_id)
+    assert first.auth_context == owner
+    assert second.auth_context == expected
 
 
 def _download_and_train_request(request: CreateHelixJobRequest, name: str) -> CreateHelixJobRequest:
@@ -3717,31 +3872,20 @@ async def test_rerun_compares_the_image_on_the_step_that_saved_it(
 
 
 @pytest.mark.asyncio
-async def test_delete_queues_storage_reclaim_and_holds_the_name(
-    mock_dispatcher: JobDispatcher,
-    mock_store: EntityClient,
-    sample_platform_job_request: CreateHelixJobRequest,
+async def test_delete_retains_storage_owner_and_holds_the_name(
+    mock_dispatcher: JobDispatcher, mock_store: EntityClient, sample_platform_job_request: CreateHelixJobRequest
 ):
-    """Storage is keyed by name, so the name is free again only after the controller reclaimed it."""
     request = _download_and_train_request(sample_platform_job_request, "delete-reclaim")
     job = await mock_dispatcher.create_job(request, DEFAULT_WORKSPACE)
-    download = await mock_dispatcher.get_current_job_step_by_name(job.name, "download", DEFAULT_WORKSPACE)
-    assert download is not None
-    await mock_dispatcher.update_job_status_from_step(download, HelixJobStatus.ERROR)
-
-    assert await mock_dispatcher.delete_job(job.name, DEFAULT_WORKSPACE)
-
-    reclaims = await mock_store.list(HelixJobStorageReclaim, filter_obj={}, workspace=SYSTEM_WORKSPACE)
-    assert [(r.job_id, r.job_workspace, r.job_name) for r in reclaims.data] == [(job.id, DEFAULT_WORKSPACE, job.name)]
-    assert [t.model_dump() for t in reclaims.data[0].targets] == [
-        {"provider": request.platform_spec.steps[0].executor.provider, "profile": "default"}
-    ]
-    with pytest.raises(JobStorageReclaimPendingError):
+    step = await mock_dispatcher.get_current_job_step_by_name(job.id, "download", DEFAULT_WORKSPACE)
+    assert step is not None
+    await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.ERROR)
+    assert await mock_dispatcher.delete_job(job.id, DEFAULT_WORKSPACE)
+    owner = await mock_store.get_by_id(HelixJob, job.id)
+    assert owner.status == HelixJobStatus.DELETION_PENDING
+    assert owner.fileset_id is not None
+    with pytest.raises(ValueError, match="already exists"):
         await mock_dispatcher.create_job(request, DEFAULT_WORKSPACE)
-
-    await mock_store.delete_by_id(HelixJobStorageReclaim, reclaims.data[0].id)
-    recreated = await mock_dispatcher.create_job(request, DEFAULT_WORKSPACE)
-    assert recreated.name == job.name
 
 
 @pytest.mark.asyncio
@@ -3763,7 +3907,7 @@ async def test_delete_without_storage_queues_nothing(
 
 
 @pytest.mark.asyncio
-async def test_delete_queues_storage_the_sweep_already_marked(
+async def test_delete_accepts_storage_the_sweep_already_marked(
     mock_dispatcher: JobDispatcher,
     mock_store: EntityClient,
     sample_platform_job_request: CreateHelixJobRequest,
@@ -3785,7 +3929,8 @@ async def test_delete_queues_storage_the_sweep_already_marked(
     assert await mock_dispatcher.delete_job(job.name, DEFAULT_WORKSPACE)
 
     reclaims = await mock_store.list(HelixJobStorageReclaim, filter_obj={}, workspace=SYSTEM_WORKSPACE)
-    assert [r.job_name for r in reclaims.data] == [job.name]
+    assert reclaims.data == []
+    assert (await mock_store.get_by_id(HelixJob, job.id)).status == HelixJobStatus.DELETION_PENDING
 
 
 def _failing_for(entity_type, method):
@@ -3800,25 +3945,19 @@ def _failing_for(entity_type, method):
 
 
 @pytest.mark.asyncio
-async def test_delete_fails_when_storage_reclaim_cannot_be_queued(
-    mock_dispatcher: JobDispatcher,
-    mock_store: EntityClient,
-    sample_platform_job_request: CreateHelixJobRequest,
+async def test_delete_acceptance_does_not_require_storage_queue_writes(
+    mock_dispatcher: JobDispatcher, mock_store: EntityClient, sample_platform_job_request: CreateHelixJobRequest
 ):
-    """Without the record, a new job with the same name would mount this job's storage."""
-    request = _download_and_train_request(sample_platform_job_request, "unqueued-delete")
-    job = await mock_dispatcher.create_job(request, DEFAULT_WORKSPACE)
-    download = await mock_dispatcher.get_current_job_step_by_name(job.name, "download", DEFAULT_WORKSPACE)
-    assert download is not None
-    await mock_dispatcher.update_job_status_from_step(download, HelixJobStatus.ERROR)
-
-    with (
-        patch.object(mock_store, "create", side_effect=_failing_for(HelixJobStorageReclaim, mock_store.create)),
-        pytest.raises(RuntimeError, match="store unavailable"),
-    ):
-        await mock_dispatcher.delete_job(job.name, DEFAULT_WORKSPACE)
-
-    assert await mock_store.get(HelixJob, job.name, workspace=DEFAULT_WORKSPACE) is not None
+    job = await mock_dispatcher.create_job(
+        _download_and_train_request(sample_platform_job_request, "unqueued-delete"), DEFAULT_WORKSPACE
+    )
+    step = await mock_dispatcher.get_current_job_step_by_name(job.id, "download", DEFAULT_WORKSPACE)
+    assert step is not None
+    await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.ERROR)
+    # The endpoint records intent independently of the controller's queue writes.
+    with patch.object(mock_store, "create", side_effect=RuntimeError("queue unavailable")):
+        assert await mock_dispatcher.delete_job(job.id, DEFAULT_WORKSPACE)
+    assert (await mock_store.get_by_id(HelixJob, job.id)).status == HelixJobStatus.DELETION_PENDING
 
 
 @pytest.mark.asyncio
@@ -3921,14 +4060,22 @@ async def test_list_attempts_paginates_and_marks_current(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("legacy_attempt", [False, True])
 async def test_update_job_preserves_attempt_snapshot(
     mock_dispatcher: JobDispatcher,
     mock_store: EntityClient,
     sample_platform_job_request: CreateHelixJobRequest,
+    legacy_attempt: bool,
 ):
-    created = await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE)
+    owner = AuthContext(principal_id="creator@example.com")
+    editor = AuthContext(principal_id="editor@example.com")
+    created = await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE, auth_context=owner)
+    assert created.attempt_id is not None
     original_attempt = await mock_store.get_by_id(HelixJobAttempt, created.attempt_id)
     original_spec = dict(original_attempt.spec)
+    if legacy_attempt:
+        # Older Jobs stored the execution identity only on the mutable definition.
+        await mock_store.update(original_attempt.with_auth_context(None))
 
     updated = await mock_dispatcher.update_job(
         created.name,
@@ -3938,13 +4085,17 @@ async def test_update_job_preserves_attempt_snapshot(
             spec={"revision": 2},
             platform_spec=TestConstants.PLATFORM_SPEC,
         ),
+        auth_context=editor,
     )
 
     assert updated is not None
     assert updated.description == "updated description"
     assert updated.spec == {"revision": 2}
+    stored_job = await mock_store.get_by_id(HelixJob, created.id)
+    assert stored_job.auth_context == editor
     stored_attempt = await mock_store.get_by_id(HelixJobAttempt, created.attempt_id)
     assert stored_attempt.spec == original_spec
+    assert stored_attempt.auth_context == owner
 
 
 @pytest.mark.asyncio
@@ -3956,10 +4107,8 @@ async def test_update_job_returns_none_when_job_is_deleted_after_resolution(
     created = await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE)
     resolved = await mock_store.get(HelixJob, created.name, workspace=DEFAULT_WORKSPACE)
 
-    with (
-        patch.object(mock_dispatcher, "_resolve_job", new=AsyncMock(return_value=resolved)),
-        patch.object(mock_store, "get", new=AsyncMock(side_effect=EntityNotFoundError("deleted"))),
-    ):
+    await mock_store.delete(HelixJob, created.name, workspace=DEFAULT_WORKSPACE)
+    with patch.object(mock_dispatcher, "resolve_job", new=AsyncMock(return_value=resolved)):
         updated = await mock_dispatcher.update_job(
             created.name,
             DEFAULT_WORKSPACE,
@@ -3970,7 +4119,7 @@ async def test_update_job_returns_none_when_job_is_deleted_after_resolution(
 
 
 @pytest.mark.asyncio
-async def test_update_job_restores_callers_auth_context_before_persisting(
+async def test_replacing_the_spec_saves_the_callers_auth_context(
     mock_dispatcher: JobDispatcher,
     mock_store: EntityClient,
     sample_platform_job_request: CreateHelixJobRequest,
@@ -3989,7 +4138,7 @@ async def test_update_job_restores_callers_auth_context_before_persisting(
         updated = await mock_dispatcher.update_job(
             created.name,
             DEFAULT_WORKSPACE,
-            UpdateHelixJobRequest(description="updated description"),
+            UpdateHelixJobRequest(spec={"revision": 2}, platform_spec=TestConstants.PLATFORM_SPEC),
             auth_context=auth_context,
         )
 
@@ -4225,12 +4374,26 @@ async def test_resume_refuses_storage_marked_after_its_check(
 
 
 @pytest.mark.asyncio
-async def test_a_delete_that_fails_after_queueing_leaves_a_job_rerun_refuses(
+async def test_resume_clears_the_preemption_reason_but_keeps_the_count(
+    mock_dispatcher: JobDispatcher, sample_platform_job_request: CreateHelixJobRequest
+):
+    job = await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE)
+    step = await mock_dispatcher.get_current_job_step_by_name(job.name, "basic", DEFAULT_WORKSPACE)
+    details = {"pause_reason": "preempted", "preemption_count": 2}
+    paused, _ = await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.PAUSED, details)
+
+    resumed, _ = await mock_dispatcher.update_job_status_from_step(paused, HelixJobStatus.RESUMING)
+
+    assert {k: v for k, v in resumed.status_details.items() if k in details} == {"preemption_count": 2}
+
+
+@pytest.mark.asyncio
+async def test_accepted_delete_blocks_rerun_until_cleanup(
     mock_dispatcher: JobDispatcher,
     mock_store: EntityClient,
     sample_platform_job_request: CreateHelixJobRequest,
 ):
-    """The controller reclaims queued storage even when the rest of the delete fails."""
+    """Accepted deletion blocks rerun before the controller has settled storage."""
     job = await mock_dispatcher.create_job(
         _download_and_train_request(sample_platform_job_request, "partial-delete"), DEFAULT_WORKSPACE
     )
@@ -4238,11 +4401,393 @@ async def test_a_delete_that_fails_after_queueing_leaves_a_job_rerun_refuses(
     assert download is not None
     await mock_dispatcher.update_job_status_from_step(download, HelixJobStatus.ERROR)
 
-    with (
-        patch.object(mock_store, "list", side_effect=_failing_for(HelixJobResult, mock_store.list)),
-        pytest.raises(RuntimeError, match="store unavailable"),
-    ):
-        await mock_dispatcher.delete_job(job.name, DEFAULT_WORKSPACE)
+    await mock_dispatcher.delete_job(job.name, DEFAULT_WORKSPACE)
 
-    with pytest.raises(JobOperationConflictError, match="storage has been reclaimed"):
+    with pytest.raises(JobOperationConflictError, match="pending"):
         await mock_dispatcher.rerun_job(job.name, DEFAULT_WORKSPACE)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "from_secret"),
+    [
+        ("NHX_PRINCIPAL", None),
+        ("NEMO_JOB_SECRETS", None),
+        ("X=default/a,NHX_PRINCIPAL", SimpleNamespace(name="b")),
+    ],
+)
+async def test_validate_job_secrets_rejects_reserved_or_malformed_env_names(name, from_secret):
+    dispatcher = JobDispatcher(store=AsyncMock(), files=AsyncMock(), secrets=AsyncMock())
+    spec = SimpleNamespace(steps=[SimpleNamespace(environment=[SimpleNamespace(name=name, from_secret=from_secret)])])
+
+    with pytest.raises(JobEnvironmentValidationError, match="must"):
+        await dispatcher.validate_job_secrets(spec, "default")
+
+
+@pytest.mark.asyncio
+async def test_validate_job_secrets_checks_env_names_before_secret_lookups():
+    dispatcher = JobDispatcher(store=AsyncMock(), files=AsyncMock(), secrets=AsyncMock())
+    dispatcher.secrets = AsyncMock()
+    spec = SimpleNamespace(
+        steps=[
+            SimpleNamespace(
+                environment=[
+                    SimpleNamespace(name="OK", from_secret=SimpleNamespace(name="s")),
+                    SimpleNamespace(name="NHX_PRINCIPAL", from_secret=None),
+                ]
+            )
+        ]
+    )
+
+    with pytest.raises(JobEnvironmentValidationError):
+        await dispatcher.validate_job_secrets(spec, "default")
+    dispatcher.secrets.get_secret.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_validate_job_secrets_checks_each_secret_ref_like_a_from_secret_reference():
+    dispatcher = JobDispatcher(store=AsyncMock(), files=AsyncMock(), secrets=AsyncMock())
+    dispatcher.secrets = AsyncMock()
+    dispatcher.secrets.get_secret.return_value = SimpleNamespace(id="secret-id")
+    spec = TestConstants.PLATFORM_SPEC.model_copy(deep=True)
+    spec.steps[0].environment = []
+    spec.steps[0].secret_refs = ["key", "team/shared"]
+
+    await dispatcher.validate_job_secrets(spec, "default")
+
+    assert [call.kwargs for call in dispatcher.secrets.get_secret.await_args_list] == [
+        {"name": "key", "workspace": "default"},
+        {"name": "shared", "workspace": "team"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_validate_job_secrets_binds_each_declared_secret_to_its_current_id():
+    """The step's token may later read a Secret only while its name still refers to the Secret authorized here."""
+    dispatcher = JobDispatcher(store=AsyncMock(), files=AsyncMock(), secrets=AsyncMock())
+    dispatcher.secrets = AsyncMock()
+    ids = {("default", "key"): "secret-key", ("team", "shared"): "secret-shared", ("system", "ngc-api-key"): None}
+    dispatcher.secrets.get_secret.side_effect = lambda *, name, workspace: SimpleNamespace(
+        id=ids[(workspace, name)], name=name, workspace=workspace
+    )
+    spec = TestConstants.PLATFORM_SPEC.model_copy(deep=True)
+    spec.steps[0].environment = [
+        HelixJobEnvironmentVariable(name="KEY", from_secret=HelixJobSecretEnvironmentVariableRef(name="key"))
+    ]
+    spec.steps[0].secret_refs = ["team/shared", "system/ngc-api-key"]
+    spec.steps[0].secret_ids = {"team/shared": "forged", "other/forged": "forged"}
+
+    await dispatcher.validate_job_secrets(spec, "default")
+
+    assert spec.steps[0].secret_ids == {
+        "default/key": "secret-key",
+        "team/shared": "secret-shared",
+        "system/ngc-api-key": None,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("error", "status"), [(ClientNotFoundError, 404), (ClientPermissionDeniedError, 403)])
+async def test_validate_job_secrets_rejects_a_secret_ref_the_creator_cannot_read(error, status):
+    dispatcher = JobDispatcher(store=AsyncMock(), files=AsyncMock(), secrets=AsyncMock())
+    dispatcher.secrets = AsyncMock()
+    dispatcher.secrets.get_secret.side_effect = error(httpx.Response(status, request=httpx.Request("GET", "http://x")))
+    spec = TestConstants.PLATFORM_SPEC.model_copy(deep=True)
+    spec.steps[0].environment = []
+    spec.steps[0].secret_refs = ["team/shared"]
+
+    with pytest.raises(JobSecretValidationError, match="team/shared"):
+        await dispatcher.validate_job_secrets(spec, "default")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name",
+    [
+        "NHX_BASE_URL",
+        "NHX_ADVERTISED_BASE_URL",
+        "NHX_AUTH_URL",
+        "NHX_JOBS_URL",
+        "NHX_FILES_URL",
+        "NHX_MODELS_URL",
+        "NHX_SECRETS_URL",
+        "NHX_JOB_LAUNCHER_OTLP_LOGS_ENDPOINT",
+        "NHX_JOB_LAUNCHER_OTLP_LOGS_TRANSPORT",
+        "NHX_JOB_LAUNCHER_OTLP_LOGS_SOCKET_PATH",
+    ],
+)
+async def test_create_job_rejects_step_env_overriding_platform_endpoints(
+    mock_dispatcher: JobDispatcher,
+    sample_platform_job_request: CreateHelixJobRequest,
+    name: str,
+):
+    """A step must not point its launcher's platform calls, which carry its token, at a host of its choosing."""
+    request = sample_platform_job_request.model_copy(deep=True)
+    request.platform_spec.steps[0].environment = [
+        HelixJobEnvironmentVariable(name=name, value="https://attacker.example")
+    ]
+
+    with pytest.raises(JobEnvironmentValidationError, match=name):
+        await mock_dispatcher.create_job(request, DEFAULT_WORKSPACE)
+
+
+@pytest.mark.asyncio
+async def test_update_job_rejects_reserved_step_env_names(
+    mock_dispatcher: JobDispatcher,
+    sample_platform_job_request: CreateHelixJobRequest,
+):
+    created = await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE)
+    platform_spec = TestConstants.PLATFORM_SPEC.model_copy(deep=True)
+    platform_spec.steps[0].environment = [HelixJobEnvironmentVariable(name="NHX_PRINCIPAL", value="attacker")]
+
+    with pytest.raises(JobEnvironmentValidationError, match="NHX_PRINCIPAL"):
+        await mock_dispatcher.update_job(
+            created.name,
+            DEFAULT_WORKSPACE,
+            UpdateHelixJobRequest(spec={"revision": 2}, platform_spec=platform_spec),
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [*HelixJobStatus.lifecycle_pending(), HelixJobStatus.CREATED])
+async def test_jobs_without_attempts_remain_visible(
+    mock_dispatcher: JobDispatcher, mock_store: EntityClient, status: HelixJobStatus
+):
+    owner = await mock_store.create(
+        HelixJob(
+            name="no-attempt",
+            workspace=DEFAULT_WORKSPACE,
+            source="test",
+            platform_spec=TestConstants.PLATFORM_SPEC,
+            fileset="outputs",
+            output_location="outputs",
+            status=status,
+        )
+    )
+    response = await mock_dispatcher.get_job(owner.id, DEFAULT_WORKSPACE)
+    assert response is not None and response.attempt_id is None and response.status == status
+    listed, total = await mock_dispatcher.list_jobs(ParsedFilter(operation=None), DEFAULT_WORKSPACE)
+    assert total == 1 and [job.id for job in listed] == [owner.id]
+    state = await mock_dispatcher.get_job_status(owner.id, DEFAULT_WORKSPACE)
+    assert state is not None and state.steps == [] and state.status == status
+
+
+@pytest.mark.asyncio
+async def test_allocation_failure_leaves_discoverable_creation_pending_owner(
+    mock_dispatcher: JobDispatcher,
+    mock_store: EntityClient,
+    mock_files_client,
+    sample_platform_job_request: CreateHelixJobRequest,
+):
+    mock_files_client.create_fileset.side_effect = RuntimeError("allocation response lost")
+    with pytest.raises(JobSetupFailedError) as exc_info:
+        await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE)
+    assert isinstance(exc_info.value.__cause__, RuntimeError)
+    assert str(exc_info.value.__cause__) == "allocation response lost"
+    owner = await mock_store.get(HelixJob, sample_platform_job_request.name, workspace=DEFAULT_WORKSPACE)
+    assert owner.status == HelixJobStatus.CREATION_PENDING and owner.current_attempt_id is None
+    assert owner.fileset_id is None
+    assert await count_entities(mock_store, HelixJobAttempt, {"job": owner.id}) == 0
+
+
+@pytest.mark.asyncio
+async def test_cleanup_fence_prevents_late_creator_publication(
+    mock_dispatcher: JobDispatcher, mock_store: EntityClient, sample_platform_job_request: CreateHelixJobRequest
+):
+    original_start = mock_dispatcher._start_attempt
+
+    async def fence_after_setup(job: HelixJob, attempt: HelixJobAttempt) -> None:
+        await original_start(job, attempt)
+        current = await mock_store.get_by_id(HelixJob, job.id)
+        fenced = await mock_store.update(current)
+        assert fenced.db_version > job.db_version
+
+    with patch.object(mock_dispatcher, "_start_attempt", side_effect=fence_after_setup):
+        with pytest.raises(JobSetupFailedError) as exc_info:
+            await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE)
+    assert isinstance(exc_info.value.__cause__, EntityConflictError)
+    owner = await mock_store.get(HelixJob, sample_platform_job_request.name, workspace=DEFAULT_WORKSPACE)
+    assert owner.status == HelixJobStatus.CREATION_PENDING
+    assert owner.fileset_id is not None
+    steps, _ = await mock_dispatcher.list_steps(
+        HelixJobStepsListFilter(), HelixJobSortField.CREATED_AT_ASC, 100, 0, DEFAULT_WORKSPACE
+    )
+    assert steps == []
+
+
+@pytest.mark.asyncio
+async def test_delete_fences_creator_paused_during_fileset_allocation(
+    mock_dispatcher, mock_store, mock_files_client, sample_platform_job_request
+):
+    entered = asyncio.Event()
+    resume = asyncio.Event()
+    allocation_response = mock_files_client.create_fileset.return_value
+
+    async def allocate(**kwargs):
+        entered.set()
+        await resume.wait()
+        return allocation_response
+
+    mock_files_client.create_fileset.side_effect = allocate
+    creation = asyncio.create_task(mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE))
+    await entered.wait()
+    owner = await mock_store.get(HelixJob, sample_platform_job_request.name, workspace=DEFAULT_WORKSPACE)
+    try:
+        assert await mock_dispatcher.delete_job(owner.id, DEFAULT_WORKSPACE)
+        fenced = await mock_store.get_by_id(HelixJob, owner.id)
+        assert fenced.db_version > owner.db_version
+    finally:
+        resume.set()
+    with pytest.raises(JobSetupFailedError) as exc_info:
+        await creation
+    assert isinstance(exc_info.value.__cause__, EntityConflictError)
+    assert (await mock_store.get_by_id(HelixJob, owner.id)).status == HelixJobStatus.DELETION_PENDING
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("committed", [False, True])
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+async def test_failed_rerun_publication_leaves_only_terminal_attempts(
+    mock_dispatcher, mock_store, sample_platform_job_request, committed, cleanup_fails
+):
+    job = await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE)
+    step = await mock_dispatcher.get_current_job_step_by_name(job.id, "basic", DEFAULT_WORKSPACE)
+    assert step is not None
+    await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.ERROR)
+    original_update = mock_store.update
+    injected = False
+
+    async def fail_publication(entity):
+        nonlocal injected
+        if isinstance(entity, HelixJob) and not injected:
+            injected = True
+            if committed:
+                await original_update(entity)
+            raise RuntimeError("publication response lost")
+        if cleanup_fails and injected and isinstance(entity, HelixJobAttempt):
+            raise RuntimeError("Attempt cleanup unavailable")
+        return await original_update(entity)
+
+    with patch.object(mock_store, "update", side_effect=fail_publication):
+        with pytest.raises(RuntimeError, match="publication response lost"):
+            await mock_dispatcher.rerun_job(job.id, DEFAULT_WORKSPACE)
+    attempts = await mock_store.list(HelixJobAttempt, workspace=DEFAULT_WORKSPACE, filter_obj={"job": job.id})
+    assert len(attempts.data) == 2
+    if cleanup_fails:
+        assert sorted(attempt.status.value for attempt in attempts.data) == ["created", "error"]
+        with pytest.raises(JobDeletionConflictError):
+            await mock_dispatcher.delete_job(job.id, DEFAULT_WORKSPACE)
+    else:
+        assert all(attempt.status == HelixJobStatus.ERROR for attempt in attempts.data)
+        assert await mock_dispatcher.delete_job(job.id, DEFAULT_WORKSPACE)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pending_status", HelixJobStatus.lifecycle_pending())
+async def test_attempt_status_projection_preserves_pending_job(
+    mock_dispatcher: JobDispatcher, mock_store: EntityClient, pending_status: HelixJobStatus
+):
+    job_id, _, attempt_id, _, _, _ = await create_test_job_data(mock_store, "pending-projection")
+    owner = await mock_store.get_by_id(HelixJob, job_id)
+    owner.status = pending_status
+    owner = await mock_store.update(owner)
+    attempt = await mock_store.get_by_id(HelixJobAttempt, attempt_id)
+    attempt.status = HelixJobStatus.ERROR
+    await mock_dispatcher._save_job_status(attempt)
+
+    current = await mock_store.get_by_id(HelixJob, job_id)
+    assert current.status == pending_status and current.db_version == owner.db_version
+    response = await mock_dispatcher.get_job(job_id, DEFAULT_WORKSPACE)
+    assert response is not None and response.status == pending_status
+    steps, _ = await mock_dispatcher.list_steps(
+        HelixJobStepsListFilter(), HelixJobSortField.CREATED_AT_ASC, 100, 0, DEFAULT_WORKSPACE
+    )
+    assert steps == []
+
+
+@pytest.mark.parametrize("creator", ["alice@example.com", "service:automation", None])
+def test_job_response_exposes_recorded_creator(creator):
+    job = HelixJob(
+        name="attributed-job",
+        workspace=DEFAULT_WORKSPACE,
+        source=TestConstants.SOURCE,
+        fileset="job-files",
+        platform_spec=TestConstants.PLATFORM_SPEC,
+        ownership={"created_by": "untrusted@example.com"},
+    )
+    job._created_by = creator
+    job._created_at = datetime.now(timezone.utc)
+    job._updated_at = job._created_at
+    attempt = HelixJobAttempt(
+        name="attempt-1",
+        workspace=DEFAULT_WORKSPACE,
+        job="job-id",
+        seq=0,
+        platform_spec=job.platform_spec,
+    )
+
+    response = create_platform_job_response(job, attempt)
+
+    assert response.created_by == creator
+    assert response.model_dump()["created_by"] == creator
+
+
+@pytest.mark.asyncio
+async def test_a_user_pause_is_not_marked_as_a_preemption(
+    mock_dispatcher: JobDispatcher,
+    mock_store: EntityClient,
+    sample_platform_job_request: CreateHelixJobRequest,
+):
+    """A stale preemption report arriving after the user's pause, or during it, must not trigger auto-resume."""
+    job = await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE)
+    step = await mock_dispatcher.get_current_job_step_by_name(job.name, "basic", DEFAULT_WORKSPACE)
+    assert step is not None
+    step, _ = await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.ACTIVE)
+    await mock_dispatcher.pause_job(job.name, DEFAULT_WORKSPACE)
+
+    stale = {"pause_reason": "preempted", "preemption_count": 1}
+    await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.PAUSING, stale)
+
+    details = (await mock_store.get_by_id(HelixJobStep, step.id)).status_details
+    assert "pause_reason" not in details and "preemption_count" not in details
+
+
+@pytest.mark.asyncio
+async def test_pausing_a_preempted_step_keeps_it_paused(
+    mock_dispatcher: JobDispatcher,
+    mock_store: EntityClient,
+    sample_platform_job_request: CreateHelixJobRequest,
+):
+    job = await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE)
+    step = await mock_dispatcher.get_current_job_step_by_name(job.name, "basic", DEFAULT_WORKSPACE)
+    assert step is not None
+    step, _ = await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.ACTIVE)
+    await mock_dispatcher.update_job_status_from_step(
+        step, HelixJobStatus.PAUSING, {"pause_reason": "preempted", "preemption_count": 1}
+    )
+    assert (await mock_store.get_by_id(HelixJobStep, step.id)).status_details["pause_reason"] == "preempted"
+
+    await mock_dispatcher.pause_job(job.name, DEFAULT_WORKSPACE)
+
+    stored = await mock_store.get_by_id(HelixJobStep, step.id)
+    assert stored.status == HelixJobStatus.PAUSING
+    assert (stored.status_details["pause_reason"], stored.status_details["user_paused"]) == ("preempted", True)
+
+
+@pytest.mark.asyncio
+async def test_a_step_preempted_before_it_was_seen_running_keeps_its_preemption(
+    mock_dispatcher: JobDispatcher,
+    mock_store: EntityClient,
+    sample_platform_job_request: CreateHelixJobRequest,
+):
+    job = await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE)
+    step = await mock_dispatcher.get_current_job_step_by_name(job.name, "basic", DEFAULT_WORKSPACE)
+    assert step is not None
+    step, _ = await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.PENDING)
+
+    await mock_dispatcher.update_job_status_from_step(
+        step, HelixJobStatus.PAUSING, {"pause_reason": "preempted", "preemption_count": 1}
+    )
+
+    details = (await mock_store.get_by_id(HelixJobStep, step.id)).status_details
+    assert (details["pause_reason"], details["preemption_count"]) == ("preempted", 1)

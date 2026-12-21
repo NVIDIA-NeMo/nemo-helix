@@ -14,16 +14,10 @@ import {
   ControlledSearchableSelect,
   type SelectItemOption,
 } from '@nemo/common/src/components/form/ControlledSearchableSelect';
-import {
-  getSecretsListSecretsQueryKey,
-  secretsListSecrets,
-} from '@nemo/sdk/generated/platform/secrets';
 import { MenuItem } from '@nvidia/foundations-react-core';
-import { useInfiniteQuery } from '@tanstack/react-query';
+import { useWorkspaceSecretPages } from '@studio/routes/SecretsListRoute/useWorkspaceSecretPages';
 import { type ReactNode, useCallback, useMemo } from 'react';
 import type { FieldValues, UseControllerProps } from 'react-hook-form';
-
-const SECRETS_PAGE_SIZE = 20;
 
 /** Value used for the optional “no secret” row in the select. */
 export const NO_SECRET_SELECT_VALUE = '';
@@ -31,6 +25,7 @@ export const NO_SECRET_SELECT_VALUE = '';
 export type SecretSearchableSelectFormFieldProps = {
   slotLabel?: ReactNode;
   slotInfo?: ReactNode;
+  slotHelp?: ReactNode;
   slotError?: string;
 };
 
@@ -45,6 +40,7 @@ export type SecretSearchableSelectProps<T extends FieldValues> = {
   formFieldProps: SecretSearchableSelectFormFieldProps;
   /** Use `''` for no visible trigger text (see `ControlledSearchableSelect` `triggerPlaceholder`). */
   triggerPlaceholder?: string;
+  disabled?: boolean;
 };
 
 export function SecretSearchableSelect<T extends FieldValues>({
@@ -55,6 +51,7 @@ export function SecretSearchableSelect<T extends FieldValues>({
   onRequestNewSecret,
   formFieldProps,
   triggerPlaceholder = 'Select a secret (optional)',
+  disabled,
 }: SecretSearchableSelectProps<T>) {
   const {
     data: secretsPages,
@@ -62,17 +59,7 @@ export function SecretSearchableSelect<T extends FieldValues>({
     hasNextPage,
     isFetchingNextPage,
     isLoading: isLoadingSecrets,
-  } = useInfiniteQuery({
-    queryKey: [...getSecretsListSecretsQueryKey(workspace), 'infinite'] as const,
-    queryFn: ({ signal, pageParam }) =>
-      secretsListSecrets(workspace, { page: pageParam, page_size: SECRETS_PAGE_SIZE }, signal),
-    initialPageParam: 1,
-    getNextPageParam: (lastPage) => {
-      const p = lastPage.pagination;
-      return p && p.page < p.total_pages ? p.page + 1 : undefined;
-    },
-    enabled: queryEnabled && !!workspace,
-  });
+  } = useWorkspaceSecretPages(workspace, queryEnabled);
 
   const secretOptions: SelectItemOption[] = useMemo(() => {
     const list = secretsPages?.pages.flatMap((page) => page.data) ?? [];
@@ -87,12 +74,15 @@ export function SecretSearchableSelect<T extends FieldValues>({
   }, [secretsPages?.pages, ensureOptionValue]);
 
   const handleLoadMoreSecrets = useCallback(async () => {
-    if (hasNextPage && !isFetchingNextPage) await fetchNextPage();
+    if (hasNextPage && !isFetchingNextPage) {
+      await fetchNextPage();
+    }
   }, [fetchNextPage, hasNextPage, isFetchingNextPage]);
 
   return (
     <ControlledSearchableSelect
       useControllerProps={useControllerProps as unknown as UseControllerProps<FieldValues>}
+      disabled={disabled}
       options={secretOptions}
       onLoadMore={handleLoadMoreSecrets}
       hasMore={hasNextPage ?? false}

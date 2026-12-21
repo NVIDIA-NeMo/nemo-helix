@@ -9,9 +9,8 @@ requires-python = ">=3.11,<3.15"
 authors = [{ name = "NVIDIA", email = "nemo@nvidia.com" }]
 dependencies = [
     "nemo-helix-plugin",
-    "nemo-helix",
-    "nemo-anonymizer==0.4.0",
-    "data-designer==0.9.7",
+    "nemo-anonymizer==0.6.0",
+    "data-designer==1.0.1",
     "data-designer-nemo",
     "httpx>=0.27",
     "fastapi",
@@ -31,6 +30,7 @@ anonymizer = "nemo_anonymizer_plugin.sdk.resources:anonymizer_sdk_resources"
 
 [project.entry-points."nemo.jobs"]
 "anonymizer.run" = "nemo_anonymizer_plugin.jobs.run:RunJob"
+"anonymizer.evaluate" = "nemo_anonymizer_plugin.jobs.evaluate:EvaluateJob"
 
 [project.entry-points."nemo.functions"]
 "anonymizer.preview" = "nemo_anonymizer_plugin.functions.preview:PreviewFunction"
@@ -55,7 +55,6 @@ packages = ["src/nemo_anonymizer_plugin"]
 
 
 [tool.uv.sources]
-nemo-helix = { workspace = true }
 nemo-helix-plugin = { workspace = true }
 data-designer-nemo = { workspace = true }
 

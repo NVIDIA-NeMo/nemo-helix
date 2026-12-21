@@ -7,7 +7,7 @@ import fs from 'fs';
 import path from 'path';
 import { parse as parseYaml } from 'yaml';
 import { serviceConfigs } from './constants';
-import { isRecord } from './utils';
+import { isRecord, writeFileAtomic } from './utils';
 
 interface SchemaExtension {
   readonly module: string;
@@ -87,6 +87,26 @@ const renderModule = (key: string, extension: SchemaExtension, values: Record<st
     '',
   ].join('\n');
 
+/** Written last, and only for a full run: until it exists, the directory may be partial. */
+export const COMPLETE_MARKER = '.complete';
+
+/** Write the modules, given by file name, and mark the directory complete once all are written. */
+export const writeModules = (
+  outDir: string,
+  modules: Readonly<Record<string, string>>,
+  markComplete: boolean
+): void => {
+  fs.mkdirSync(outDir, { recursive: true });
+  const marker = path.join(outDir, COMPLETE_MARKER);
+  fs.rmSync(marker, { force: true });
+  for (const [file, content] of Object.entries(modules)) {
+    writeFileAtomic(path.join(outDir, file), content);
+  }
+  if (markComplete) {
+    fs.writeFileSync(marker, '');
+  }
+};
+
 const main = () => {
   const requested = process.argv.slice(2);
   const services = requested.length > 0 ? requested : Object.keys(serviceConfigs);
@@ -119,19 +139,20 @@ const main = () => {
     }
   }
 
-  const outDir = path.resolve(__dirname, '../generated/schema-extensions');
-  fs.mkdirSync(outDir, { recursive: true });
+  const modules: Record<string, string> = {};
   for (const [key, values] of Object.entries(byKey)) {
     if (Object.keys(values).length === 0) {
       continue;
     }
     const extension = SCHEMA_EXTENSIONS[key];
-    fs.writeFileSync(
-      path.join(outDir, `${extension.module}.ts`),
-      renderModule(key, extension, values)
-    );
+    modules[`${extension.module}.ts`] = renderModule(key, extension, values);
     console.log(`✓ Wrote ${key} for ${Object.keys(values).length} schema(s)`);
   }
+  writeModules(
+    path.resolve(__dirname, '../generated/schema-extensions'),
+    modules,
+    requested.length === 0
+  );
 };
 
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {

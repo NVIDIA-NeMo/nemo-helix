@@ -34,6 +34,15 @@ const emptyResult: UseModelSearchResult = {
   onLoadMore: vi.fn(),
   hasMore: false,
   isLoadingMore: false,
+  modelFilters: {
+    values: {},
+    onChange: vi.fn(),
+    providerOptions: [],
+    capabilityOptions: [],
+    inputModalityOptions: [],
+    sizeOptions: [],
+    providersLoading: false,
+  },
 };
 
 const buildModel = (overrides: Partial<ModelEntity> = {}) =>
@@ -57,7 +66,9 @@ const Harness: FC = () => {
 
 const capturedOptions = (): UseModelSearchOptions => {
   const call = mockUseModelSearch.mock.calls.at(-1);
-  if (!call) throw new Error('useModelSearch was never called');
+  if (!call) {
+    throw new Error('useModelSearch was never called');
+  }
   return call[0];
 };
 

@@ -12,6 +12,10 @@ from typing import Any, Literal, Self
 from pydantic import BaseModel, Field, model_validator
 
 NEMO_STEP_ID_ATTRIBUTE = "nemo.step_id"
+NEMO_INPUT_SOURCE_SPAN_ID_ATTRIBUTE = "nemo.input.source_span_id"
+NEMO_INPUT_SOURCE_AGENT_NAME_ATTRIBUTE = "nemo.input.source_agent_name"
+NEMO_OUTPUT_SOURCE_SPAN_ID_ATTRIBUTE = "nemo.output.source_span_id"
+NEMO_OUTPUT_SOURCE_AGENT_NAME_ATTRIBUTE = "nemo.output.source_agent_name"
 
 
 class SpanKind(StrEnum):
@@ -38,6 +42,11 @@ class SpanAttributeFilter(BaseModel):
     field: str
     operator: str
     value: Any
+
+
+class RawSpanAttributeFilter(BaseModel):
+    key: str
+    value: str | float | bool
 
 
 class IntakeSpan(BaseModel):
@@ -82,6 +91,7 @@ class SpanListFilter(BaseModel):
     started_at_gte: datetime | None = None
     started_at_lte: datetime | None = None
     attribute_filters: list[SpanAttributeFilter] = Field(default_factory=list)
+    raw_attribute_filters: list[RawSpanAttributeFilter] = Field(default_factory=list)
 
 
 class SpanGroup(BaseModel):
@@ -101,6 +111,7 @@ class TraceListFilter(BaseModel):
     evaluation_name: str | None = None
     test_case_name: str | None = None
     agent_name: str | None = None
+    raw_attribute_filters: list[RawSpanAttributeFilter] = Field(default_factory=list)
 
 
 TraceMetricBucket = Literal["total", "hour", "day", "week", "month"]

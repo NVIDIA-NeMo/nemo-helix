@@ -2,15 +2,20 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+from typing import Any
 
+import jsonschema
 import pytest
 from nemo_automodel_plugin.cli.inputs import load_job_json
 from nemo_automodel_plugin.schema import (
     AUTOMODEL_LEARNING_RATE_DEFAULTS,
     AutomodelJobInput,
     AutomodelJobOutput,
+    BackendSpec,
     DeploymentParams,
     ExportSpec,
+    ModuleSelector,
+    OptimizerSpec,
 )
 from nhx.customization_common.schema import LEARNING_RATE_DEFAULTS_KEY
 from pydantic import ValidationError
@@ -24,6 +29,17 @@ def test_reject_output_model() -> None:
                 "dataset": {"training": "default/train"},
                 "training": {"training_type": "sft"},
                 "output_model": "old-field",
+            },
+        )
+
+
+def test_the_removed_pixel_fields_are_rejected_not_ignored() -> None:
+    with pytest.raises(ValueError, match="max_pixels"):
+        AutomodelJobInput.model_validate(
+            {
+                "model": "llama",
+                "dataset": {"training": "default/train"},
+                "training": {"training_type": "sft", "max_pixels": 2_621_440},
             },
         )
 
@@ -119,6 +135,23 @@ def test_distillation_auto_rejects_resolved_encoder_recipe() -> None:
         spec.with_resolved_recipe("cross_encoder")
     resolved = spec.with_resolved_recipe("causal_lm")
     assert resolved.training.recipe == "auto"
+
+
+def test_an_encoder_recipe_rejects_unfreeze_modules_with_lora() -> None:
+    spec = AutomodelJobInput.model_validate(
+        {
+            "model": "embed",
+            "dataset": {"training": "default/train"},
+            "training": {
+                "training_type": "partial_sft",
+                "finetuning_type": "lora_merged",
+                "unfreeze_modules": [{"glob": "*pooler*"}],
+            },
+        }
+    )
+    with pytest.raises(ValueError, match="not supported for the bi_encoder recipe"):
+        spec.with_resolved_recipe("embedding")
+    assert spec.with_resolved_recipe("causal_lm").training.recipe == "auto"
 
 
 def test_encoder_recipes_apply_nemotron_job_defaults() -> None:
@@ -429,11 +462,16 @@ def test_backend_rejects_an_unknown_kernel() -> None:
 
 @pytest.mark.parametrize(
     "backend",
-    [{"attn": "cudnn"}, {"dispatcher": "mok"}],
-    ids=["attn-cudnn", "dispatcher-mok"],
+    [{"attn": "cudnn"}, {"dispatcher": "mok"}, {"dispatcher": "uccl_ep"}],
+    ids=["attn-cudnn", "dispatcher-mok", "dispatcher-uccl-ep"],
 )
-def test_backend_rejects_kernels_the_pinned_automodel_lacks(backend: dict[str, str]) -> None:
-    """Automodel r0.6.0 has neither; it would fall back or fail inside the training container."""
+def test_backend_rejects_kernels_the_training_image_cannot_run(backend: dict[str, str]) -> None:
+    """Automodel has them, but none runs in a Customizer job.
+
+    'mok' needs the mixture-of-kittens extra, which the nhx-automodel image does not install.
+    'uccl_ep' needs the UCCL-EP library, which the image does not build (Automodel's image skips it too).
+    'cudnn' attention exists only for a few sparse-attention models (GLM DSA, Qwen3.8 Flash-Next).
+    """
     with pytest.raises(ValidationError, match="backend"):
         AutomodelJobInput.model_validate(
             {
@@ -441,6 +479,115 @@ def test_backend_rejects_kernels_the_pinned_automodel_lacks(backend: dict[str, s
                 "dataset": {"training": "default/train"},
                 "training": {"finetuning_type": "lora", "backend": backend},
             }
+        )
+
+
+def test_backend_rope_fusion_defaults_off_and_accepts_a_stored_null() -> None:
+    """Automodel v0.7.0 forces it off; specs stored before the default changed carry null."""
+    assert BackendSpec().rope_fusion is False
+    assert BackendSpec.model_validate({"rope_fusion": None}).rope_fusion is None
+
+
+@pytest.mark.parametrize(
+    ("training", "error"),
+    [
+        (
+            {
+                "training_type": "partial_sft",
+                "finetuning_type": "all_weights",
+                "freeze_modules": [{"glob": "*.layers.0.*"}],
+                "unfreeze_modules": [{"path": "lm_head"}],
+            },
+            None,
+        ),
+        ({"training_type": "partial_sft", "freeze_modules": [{"glob": "*.layers.0.*"}]}, None),
+        (
+            {
+                "training_type": "partial_sft",
+                "finetuning_type": "lora_merged",
+                "unfreeze_modules": [{"path": "lm_head"}],
+            },
+            None,
+        ),
+        (
+            {"training_type": "partial_sft", "unfreeze_modules": [{"path": "lm_head"}]},
+            "unfreeze_modules with LoRA needs finetuning_type lora_merged",
+        ),
+        (
+            {
+                "training_type": "partial_distillation",
+                "teacher_model": "default/teacher",
+                "finetuning_type": "lora_merged",
+                "unfreeze_modules": [{"path": "lm_head"}],
+            },
+            None,
+        ),
+        ({"training_type": "partial_sft"}, "needs freeze_modules or unfreeze_modules"),
+        ({"training_type": "partial_distillation", "freeze_modules": [{"path": "lm_head"}]}, "teacher_model"),
+        ({"freeze_modules": [{"glob": "*.layers.0.*"}]}, "need training_type partial_sft or partial_distillation"),
+        (
+            {"training_type": "distillation", "teacher_model": "default/teacher", "unfreeze_modules": [{"path": "x"}]},
+            "need training_type partial_sft or partial_distillation",
+        ),
+        (
+            {"training_type": "partial_sft", "freeze_modules": [{"path": "lm_head", "glob": "*.lm_head"}]},
+            "exactly one",
+        ),
+        ({"training_type": "partial_sft", "freeze_modules": [{}]}, "exactly one"),
+        ({"training_type": "partial_sft", "freeze_modules": [{"path": ""}]}, "at least 1"),
+    ],
+    ids=[
+        "partial-full-weights-both",
+        "partial-lora-freeze",
+        "partial-lora-merged-unfreeze",
+        "partial-unmerged-lora-unfreeze",
+        "partial-distillation-lora-merged",
+        "partial-without-selectors",
+        "partial-distillation-without-teacher",
+        "selectors-on-sft",
+        "selectors-on-distillation",
+        "path-and-glob",
+        "neither",
+        "empty-path",
+    ],
+)
+def test_module_selectors(training: dict[str, object], error: str | None) -> None:
+    """Selectors belong to the partial training types, which need at least one."""
+    payload = {"model": "qwen", "dataset": {"training": "default/train"}, "training": training}
+    if error is None:
+        AutomodelJobInput.model_validate(payload)
+    else:
+        with pytest.raises(ValidationError, match=error):
+            AutomodelJobInput.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    ("selector", "valid"),
+    [({"path": "lm_head"}, True), ({"glob": "*.lm_head"}, True), ({}, False), ({"path": "a", "glob": "b"}, False)],
+    ids=["path", "glob", "neither", "both"],
+)
+def test_module_selector_json_schema_matches_validator(selector: dict[str, str], valid: bool) -> None:
+    """The published schema rejects exactly the selectors the validator rejects."""
+    assert jsonschema.Draft202012Validator(ModuleSelector.model_json_schema()).is_valid(selector) is valid
+    if valid:
+        ModuleSelector.model_validate(selector)
+    else:
+        with pytest.raises(ValidationError, match="exactly one"):
+            ModuleSelector.model_validate(selector)
+
+
+@pytest.mark.parametrize(
+    ("training", "match"),
+    [
+        ({"tokenizer_backend": "huggingface"}, "tokenizer_backend"),
+        ({"recipe": "cross_encoder", "finetuning_type": "all_weights", "retrieval": {"temperature": 0}}, "temperature"),
+    ],
+    ids=["unknown-tokenizer-backend", "zero-temperature"],
+)
+def test_new_training_fields_fail_at_submit(training: dict[str, object], match: str) -> None:
+    with pytest.raises(ValidationError, match=match):
+        AutomodelJobInput.model_validate(
+            {"model": "qwen", "dataset": {"training": "default/train"}, "training": training}
         )
 
 
@@ -491,25 +638,47 @@ def test_pipeline_schedule_rejects_an_unknown_rounding_mode() -> None:
         )
 
 
-def test_a_separate_validation_fileset_is_rejected() -> None:
-    """Validation files live in the dataset fileset; there is no second reference to set."""
-    with pytest.raises(ValidationError, match="validation"):
-        AutomodelJobInput.model_validate(
-            {
-                "model": "llama",
-                "dataset": {"training": "default/train", "validation": "default/val"},
-                "training": {"training_type": "sft"},
-            },
-        )
+@pytest.mark.parametrize(
+    ("dataset", "training", "match"),
+    [
+        ({"training": "default/train", "validation": "default/val"}, {"training_type": "sft"}, "validation"),
+        (
+            {"training": "default/train"},
+            {"training_type": "sft", "retrieval": {"export": {"pooling": "avg"}}},
+            "Set training.retrieval.pooling",
+        ),
+    ],
+    ids=["validation-fileset", "export-pooling"],
+)
+def test_a_removed_field_is_rejected(dataset: dict[str, Any], training: dict[str, Any], match: str) -> None:
+    """Validation files live in the dataset fileset, and ONNX pools the way the model trained."""
+    with pytest.raises(ValidationError, match=match):
+        AutomodelJobInput.model_validate({"model": "llama", "dataset": dataset, "training": training})
 
 
-@pytest.mark.parametrize("validation", [None, "default/val"])
-def test_a_stored_job_with_the_removed_validation_field_still_renders(validation: str | None) -> None:
-    """Jobs stored before ``dataset.validation`` was removed carry it, as null or a reference."""
+@pytest.mark.parametrize(
+    ("dataset", "export", "backend"),
+    [
+        ({"training": "default/train", "validation": None}, None, None),
+        ({"training": "default/train", "validation": "default/val"}, None, None),
+        ({"training": "default/train"}, {"primary": "hf", "pooling": "avg", "normalize": True}, None),
+        ({"training": "default/train"}, None, {"dispatcher": "uccl_ep", "attn": "te"}),
+    ],
+    ids=["validation-null", "validation-reference", "export-pooling", "dispatcher-uccl-ep"],
+)
+def test_a_stored_job_with_a_removed_field_still_renders(
+    dataset: dict[str, Any], export: dict | None, backend: dict | None
+) -> None:
+    """Jobs stored before ``dataset.validation``, ``export.pooling``/``normalize`` or ``uccl_ep`` were removed."""
+    training: dict[str, Any] = {"training_type": "sft"}
+    if export is not None:
+        training["retrieval"] = {"export": export}
+    if backend is not None:
+        training["backend"] = backend
     stored = {
         "model": "default/base",
-        "dataset": {"training": "default/train", "validation": validation},
-        "training": {"training_type": "sft"},
+        "dataset": dataset,
+        "training": training,
         "schedule": {"epochs": 1},
         "batch": {"global_batch_size": 4, "micro_batch_size": 1},
         "optimizer": {},
@@ -517,4 +686,33 @@ def test_a_stored_job_with_the_removed_validation_field_still_renders(validation
         "output": {"name": "out", "type": "adapter", "fileset": "out-fs"},
     }
 
-    assert "validation" not in AutomodelJobOutput.model_validate(stored).dataset.model_dump()
+    job = AutomodelJobOutput.model_validate(stored)
+
+    assert "validation" not in job.dataset.model_dump()
+    if export is not None:
+        assert job.training.retrieval is not None and job.training.retrieval.export is not None
+        assert job.training.retrieval.export.primary == "hf"
+    if backend is not None:
+        assert job.training.backend is not None
+        assert job.training.backend.dispatcher is None and job.training.backend.attn == "te"
+
+
+def test_fused_adam_options_are_typed_and_need_the_fused_adam_optimizer() -> None:
+    options = {"master_weights": True, "store_param_remainders": True}
+    spec = OptimizerSpec(optimizer="FusedAdam", fused_adam=options)
+    assert spec.fused_adam is not None and spec.fused_adam.store_param_remainders is True
+    assert OptimizerSpec().fused_adam is None
+    with pytest.raises(ValidationError, match="require optimizer 'FusedAdam'"):
+        OptimizerSpec(optimizer="AdamW", fused_adam=options)
+    with pytest.raises(ValidationError, match="store_param_remainders requires master_weights"):
+        OptimizerSpec(optimizer="FusedAdam", fused_adam={"store_param_remainders": True})
+    with pytest.raises(ValidationError):
+        OptimizerSpec(optimizer="FusedAdam", fused_adam={"_target_": "os.system"})
+    job = {
+        "model": "llama",
+        "dataset": {"training": "default/train"},
+        "optimizer": {"optimizer": "FusedAdam", "fused_adam": options},
+    }
+    AutomodelJobInput.model_validate({**job, "training": {"finetuning_type": "all_weights", "precision": "bf16"}})
+    with pytest.raises(ValidationError, match="requires bf16 weights"):
+        AutomodelJobInput.model_validate({**job, "training": {"finetuning_type": "all_weights", "precision": "fp16"}})

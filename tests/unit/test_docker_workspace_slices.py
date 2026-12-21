@@ -22,6 +22,10 @@ DOCKER_IMAGE_WANDB_CONFIG_PATHS = (
     Path("docker/unsloth/no_override_requirements.txt"),
 )
 CVE_PACKAGE_FLOORS = (
+    ("thrift", "0.25.0", (Path("docker/automodel/Dockerfile.nhx-automodel-base"),)),
+    ("anyio", "4.14.2", (Path("docker/automodel/Dockerfile.nhx-automodel-base"),)),
+    ("httpx2", "2.12.0", (Path("docker/automodel/Dockerfile.nhx-automodel-base"),)),
+    ("httpcore2", "2.10.0", (Path("docker/automodel/Dockerfile.nhx-automodel-base"),)),
     (
         "virtualenv",
         "21.14.9",
@@ -30,14 +34,10 @@ CVE_PACKAGE_FLOORS = (
             Path("docker/rl/Dockerfile.nhx-rl-base"),
         ),
     ),
-    (
-        "virtualenv",
-        "21.14.13",
-        (
-            Path("docker/locks/nhx-gym-tasks/pyproject.toml"),
-            Path("docker/locks/nhx-gym-host/pyproject.toml"),
-        ),
-    ),
+    ("virtualenv", "21.14.13", (Path("docker/locks/nhx-gym-tasks/pyproject.toml"),)),
+    # 21.19.0 also drops the pip 26.0.1 seed wheel that image scanners report as pip's advisory.
+    ("virtualenv", "21.19.0", (Path("docker/locks/nhx-gym-host/pyproject.toml"),)),
+    ("grpcio", "1.84.1", (Path("docker/locks/nhx-gym-host/pyproject.toml"),)),
     (
         "notebook",
         "7.6.3",
@@ -54,12 +54,13 @@ CVE_PACKAGE_FLOORS = (
             Path("pyproject.toml"),
             Path("services/rl/pyproject.toml"),
             Path("services/unsloth/pyproject.toml"),
-            Path("docker/automodel/Dockerfile.nhx-automodel-base"),
             Path("docker/Dockerfile.nhx-unsloth-training"),
             Path("docker/rl/Dockerfile.nhx-rl-base"),
-            Path("docker/locks/nhx-gym-tasks/pyproject.toml"),
         ),
     ),
+    ("mlflow-skinny", "3.17.2", (Path("docker/locks/nhx-gym-tasks/pyproject.toml"),)),
+    # Automodel 0.7.0's `tracking` extra requires mlflow-skinny 3.16.1, above the CVE floor.
+    ("mlflow-skinny", "3.16.1", (Path("docker/automodel/Dockerfile.nhx-automodel-base"),)),
     (
         "sqlparse",
         "0.6.0",
@@ -171,8 +172,18 @@ def test_gym_locks_resolve_fixed_virtualenv(project: str) -> None:
     from packaging.version import Version
 
     lock = _load_pyproject(ROOT / "docker/locks" / project / "uv.lock")
-    virtualenv = next(package for package in lock["package"] if package["name"] == "virtualenv")
-    assert Version(virtualenv["version"]) >= Version("21.14.13")
+    versions = [Version(package["version"]) for package in lock["package"] if package["name"] == "virtualenv"]
+    assert versions
+    assert all(version >= Version("21.14.13") for version in versions)
+
+
+@pytest.mark.parametrize("project", ("nhx-gym-tasks", "nhx-gym-host"))
+def test_gym_locks_install_the_revision_evals_requires(project: str) -> None:
+    """Evals refuses an OpenSandbox host reporting another Gym, so the image pins must match it."""
+    from sandboxed_gym.host.models import PINNED_GYM_REVISION
+
+    pyproject = _load_pyproject(ROOT / "docker/locks" / project / "pyproject.toml")
+    assert pyproject["tool"]["uv"]["sources"]["nemo-gym"]["rev"] == PINNED_GYM_REVISION
 
 
 def test_ngc_notebook_is_replaced_before_system_copy_cleanup() -> None:
@@ -190,25 +201,74 @@ def test_ngc_notebook_is_replaced_before_system_copy_cleanup() -> None:
         assert text.index('"notebook>=7.6.3,<8"') < text.index(f"source={removals}")
 
 
+def test_safe_synthesizer_generation_stack_uses_patched_upstream_release() -> None:
+    project = _load_pyproject(ROOT / "plugins/nemo-safe-synthesizer/pyproject.toml")
+    assert "nemo-safe-synthesizer>=0.2.1" in project["project"]["dependencies"]
+    dockerfile = ROOT / "docker/Dockerfile.nhx-safe-synthesizer-tasks"
+    assert "nemo-safe-synthesizer[engine,cu129]==0.2.1" in dockerfile.read_text()
+    assert "--no-install-package nemo-safe-synthesizer " in dockerfile.read_text()
+    constraints = ROOT / "plugins/nemo-safe-synthesizer/constraints.txt"
+    assert _package_specs(constraints, "gliner2") == ["gliner2==2.1.0"]
+    assert _package_specs(constraints, "gliner") == []
+    assert "https://wheels.vllm.ai/0.32.0/cu129" in dockerfile.read_text()
+    assert _package_specs(dockerfile, "vllm") == ["vllm==0.32.0+cu129"]
+    assert _package_specs(dockerfile, "setuptools") == ["setuptools>=83.0.0"]
+    assert _package_specs(constraints, "setuptools") == ["setuptools>=83.0.0"]
+    for name in ("flashinfer-python", "flashinfer-cubin"):
+        assert _package_specs(dockerfile, name) == [f"{name}==0.7.0.post1"]
+    assert _package_specs(dockerfile, "flashinfer-jit-cache") == ["flashinfer-jit-cache==0.7.0.post1+cu129"]
+
+
 def test_safe_synthesizer_sentence_transformers_security_pin() -> None:
     """The isolated NSS engine must not retain its upstream vulnerable pin."""
     specs = _package_specs(ROOT / "plugins/nemo-safe-synthesizer/constraints.txt", "sentence-transformers")
     assert specs == ["sentence-transformers==5.6.1"]
 
 
+def test_rl_generation_security_upgrade_precedes_prefetch_and_survives_source_copy() -> None:
+    text = (ROOT / "docker/rl/Dockerfile.nhx-rl-base").read_text()
+    upgrade = text.index("uv add --optional vllm --no-sync")
+    warm_cache = text.index("bash /tmp/warm-uv-cache.sh")
+    worker_sync = text.index("bash /tmp/sync-worker-venvs.sh")
+    assert upgrade < warm_cache < worker_sync
+    warm_script = (ROOT / "docker/rl/scripts/warm-uv-cache.sh").read_text()
+    assert 'uv sync ${UV_SYNC_MODE-} --extra vllm --no-install-project "${skip_args[@]}"' in warm_script
+    worker_script = (ROOT / "docker/rl/scripts/sync-worker-venvs.sh").read_text()
+    assert "uv sync ${UV_SYNC_MODE-} --inexact --no-install-project --directory /opt/nemo-rl" in worker_script
+    for worker in ("VllmGenerationWorker", "VllmAsyncGenerationWorker", "SyncRolloutActor"):
+        assert re.search(rf"^sync_venv .*\.{worker} --extra vllm(?: --extra nemo_gym)?$", worker_script, re.MULTILINE)
+    for requirement in (
+        "vllm==0.32.0",
+        "transformers==5.16.1",
+        "flashinfer-python==0.7.0.post1",
+        "flashinfer-cubin==0.7.0.post1",
+        "flashinfer-jit-cache==0.7.0.post1",
+        "nvidia-cutlass-dsl[cu13]==4.8.0",
+    ):
+        assert f"'{requirement}'" in text
+    backup = text.index("cp pyproject.toml uv.lock /tmp/nhx-nemo-rl-lock/")
+    source_copy = text.index("--exclude=**/.git . /opt/nemo-rl")
+    restore = text.index("RUN cp /tmp/nhx-nemo-rl-lock/pyproject.toml /tmp/nhx-nemo-rl-lock/uv.lock /opt/nemo-rl/")
+    assert upgrade < backup < warm_cache < worker_sync < source_copy < restore
+
+
 def test_rl_virtualenv_patch_precedes_unreferenced_cache_cleanup() -> None:
     """Patch runtime environments and remove old archives, not just metadata."""
-    text = (ROOT / "docker/rl/Dockerfile.nhx-rl-base").read_text()
+    text = (ROOT / "docker/rl/scripts/pin-venv-packages.sh").read_text()
+    dockerfile = (ROOT / "docker/rl/Dockerfile.nhx-rl-base").read_text()
     assert 'm.version("virtualenv")' in text
-    assert '--directory /tmp --python "${py}" --upgrade-package virtualenv "virtualenv>=21.14.9"' in text
-    assert text.index('"virtualenv>=21.14.9"') < text.index('"${d}virtualenv-*.dist-info"')
+    assert '"virtualenv": "virtualenv>=21.14.9"' in dockerfile
+    upgrade = text.index('--upgrade-package virtualenv "${VIRTUALENV_FLOOR}"')
+    # The upgrade must happen before the prune in the same layer, so the old
+    # virtualenv archive is unreferenced when prune-unreferenced-uv-archives.sh runs.
+    assert upgrade < text.index("prune-unreferenced-uv-archives.sh", upgrade)
 
 
 def test_automodel_cve_layer_does_not_pin_full_mlflow_with_cryptography() -> None:
     """Full MLflow 3.15 requires cryptography<50 and cannot coinstall with the image floor."""
     text = (ROOT / "docker/automodel/Dockerfile.nhx-automodel-base").read_text(encoding="utf-8")
     assert "cryptography>=50.0.0,<51" in text
-    assert "mlflow-skinny>=3.15.0" in text
+    assert "mlflow-skinny>=3.16.1" in text
     assert not FULL_MLFLOW_SPEC_RE.search(text)
 
 
@@ -260,6 +320,27 @@ def test_gym_host_lock_has_local_source_for_first_party_build_tools() -> None:
     assert "COPY packages/nhx_build_tools /app/packages/nhx_build_tools" in dockerfile_text
 
 
+def test_gym_host_build_requires_offline_servers_before_publishing() -> None:
+    """Published targets must fail closed, even when the optional smoke stage is skipped."""
+    dockerfile = (ROOT / "docker/gym-host/Dockerfile").read_text(encoding="utf-8")
+    published = dockerfile.split("FROM runtime-base AS runtime")[0]
+    assert "prefetch failed; venvs will be built at run time" not in published
+    for component in (
+        "responses_api_agents/simple_agent",
+        "responses_api_models/inference_provider",
+        "resources_servers/mcqa",
+        "environment_servers/legacy_agent",
+        "responses_api_agents/codex_agent",
+        "responses_api_models/openai_model",
+        "environment_servers/single_agent_turn_legacy",
+    ):
+        assert component in published
+    assert "import_module" in published
+    assert "from nemo_gym.cli.env import RunHelper" in published
+    assert "SETUP_COMPLETE_MARKER" in published
+    assert "from nemo_gym.rollout_collection import RolloutCollectionHelper" in published
+
+
 def test_deployments_plugin_is_optional_for_models_service():
     """The lazily loaded deployments backend must remain an optional package."""
     models = _load_pyproject(ROOT / "services/core/models/pyproject.toml")
@@ -272,3 +353,33 @@ def test_deployments_plugin_is_optional_for_models_service():
     assert "nemo-deployments-plugin" not in _workspace_sources(models), (
         "an optional package must not be declared as a required workspace source"
     )
+
+
+def test_gym_images_share_the_pinned_revision_and_ray_support() -> None:
+    project = _load_pyproject(ROOT / "docker/locks/nhx-gym-host/pyproject.toml")
+    source = project["tool"]["uv"]["sources"]["nemo-gym"]
+    assert source["git"] == "https://github.com/NVIDIA-NeMo/Gym.git"
+    assert re.fullmatch("[a-f0-9]{40}", source["rev"])
+    guide = (ROOT / "docs/evals/agent-eval/gym-runner.mdx").read_text()
+    assert "uv pip install --no-config" in guide
+    assert f"nemo-gym[ray] @ git+{source['git']}@{source['rev']}" in guide
+    ray_versions = set()
+    for image in ("nhx-gym-host", "nhx-gym-tasks"):
+        directory = ROOT / "docker/locks" / image
+        manifest = _load_pyproject(directory / "pyproject.toml")
+        assert manifest["tool"]["uv"]["sources"]["nemo-gym"] == source
+        assert "nemo-gym[ray]" in manifest["project"]["dependencies"]
+        packages = {pkg["name"]: pkg for pkg in _load_pyproject(directory / "uv.lock")["package"]}
+        assert packages["nemo-gym"]["source"]["git"].endswith("#" + source["rev"])
+        assert "mlflow" not in packages
+        ray_versions.add(packages["ray"]["version"])
+    assert len(ray_versions) == 1
+
+
+def test_gym_host_uses_an_immutable_qualified_source_without_runtime_rewrites() -> None:
+    dockerfile = (ROOT / "docker/gym-host/Dockerfile").read_text()
+    assert "setup_command.py" not in dockerfile
+    assert 'Version(version("cryptography")) < Version("50.0.0")' in dockerfile
+    assert "*/mlflow-*.dist-info/METADATA" in dockerfile
+    assert "*/ray/jars/*" in dockerfile
+    assert "*/ray/_private/runtime_env/agent/thirdparty_files/aiohttp-*.dist-info" in dockerfile

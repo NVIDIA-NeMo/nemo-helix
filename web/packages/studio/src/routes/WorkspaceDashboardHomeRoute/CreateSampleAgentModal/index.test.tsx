@@ -108,7 +108,7 @@ describe('CreateSampleAgentModal', () => {
       expect.anything(),
       expect.any(AbortSignal)
     );
-    expect(screen.getByLabelText('Loading...')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Create' })).toHaveAttribute('aria-busy', 'true');
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
 
     await stream.resolve(RESULT);
@@ -133,8 +133,22 @@ describe('CreateSampleAgentModal', () => {
         "Couldn't create the sample workspace: Already deployed with another model"
       )
     ).toBeInTheDocument();
-    expect(screen.queryByLabelText('Loading...')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Create' })).not.toHaveAttribute('aria-busy', 'true');
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: 'Create' })).toBeEnabled();
+  });
+
+  it('aborts the in-flight setup stream when the modal unmounts', async () => {
+    controlledStream();
+    const { unmount } = renderModal();
+    await screen.findByRole('button', { name: 'Create' });
+
+    await selectModelAndSubmit();
+    const signal = streamMock.mock.calls[0]?.[2] as AbortSignal;
+    expect(signal.aborted).toBe(false);
+
+    unmount();
+
+    expect(signal.aborted).toBe(true);
   });
 });

@@ -93,15 +93,21 @@ export const ResizeablePanel: FC<ResizeablePanelProps> = ({
 
     updatePanelBounds();
 
-    if (!containerRef.current || typeof ResizeObserver === 'undefined') return;
+    if (!containerRef.current || typeof ResizeObserver === 'undefined') {
+      return;
+    }
     const observer = new ResizeObserver(updatePanelBounds);
     observer.observe(containerRef.current);
-    if (separatorRef.current) observer.observe(separatorRef.current);
+    if (separatorRef.current) {
+      observer.observe(separatorRef.current);
+    }
     return () => observer.disconnect();
   }, [measurePanelBounds]);
 
   useEffect(() => {
-    if (!isDragging) return;
+    if (!isDragging) {
+      return;
+    }
 
     const handleMouseMove = (event: globalThis.MouseEvent) => {
       const { containerLeft, maxLeftWidth: nextMaxWidth } = dragBoundsRef.current ?? {
@@ -140,11 +146,21 @@ export const ResizeablePanel: FC<ResizeablePanelProps> = ({
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const step = event.shiftKey ? resizeStep * 2 : resizeStep;
     let nextWidth: number | undefined;
-    if (event.key === 'ArrowLeft') nextWidth = leftWidth - step;
-    if (event.key === 'ArrowRight') nextWidth = leftWidth + step;
-    if (event.key === 'Home') nextWidth = minLeftWidth;
-    if (event.key === 'End') nextWidth = resolvedMaxLeftWidth;
-    if (nextWidth === undefined) return;
+    if (event.key === 'ArrowLeft') {
+      nextWidth = leftWidth - step;
+    }
+    if (event.key === 'ArrowRight') {
+      nextWidth = leftWidth + step;
+    }
+    if (event.key === 'Home') {
+      nextWidth = minLeftWidth;
+    }
+    if (event.key === 'End') {
+      nextWidth = resolvedMaxLeftWidth;
+    }
+    if (nextWidth === undefined) {
+      return;
+    }
 
     event.preventDefault();
     setLeftWidth(Math.max(minLeftWidth, Math.min(resolvedMaxLeftWidth, nextWidth)));
@@ -152,7 +168,9 @@ export const ResizeablePanel: FC<ResizeablePanelProps> = ({
 
   useEffect(() => {
     const container = containerRef.current;
-    if (!container || typeof ResizeObserver === 'undefined') return;
+    if (!container || typeof ResizeObserver === 'undefined') {
+      return;
+    }
     const observer = new ResizeObserver(([entry]) => {
       const separatorWidth = separatorRef.current?.offsetWidth ?? DIVIDER_WIDTH_PX;
       const stacked = entry.contentRect.width < minLeftWidth + minRightWidth + separatorWidth;

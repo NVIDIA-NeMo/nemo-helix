@@ -12,7 +12,9 @@ from fastapi import FastAPI
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from nhx.common.api.common import ErrorResponse
-from nhx.common.auth import get_auth_client
+from nhx.common.auth import AuthClient, get_auth_client
+from nhx.common.auth.models import Principal
+from nhx.common.config import AuthConfig
 
 MODEL_MODULE = "nhx.core.models.api.v2."
 AUTH_MODULE = "nhx.core.auth.oidc_broker.routes"
@@ -62,11 +64,14 @@ def test_documented_error_schema(module_name: str, endpoint_name: str, status: i
     error = responses[str(status)]
     assert error["description"]
     # In particular, login errors are JSON even though success is a redirect.
-    assert error["content"]["application/json"]["schema"] == {"$ref": "#/components/schemas/ErrorResponse"}
-    detail = schema["components"]["schemas"]["ErrorResponse"]
-    assert detail["type"] == "object"
-    assert detail["required"] == ["detail"]
-    assert detail["properties"]["detail"]["type"] == "string"
+    model_name = "WebSessionErrorResponse" if endpoint_name == "web_session" else "ErrorResponse"
+    assert error["content"]["application/json"]["schema"] == {"$ref": f"#/components/schemas/{model_name}"}
+    model = schema["components"]["schemas"][model_name]
+    assert model["type"] == "object"
+    assert model["required"] == ["detail"]
+    assert model["properties"]["detail"]["type"] == "string"
+    if endpoint_name == "web_session":
+        assert {"type": "string", "const": "session_refresh_outcome_unknown"} in model["properties"]["code"]["anyOf"]
     if endpoint_name == "start_web_session_login":
         assert "Location" in responses["302"]["headers"]
 
@@ -96,7 +101,8 @@ def test_missing_model_resource_matches_documented_response(
     getattr(service, method_name).return_value = None
     app.dependency_overrides[getattr(module, dependency_name)] = lambda: service
     # Some model routes use response-policy dependencies that read the request auth client.
-    app.dependency_overrides[get_auth_client] = lambda: SimpleNamespace(auth_enabled=False)
+    auth_client = AuthClient(principal=Principal(id="test@example.com"), config=AuthConfig(enabled=False))
+    app.dependency_overrides[get_auth_client] = lambda: auth_client
     response = TestClient(app).get(route.path_format.format(workspace="default", name="missing-resource"))
     assert response.status_code == 404
     assert response.headers["content-type"] == "application/json"

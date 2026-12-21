@@ -1,13 +1,18 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { RadioCard } from '@nemo/common/src/components/RadioCard';
-import { Badge, Block, RadioGroupRoot, Stack, Tooltip } from '@nvidia/foundations-react-core';
 import {
-  TILE_DESCRIPTION_KIND,
-  TILE_LABEL_KIND,
-  TILE_RADIUS,
-} from '@studio/components/StartOptions/tile';
+  Badge,
+  Block,
+  Flex,
+  RadioGroupInput,
+  RadioGroupItem,
+  RadioGroupRoot,
+  Stack,
+  Text,
+  Tooltip,
+} from '@nvidia/foundations-react-core';
+import { TILE_DESCRIPTION_KIND, TILE_LABEL_KIND } from '@studio/components/StartOptions/tile';
 import type { StartOptionCardsProps } from '@studio/components/StartOptions/types';
 import type { FC } from 'react';
 
@@ -22,52 +27,51 @@ export const StartOptionCards: FC<StartOptionCardsProps> = ({
   disabled = false,
 }) => (
   <RadioGroupRoot
+    kind="tile"
     name="start-option"
     aria-label={GROUP_LABEL}
     value={value ?? ''}
     onValueChange={onChange}
     disabled={disabled}
-    className="w-full"
+    className="nv-density-compact"
   >
     <Stack gap="density-md">
       {options.map((option) => {
         const card = (
-          <RadioCard
-            key={option.id}
-            value={option.id}
-            label={option.title}
-            description={option.description}
-            icon={<option.icon size="16" aria-hidden />}
-            slotEnd={
-              option.tag ? (
-                <Badge
-                  id={`${option.id}-tag`}
-                  kind={option.tag.kind}
-                  color={option.tag.color}
-                  size="medium"
-                >
-                  {option.tag.label}
-                </Badge>
-              ) : undefined
-            }
-            attributes={
-              option.tag
-                ? { RadioGroupInput: { 'aria-describedby': `${option.id}-tag` } }
-                : undefined
-            }
-            compact
-            labelKind={TILE_LABEL_KIND}
-            descriptionKind={TILE_DESCRIPTION_KIND}
-            showIndicator={false}
-            className={TILE_RADIUS}
-            disabled={disabled || !option.enabled}
-          />
+          <RadioGroupItem key={option.id}>
+            <RadioGroupInput
+              value={option.id}
+              showIndicator={false}
+              disabled={disabled || !option.enabled}
+            />
+            <Flex gap="density-md" align="start" className="flex-1">
+              <option.icon size="16" aria-hidden className="mt-0.5 shrink-0" />
+              <Stack gap="density-xxs" className="flex-1">
+                <Flex align="center" gap="density-md">
+                  <Text kind={TILE_LABEL_KIND}>{option.title}</Text>
+                  {option.tag && (
+                    <Badge
+                      kind={option.tag.kind}
+                      color={option.tag.color}
+                      size="medium"
+                      className="ml-auto"
+                    >
+                      {option.tag.label}
+                    </Badge>
+                  )}
+                </Flex>
+                <Text kind={TILE_DESCRIPTION_KIND} color="secondary">
+                  {option.description}
+                </Text>
+              </Stack>
+            </Flex>
+          </RadioGroupItem>
         );
-        if (option.enabled || !option.disabledReason) return card;
-        // A disabled input fires no hover or focus events, so the tooltip needs a focusable wrapper.
+        if (option.enabled || !option.disabledReason) {
+          return card;
+        }
         return (
           <Tooltip key={option.id} slotContent={option.disabledReason}>
-            {/* The trigger defaults to fit-content; keep the tile full width like its siblings. */}
             <Block tabIndex={0} className="w-full">
               {card}
             </Block>

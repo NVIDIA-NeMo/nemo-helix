@@ -10,11 +10,11 @@ import type { AssistantMessageCompletion } from '@nemo/common/src/components/Ass
 import type { ResourceRef } from '@nemo/common/src/types';
 import { handleGenericError } from '@nemo/common/src/utils/logger';
 import type { ModelChatStatus } from '@nemo/common/src/utils/models';
+import { Banner } from '@nvidia/foundations-react-core';
 import { DEFAULT_SEED_QUESTIONS } from '@studio/components/chat/defaultSeedQuestions';
 import { SeedQuestions } from '@studio/components/chat/SeedQuestions';
 import { StatsBadge, type ChatMetrics } from '@studio/components/chat/StatsBadge';
-import { DeployModelCta } from '@studio/components/ModelChat/DeployModelCta';
-import { AssistantToolCallPart } from '@studio/routes/agents/AssistantChatRoute/AssistantToolCallPart';
+import { statusEmptyState } from '@studio/components/ModelChat/statusEmptyState';
 import type { ComposerSeed } from '@studio/routes/ModelCompareRoute/types';
 import { type ReactNode, useEffect, useRef, useState, type FC } from 'react';
 
@@ -25,6 +25,7 @@ interface ModelChatProps extends Pick<
   | 'baseURL'
   | 'promptData'
   | 'tools'
+  | 'extraHeaders'
   | 'assistantName'
   | 'placeholder'
   | 'disabled'
@@ -38,6 +39,7 @@ interface ModelChatProps extends Pick<
   | 'stopCount'
   | 'onRunningChange'
   | 'onMessageComplete'
+  | 'onReset'
 > {
   /**
    * When provided, ModelChat derives default `disabled` state and a
@@ -46,6 +48,7 @@ interface ModelChatProps extends Pick<
    * precedence.
    */
   modelChatStatus?: ModelChatStatus;
+  unavailableReason?: string;
   /** When set, renders the suggestion-chip strip above the composer when there
    *  are no messages yet. Clicking a chip seeds the composer (using the
    *  AssistantChat composer set-input API via a small DOM bridge). */
@@ -69,30 +72,10 @@ interface ModelChatProps extends Pick<
   deployModelLabel?: string;
 }
 
-function statusEmptyState(
-  status: Exclude<ModelChatStatus, 'enabled'>,
-  deployModelRef?: ResourceRef,
-  deployModelLabel?: string
-): NonNullable<AssistantChatProps['emptyState']> {
-  if (status === 'pending') {
-    return {
-      slotHeading: 'Model Deployment in Progress',
-      slotSubheading: 'Check back in a few minutes to chat with this model.',
-    };
-  }
-  return {
-    slotHeading: 'Chat Unavailable',
-    slotSubheading: 'This model does not have an active deployment.',
-    // Only `disabled` gets the CTA: `pending` already has a deployment coming up.
-    slotAction: deployModelRef ? (
-      <DeployModelCta modelRef={deployModelRef} label={deployModelLabel} />
-    ) : undefined,
-  };
-}
-
 export const ModelChat: FC<ModelChatProps> = ({
   model,
   modelChatStatus,
+  unavailableReason,
   disabled,
   assistantName,
   emptyState,
@@ -112,7 +95,7 @@ export const ModelChat: FC<ModelChatProps> = ({
   const resolvedDisabled = disabled ?? (modelChatStatus ? modelChatStatus !== 'enabled' : false);
   const statusDerivedEmptyState =
     disabled === undefined && modelChatStatus && modelChatStatus !== 'enabled'
-      ? statusEmptyState(modelChatStatus, deployModelRef, deployModelLabel)
+      ? statusEmptyState(modelChatStatus, deployModelRef, deployModelLabel, unavailableReason)
       : undefined;
   // In broadcast-all mode the page-level composer is the affordance, so the
   // per-panel subhead "Prompt your model to get started." is redundant.
@@ -132,7 +115,9 @@ export const ModelChat: FC<ModelChatProps> = ({
   if (model !== prevModelRef.current || workspace !== prevWorkspaceRef.current) {
     prevModelRef.current = model;
     prevWorkspaceRef.current = workspace;
-    if (latestMetrics !== null) setLatestMetrics(null);
+    if (latestMetrics !== null) {
+      setLatestMetrics(null);
+    }
   }
 
   const handleMessageComplete = (info: AssistantMessageCompletion) => {
@@ -149,11 +134,15 @@ export const ModelChat: FC<ModelChatProps> = ({
   // Scoped textarea setter — finds the panel's own composer, not any global one.
   // Kept DOM-based until AssistantChat exposes a proper setInput API.
   const setComposerText = (text: string) => {
-    if (typeof document === 'undefined' || !containerRef.current) return;
+    if (typeof document === 'undefined' || !containerRef.current) {
+      return;
+    }
     const textarea = containerRef.current.querySelector<HTMLTextAreaElement>(
       'textarea[aria-label="Task prompt"]'
     );
-    if (!textarea) return;
+    if (!textarea) {
+      return;
+    }
     const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
     setter?.call(textarea, text);
     textarea.dispatchEvent(new Event('input', { bubbles: true }));
@@ -165,7 +154,9 @@ export const ModelChat: FC<ModelChatProps> = ({
   // Pre-fill from parent (mode toggle transfer: broadcast→panels).
   // Intentionally omits composerSeed.text: only fire when triggerCount changes.
   useEffect(() => {
-    if (composerSeed?.text) setComposerText(composerSeed.text);
+    if (composerSeed?.text) {
+      setComposerText(composerSeed.text);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [composerSeed?.triggerCount]);
 
@@ -177,7 +168,9 @@ export const ModelChat: FC<ModelChatProps> = ({
     setIsEmpty(empty);
     onEmptyChange?.(empty);
     // Reset clears the thread → drop the stale metrics badge too.
-    if (empty) setLatestMetrics(null);
+    if (empty) {
+      setLatestMetrics(null);
+    }
   };
 
   // Seeds render inside the composer card. In broadcast-all mode the page-level
@@ -204,6 +197,15 @@ export const ModelChat: FC<ModelChatProps> = ({
 
   return (
     <div ref={containerRef} className="flex h-full min-h-0 flex-col">
+      {resolvedDisabled && unavailableReason && !isEmpty && (
+        <Banner
+          kind="inline"
+          status="error"
+          className="mb-2 max-h-32 shrink-0 overflow-y-auto [overflow-wrap:anywhere]"
+        >
+          {unavailableReason}
+        </Banner>
+      )}
       <div className="min-h-0 flex-1">
         <AssistantChat
           model={model}
@@ -215,7 +217,6 @@ export const ModelChat: FC<ModelChatProps> = ({
           promptData={promptData}
           onMessageComplete={handleMessageComplete}
           onEmptyChange={handleEmptyChange}
-          toolCallPartComponent={AssistantToolCallPart}
           {...rest}
           slotComposerStart={chatSeedSlot}
         />

@@ -49,22 +49,24 @@ from fastapi.routing import APIRoute
 from nemo_helix_plugin.authz import AuthzScope
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.dependencies import RequestAuthorizer
-from nemo_helix_plugin.job import job_collection_path_for
+from nemo_helix_plugin.job import NemoJob, job_collection_path_for
 from nemo_helix_plugin.jobs.api_factory import (
     DeferWrite,
     HelixJobResultRoute,
     JobRouteOption,
+    NamedJobFilter,
+    ServiceAttributesProvider,
+    SpecStorer,
     _submit_control_kwargs,
     job_route_factory,
 )
 from nemo_helix_plugin.jobs.exceptions import HelixJobCompilationError
 from nemo_helix_plugin.jobs.profile import stamp_profile
 from nemo_helix_plugin.jobs.spec import HelixJobSpec
+from pydantic import JsonValue
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-
-    from nemo_helix_plugin.job import NemoJob
 
 
 def add_job_routes(
@@ -76,6 +78,11 @@ def add_job_routes(
     generate_job_name: "Callable[..., str] | None" = None,
     default_profile: str = "default",
     authz: AuthzScope | None = None,
+    job_discriminator: str | None = None,
+    excluded_job_discriminator: str | None = None,
+    acting_service: str | None = None,
+    get_job_filter: NamedJobFilter | None = None,
+    named_job_filter: NamedJobFilter | None = None,
 ) -> APIRouter:
     """Mount submit/list/get/delete routes for *job_cls* on a fresh router.
 
@@ -97,6 +104,10 @@ def add_job_routes(
             and error messages.
         route_options: Which :class:`JobRouteOption` routes to enable.
             Defaults to ``[JobRouteOption.CORE]`` inside the factory.
+        get_job_filter: Optional collection check for a single job on GET, before parsing the stored spec.
+        named_job_filter: Optional collection check before any read or mutation by job name or ID.
+            The lookup for a mutation runs as ``acting_service`` (defaulting to ``service_name``)
+            after authorizing the caller. The mutation itself runs as the caller.
         job_result_routes: Custom :class:`HelixJobResultRoute` entries
             for result download endpoints.
         generate_job_name: Callable invoked when the submitter didn't
@@ -109,6 +120,14 @@ def add_job_routes(
             When set, every generated route is stamped with a ``@path_rule``
             (callers :data:`~nemo_helix_plugin.authz.GENERATED_ROUTE_CALLERS`)
             and the matching read/write scope.
+        job_discriminator: Marker stored in each job's spec. Name-scoped routes (get, cancel,
+            delete, rerun) then treat a job without it as not found, so a router sharing a
+            ``service_name`` with another cannot act on the other's jobs. Passthrough to the factory.
+        excluded_job_discriminator: Marker of another router's jobs this router must not act on, for a router
+            that shares a ``service_name`` with a discriminated one but has no marker itself. Passthrough to the factory.
+        acting_service: The plugin's platform service name, such as ``"evals"``. Required when *job_cls*
+            overrides :meth:`~nemo_helix_plugin.job.NemoJob.service_attributes`: that service creates the job,
+            acting for the submitter, and the Jobs service stores the attributes under its name.
 
     Returns:
         An :class:`APIRouter` with the standard job endpoints mounted.
@@ -129,9 +148,11 @@ def add_job_routes(
     resolved_service_name = service_name or _derive_service_name(job_cls)
     job_type = _derive_job_type(job_cls)
     job_input = job_cls.input_spec_schema or job_cls.spec_schema
-    # When input_spec_schema is declared, the stored shape is the canonical
-    # spec_schema; otherwise input and stored shapes coincide.
-    job_output = job_cls.spec_schema if job_cls.input_spec_schema is not None else None
+    # When input_spec_schema is declared, the stored shape is stored_spec_schema, or else the
+    # canonical spec_schema; otherwise input and stored shapes coincide.
+    if job_cls.stored_spec_schema is not None and job_cls.input_spec_schema is None:
+        raise TypeError(f"{job_cls.__name__}.stored_spec_schema requires input_spec_schema to be declared.")
+    job_output = (job_cls.stored_spec_schema or job_cls.spec_schema) if job_cls.input_spec_schema is not None else None
     input_to_output = _adapt_to_spec(job_cls) if job_cls.input_spec_schema is not None else None
 
     router = job_route_factory(
@@ -147,8 +168,26 @@ def add_job_routes(
         authz=authz,
         jobs_list_filter=job_cls.jobs_list_filter,
         dry_run_checks=_adapt_dry_run_checks(job_cls),
+        store_spec=_adapt_store_spec(job_cls),
+        service_attributes=_adapt_service_attributes(job_cls),
+        acting_service=acting_service,
+        job_discriminator=job_discriminator,
+        excluded_job_discriminator=excluded_job_discriminator,
+        get_job_filter=get_job_filter,
+        named_job_filter=named_job_filter,
     )
     return _rebase_job_collection_routes(router, job_collection_path_for(job_cls))
+
+
+def _adapt_service_attributes(job_cls: type[NemoJob]) -> ServiceAttributesProvider | None:
+    """Bridge ``NemoJob.service_attributes`` to the factory's hook, for a job type that overrides it."""
+    if job_cls.service_attributes.__func__ is NemoJob.service_attributes.__func__:
+        return None
+
+    def service_attributes_adapter(spec: Any, workspace: str, job_name: str | None) -> dict[str, JsonValue] | None:
+        return job_cls.service_attributes(spec, workspace=workspace, job_name=job_name)
+
+    return service_attributes_adapter
 
 
 def _rebase_job_collection_routes(router: APIRouter, collection_path: str) -> APIRouter:
@@ -326,6 +365,17 @@ def _adapt_compile(
         return result
 
     return compile_adapter
+
+
+def _adapt_store_spec(job_cls: type[NemoJob]) -> SpecStorer | None:
+    """Bridge ``NemoJob.store_spec`` to the factory's ``store_spec`` for a job type that sets ``stored_spec_schema``."""
+    if job_cls.stored_spec_schema is None:
+        return None
+
+    async def store_spec_adapter(spec: Any, workspace: str, job_name: str | None, async_client: AsyncNemoClient) -> Any:
+        return await job_cls.store_spec(spec, workspace=workspace, job_name=job_name, async_sdk=async_client)
+
+    return store_spec_adapter
 
 
 def _adapt_dry_run_checks(job_cls: type["NemoJob"]) -> "Callable[..., Any]":

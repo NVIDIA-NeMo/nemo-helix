@@ -18,7 +18,7 @@ from nemo_agents_plugin.entities import (
 )
 from nemo_agents_plugin.sdk import AgentsResource, AsyncAgentsResource, agents_sdk_resources
 from nemo_agents_plugin.session_protocol import SESSION_ID_HEADER
-from nemo_helix_plugin.agents.types import ReferenceConfig
+from nemo_helix_plugin.agents.types import FilesetSkillSource, ReferenceConfig
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
 
 _Handler = Callable[[httpx.Request], httpx.Response]
@@ -189,6 +189,7 @@ def test_deployments_create_forwards_image_entrypoint_mode() -> None:
         deployment_mode="docker",
         image="repo/calc:1.0",
         use_image_entrypoint=True,
+        gateway_read_timeout_seconds=900,
     )
 
     assert captured["body"] == {
@@ -196,6 +197,7 @@ def test_deployments_create_forwards_image_entrypoint_mode() -> None:
         "deployment_mode": "docker",
         "image": "repo/calc:1.0",
         "use_image_entrypoint": True,
+        "gateway_read_timeout_seconds": 900,
     }
 
 
@@ -348,6 +350,56 @@ def test_compute_specs_get_and_delete() -> None:
     assert got == {"name": "big"}
     assert ("GET", "/apis/agents/v2/workspaces/team-a/compute-specs/big") in captured["calls"]
     assert ("DELETE", "/apis/agents/v2/workspaces/team-a/compute-specs/big") in captured["calls"]
+
+
+def test_skills_create_list_get_and_delete() -> None:
+    calls: list[tuple[str, str]] = []
+    bodies: list[dict[str, Any]] = []
+    skill = {"name": "code-review", "source": {"fileset": "team-a/review-skills", "path": "code-review"}}
+    pagination = {"page": 1, "page_size": 1, "current_page_size": 1, "total_pages": 1, "total_results": 1}
+    page = {"data": [skill], "pagination": pagination}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append((req.method, req.url.path))
+        if req.method == "POST":
+            bodies.append(_read_json(req))
+            return httpx.Response(201, json=skill)
+        if req.method == "DELETE":
+            return httpx.Response(204)
+        if req.url.path.endswith("/skills"):
+            return httpx.Response(200, json=page)
+        return httpx.Response(200, json=skill)
+
+    client = AgentsResource(_client(handler))
+    # The source is a typed model or a plain dict; an unset `path` is left out, so the skill is its whole FileSet.
+    created = client.skills.create(
+        name="code-review",
+        source=FilesetSkillSource(fileset="review-skills", path="code-review"),
+        description="Reviews a diff.",
+    )
+    client.skills.create(name="triage", source={"fileset": "triage-skills"})
+    listed = client.skills.list()
+    got = client.skills.get("code-review")
+    client.skills.delete("code-review")
+
+    assert created == got == skill
+    assert listed == page
+    assert bodies == [
+        {
+            "name": "code-review",
+            "description": "Reviews a diff.",
+            "source": {"fileset": "review-skills", "path": "code-review"},
+        },
+        {"name": "triage", "description": "", "source": {"fileset": "triage-skills"}},
+    ]
+    skills = "/apis/agents/v2/workspaces/team-a/skills"
+    assert calls == [
+        ("POST", skills),
+        ("POST", skills),
+        ("GET", skills),
+        ("GET", f"{skills}/code-review"),
+        ("DELETE", f"{skills}/code-review"),
+    ]
 
 
 def test_execute_job_create_posts_spec_to_job_collection() -> None:
@@ -689,9 +741,9 @@ def test_register_sends_labels() -> None:
         captured["body"] = _read_json(req)
         return httpx.Response(201, json={"name": "calc"})
 
-    AgentsResource(_client(handler)).register(name="calc", labels={"helix-agents/managed-by": "insights"})
+    AgentsResource(_client(handler)).register(name="calc", labels={"acme/owner": "insights"})
 
-    assert captured["body"]["labels"] == {"helix-agents/managed-by": "insights"}
+    assert captured["body"]["labels"] == {"acme/owner": "insights"}
 
 
 def test_list_filters_by_labels() -> None:
@@ -702,11 +754,11 @@ def test_list_filters_by_labels() -> None:
         captured["filter"] = req.url.params.get("filter")
         return httpx.Response(200, json=_EMPTY_PAGE)
 
-    AgentsResource(_client(handler)).list(labels={"helix-compass/target-agent": "team-a/bot", "team": "search"})
+    AgentsResource(_client(handler)).list(labels={"acme/target": "team-a/bot", "team": "search"})
 
     assert captured["path"] == "/apis/agents/v2/workspaces/team-a/agents"
     assert json.loads(captured["filter"]) == {
-        "labels.helix-compass/target-agent": "team-a/bot",
+        "labels.acme/target": "team-a/bot",
         "labels.team": "search",
     }
 
@@ -737,9 +789,70 @@ async def test_async_execute_job_list_filters_by_agent_refs() -> None:
     assert json.loads(captured["filter"]) == {"spec.agent_ref": {"$in": ["research/x"]}}
 
 
-def test_execute_job_list_rejects_unqualified_agent_ref() -> None:
-    def handler(_req: httpx.Request) -> httpx.Response:
-        raise AssertionError("should not list with an unqualified ref")
+def test_execute_job_list_qualifies_bare_agent_name_with_listing_workspace() -> None:
+    captured: dict[str, Any] = {}
 
-    with pytest.raises(ValueError, match="'workspace/name'"):
-        AgentsResource(_client(handler)).jobs.execute.list(agents=["x"])
+    def handler(req: httpx.Request) -> httpx.Response:
+        captured["path"] = req.url.path
+        captured["filter"] = req.url.params.get("filter")
+        return httpx.Response(200, json=_EMPTY_PAGE)
+
+    AgentsResource(_client(handler)).jobs.execute.list("research", agents=["x", "team-a/y"])
+
+    assert captured["path"] == "/apis/agents/v2/workspaces/research/jobs/execute"
+    assert json.loads(captured["filter"]) == {"spec.agent_ref": {"$in": ["research/x", "team-a/y"]}}
+
+
+def test_execute_job_list_qualifies_bare_agent_name_with_client_workspace() -> None:
+    captured: dict[str, Any] = {}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        captured["filter"] = req.url.params.get("filter")
+        return httpx.Response(200, json=_EMPTY_PAGE)
+
+    AgentsResource(_client(handler)).jobs.execute.list(agents=["x"])
+
+    assert json.loads(captured["filter"]) == {"spec.agent_ref": {"$in": ["team-a/x"]}}
+
+
+async def test_async_execute_job_list_qualifies_bare_agent_name() -> None:
+    captured: dict[str, Any] = {}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        captured["filter"] = req.url.params.get("filter")
+        return httpx.Response(200, json=_EMPTY_PAGE)
+
+    await AsyncAgentsResource(_async_client(handler)).jobs.execute.list(agents=["x"])
+
+    assert json.loads(captured["filter"]) == {"spec.agent_ref": {"$in": ["team-a/x"]}}
+
+
+def test_execute_job_list_across_workspaces_accepts_qualified_refs() -> None:
+    captured: dict[str, Any] = {}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        captured["path"] = req.url.path
+        captured["filter"] = req.url.params.get("filter")
+        return httpx.Response(200, json=_EMPTY_PAGE)
+
+    AgentsResource(_client(handler)).jobs.execute.list("-", agents=["research/x"])
+
+    assert captured["path"] == "/apis/agents/v2/workspaces/-/jobs/execute"
+    assert json.loads(captured["filter"]) == {"spec.agent_ref": {"$in": ["research/x"]}}
+
+
+def test_execute_job_list_across_workspaces_rejects_bare_agent_name() -> None:
+    def handler(_req: httpx.Request) -> httpx.Response:
+        raise AssertionError("should not list with a bare name across workspaces")
+
+    with pytest.raises(ValueError, match="'workspace/x'"):
+        AgentsResource(_client(handler)).jobs.execute.list("-", agents=["x"])
+
+
+@pytest.mark.parametrize("ref", ["a/b/c", "a/", "/b", ""])
+def test_execute_job_list_rejects_malformed_agent_ref(ref: str) -> None:
+    def handler(_req: httpx.Request) -> httpx.Response:
+        raise AssertionError("should not list with a malformed ref")
+
+    with pytest.raises(ValueError, match="invalid entity reference"):
+        AgentsResource(_client(handler)).jobs.execute.list(agents=[ref])

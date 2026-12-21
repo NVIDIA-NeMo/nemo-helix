@@ -22,6 +22,12 @@ from nemo_helix_plugin.jobs.execution_profiles import (
     SubprocessJobExecutionProfile,
     VolcanoJobExecutionProfile,
 )
+from nemo_helix_plugin.jobs.group_types import (
+    CreateJobGroupMemberRequest,
+    FinalizeJobGroupQueryParams,
+    JobGroupMembersUpdateRequest,
+    JobGroupMembersUpdateResponse,
+)
 from nemo_helix_plugin.jobs.schemas import (
     HelixJobLog,
     HelixJobResultCreateRequest,
@@ -30,6 +36,7 @@ from nemo_helix_plugin.jobs.schemas import (
 )
 from nemo_helix_plugin.jobs.types import (
     CreateHelixJobRequest,
+    CreateUserConcurrencyLimitRequest,
     HelixJobAttemptResponse,
     HelixJobListResultResponse,
     HelixJobListTaskResponse,
@@ -47,7 +54,10 @@ from nemo_helix_plugin.jobs.types import (
     ListJobResultsQueryParams,
     ListJobsQueryParams,
     ListStepsQueryParams,
+    ListUserConcurrencyLimitsQueryParams,
     UpdateHelixJobRequest,
+    UpdateUserConcurrencyLimitRequest,
+    UserConcurrencyLimitResponse,
 )
 
 # The execution-profiles endpoint returns a union over all configured backend
@@ -79,6 +89,32 @@ def get_execution_profiles() -> list[ExecutionProfile]: ...
 @post("/apis/jobs/v2/workspaces/{workspace}/jobs")
 @abstractmethod
 def create_job(*, workspace: str | None = None, body: CreateHelixJobRequest) -> HelixJobResponse: ...
+
+
+@put("/apis/jobs/v2/workspaces/{workspace}/job-groups/{group}/members/{index}/job")
+@abstractmethod
+def create_job_group_member(
+    *, workspace: str | None = None, group: str, index: int, body: CreateJobGroupMemberRequest
+) -> HelixJobResponse: ...
+
+
+@put("/apis/jobs/v2/workspaces/{workspace}/job-groups/{group}/admissions/{attempt}")
+@abstractmethod
+def admit_job_group_attempt(*, workspace: str | None = None, group: str, attempt: str) -> None: ...
+
+
+@patch("/apis/jobs/v2/workspaces/{workspace}/job-groups/{group}/members")
+@abstractmethod
+def update_job_group_members(
+    *, workspace: str | None = None, group: str, body: JobGroupMembersUpdateRequest
+) -> JobGroupMembersUpdateResponse: ...
+
+
+@delete("/apis/jobs/v2/workspaces/{workspace}/job-groups/{group}")
+@abstractmethod
+def finalize_job_group_deletion(
+    *, workspace: str | None = None, group: str, query_params: FinalizeJobGroupQueryParams
+) -> None: ...
 
 
 @get("/apis/jobs/v2/workspaces/{workspace}/jobs")
@@ -153,6 +189,21 @@ def list_job_attempts(
 @get("/apis/jobs/v2/workspaces/{workspace}/jobs/{job}/attempts/{attempt}")
 @abstractmethod
 def get_job_attempt(*, workspace: str | None = None, job: str, attempt: str) -> HelixJobAttemptResponse: ...
+
+
+@put("/apis/jobs/v2/workspaces/{workspace}/jobs/{job}/attempts/{attempt}")
+@abstractmethod
+def prepare_job_attempt(*, workspace: str | None = None, job: str, attempt: str) -> HelixJobAttemptResponse: ...
+
+
+@post("/apis/jobs/v2/workspaces/{workspace}/jobs/{job}/attempts/{attempt}/publish")
+@abstractmethod
+def publish_job_attempt(*, workspace: str | None = None, job: str, attempt: str) -> None: ...
+
+
+@post("/apis/jobs/v2/workspaces/{workspace}/jobs/{job}/attempts/{attempt}/cancel")
+@abstractmethod
+def cancel_job_attempt(*, workspace: str | None = None, job: str, attempt: str) -> None: ...
 
 
 @patch("/apis/jobs/v2/workspaces/{workspace}/jobs/{job}/attempts/{attempt}/status-details")
@@ -300,3 +351,37 @@ def update_attempt_step_task(
 def get_attempt_step_task(
     *, workspace: str | None = None, job: str, attempt: str, step: str, name: str
 ) -> HelixJobTaskResponse: ...
+
+
+# ---------------------------------------------------------------------------
+# Per-user concurrency limit overrides (admin)
+# ---------------------------------------------------------------------------
+
+
+@post("/apis/jobs/v2/user-concurrency-limits")
+@abstractmethod
+def create_user_concurrency_limit(*, body: CreateUserConcurrencyLimitRequest) -> UserConcurrencyLimitResponse: ...
+
+
+@get("/apis/jobs/v2/user-concurrency-limits")
+@abstractmethod
+def list_user_concurrency_limits(
+    *, query_params: ListUserConcurrencyLimitsQueryParams | None = None
+) -> Paginated[UserConcurrencyLimitResponse]: ...
+
+
+@get("/apis/jobs/v2/user-concurrency-limits/{user_id}")
+@abstractmethod
+def get_user_concurrency_limit(*, user_id: str) -> UserConcurrencyLimitResponse: ...
+
+
+@put("/apis/jobs/v2/user-concurrency-limits/{user_id}")
+@abstractmethod
+def update_user_concurrency_limit(
+    *, user_id: str, body: UpdateUserConcurrencyLimitRequest
+) -> UserConcurrencyLimitResponse: ...
+
+
+@delete("/apis/jobs/v2/user-concurrency-limits/{user_id}")
+@abstractmethod
+def delete_user_concurrency_limit(*, user_id: str) -> None: ...

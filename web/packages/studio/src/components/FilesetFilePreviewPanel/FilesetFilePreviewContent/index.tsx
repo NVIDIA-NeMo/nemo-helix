@@ -2,15 +2,20 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { FileContentPreview } from '@nemo/common/src/components/FileContentPreview';
+import {
+  isImageExtension,
+  getAudioMimeType,
+  getVideoMimeType,
+} from '@nemo/common/src/utils/binaryFile';
 import { useFilesListFilesetFiles } from '@nemo/sdk/generated/platform/files';
 import { Flex, Stack, Text } from '@nvidia/foundations-react-core';
 import { useDatasetFileContent } from '@studio/api/datasets/useDatasetFileContent';
 import { FilesetFilePreviewHeader } from '@studio/components/FilesetFilePreviewPanel/components/FilesetFilePreviewHeader';
 import { FilesetImagePreview } from '@studio/components/FilesetFilePreviewPanel/FilesetImagePreview';
+import { FilesetMediaPreview } from '@studio/components/FilesetFilePreviewPanel/FilesetMediaPreview';
 import { useIsBinaryFile } from '@studio/components/filesets/hooks/useIsBinaryFile';
 import type { FileSystemFile } from '@studio/components/FilesTable/utils';
-import { isImageExtension } from '@studio/util/binaryFile';
-import { useMemo, type FC } from 'react';
+import type { FC } from 'react';
 
 export interface FilesetFilePreviewContentProps {
   // Fileset context
@@ -70,6 +75,7 @@ export const FilesetFilePreviewContent: FC<FilesetFilePreviewContentProps> = ({
 }) => {
   const { isBinary: binary, isLoading: isBinaryLoading } = useIsBinaryFile(filePath);
   const isImage = isImageExtension(filePath);
+  const mediaMimeType = getVideoMimeType(filePath) ?? getAudioMimeType(filePath);
 
   const {
     data: internalContent,
@@ -79,7 +85,13 @@ export const FilesetFilePreviewContent: FC<FilesetFilePreviewContentProps> = ({
     workspace,
     name: filesetName,
     path: filePath,
-    enabled: externalContent === undefined && enabled && !binary && !isImage && !isBinaryLoading,
+    enabled:
+      externalContent === undefined &&
+      enabled &&
+      !binary &&
+      !isImage &&
+      !mediaMimeType &&
+      !isBinaryLoading,
   });
 
   const { data: allFilesResponse } = useFilesListFilesetFiles(workspace, filesetName, undefined, {
@@ -93,42 +105,39 @@ export const FilesetFilePreviewContent: FC<FilesetFilePreviewContentProps> = ({
   const file =
     externalFile ?? (allFiles?.find((f) => f.path === filePath) as FileSystemFile | undefined);
 
-  const body = useMemo(
-    () =>
-      isImage ? (
-        <FilesetImagePreview
-          workspace={workspace}
-          filesetName={filesetName}
-          filePath={filePath}
-          enabled={enabled}
+  const renderBody = () => {
+    const selection = { workspace, filesetName, filePath, enabled };
+    if (isImage) {
+      return <FilesetImagePreview {...selection} />;
+    }
+    if (mediaMimeType) {
+      return (
+        <FilesetMediaPreview
+          {...selection}
+          mimeType={mediaMimeType}
+          size={file?.path === filePath ? file.size : undefined}
         />
-      ) : binary ? (
+      );
+    }
+    if (binary) {
+      return (
         <Flex align="center" justify="center" className="h-full">
           <Text kind="body/regular/md" className="text-fg-subdued">
             Text preview not available for binary files.
           </Text>
         </Flex>
-      ) : (
-        <FileContentPreview
-          file={{ path: filePath }}
-          content={fileContent}
-          isLoading={isBinaryLoading || isLoading}
-          error={error ?? null}
-        />
-      ),
-    [
-      binary,
-      enabled,
-      error,
-      fileContent,
-      filePath,
-      filesetName,
-      isBinaryLoading,
-      isImage,
-      isLoading,
-      workspace,
-    ]
-  );
+      );
+    }
+    return (
+      <FileContentPreview
+        file={{ path: filePath }}
+        content={fileContent}
+        isLoading={isBinaryLoading || isLoading}
+        error={error ?? null}
+      />
+    );
+  };
+  const body = renderBody();
 
   if (hideHeader) {
     return body;

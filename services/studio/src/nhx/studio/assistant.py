@@ -90,6 +90,12 @@ STUDIO_MESSAGE_SUMMARY_END = "<<<END_NEMO_STUDIO_MESSAGE_SUMMARY_V1>>>"
 WORKSPACE_NAME_RE = re.compile(NAME_PATTERN)
 
 
+class AssistantStatusResponse(BaseModel):
+    """Whether the deployed NeMo Assistant can currently answer in a workspace."""
+
+    available: bool
+
+
 class NewSessionResponse(BaseModel):
     """Response returned when Studio starts a new assistant session."""
 
@@ -483,7 +489,7 @@ def _build_studio_system_prompt(
         "If the user asks for a deployment, deployment chat, or deployment playground link and the agent name is known from the conversation, use destination='agent_chat' with the agent name; otherwise use destination='agents'.",
         "For a newly started job, use destination='job' and the job name when available; otherwise use destination='jobs'.",
         "For generated filesets, custom models, deployments, evaluations, guardrails, secrets, Data Designer, Safe Synthesizer, settings, members, or intake work, choose the matching studio_link destination.",
-        "For created datasets or filesets use destination='fileset_panel' with the fileset name when available; otherwise use destination='filesets'.",
+        "For created datasets or filesets use destination='fileset' with the fileset name when available; otherwise use destination='filesets'.",
         "For started evaluations use destination='evaluation_result' with the result or job name when available; otherwise use destination='evaluation_results' or destination='evaluation_metrics'.",
         "For the evaluation results list specifically, use destination='evaluation_results'; it resolves to /workspaces/{workspace}/evaluation/results.",
         "For Data Designer jobs use destination='data_designer_job' with the job name when available; otherwise use destination='data_designer'.",
@@ -555,8 +561,8 @@ def _build_assistant_system_prompt(
             ),
             "Do not reveal the Studio session id to the user.",
             (
-                "The approval context for nemo_api is injected by Studio and is not a tool argument. "
-                "Read-only calls run immediately; mutating calls will automatically pause for the user's approval."
+                f"For every nemo_api mutation and deploy_guardrail call, pass studio_session_id='{session_id}' "
+                "so the tool can request the user's approval. Read-only nemo_api calls do not require this argument."
             ),
         ]
     )
@@ -1038,6 +1044,64 @@ def list_claude_skills() -> list[ClaudeSkillResponse]:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
+# Bounds for the deployment lookup behind the status endpoint. Deployments are listed per
+# workspace, so the page count is normally tiny.
+_DEPLOYMENT_LOOKUP_PAGE_SIZE = 100
+_DEPLOYMENT_LOOKUP_MAX_PAGES = 10
+
+
+async def _has_running_assistant_deployment(workspace: str, headers: Mapping[str, str]) -> bool:
+    """Return whether the assistant agent has at least one ``running`` deployment."""
+    agent_name = _studio_assistant_name()
+    list_url = (
+        f"{_studio_assistant_base_url()}/apis/agents/v2/workspaces/{_workspace_path_segment(workspace)}/deployments"
+    )
+    timeout = httpx.Timeout(connect=5.0, read=10.0, write=10.0, pool=5.0)
+    async with AsyncClient(timeout=timeout) as client:
+        for page in range(1, _DEPLOYMENT_LOOKUP_MAX_PAGES + 1):
+            response = await client.get(
+                list_url,
+                headers=dict(headers),
+                params={"page": page, "page_size": _DEPLOYMENT_LOOKUP_PAGE_SIZE},
+            )
+            response.raise_for_status()
+            body = response.json()
+            data = body.get("data") if isinstance(body, dict) else None
+            if not isinstance(data, list) or not data:
+                return False
+            for entry in data:
+                if isinstance(entry, dict) and entry.get("agent") == agent_name and entry.get("status") == "running":
+                    return True
+            pagination = body.get("pagination") if isinstance(body, dict) else None
+            total_pages = pagination.get("total_pages") if isinstance(pagination, dict) else None
+            if isinstance(total_pages, int) and page >= total_pages:
+                return False
+    return False
+
+
+@router.get("/status", response_model=AssistantStatusResponse)
+@scope.read
+@path_rule(callers=[CallerKind.PRINCIPAL], permissions=[])
+async def get_assistant_status(request: Request, workspace: str = "default") -> AssistantStatusResponse:
+    """Report whether the deployed NeMo Assistant has a running deployment in ``workspace``.
+
+    The agent name and platform URL are the same server-side settings the chat uses, so this
+    cannot disagree with what ``send_message`` would call. Any failure to find out (the
+    platform is unreachable, the caller cannot see the workspace, the agent is not deployed)
+    reports ``available: false`` rather than an error: the caller only needs to know whether
+    to offer the assistant.
+    """
+    workspace = _validated_workspace_or_default(workspace)
+    try:
+        headers = _assistant_request_headers(request, _studio_assistant_url(workspace))
+        canonical_workspace = await _authorized_workspace(workspace, headers, None)
+        available = await _has_running_assistant_deployment(canonical_workspace, headers)
+    except (HTTPException, httpx.HTTPError, RuntimeError, ValueError) as exc:
+        logger.warning("Assistant availability check failed: %s", type(exc).__name__)
+        available = False
+    return AssistantStatusResponse(available=available)
+
+
 def _mcp_url(
     request: Request,
     session_id: str,
@@ -1420,7 +1484,7 @@ def _caller_fingerprint(headers: Mapping[str, str]) -> str:
     return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 
-async def _authorized_workspace(workspace: str, headers: Mapping[str, str], session_id: str) -> str:
+async def _authorized_workspace(workspace: str, headers: Mapping[str, str], session_id: str | None) -> str:
     """Confirm the caller may target ``workspace`` and return the platform's own
     spelling of the name.
 
@@ -1432,14 +1496,15 @@ async def _authorized_workspace(workspace: str, headers: Mapping[str, str], sess
     The confirmed name is cached per (session, caller, requested workspace) so the
     lookup runs once per session/caller/workspace instead of on every message; only
     successful resolutions are cached. The caller fingerprint is part of the key so
-    one caller's authorization decision is never reused for another.
+    one caller's authorization decision is never reused for another. Callers with no
+    chat session (``session_id=None``) skip the cache entirely, so nothing is retained.
     """
     # ``default`` is our own fallback constant, always addressable; skip the lookup.
     if workspace == "default":
         return "default"
 
     cache_key = (_caller_fingerprint(headers), workspace)
-    cached = _session_workspace_cache.get(session_id, {}).get(cache_key)
+    cached = _session_workspace_cache.get(session_id, {}).get(cache_key) if session_id is not None else None
     if cached is not None:
         return cached
 
@@ -1463,7 +1528,8 @@ async def _authorized_workspace(workspace: str, headers: Mapping[str, str], sess
                     name = entry.get("name") if isinstance(entry, dict) else None
                     if isinstance(name, str) and name == workspace:
                         # ``name`` is sourced from the platform response, not the request.
-                        _session_workspace_cache.setdefault(session_id, {})[cache_key] = name
+                        if session_id is not None:
+                            _session_workspace_cache.setdefault(session_id, {})[cache_key] = name
                         return name
                 pagination = body.get("pagination") if isinstance(body, dict) else None
                 total_pages = pagination.get("total_pages") if isinstance(pagination, dict) else None

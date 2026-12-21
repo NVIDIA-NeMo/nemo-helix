@@ -22,6 +22,12 @@ class RuntimeTLSConfigProvider(Protocol):
         raise NotImplementedError
 
 
+@runtime_checkable
+class DeploymentDiagnosticsProvider(Protocol):
+    def collect_deployment_diagnostics(self, *, workspace: str, name: str) -> None:
+        raise NotImplementedError
+
+
 def jwt_claims(token: str) -> JsonObject:
     parts = token.split(".")
     if len(parts) != 3:

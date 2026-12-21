@@ -24,6 +24,7 @@ from nemo_evals.harbor.remote.preparation import (
     TaskPreparation,
     prepare_task_images,
 )
+from nemo_evals.harbor.remote.profile import ResolvedHarborSandboxPolicy
 from nemo_evals.image_builds.models import (
     BuildImage,
     BuildImageSource,
@@ -51,16 +52,20 @@ class _Jobs:
     def __init__(self) -> None:
         self.created: dict[str, CreateHelixJobRequest] = {}
 
-    async def create(self, request: CreateHelixJobRequest) -> None:
+    async def create(self, request: CreateHelixJobRequest) -> str:
         assert request.name is not None
         if request.name in self.created:
             raise ConflictError(httpx.Response(409, json={"detail": "job exists"}))
         self.created[request.name] = request
+        return f"id-{request.name}"
 
     async def get(self, name: str) -> BuildJob | None:
         if name not in self.created:
             return None
-        return BuildJob(status="active", custom_fields=self.created[name].custom_fields)
+        return BuildJob(id=f"id-{name}", status="active", custom_fields=self.created[name].custom_fields)
+
+    async def cancel(self, job_id: str) -> None:
+        pass
 
 
 class _Authorizer:
@@ -237,6 +242,18 @@ async def test_a_prebuilt_copy_is_marked_prebuilt(clients, builds, store_task, s
     result = await prepare(task(digest), clients, sandbox_policy)
     assert result.environment is not None and result.environment.verifier is None
     assert result.images["agent"].source == "prebuilt" and result.environment.agent.source_archive_digest is None
+
+
+async def test_a_prepared_image_carries_the_platform_its_build_chose(
+    clients, builds, store_task, sandbox_policy, entity_store
+):
+    """An agent layer is built for that platform, without asking the registry again."""
+    digest = await store_task(config={"environment": {"docker_image": "docker.io/library/ubuntu:24.04"}})
+    await build(builds, digest)
+    copied = image("main", digest_ref("c"), source="prebuilt").model_copy(update={"platform": "linux/amd64"})
+    await settle(entity_store, digest, 1, "ready", images=[copied])
+    result = await prepare(task(digest), clients, sandbox_policy)
+    assert result.environment is not None and result.environment.agent.platform == "linux/amd64"
 
 
 async def test_a_failed_build_fails_the_task_without_a_new_attempt(
@@ -523,6 +540,78 @@ async def test_check_counts_a_services_shm_size_against_the_memory_ceiling(clien
 
     assert rejected is not None and rejected.code == "resources_exceed_policy"
     assert "shm_size" in rejected.detail
+
+
+@pytest.mark.parametrize(
+    "compose",
+    [
+        "services:\n  db:\n    image: postgres:16\n",
+        "services:\n  main:\n    command: [/app/tests/run.sh]\n",  # main-only: still a compose file to the backend
+    ],
+)
+async def test_a_backend_profile_refuses_every_compose_task_before_any_build(
+    clients, sandbox_policy, compose_task, jobs, compose
+):
+    """A backend runs single-container tasks only, so any compose file is refused before an image is built."""
+    compose_task(compose)
+    on_backend = ResolvedHarborSandboxPolicy.model_validate(
+        sandbox_policy.model_dump() | {"connection": None, "egress_verification": None, "backend": "test-backend"}
+    )
+
+    rejected = await check(clients, on_backend)
+
+    assert rejected is not None and rejected.code == "multi_container_not_yet_supported"
+    assert "'test-backend' sandbox backend, which runs single-container tasks only" in rejected.detail
+    assert not jobs.created
+
+
+def _platform_egress(sandbox_policy: ResolvedHarborSandboxPolicy) -> ResolvedHarborSandboxPolicy:
+    """``sandbox_policy`` moved to a backend that runs under its platform's network rules."""
+    return ResolvedHarborSandboxPolicy.model_validate(
+        sandbox_policy.model_dump()
+        | {
+            "connection": None,
+            "egress_verification": None,
+            "backend": "test-backend",
+            "platform_egress": True,
+            "egress_allow": (),
+        }
+    )
+
+
+@pytest.mark.filterwarnings("ignore:The 'allow_internet' field is deprecated")
+@pytest.mark.parametrize(
+    ("config", "mode"),
+    [
+        ({"environment": {"network_mode": "no-network"}}, "no-network"),
+        ({"environment": {"network_mode": "allowlist", "allowed_hosts": ["pypi.org"]}}, "allowlist"),
+        ({"environment": {"allow_internet": False}}, "no-network"),  # Harbor's deprecated spelling
+        ({"verifier": {"network_mode": "no-network"}}, "no-network"),  # one phase is enough
+        (
+            {"verifier": {"environment_mode": "separate", "environment": {"network_mode": "no-network"}}},
+            "no-network",
+        ),  # a separate verifier's own sandbox
+    ],
+    ids=["no-network", "allowlist", "allow-internet-false", "verifier-phase", "separate-verifier"],
+)
+async def test_a_platform_egress_profile_refuses_a_task_narrower_than_public(
+    clients, archive, sandbox_policy, jobs, config, mode
+):
+    """The sandbox service decides the network, so it can't keep the task as closed as it asks."""
+    rejected = await check(clients, _platform_egress(sandbox_policy), config)
+    assert rejected is not None and rejected.code == "network_mode_unsupported"
+    assert f"this task's {mode} network mode" in rejected.detail
+    assert not jobs.created
+
+
+async def test_a_platform_egress_profile_takes_a_public_task(clients, archive, sandbox_policy):
+    """A public task runs as it asks under the platform's rules, so it's accepted."""
+    assert await check(clients, _platform_egress(sandbox_policy), {"environment": {"network_mode": "public"}}) is None
+
+
+async def test_a_closed_task_runs_on_a_profile_that_sets_its_own_egress(clients, archive, sandbox_policy):
+    """Without platform_egress, a no-network task is accepted as before."""
+    assert await check(clients, sandbox_policy, {"environment": {"network_mode": "no-network"}}) is None
 
 
 async def test_check_reports_an_unsafe_archive(clients, sandbox_policy, archive):

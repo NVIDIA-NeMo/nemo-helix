@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { FilesetOutput } from '@nemo/sdk/generated/platform/schema';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { ROUTE_PARAMS } from '@studio/constants/routes';
 import { workspace1 } from '@studio/mocks/entity-store/projects';
@@ -10,7 +11,7 @@ import { FilesetListRoute } from '@studio/routes/FilesetListRoute';
 import { LG_SELECTOR_TIMEOUT } from '@studio/tests/util/constants';
 import { mockUseParams } from '@studio/tests/util/mockUseParams';
 import { TestProviders } from '@studio/tests/util/TestProviders';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { createMemoryRouter, MemoryRouter, RouterProvider } from 'react-router';
@@ -19,6 +20,8 @@ const mockProfile = vi.hoisted(() => ({ current: undefined as { id: string } | u
 vi.mock('@studio/providers/auth/useAuthProfile', () => ({
   useAuthProfile: () => mockProfile.current,
 }));
+
+vi.mock('@studio/components/CommandPalette/pageCommands', () => ({ usePageCommands: vi.fn() }));
 
 // Mock child components to isolate testing
 vi.mock('@studio/routes/FilesetListRoute/ActionMenu', () => ({
@@ -46,20 +49,6 @@ vi.mock('@studio/routes/FilesetListRoute/ActionMenu', () => ({
   )),
 }));
 
-vi.mock('@studio/components/BulkDeleteModal', () => ({
-  BulkDeleteModal: vi.fn(({ items, open, onClose }) =>
-    open ? (
-      <div data-testid="bulk-delete-modal">
-        <span>Bulk Delete Modal</span>
-        <span data-testid="selected-datasets-count">{items.length}</span>
-        <button onClick={() => onClose?.()} data-testid="confirm-bulk-delete">
-          Confirm Delete
-        </button>
-      </div>
-    ) : null
-  ),
-}));
-
 // Mock the route utils
 vi.mock('@studio/routes/utils', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@studio/routes/utils')>();
@@ -67,15 +56,10 @@ vi.mock('@studio/routes/utils', async (importOriginal) => {
     ...actual,
     // Mirrors the real helper: callers pass raw values and the helper encodes
     // path params (generatePath does this in production).
-    getFilesetDetailsRoute: (project: string, datasetName: string) =>
-      `/projects/${project}/filesets/${encodeURIComponent(datasetName)}`,
-    getNewFilesetRoute: (project: string) => `/projects/${project}/filesets/new`,
+    getFilesetDetailRoute: (project: string, filesetName: string) =>
+      `/projects/${project}/filesets/${encodeURIComponent(filesetName)}`,
   };
 });
-
-vi.mock('@studio/routes/FilesetListRoute/PanelManagement', () => ({
-  PanelManagement: vi.fn(({ workspace }) => <div data-testid="panel-management">{workspace}</div>),
-}));
 
 const renderRoute = () => {
   return render(
@@ -152,7 +136,9 @@ describe('FilesetListRoute', () => {
 
   const filterDatasetsByName = (datasets: FilesetOutput[], request: Request): FilesetOutput[] => {
     const nameLike = new URL(request.url).searchParams.get('filter[name][$like]');
-    if (!nameLike) return datasets;
+    if (!nameLike) {
+      return datasets;
+    }
 
     const term = nameLike.replace(/%/g, '').toLowerCase();
     return datasets.filter((d) => d.name.toLowerCase().includes(term));
@@ -185,7 +171,26 @@ describe('FilesetListRoute', () => {
           timeout: LG_SELECTOR_TIMEOUT,
         })
       ).toHaveTextContent('Filesets');
-      expect(screen.getByRole('link', { name: 'Create Fileset' })).toBeInTheDocument();
+      // Datasets are created from the Datasets page.
+      expect(screen.getByRole('button', { name: 'Create Model Fileset' })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Create Dataset' })).not.toBeInTheDocument();
+    });
+  });
+
+  describe('Palette commands', () => {
+    it('offers Create model fileset, opening the same modal as the button', async () => {
+      renderRoute();
+      await screen.findByTestId('nv-page-header-heading', undefined, {
+        timeout: LG_SELECTOR_TIMEOUT,
+      });
+
+      const actions = vi.mocked(usePageCommands).mock.lastCall?.[0] ?? [];
+      expect(actions.filter((a) => a.enabled !== false).map((a) => a.id)).toEqual(['create']);
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+      act(() => actions.find((a) => a.id === 'create')!.perform());
+
+      expect(await screen.findByRole('dialog')).toHaveTextContent('Create Model Fileset');
     });
   });
 
@@ -224,7 +229,7 @@ describe('FilesetListRoute', () => {
             ),
           },
           {
-            path: '/projects/:workspace/filesets/:filesetId',
+            path: '/projects/:workspace/filesets/:filesetName',
             element: <div data-testid="dataset-details-route" />,
           },
         ],

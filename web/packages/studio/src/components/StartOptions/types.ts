@@ -73,8 +73,9 @@ export interface StartFooterProps {
 }
 
 export interface StartPageProps extends StartOptionCardsProps {
-  heading: string;
-  headingDescription: string;
+  /** Leave out when the page sits under a header of its own, such as a section's tabs. */
+  heading?: string;
+  headingDescription?: string;
   /** The selected option's own panel, rendered under the cards. */
   slotDetail?: ReactNode;
   /** Rendered above the cards, where it stays in view — an error banner, typically. */

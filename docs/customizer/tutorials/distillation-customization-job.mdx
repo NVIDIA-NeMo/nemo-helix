@@ -345,7 +345,7 @@ teacher_model = create_model(
 
 For best distillation results, fine-tune the teacher on the **same dataset** that will be used for distillation. This ensures the teacher has learned the task-specific knowledge that the student will inherit.
 
-We train the 8B teacher with Full SFT on the SQuAD dataset, sharded across 2 GPUs. Activation checkpointing and a micro batch of 1 keep it within 80 GB per GPU. The global batch and learning rate follow the Automodel 7B full-SFT SQuAD recipe [`qwen2_5_7b_squad.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.6.0/examples/llm_finetune/qwen/qwen2_5_7b_squad.yaml).
+We train the 8B teacher with Full SFT on the SQuAD dataset, sharded across 2 GPUs. Activation checkpointing and a micro batch of 1 keep it within 80 GB per GPU. The global batch and learning rate follow the Automodel 7B full-SFT SQuAD recipe [`qwen2_5_7b_squad.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.7.0/examples/llm_finetune/qwen/qwen2_5_7b_squad.yaml).
 
 ```python
 from nemo_automodel_plugin.schema import AutomodelJobInput
@@ -366,7 +366,13 @@ teacher_spec = AutomodelJobInput(
     },
     schedule={"epochs": 1},
     batch={"global_batch_size": 64, "micro_batch_size": 1},
-    optimizer={"learning_rate": 1e-5, "weight_decay": 0.0},
+    optimizer={
+        "learning_rate": 1e-5,
+        "weight_decay": 0.0,
+        # fp32 master weights keep updates this small from rounding away in bf16.
+        "optimizer": "FusedAdam",
+        "fused_adam": {"master_weights": True, "store_param_remainders": True},
+    },
     parallelism={"num_gpus_per_node": 2},
     output={"name": TEACHER_OUTPUT_NAME},
 )
@@ -376,7 +382,7 @@ teacher_job = customization.automodel.jobs.create(
 )
 
 TRAINED_TEACHER_NAME = TEACHER_OUTPUT_NAME
-print(f"Teacher training job: {teacher_job.job.name}")
+print(f"Teacher training job: {teacher_job.data().name}")
 print(f"Output teacher model: {TRAINED_TEACHER_NAME}")
 
 ```
@@ -578,7 +584,7 @@ print(f"Deleted baseline deployment config: {BASELINE_DEPLOYMENT_CONFIG}")
 
 ### 9. Create Knowledge Distillation Job
 
-Now create a distillation job that trains the 0.6B student using the **fine-tuned** 8B teacher's output distribution. The KD loss settings and learning rate follow the Automodel reference recipe [`llama3_2_1b_kd.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.6.0/examples/llm_kd/llama3_2/llama3_2_1b_kd.yaml). The `model` field specifies the student, and `teacher_model` references the trained teacher model entity from Phase 1.
+Now create a distillation job that trains the 0.6B student using the **fine-tuned** 8B teacher's output distribution. The KD loss settings and learning rate follow the Automodel reference recipe [`llama3_2_1b_kd.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.7.0/examples/llm_kd/llama3_2/llama3_2_1b_kd.yaml). The `model` field specifies the student, and `teacher_model` references the trained teacher model entity from Phase 1.
 
 **GPU Requirements:**
 
@@ -611,7 +617,13 @@ kd_spec = AutomodelJobInput(
     },
     schedule={"epochs": 2},
     batch={"global_batch_size": 32, "micro_batch_size": 1},
-    optimizer={"learning_rate": 1e-5, "weight_decay": 0.0},
+    optimizer={
+        "learning_rate": 1e-5,
+        "weight_decay": 0.0,
+        # fp32 master weights keep updates this small from rounding away in bf16.
+        "optimizer": "FusedAdam",
+        "fused_adam": {"master_weights": True, "store_param_remainders": True},
+    },
     parallelism={"num_gpus_per_node": 1},
     output={"name": KD_OUTPUT_NAME},
     deployment_config={"engine": "vllm", "gpu": 1},
@@ -622,7 +634,7 @@ kd_job = customization.automodel.jobs.create(
 )
 
 DISTILLED_STUDENT_NAME = KD_OUTPUT_NAME
-print(f"Distillation job: {kd_job.job.name}")
+print(f"Distillation job: {kd_job.data().name}")
 print(f"Output student model: {DISTILLED_STUDENT_NAME}")
 
 ```
@@ -696,6 +708,8 @@ print(f"\nSample student output: {student_completions[0]}")
 Compare the base student (before distillation) and the distilled student against the ground-truth reference completions using ROUGE metrics.
 
 ```python
+%pip install evaluate rouge_score
+
 import evaluate
 
 rouge = evaluate.load("rouge")
@@ -779,7 +793,7 @@ KD loads both models, so OOM is more likely than with SFT:
 
 **Deployment fails:**
 - Verify output model exists: `client.models.get_model(name=DISTILLED_STUDENT_NAME)`
-- Check job logs: `client.jobs.list_job_logs(name=kd_job.job.name).items()`
+- Check job logs: `client.jobs.list_job_logs(name=kd_job.data().name).items()`
 - Check student deployment status: `client.models.get_deployment(name=student_deployment.name)`
 - The distilled model has the same size as the student, so GPU requirements match the student model
 

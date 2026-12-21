@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import type { EvaluateJob } from '@nemo/sdk/generated/evals/schema';
 import type {
   AnnotationInput,
   HTTPValidationError,
@@ -14,6 +13,7 @@ import { TraceMetricBucketParam } from '@nemo/sdk/generated/platform/schema/Trac
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { agentDeploymentCapabilitiesHandlers } from '@studio/mocks/handlers/agentDeploymentCapabilities';
 import { agentOptimizeJobsHandlers } from '@studio/mocks/handlers/agentOptimizeJobs';
+import { agentSessionsHandlers } from '@studio/mocks/handlers/agentSessions';
 import { customizerHandlers } from '@studio/mocks/handlers/customizer';
 import { deploymentsHandlers } from '@studio/mocks/handlers/deployments';
 import { evaluatorHandlers } from '@studio/mocks/handlers/evaluator';
@@ -56,20 +56,14 @@ const rejectLegacySearchParam = (request: Request) => {
   const hasSearch = Array.from(params.keys()).some(
     (key) => key === 'search' || key.startsWith('search[')
   );
-  if (!hasSearch) return undefined;
+  if (!hasSearch) {
+    return undefined;
+  }
   return HttpResponse.json(
     { detail: "'search' query parameter is no longer supported; use 'filter' instead" },
     { status: 400 }
   );
 };
-
-export interface ProjectParams {
-  projectId: string;
-}
-
-export interface HypermodelParams {
-  hypermodelId: string;
-}
 
 /** Shared by the agents list and get-by-name handlers so both agree on the same fixtures. */
 const mockAgents = (workspace: unknown) => {
@@ -120,6 +114,9 @@ const mockAgents = (workspace: unknown) => {
 export const handlers = [
   // Platform liveness probe gating the whole app (PlatformGuard)
   http.get(`${PLATFORM_BASE_URL}/health/live`, () => HttpResponse.json({ status: 'live' })),
+  http.get(`${PLATFORM_BASE_URL}/cluster-info`, () =>
+    HttpResponse.json({ platform_version: '0.10.0', revision: 'dev', architecture: 'linux/amd64' })
+  ),
   http.get(`${PLATFORM_BASE_URL}/apis/auth/discovery`, () =>
     HttpResponse.json({ auth_enabled: false, oidc: null })
   ),
@@ -129,7 +126,9 @@ export const handlers = [
     `${PLATFORM_BASE_URL}/apis/evals/v2/workspaces/:workspace/evaluate/jobs`,
     async ({ request }) => {
       const rejection = rejectLegacySearchParam(request);
-      if (rejection) return rejection;
+      if (rejection) {
+        return rejection;
+      }
       const { metricEvaluationJobsPage } = await import('@studio/mocks/evaluation/v1/evaluations');
       return HttpResponse.json(metricEvaluationJobsPage);
     }
@@ -724,7 +723,11 @@ export const handlers = [
   http.get(`${PLATFORM_BASE_URL}/apis/agents/v2/workspaces/:workspace/jobs/package`, () =>
     HttpResponse.json({ data: [], total: 0 })
   ),
+  http.get(`${PLATFORM_BASE_URL}/apis/agents/v2/workspaces/:workspace/environments`, () =>
+    HttpResponse.json({ data: [] })
+  ),
   ...agentDeploymentCapabilitiesHandlers,
+  ...agentSessionsHandlers,
   http.get(`${PLATFORM_BASE_URL}/apis/agents/v2/workspaces/:workspace/deployments`, () =>
     HttpResponse.json({
       data: [
@@ -789,7 +792,3 @@ export const handlers = [
   ...insightsHandlers,
   ...agentOptimizeJobsHandlers,
 ];
-
-// Re-export EvaluateJob so consumers of this module that previously relied on
-// MetricEvaluationJob can import it from here without touching their own imports.
-export type { EvaluateJob };

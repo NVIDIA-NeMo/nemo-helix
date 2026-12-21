@@ -205,13 +205,22 @@ class EvaluationPatchRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    expected_id: str | None = None
     experiment_ids: list[str] | None = None
     source_link: str | None = None
     metadata: dict[str, str] | None = None
+    metadata_updates: dict[str, str] | None = None
     description: str | None = None
     parent_evaluation_id: str | None = None
     status: str | None = None
     root_cause: str | None = None
+
+
+class ExperimentReference(BaseModel):
+    """Lightweight reference to the Experiment an Evaluation belongs to."""
+
+    id: str
+    name: str
 
 
 class EvaluationResponse(BaseModel):
@@ -221,6 +230,8 @@ class EvaluationResponse(BaseModel):
     name: str
     workspace: str
     experiment_ids: list[str]
+    # Same order as ``experiment_ids``; an Experiment that has since been deleted is omitted.
+    experiments: list[ExperimentReference] = Field(default_factory=list)
     dataset_name: str
     dataset_version: str | None = None
     source_link: str | None = None
@@ -244,6 +255,35 @@ class EvaluationResponse(BaseModel):
     tokens: EvaluatorAggregate | None = None
 
 
+class EvaluationCompareResponse(BaseModel):
+    """Paired baseline-vs-candidate comparison of one metric across shared test cases.
+
+    Differences are signed ``candidate - baseline``. The interval bounds and
+    ``p_candidate_better`` are null when no test case is shared.
+    """
+
+    workspace: str
+    baseline: str
+    candidate: str
+    metric: str
+    higher_is_better: bool
+    n_pairs: int
+    better: int
+    same: int
+    worse: int
+    mean_paired_difference: float | None = None
+    interval_low: float | None = None
+    interval_high: float | None = None
+    p_candidate_better: float | None = None
+    interval_caveat: str | None = None
+
+
+class CompareEvaluationsQueryParams(TypedDict, total=False):
+    baseline: Required[str]
+    candidate: Required[str]
+    metric: Required[str]
+
+
 class ExperimentCreateRequest(BaseModel):
     """Create body for an Experiment."""
 
@@ -253,6 +293,7 @@ class ExperimentCreateRequest(BaseModel):
     description: str | None = None
     insight_id: str | None = None
     summary: str | None = None
+    type: Literal["model", "agent"] | None = None
     metadata: dict[str, str] | None = None
     default_sort: str = "-created_at"
     pareto: dict[str, Any] | None = None
@@ -276,6 +317,7 @@ class ExperimentResponse(BaseModel):
     description: str | None = None
     insight_id: str | None = None
     summary: str | None = None
+    type: Literal["model", "agent"] | None = None
     metadata: dict[str, str] | None = None
     default_sort: str
     pareto: dict[str, Any] | None = None
@@ -405,6 +447,7 @@ class Annotation(BaseModel):
 
 
 class TraceFilterParam(TypedDict, total=False):
+    attributes: dict[str, str | float | bool]
     id: str | dict[str, list[str]]
     session_id: str
     status: str
@@ -424,11 +467,17 @@ class ListTracesQueryParams(TypedDict, total=False):
     filter: TraceFilterParam | str
 
 
+class RetrieveSpanQueryParams(TypedDict, total=False):
+    session_id: str
+
+
 class RetrieveTraceQueryParams(TypedDict, total=False):
     mode: TraceMode
+    session_id: str
 
 
 class SpanFilterParam(TypedDict, total=False):
+    attributes: dict[str, str | float | bool]
     session_id: str
     trace_id: str
     parent_span_id: str
@@ -672,6 +721,7 @@ class DirectSpansIngestRequest(BaseModel):
 class ExperimentFilterParam(TypedDict, total=False):
     name: str
     insight_id: str
+    type: Literal["model", "agent"]
     is_favorite: bool
     show_evaluations_over_time: bool
     baseline_evaluation_name: str
@@ -684,6 +734,7 @@ class ListExperimentsQueryParams(TypedDict, total=False):
     page_size: int
     sort: str
     filter: ExperimentFilterParam | str
+    include_evaluation_count: bool
 
 
 class EvaluationFilterParam(TypedDict, total=False):

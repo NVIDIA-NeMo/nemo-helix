@@ -15,6 +15,7 @@ Active v2 workspace endpoints:
 - `GET /apis/intake/v2/workspaces/{workspace}/spans/groups`
 - `GET /apis/intake/v2/workspaces/{workspace}/spans/{span_id}`
 - `GET /apis/intake/v2/workspaces/{workspace}/sessions/{id}`
+- `DELETE /apis/intake/v2/workspaces/{workspace}/sessions/{id}`
 - `GET /apis/intake/v2/workspaces/{workspace}/traces`
 - `GET /apis/intake/v2/workspaces/{workspace}/traces/{id}`
 - `GET /apis/intake/v2/workspaces/{workspace}/annotations`
@@ -55,7 +56,7 @@ mapping, and a troubleshooting table, see the **`nemo-experiments-upload`** agen
 `POST /apis/intake/v2/workspaces/{workspace}/ingest/spans` accepts a provider-neutral JSON batch of
 1–1000 spans. It supports arbitrary provider IDs, parent references outside the batch, structured
 input/output, semantic attributes, and lossless native JSON for unmodeled attributes. Reposting the
-same `(workspace, source, trace_id, span_id)` updates the logical span.
+same `(workspace, session_id, source, trace_id, span_id)` updates the logical span.
 
 Customers should use the `nemo-intake` skill's bundled MLflow, LangSmith, Phoenix, and Braintrust
 scripts. They page bounded provider exports, write spans before scores/annotations, retain native
@@ -223,6 +224,54 @@ Read it back:
 curl -i "http://127.0.0.1:8000/apis/intake/v2/workspaces/default/spans?filter[session_id]=sample-session"
 ```
 
+### Filter spans and traces by attributes
+
+Use the existing `filter` parameter to match stored span attribute key/value pairs:
+
+```bash
+curl -G 'http://127.0.0.1:8000/apis/intake/v2/workspaces/default/spans' \
+  --data-urlencode 'filter={"attributes":{"label.source":"relay","label.task":"pick-place"}}'
+curl -G 'http://127.0.0.1:8000/apis/intake/v2/workspaces/default/traces' \
+  --data-urlencode 'filter={"attributes":{"label.source":"relay","label.task":"pick-place"}}'
+```
+
+Dotted keys are literal stored attribute names. Bracket notation also works:
+`filter[attributes][label.source]=relay`. Combine attributes with existing filters,
+for example `session_id`, in the same JSON object. Values use exact, type-sensitive
+equality: JSON numbers match the numeric bag, booleans match the boolean bag, and
+strings match the string bag. Use the **top-level JSON `filter` form** for numbers,
+booleans, empty strings, or strings containing commas. The shared bracket parser
+turns an empty value into null and splits comma-containing values into lists;
+these are rejected rather than matched as literal strings. Bracket values beginning
+with `{` or `[` are parsed as JSON objects/arrays, not literal strings, so use the
+top-level JSON form for those strings as well. JSON-quoted scalar bracket values
+are not decoded. For example, use `filter={"attributes":{"k":"a,b"}}`.
+
+The generated web SDK serializes object filters as deepObject brackets: passing
+`{ attributes: { n: 5 } }` does **not** preserve the numeric type on the wire. Use
+a top-level JSON-encoded `filter` string when constructing requests that need
+typed values. The typed Python client already JSON-encodes its filter objects.
+
+Missing keys never match zero, `false`, or an empty string. Null, arrays,
+non-equality operators, OR, and NOT are not supported.
+
+All pairs must match on **one live span**. Trace filtering can match a child span;
+root-only filters such as `status` and `started_at` keep their existing meaning.
+Filtering happens before counting and pagination, in every response mode. Trace
+rollups still include **all** live spans, not just matching spans. Span groups use
+the same attribute filters and count only matching spans. The trace metrics endpoint
+(`/traces/metrics`) accepts the same attribute syntax and aggregates full matching
+traces, with its existing default seven-day window. Attribute qualification first
+selects candidate trace identities using the root filters, then restricts spans by
+those session/trace identities. Root time bounds are not copied onto child spans:
+a matching child after the root's upper time bound still qualifies its trace.
+Unbounded list queries remain unbounded, and count and page queries each perform
+qualification; use root time, session, or trace filters to narrow large-workspace reads.
+
+Keys address the stored typed attribute bags. Source aliases consumed during
+normalization and fields nested inside serialized JSON payloads are not searched;
+use existing semantic filters such as `model` for normalized fields.
+
 Seed an Experiment rollup and read it back:
 
 ```bash
@@ -263,3 +312,54 @@ make test-service SERVICE=intake
 ## Generated API Artifacts
 
 Run `make refresh-openapi` after Intake route or schema changes.
+
+## Session deletion
+
+`DELETE /apis/intake/v2/workspaces/{workspace}/sessions/{id}` removes only the
+requested session's telemetry. An evaluation association found before the
+deletion writes blocks the request, including historical attribute spellings and
+references to deleted or missing evaluation records.
+
+The caller needs workspace access, `intake.sessions.delete` (workspace Admin by
+default), and the `intake:write` or `platform:write` scope. Existing trace-index
+ownership conflicts block deletion. For a ClickHouse deployment with a restricted
+service account, grant the account `ALTER DELETE` on the `spans` and
+`trace_index` tables.
+
+| Response | Meaning | Next step |
+| --- | --- | --- |
+| `204` | Storage completed the session deletion. | No further action. |
+| `403` | The caller lacks permission, workspace access, or a write scope. | Check the caller's access. |
+| `404` | No live spans or trace-index entries remain for this session. | Check the workspace/session ID. |
+| `409` | The request found an evaluation association or conflicting trace-index ownership. | Check the conflict detail. |
+| `503` | Storage was unavailable or deletion may be incomplete. | Retry using the same workspace and session ID. |
+
+Deletion covers spans and trace-index rows in the requested session. ClickHouse
+hides deleted rows from reads. Background merges reclaim disk space.
+
+### Studio and CLI
+
+Studio exposes **Delete session telemetry** in the session and selected-trace
+header. Confirmation explains the whole-session scope.
+The action always targets the complete session's current telemetry. Success leaves
+the deleted detail view and refreshes telemetry lists and metrics.
+
+```bash
+nemo intake sessions delete session-1 --workspace team-a
+# Explicit confirmation for scripts:
+nemo intake sessions delete session-1 --workspace team-a --yes
+# Show the typed Python call without sending a request:
+nemo intake sessions delete session-1 --workspace team-a --output-format code
+```
+
+Studio checks
+`GET /apis/intake/v2/workspaces/{workspace}/sessions/{id}/deletion-permission`
+before showing the action. This permission hint works for missing sessions; DELETE
+still enforces authorization and deletion eligibility. CLI API errors exit with
+code `3`.
+
+### Recovery
+
+The two storage operations can fail independently. A retry with the same
+workspace and session ID can remove remaining index rows even when session
+detail already returns `404`.

@@ -64,6 +64,12 @@ class ImageBuilder(Protocol):
         ...
 
 
+async def published_platform(builder: ImageBuilder, image: str) -> str | None:
+    """The Linux platform ``image`` is published for when it is published for just one, else None."""
+    published = [p for p in await builder.image_platforms(image) if p.startswith("linux/")]
+    return published[0] if len(published) == 1 else None
+
+
 def builder_name(*, context_digest: str, dockerfile: str, platform: str | None = None) -> str:
     """Builder build-set name for an image built from a context holding ``context_digest``'s files, for one platform.
 
@@ -104,22 +110,58 @@ async def ensure_build(
 
     A pending revision whose job has ended, or has none, counts as failed: Builder leaves it pending for good.
     So does one Builder refuses as another request's: the same name can mean another platform once the
-    deployment's default changes.
+    deployment's default changes. A submit that loses the race for a revision reads it again, as
+    :func:`adopt_or_build` does, and waits a few seconds for the job of a revision that has none yet.
     """
-    newest: ContainerImage | None = None
-    revision = 1
-    while (image := await builder.get_image(f"{name}-{revision}")) is not None:
-        newest = image
-        revision += 1
-    if newest is not None and not await _abandoned(builder, newest):
+    for attempt in range(_ADOPT_ATTEMPTS):
+        newest, revision = await _newest(builder, name)
+        if newest is not None and not await _abandoned(builder, newest):
+            try:
+                return await builder.submit(
+                    name=name, revision=revision - 1, source=source, dockerfile=dockerfile, platform=platform
+                )
+            except ConflictError:
+                # Builder refuses another member's revision until its job exists. Pending with no job yet, it may be
+                # their submit creating the job: wait for it, then submit again, which joins their build or is
+                # refused as another request's. A job that never comes won't build it: move on.
+                if newest.status == "pending" and await _job_appears(builder, newest):
+                    try:
+                        return await builder.submit(
+                            name=name, revision=revision - 1, source=source, dockerfile=dockerfile, platform=platform
+                        )
+                    except ConflictError:
+                        pass
+                logger.info("Builder holds %s-%d for another request; submitting the next revision", name, revision - 1)
         try:
             return await builder.submit(
-                name=name, revision=revision - 1, source=source, dockerfile=dockerfile, platform=platform
+                name=name, revision=revision, source=source, dockerfile=dockerfile, platform=platform
             )
         except ConflictError:
-            logger.info("Builder holds %s-%d for another request; submitting the next revision", name, revision - 1)
-    return await builder.submit(name=name, revision=revision, source=source, dockerfile=dockerfile, platform=platform)
+            # Another request wrote this revision first, and Builder refuses this one until that request's job
+            # exists: read it again. With no revision written, Builder refused the request itself.
+            if attempt == _ADOPT_ATTEMPTS - 1 or await builder.get_image(f"{name}-{revision}") is None:
+                raise
+            logger.info("Another request submitted %s-%d first; reading it again", name, revision)
+    raise AssertionError("unreachable")
 
+
+async def _job_appears(builder: ImageBuilder, image: ContainerImage) -> bool:
+    """Whether ``image``'s job exists, or appears within a few seconds: a submit creates it just after the rows.
+
+    One already there may have appeared since Builder's refusal, so it counts too: submitting again tells whether it
+    is this request's.
+    """
+    job = image.provenance.job.rpartition("/")[2]
+    for delay in (0.0, *_JOB_WAITS):
+        if delay:
+            await asyncio.sleep(delay)
+        if await builder.job_status(job) is not None:
+            return True
+    return False
+
+
+#: Seconds to wait between reads of a job its submit is creating.
+_JOB_WAITS = (0.5, 1.0, 2.0)
 
 #: Submits that may each lose a race for the next revision before :func:`adopt_or_build` gives up.
 _ADOPT_ATTEMPTS = 3
@@ -150,7 +192,11 @@ async def adopt_or_build(
             submitted = await builder.submit(
                 name=name, revision=revision, source=source, dockerfile=dockerfile, platform=platform, mounts=mounts
             )
-        except ConflictError:
+        except ConflictError as exc:
+            # Builder also answers 409 when it refuses the request before writing anything (no registry, unusable
+            # execution profiles, missing secrets). A lost race leaves the winner's revision behind; a refusal doesn't.
+            if await builder.get_image(f"{name}-{revision}") is None:
+                raise RuntimeError(f"Builder refused build {name}-{revision}: {exc.detail}") from exc
             logger.info("Another request submitted %s-%d first; using its build", name, revision)
             continue
         return submitted.images[0]

@@ -196,9 +196,13 @@ export const useDescribeWithAi = (
 
   const requestFix = useCallback(async () => {
     // Nothing to repair without a draft to send back, and nothing to repair it against.
-    if (!rawOutput || !validation) return;
+    if (!rawOutput || !validation) {
+      return;
+    }
     const { model, provider, prompt } = form.getValues();
-    if (!model) return;
+    if (!model) {
+      return;
+    }
 
     await run(
       'fix',

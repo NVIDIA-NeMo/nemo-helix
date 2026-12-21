@@ -19,8 +19,9 @@ from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
-from nemo_agents_plugin.jobs import gateway_proxy
 from nemo_builder_plugin.entities import ImageRuntimeConfig
+from nemo_evals.agent_layers.models import AgentLayerEntity, layer_entity_name
+from nemo_evals.agent_layers.runner import AgentLayerBuildSpec
 from nemo_evals.api.schemas import (
     EvaluatorTaskDefinition,
     HarborTaskDefinition,
@@ -45,14 +46,17 @@ from nemo_evals.harbor.remote.preparation import (
 )
 from nemo_evals.harbor.remote.profile import ResolvedHarborSandboxPolicy
 from nemo_evals.harbor.remote.sandbox_policy import resolve_sandbox_policy
+from nemo_evals.image_builds.models import TaskImageBuildEntity, build_entity_name
+from nemo_evals.image_builds.runner import TaskImageBuildSpec
 from nemo_evals.jobs.agent_spec import AgentEvalSpec, HarborBuiltinAgentSource, HarborRunnerTarget, ResolvedTask
 from nemo_evals.jobs.harbor_task_spec import PreparedHarborEnvironment, PreparedImage
-from nemo_evals.revisions import get_revision
+from nemo_evals.revisions import find_by_digest, get_revision
 from nemo_evals.shared.metric_bundles.bundles import bundle_metric
 from nemo_evals.shared.metric_bundles.cloudpickle import CloudpickleMetricBundlePackager, CloudpickleMetricPayload
 from nemo_evals.taskset_runs.entities import TasksetRunEntity
 from nemo_evals.taskset_runs.specs import TasksetRunPlan
 from nemo_evals.taskset_runs.task_jobs import TaskJobDetails
+from nemo_helix_plugin.client import auth_proxy_server
 from nemo_helix_plugin.client.auth import StaticToken
 from nemo_helix_plugin.client.errors import ConflictError, InternalServerError, NemoHTTPError, PermissionDeniedError
 from nemo_helix_plugin.config import NemoHelixConfig, get_platform_config
@@ -64,7 +68,7 @@ from nemo_helix_plugin.entities import (
     PaginationInfo,
     parse_qualified_name,
 )
-from nemo_helix_plugin.entities.types import DeleteResponse
+from nemo_helix_plugin.entities.types import DeleteResponse, Entity
 from nemo_helix_plugin.entity_client import NemoEntityConflictError, NemoEntityNotFoundError
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.in_memory_filter import InMemoryFilterRepository
@@ -72,6 +76,7 @@ from nemo_helix_plugin.intake.types import EvaluationCreateRequest, EvaluationPa
 from nhx.testing.files import InMemoryFilesService
 from nhx.testing.secrets import InMemorySecretsService
 from nhx_evals_sdk.metrics.exact_match import ExactMatchMetric
+from pydantic import ValidationError
 from pytest_httpserver import HTTPServer
 from werkzeug import Request, Response
 
@@ -226,6 +231,7 @@ class FakeEntityStore(EntityClient):
         filter_obj: dict[str, Any] | None = None,
         page: int = 1,
         page_size: int = 100,
+        on_decode_error: Callable[[Entity, ValidationError], None] | None = None,
     ) -> ListResponse:
         if filter_str is not None or filter_obj is not None:
             raise NotImplementedError("the fake entity store filters by filter_operation only")
@@ -647,7 +653,9 @@ def store_task(entity_store, monkeypatch) -> StoreTask:
     monkeypatch.setattr("nemo_evals.api.service.task_service.verify_definition", verify)
     service = TaskService(entity_store, _StoreTaskMetrics(), files_client=Mock(), authorize_metric_read=AsyncMock())
 
-    async def store(name: str = "sort-task", *, config: dict | None = None, harbor: bool = True) -> str:
+    async def store(
+        name: str = "sort-task", *, config: dict | None = None, harbor: bool = True, workspace: str = "default"
+    ) -> str:
         spec = (
             HarborTaskDefinition(
                 kind="harbor",
@@ -664,8 +672,8 @@ def store_task(entity_store, monkeypatch) -> StoreTask:
                 metrics=[MetricRef("default/m")],
             )
         )
-        await service.create_task(name, TaskInput(spec=spec), workspace="default")
-        head = await entity_store.get(TaskEntity, name=name, workspace="default")
+        await service.create_task(name, TaskInput(spec=spec), workspace=workspace)
+        head = await entity_store.get(TaskEntity, name=name, workspace=workspace)
         return (await get_revision(entity_store, TaskRevisionEntity, head)).content_hash
 
     return store
@@ -682,7 +690,7 @@ def job_identity(monkeypatch: pytest.MonkeyPatch, httpserver: HTTPServer) -> str
     monkeypatch.setenv("NHX_WORKLOAD_IDENTITY_TOKEN_FILE", "/job/proof-token")
     monkeypatch.setenv("NHX_BASE_URL", httpserver.url_for(""))
     monkeypatch.setattr(
-        gateway_proxy, "resolve_workload_exchange_provider", Mock(return_value=StaticToken(access_token))
+        auth_proxy_server, "resolve_workload_exchange_provider", Mock(return_value=StaticToken(access_token))
     )
     return access_token
 
@@ -717,3 +725,193 @@ def serve_gateway_completion(httpserver: HTTPServer, job_identity: str) -> Calla
         return authorizations
 
     return serve
+
+
+# ---- job-runtime routes ---------------------------------------------------
+
+
+class FakeJobPrincipal:
+    """The authenticated principal a job-runtime route sees."""
+
+    def __init__(self, principal_id: str = "user:alice", on_behalf_of: str | None = None) -> None:
+        self.id = principal_id
+        self.on_behalf_of = on_behalf_of
+
+    @property
+    def caller_kind(self) -> str:
+        return "service_principal" if self.id.startswith("service:") else "principal"
+
+    @property
+    def is_delegated(self) -> bool:
+        return self.on_behalf_of is not None
+
+    @property
+    def effective_caller_kind(self) -> str:
+        effective = self.on_behalf_of or self.id
+        return "service_principal" if effective.startswith("service:") else "principal"
+
+
+class FakeJobAuth:
+    """A ``RuntimeAuthClient`` whose mode, principal and signed service attributes a test sets.
+
+    Defaults to auth off. ``as_workload(grant)`` makes it a Job's verified workload access token carrying ``grant``
+    under ``evals``.
+    """
+
+    def __init__(
+        self,
+        principal_id: str = "user:alice",
+        on_behalf_of: str | None = None,
+        *,
+        attributes: dict[str, Any] | None = None,
+        enabled: bool = False,
+        exchange: bool = False,
+        bearer: bool = False,
+    ) -> None:
+        self.auth_enabled = enabled
+        self.exchange = exchange
+        self.bearer = bearer
+        self.principal = FakeJobPrincipal(principal_id, on_behalf_of)
+        self.service_attributes = attributes
+        #: The Job ID an exchanged token names; ``None`` for any other credential, as for a subprocess Job's token.
+        self.workload_job_id: str | None = None
+        #: The Job attempt an exchanged token names; ``None`` whenever ``workload_job_id`` is.
+        self.workload_attempt_id: str | None = None
+
+    @property
+    def trusted_header_identity(self) -> bool:
+        return self.auth_enabled and not self.exchange and not self.bearer
+
+    @property
+    def caller_service_name(self) -> str | None:
+        kind, _, name = self.principal.id.partition(":")
+        return name if self.auth_enabled and kind == "service" else None
+
+    def workload_service_attributes(self, service: str) -> dict[str, Any] | None:
+        mine = (self.service_attributes or {}).get(service)
+        return mine if isinstance(mine, dict) else None
+
+    def as_workload(self, grant: dict[str, Any] | None) -> FakeJobAuth:
+        self.auth_enabled = self.exchange = self.bearer = True
+        self.principal = FakeJobPrincipal("service-account:job-sa", on_behalf_of="user:alice")
+        self.service_attributes = None if grant is None else {"evals": grant}
+        return self
+
+
+@pytest.fixture
+def job_auth() -> type[FakeJobAuth]:
+    """:class:`FakeJobAuth`, for tests that build their own callers (``from conftest import`` is ambiguous)."""
+    return FakeJobAuth
+
+
+@pytest.fixture
+def stored(entity_store) -> Callable[[TaskImageBuildSpec | AgentLayerBuildSpec], Awaitable[Any]]:
+    """Read the record a build or layer spec names, under its task."""
+
+    async def read(spec: TaskImageBuildSpec | AgentLayerBuildSpec) -> TaskImageBuildEntity | AgentLayerEntity:
+        head = await entity_store.get(TaskEntity, name=spec.task, workspace=spec.workspace)
+        if isinstance(spec, AgentLayerBuildSpec):
+            name = layer_entity_name(spec.revision_digest, spec.agent_key, spec.attempt)
+            return await entity_store.get(AgentLayerEntity, name=name, workspace=spec.workspace, parent=head.id)
+        name = build_entity_name(spec.revision_digest, spec.attempt)
+        return await entity_store.get(TaskImageBuildEntity, name=name, workspace=spec.workspace, parent=head.id)
+
+    return read
+
+
+@pytest.fixture
+def another_writer(entity_store, stored) -> Callable[..., Callable[[float], Awaitable[None]]]:
+    """A poll-loop ``sleep`` during which another writer changes the spec's record once, then optionally raises."""
+
+    def make(spec: TaskImageBuildSpec | AgentLayerBuildSpec, *, then_raise: Exception | None = None, **changes: Any):
+        done = False
+
+        async def sleep(seconds: float) -> None:
+            nonlocal done
+            if done:
+                return
+            done = True
+            record = await stored(spec)
+            for name, value in changes.items():
+                setattr(record, name, value)
+            await entity_store.update(record)
+            if then_raise is not None:
+                raise then_raise
+
+        return sleep
+
+    return make
+
+
+@pytest.fixture
+def modify_revision(entity_store) -> Callable[[str], Awaitable[None]]:
+    """Change a stored revision of ``sort-task`` in place, so it no longer matches its digest."""
+
+    async def modify(digest: str) -> None:
+        head = await entity_store.get(TaskEntity, name="sort-task", workspace="default")
+        revision = await find_by_digest(entity_store, TaskRevisionEntity, head, digest)
+        assert revision is not None
+        revision.spec = revision.spec.model_copy(update={"native_task_id": "modified"})
+        await entity_store.update(revision)
+
+    return modify
+
+
+class _LosingTransport(httpx.AsyncBaseTransport):
+    """Serves every request, then drops the responses of the writes ``runtime.lost_responses`` names."""
+
+    def __init__(self, inner: httpx.AsyncBaseTransport, runtime: JobRuntime) -> None:
+        self._inner = inner
+        self._runtime = runtime
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        response = await self._inner.handle_async_request(request)
+        if request.method == "PUT" and self._runtime.puts in self._runtime.lost_responses:
+            await response.aclose()
+            raise httpx.ReadError("response lost", request=request)
+        return response
+
+
+class JobRuntime:
+    """The Evals job-runtime routes over an in-memory store, and the client a build Job calls them with."""
+
+    @property
+    def puts(self) -> int:
+        """How many writes the Job sent."""
+        return sum(method == "PUT" for method, _ in self.requests)
+
+    def __init__(self, entity_store: FakeEntityStore) -> None:
+        from fastapi import FastAPI
+        from nemo_evals.api.v2 import job_runtime as job_runtime_routes
+        from nemo_helix_plugin.auth import current_auth_client
+        from nemo_helix_plugin.client.client import AsyncNemoClient
+        from nemo_helix_plugin.client.types import RetryPolicy
+        from nemo_helix_plugin.entity_client import get_entity_client
+
+        self.auth = FakeJobAuth()
+        app = FastAPI()
+        app.include_router(job_runtime_routes.router, prefix="/apis/evals/v2/workspaces/{workspace}")
+        app.dependency_overrides[current_auth_client] = lambda: self.auth
+        app.dependency_overrides[get_entity_client] = lambda: entity_store
+        #: Every request a Job sent, as ``(method, path)``.
+        self.requests: list[tuple[str, str]] = []
+        #: Writes, by their 1-based number, that commit but whose response never reaches the Job.
+        self.lost_responses: set[int] = set()
+
+        async def record(request: httpx.Request) -> None:
+            self.requests.append((request.method, request.url.path))
+
+        self.http = httpx.AsyncClient(
+            transport=_LosingTransport(httpx.ASGITransport(app=app), self),
+            base_url="http://evals.test",
+            event_hooks={"request": [record]},
+        )
+        self.client = AsyncNemoClient(
+            base_url="http://evals.test", http_client=self.http, retry=RetryPolicy(max_retries=0)
+        )
+
+
+@pytest.fixture
+def job_runtime(entity_store: FakeEntityStore) -> JobRuntime:
+    """The job-runtime routes over ``entity_store``; ``job_runtime.client`` is a build Job's platform client."""
+    return JobRuntime(entity_store)

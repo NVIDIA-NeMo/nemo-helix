@@ -19,8 +19,16 @@ env: {}
 # When set, the chart does not create or generate the default api-env Secret; use your own Secret (for example, from Vault or sealed-secrets).
 envFromSecret: ""
 
-# -- Secrets service configuration.
+# -- Platform secret material configuration.
 secrets:
+  sessionEncryptionKey:
+    # -- Generate a persistent OIDC session encryption key on first install. Upgrades verify rather than rotate it. Mutually exclusive with existingSecret.name.
+    generate: false
+    existingSecret:
+      # -- Existing Secret containing the session encryption key. Only the API container receives the selected key.
+      name: ""
+      # -- Key containing the high-entropy text value read by the OIDC session broker.
+      key: session-encryption-key
   defaultEncryptionKey:
     # -- Optional base64-encoded key for encrypting platform secrets. The decoded key must be at least 32 bytes. If empty and envFromSecret is not set, a pre-install hook generates a per-install key.
     value: ""
@@ -65,6 +73,23 @@ secrets:
       affinity: {}
       # -- Tolerations for the key generation hook.
       tolerations: []
+  tokenSigning:
+    # -- Existing Kubernetes Secret containing an unencrypted PEM-encoded RSA private key for signing NeMo Helix JWTs
+    # (workload token exchange, Scoped Access Keys, and OIDC user token signing).
+    # When name is set, the chart mounts that Secret and sets auth.token_signing.private_key_file automatically instead of generating a Secret.
+    existingSecret:
+      # -- Name of an existing Kubernetes Secret containing the RSA signing key.
+      name: ""
+      # -- Key inside existingSecret containing the PEM-encoded RSA private key.
+      key: private-key.pem
+    # -- Automatic RSA signing key generation used when auth requires token signing (such as auth.oidc.workload),
+    # no existingSecret is set, and no private_key_file is explicitly configured in platformConfig.
+    # Reuses the existing Secret on upgrade via Helm lookup rather than rotating the key.
+    generated:
+      # -- Automatically generate a 4096-bit RSA private key Secret when token signing is needed.
+      enabled: true
+    # -- Directory where the chart mounts the token signing Secret on pods that sign platform tokens.
+    mountPath: /etc/nhx/token-signing
 
 # -- You can use an existing Kubernetes secret for communicating with the NGC API for downloading models. The chart uses the `ngcAPIKey` value to generate the secret if you set this to an empty string.
 existingSecret: ngc-api
@@ -83,6 +108,22 @@ evals:
   # submit Evals jobs is trusted to run code as the platform. Sets both the API setting
   # (`evals.allow_insecure_cloudpickle_metrics`) and the Kubernetes and Volcano job environment.
   allowInsecureCloudpickleMetrics: false
+  # -- A `cpu/gym` Jobs profile for colocated Gym evaluations, which install each Gym server's dependencies at
+  # startup and need more CPU and disk than other CPU jobs. It copies `platformConfig.jobs.executor_defaults.kubernetes_job`
+  # and replaces its resources. A `cpu/gym` entry in `platformConfig.jobs.executors` replaces it.
+  gymProfile:
+    # -- Render the profile and set `evals.gym_job_executor_profile` to it.
+    enabled: true
+    # -- The profile's container resources.
+    resources:
+      requests:
+        cpu: "2"
+        memory: 4Gi
+        ephemeral-storage: 10Gi
+      limits:
+        cpu: "8"
+        memory: 8Gi
+        ephemeral-storage: 16Gi
 
 # -- Connection settings for an already-installed OpenSandbox server.
 # Used when sandboxClusterCapable is true. Copy the API-key Secret into the Helm
@@ -120,11 +161,48 @@ opensandbox:
     serverPodSelector: {}
     # -- Extra NetworkPolicy ingress rules appended to the sandbox policy, such as a gateway in ingress gateway mode. `[{}]` admits all ingress.
     extraIngress: []
+    # -- CIDRs the kubelet probes sandbox pods from, admitted to `probePort` only. Leave empty unless sandbox pods never
+    # become Ready. Some CNIs, such as kube-router, apply NetworkPolicy to traffic from the node itself, so the policy
+    # blocks the readiness probe on the egress sidecar OpenSandbox adds to sandboxes with a network policy, which Harbor
+    # trials have. Set it to the nodes' address range, from the `INTERNAL-IP` column of `kubectl get nodes -o wide`.
+    probeSourceCIDRs: []
+    # -- Port of the readiness probe `probeSourceCIDRs` admits: the egress sidecar's `/healthz`, which the OpenSandbox
+    # server hard-codes as 18080. Change it only if the server you run probes another port. With `composeServices`
+    # enabled, the rule also admits 18081-18099, where the extension moves the probe when a compose service takes 18080.
+    probePort: 18080
 
-# -- RBAC configuration settings for optional dependencies
-rbac:
-  # -- Specifies whether to enable the core Controller to have RBAC permissions to Volcano for scheduling distributed jobs.
-  volcanoEnabled: true
+# The chart does not install the scheduler: see docs/set-up/helm/volcano.mdx or kai-scheduler.mdx.
+# The deprecated `rbac.volcanoEnabled: false` is still honored and means `scheduler: none`. Do not set both.
+scheduling:
+  # -- Scheduler for multi-node (`gpu_distributed`) jobs, and the scheduler RBAC the chart grants the core controller.
+  # `volcano` runs them as Volcano Jobs. `kai` runs them as indexed Kubernetes Jobs scheduled by KAI Scheduler
+  # (Kubernetes 1.28 or later). `none` removes the Volcano RBAC, so the default multi-node profiles fail. Use it
+  # only with a custom `gpu_distributed` profile that runs on `kubernetes_job`.
+  scheduler: volcano
+  # -- Applies only when `scheduler` is `kai`, to the built-in Kubernetes Job profiles. Custom execution profiles
+  # must set `scheduler_name` and `queue` themselves.
+  kai:
+    # -- Leaf queue the jobs of this deployment run in. The chart does not create it. Give each deployment in a
+    # cluster its own queue.
+    queue: default-queue
+    # -- Scheduler name set on job pods. NVIDIA Run:ai uses `runai-scheduler`.
+    schedulerName: kai-scheduler
+    # -- Label key that carries the queue on the Job and its pods. NVIDIA Run:ai reads `runai/queue`.
+    queueLabelKey: kai.scheduler/queue
+    # -- Priority class set as the `priorityClassName` label on the Job and its pods. KAI uses it only if a
+    # PriorityClass of that name exists. Empty adds no label.
+    priorityClassName: ""
+    # -- Seconds a job step may stay pending once its pods exist, so a node autoscaler has time to add nodes (the
+    # profile's `ttl_seconds_waiting_for_capacity`). It only extends `ttl_seconds_before_active` (30 minutes by default),
+    # so a smaller value changes nothing. `null` keeps `ttl_seconds_before_active`.
+    waitForCapacitySeconds: 3600
+
+# -- OpenShell gateway, installed separately (see docs/set-up/helm/openshell.mdx). Naming it adds an `openshell`
+# deployment executor to `platformConfig.deployments.executors` after your values are merged, so platform values that
+# set their own executors keep them.
+openshell:
+  # -- In-cluster gateway URL, e.g. `http://openshell.openshell.svc.cluster.local:8080`. Empty adds no executor.
+  gatewayEndpoint: ""
 
 # -- Container image builds: the builder plugin, which every platform image includes. Builds run in a namespace of
 # their own, which the chart creates with the builder's Jobs execution profiles when this is enabled. Set the
@@ -139,13 +217,29 @@ builder:
   # `ttl_seconds_before_active`. Longer than the 30-minute profile default: a burst of builds (113 for one DeepSWE run)
   # queues steps behind the Jobs controller, and that queue time counts.
   ttlSecondsBeforeActive: 3600
-  # -- Most builds running at once, across all workspaces: the builder's `max_concurrent_builds`. Set, every submit
-  # returns its images `queued`, and they start oldest first while fewer than this many run. Size it to
-  # `resourceQuota`: each running build holds a sandbox and a step pod. Null skips the queue and starts every build
-  # as it is submitted; builds the quota then rejects fail without a retry.
+  # -- Most build steps running at once on each build profile, across all workspaces: the profiles' `max_active_jobs`.
+  # Jobs starts a build step only while fewer than this many run on its profile, and queues the rest; their images stay
+  # `pending` meanwhile. It caps steps, not builds: at most this many sandboxes and this many step pods per profile run,
+  # but a build between steps holds no slot, so a burst's contexts pile up on the work volume. Size `resourceQuota` to
+  # it, and `workVolume` to the largest burst. Null leaves the profiles at Jobs' own default, and a sandbox the quota
+  # then refuses fails its build.
   maxConcurrentBuilds: 3
   # -- Extra labels for the build namespace, such as one that has a cluster tool copy an image pull secret into it.
   namespaceLabels: {}
+  # -- What the chart's build-* profiles give each pod on top of the chart's: they don't inherit
+  # `platformConfig.jobs.executor_defaults`. A profile of your own doesn't get it, whether it replaces a chart profile in
+  # `platformConfig.jobs.executors` or `platformConfig.builder.*_profile` names it: configure that one yourself.
+  # Written as the Jobs profile config spells it (`secret_name`, `mount_path`).
+  # Every job on a build-* profile gets these, not only the builder's steps, and Jobs' execution-profile listing shows
+  # the env: set only what any job and any profile reader may see. No credentials: those belong in platform secrets.
+  # @default -- This object has the following default values for the build steps.
+  stepConfig:
+    # -- Env vars for each step, such as a CA bundle the steps trust: the profiles' `env`.
+    env: {}
+    # -- Volumes for each step's pod, such as a Secret in the build namespace: the profiles' `storage.additional_volumes`.
+    additionalVolumes: []
+    # -- Where each step mounts them: the profiles' `storage.additional_volume_mounts`.
+    additionalVolumeMounts: []
   # -- The work volume every build step and sandbox mounts.
   # @default -- This object has the following default values for the work volume.
   workVolume:
@@ -197,6 +291,13 @@ builder:
     # -- The password the registry takes. Required when enabled.
     password: null
 
+# -- IP family settings for Helix Services and listeners.
+networking:
+  # -- Service IP family policy: empty (cluster default), SingleStack, PreferDualStack, or RequireDualStack. Empty preserves existing Service allocations on upgrade.
+  ipFamilyPolicy: ""
+  # -- Ordered Service IP families (IPv4 and/or IPv6). Empty uses the cluster default. Set explicitly for IPv6-only clusters; the first family is the primary family and cannot be changed on an existing Service.
+  ipFamilies: []
+
 # -- Multi-node networking configuration for distributed GPU training.
 # These settings control Kyverno policies that inject cloud-specific networking and NCCL configurations.
 #
@@ -245,6 +346,19 @@ multinodeNetworking:
 networkPolicies:
   # -- Create NetworkPolicy resources for enabled subpolicies.
   enabled: false
+  # -- Shared egress target for the TLS-terminating platform endpoint (for example an Ingress or Gateway controller on a private CIDR or in-cluster namespace). Applied to managed jobs, deployments, and builder step egress policies whenever peers or ipBlocks are configured.
+  # @default -- Enabled with empty peers and ipBlocks (no rule rendered until configured), targeting TCP port 443.
+  tlsEndpoint:
+    # -- Enable the shared TLS endpoint egress rule when peers or ipBlocks are configured.
+    enabled: true
+    # -- NetworkPolicyPeer entries (namespaceSelector / podSelector) matching the TLS-terminating Ingress or Gateway pods.
+    peers: []
+    # -- CIDR blocks (each with `cidr` and optional `except`) matching a private LoadBalancer or external TLS endpoint IP that externalEgress excludes.
+    ipBlocks: []
+    # -- Ports allowed to the TLS endpoint.
+    ports:
+      - protocol: TCP
+        port: 443
   # -- NetworkPolicy configuration for the Platform API pods.
   # @default -- This object has the following default values for API pod ingress isolation.
   api:
@@ -256,20 +370,64 @@ networkPolicies:
     sameReleasePods:
       # -- Enable ingress from same-release pods.
       enabled: true
-    # -- Allow managed job pods to reach the Platform API pods.
-    managedJobs:
-      # -- Enable ingress from managed job pods.
+    # -- Allow the chart's Envoy proxy pods (`app.kubernetes.io/component: nhx-envoy`) to reach the Platform API pods when auth and Envoy are enabled. Keeps Envoy-to-API traffic allowed even if sameReleasePods is disabled.
+    envoyProxy:
+      # -- Enable explicit ingress from the chart's Envoy proxy pods when auth and Envoy are enabled.
       enabled: true
+    # -- Allow managed job pods to reach the Platform API pods directly. Covers the release namespace and any namespaces in networkPolicies.jobs.extraNamespaces.
+    managedJobs:
+      # -- Enable direct ingress from managed job pods. Null (auto) allows ingress when workload identity auth (auth.oidc.workload) is not configured and denies it when workload identity auth is enabled; set true or false to override.
+      enabled: null
       # -- Pod selector for managed job pods. The default matches Kubernetes/Volcano pods created by the jobs controller.
       podSelector:
         matchLabels:
           app: nemo-job
           nhx.nvidia.com/managed_by: jobs-controller
-    # -- Allow Models-controller weight-puller pods in the same namespace to reach the Files API. Model servers and sandbox pods are not included.
+    # -- Allow Models-controller weight-puller pods to reach the Files API directly. Covers the release namespace and any namespaces in networkPolicies.deployments.extraNamespaces. Model servers and sandbox pods are not included.
     modelPullers:
-      # -- Enable ingress from Models-controller weight-puller pods.
-      enabled: true
+      # -- Enable direct ingress from Models-controller weight-puller pods. Null (auto) allows ingress when workload identity auth is not configured and denies it when workload identity auth is enabled; set true or false to override.
+      enabled: null
+    # -- Allow Models-controller serving pods with LoRA sidecars to reach the Models and Files APIs directly. Covers the release namespace and any namespaces in networkPolicies.deployments.extraNamespaces.
+    modelAdapters:
+      # -- Enable direct ingress from Models-controller serving pods with LoRA sidecars. Null (auto) allows ingress when workload identity auth is not configured and denies it when workload identity auth is enabled; set true or false to override.
+      enabled: null
+    # -- Allow deployed agent pods (managed-by=nemo-deployments with nemo.agents/deployment) to reach the Platform API directly. Covers the release namespace and any namespaces in networkPolicies.deployments.extraNamespaces. Plain model servers and sandbox pods are not included.
+    deployedAgents:
+      # -- Enable direct ingress from deployed agent pods. Null (auto) allows ingress when workload identity auth (auth.oidc.workload) is not configured and denies it when workload identity auth is enabled; set true or false to override.
+      enabled: null
+    # -- Allow build step pods in builder.namespace to reach the Platform API pods directly when builder.enabled is true.
+    builderSteps:
+      # -- Enable direct ingress from builder step pods. Null (auto) allows ingress when workload identity auth is not configured and denies it when workload identity auth is enabled; set true or false to override.
+      enabled: null
     # -- Extra NetworkPolicy ingress rules appended to the API policy, for cluster-specific ingress controllers, gateways, monitoring, or debugging pods.
+    extraIngress: []
+
+  # -- NetworkPolicy configuration for the Envoy proxy pods (rendered only when auth.enabled and envoyProxy.enabled are true).
+  # @default -- This object has the following default values for Envoy proxy pod ingress isolation.
+  envoyProxy:
+    # -- Create NetworkPolicy resources that isolate Envoy proxy pod ingress.
+    enabled: true
+    # -- Optional NetworkPolicy port for the Envoy proxy. Empty uses envoyProxy.service.port.
+    port: ""
+    # -- Allow pods from the same Helm release namespace that carry the chart selector labels to reach the Envoy proxy pods.
+    sameReleasePods:
+      # -- Enable ingress from same-release pods.
+      enabled: true
+    # -- Extra NetworkPolicy ingress rules appended to the Envoy proxy policy, for cluster-specific ingress controllers, gateways, monitoring, or debugging pods.
+    extraIngress: []
+
+  # -- Ingress isolation for embedded PostgreSQL. Requires a NetworkPolicy-enforcing CNI and the top-level switch. Only same-release API and controller pods are allowed by default.
+  postgresql:
+    # -- Create the embedded PostgreSQL ingress policy.
+    enabled: true
+    # -- Additional ingress rules for cluster-specific database clients. Kubernetes NetworkPolicy allowances are additive.
+    extraIngress: []
+
+  # -- Ingress isolation for embedded ClickHouse. Requires a NetworkPolicy-enforcing CNI and the top-level switch. Only same-release API pods are allowed by default.
+  clickhouse:
+    # -- Create the embedded ClickHouse ingress policy.
+    enabled: true
+    # -- Additional ingress rules for cluster-specific ClickHouse clients. Kubernetes NetworkPolicy allowances are additive.
     extraIngress: []
 
   # -- NetworkPolicy configuration for the core controller pods.
@@ -291,15 +449,17 @@ networkPolicies:
   jobs:
     # -- Create NetworkPolicy resources that isolate managed job pod egress.
     enabled: true
+    # -- Additional namespaces where managed job pods run (multi-namespace job execution profiles). The chart renders the jobs egress policy into the release namespace and each listed namespace. Must not include builder.namespace when builder.enabled is true (use networkPolicies.builder and networkPolicies.api.builderSteps instead).
+    extraNamespaces: []
     # -- Pod selector for managed job pods. The default matches Kubernetes/Volcano pods created by the jobs controller.
     podSelector:
       matchLabels:
         app: nemo-job
         nhx.nvidia.com/managed_by: jobs-controller
-    # -- Allow managed job pods to reach the in-namespace Platform API pods.
+    # -- Allow managed job pods to reach the Platform API pods directly.
     platformApi:
-      # -- Enable the default egress exception to the platform API pods. Disable only when managed job pods should not call the in-namespace API, or when API access is supplied through cluster-specific extraEgress rules.
-      enabled: true
+      # -- Enable direct egress to the Platform API pods. Null (auto) allows direct egress when workload identity auth (auth.oidc.workload) is not configured and denies it when workload identity auth is enabled; set true or false to override.
+      enabled: null
       # -- Optional NetworkPolicy port for the platform API. Empty uses api.service.port.
       port: ""
     # -- Allow DNS lookup from managed job pods.
@@ -334,10 +494,232 @@ networkPolicies:
             - 169.254.0.0/16
             - 172.16.0.0/12
             - 192.168.0.0/16
+      # -- Opt-in IPv6 destinations for managed jobs. Enabling an IPv6 Service family alone does not expand the external egress allowlist.
+      ipv6IPBlocks: []
       # -- Optional list of ports for external egress. Empty allows all ports to the configured ipBlocks.
       ports: []
     # -- Extra NetworkPolicy egress rules appended to the managed job policy, for cluster-specific dependencies or additional allowed CIDRs.
     extraEgress: []
+
+  # -- NetworkPolicy configuration for workload pods created by the deployments plugin (`managed-by: nemo-deployments`), including agent deployments and model serving/puller pods.
+  # @default -- This object has the following default values for managed deployment pod ingress and egress isolation.
+  deployments:
+    # -- Create NetworkPolicy resources that isolate managed deployment pods.
+    enabled: true
+    # -- Additional namespaces where managed deployment pods run (multi-namespace deployment executors). The chart renders the deployment policies into the release namespace and each listed namespace.
+    extraNamespaces: []
+    # -- Pod selector for managed deployment pods.
+    podSelector:
+      matchLabels:
+        managed-by: nemo-deployments
+    # -- Ingress isolation for managed deployment pods. Admits Platform API pods by default, plus Core Controller pods on the Fabric agent serving port, preventing lateral workload-to-workload traffic.
+    ingress:
+      # -- Create the managed deployments ingress policy.
+      enabled: true
+      # -- Allow Platform API pods in the release namespace to reach managed deployment pods (for inference gateway and agent invoke proxying).
+      platformApi:
+        # -- Enable ingress from Platform API pods.
+        enabled: true
+      # -- Allow Core Controller pods in the release namespace to reach Fabric agent pods (`nemo.agents/runtime: fabric`) on the agent serving port for runtime restart health checks (`GET /health`) and session cleanup (`DELETE /v1/sessions/{id}`).
+      coreController:
+        # -- Enable ingress from Core Controller pods to Fabric agent pods.
+        enabled: true
+        # -- Optional NetworkPolicy port for Fabric agent serving. Empty uses platformConfig.agents.deployments.container_port (default 8000).
+        port: ""
+      # -- Extra NetworkPolicy ingress rules appended to the managed deployments ingress policy (for monitoring, direct gateways, or node-level probe CIDRs on CNIs such as kube-router).
+      extraIngress: []
+    # -- Egress isolation for managed deployment pods.
+    egress:
+      # -- Create the managed deployments egress policy.
+      enabled: true
+      # -- Allow managed deployment pods to reach the Platform API pods directly.
+      platformApi:
+        # -- Enable direct egress to the Platform API pods. Null (auto) allows direct egress when workload identity auth (auth.oidc.workload) is not configured and denies it when workload identity auth is enabled; set true or false to override.
+        enabled: null
+        # -- Optional NetworkPolicy port for the platform API. Empty uses api.service.port.
+        port: ""
+      # -- Allow DNS lookup from managed deployment pods.
+      dns:
+        # -- Enable egress to DNS pods.
+        enabled: true
+        # -- Namespace selector for DNS pods.
+        namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: kube-system
+        # -- Pod selector for DNS pods.
+        podSelector:
+          matchLabels:
+            k8s-app: kube-dns
+        # -- DNS ports to allow.
+        ports:
+          - protocol: UDP
+            port: 53
+          - protocol: TCP
+            port: 53
+      # -- Allow egress to external CIDR blocks. Excludes private, loopback, and link-local ranges by default.
+      externalEgress:
+        # -- Enable egress to external CIDR blocks.
+        enabled: true
+        # -- External destination CIDR blocks for managed deployment pods.
+        ipBlocks:
+          - cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 100.64.0.0/10
+              - 127.0.0.0/8
+              - 169.254.0.0/16
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+        # -- Opt-in IPv6 destinations for managed deployments. Enabling an IPv6 Service family alone does not expand the external egress allowlist.
+        ipv6IPBlocks: []
+        # -- Optional list of ports for external egress. Empty allows all ports to the configured ipBlocks.
+        ports: []
+      # -- Extra NetworkPolicy egress rules appended to the managed deployments egress policy.
+      extraEgress: []
+
+  # -- NetworkPolicy configuration for pods in the container image build namespace (rendered only when builder.enabled is true).
+  # @default -- Isolates untrusted Kaniko build sandboxes (default-deny ingress, public-only egress) and builder step pods (default-deny ingress on all steps, scoped egress on fetch/push steps).
+  builder:
+    # -- Create NetworkPolicy resources in builder.namespace when builder.enabled is true.
+    enabled: true
+    # -- Isolation for untrusted Kaniko build sandbox pods (`nhx.nvidia.com/sandbox: "true"`).
+    sandbox:
+      # -- Create the Kaniko build sandbox NetworkPolicy.
+      enabled: true
+      # -- Pod selector for Kaniko build sandbox pods.
+      podSelector:
+        matchLabels:
+          nhx.nvidia.com/sandbox: "true"
+      # -- Optional cluster DNS egress for Kaniko sandboxes. Disabled by default because sandboxes use public DNS resolvers (platformConfig.builder.sandbox.dns_nameservers).
+      dns:
+        # -- Enable cluster DNS egress for Kaniko sandboxes.
+        enabled: false
+        # -- Namespace selector for DNS pods.
+        namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: kube-system
+        # -- Pod selector for DNS pods.
+        podSelector:
+          matchLabels:
+            k8s-app: kube-dns
+        # -- DNS ports to allow.
+        ports:
+          - protocol: UDP
+            port: 53
+          - protocol: TCP
+            port: 53
+      # -- Allow egress to public external CIDR blocks (covers public DNS and public base image registries).
+      externalEgress:
+        # -- Enable egress to external CIDR blocks.
+        enabled: true
+        # -- External destination CIDR blocks for Kaniko sandbox pods.
+        ipBlocks:
+          - cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 100.64.0.0/10
+              - 127.0.0.0/8
+              - 169.254.0.0/16
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+        # -- Opt-in IPv6 destinations for Kaniko sandbox pods.
+        ipv6IPBlocks: []
+        # -- Optional list of ports for external egress. Empty allows all ports to the configured ipBlocks.
+        ports: []
+      # -- Extra NetworkPolicy ingress rules appended to the Kaniko sandbox policy. Empty means default-deny ingress.
+      extraIngress: []
+      # -- Extra NetworkPolicy egress rules appended to the Kaniko sandbox policy.
+      extraEgress: []
+    # -- Isolation for builder step pods (`fetch`, `build`, `push`) in builder.namespace.
+    steps:
+      # -- Create default-deny ingress for all builder step pods and egress isolation for fetch/push step pods.
+      enabled: true
+      # -- Pod selector for all builder step pods (used for default-deny ingress).
+      allStepsPodSelector:
+        matchLabels:
+          app: nemo-job
+          nhx.nvidia.com/managed_by: jobs-controller
+      # -- Pod selector for fetch and push step pods (used for egress isolation; excludes the `build` supervisor step by default because it calls the cluster-specific Kubernetes API server).
+      egressPodSelector:
+        matchLabels:
+          app: nemo-job
+          nhx.nvidia.com/managed_by: jobs-controller
+        matchExpressions:
+          - key: nhx.nvidia.com/job_step_name
+            operator: In
+            values:
+              - fetch
+              - push
+      # -- Allow builder step pods to reach the Platform API pods in the release namespace directly.
+      platformApi:
+        # -- Enable direct egress to the Platform API pods. Null (auto) allows direct egress when workload identity auth (auth.oidc.workload) is not configured and denies it when workload identity auth is enabled; set true or false to override.
+        enabled: null
+        # -- Optional NetworkPolicy port for the platform API. Empty uses api.service.port.
+        port: ""
+      # -- Allow DNS lookup from builder step pods.
+      dns:
+        # -- Enable egress to DNS pods.
+        enabled: true
+        # -- Namespace selector for DNS pods.
+        namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: kube-system
+        # -- Pod selector for DNS pods.
+        podSelector:
+          matchLabels:
+            k8s-app: kube-dns
+        # -- DNS ports to allow.
+        ports:
+          - protocol: UDP
+            port: 53
+          - protocol: TCP
+            port: 53
+      # -- Allow egress to external CIDR blocks (for container registries and public TLS endpoints).
+      externalEgress:
+        # -- Enable egress to external CIDR blocks.
+        enabled: true
+        # -- External destination CIDR blocks for builder step pods.
+        ipBlocks:
+          - cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 100.64.0.0/10
+              - 127.0.0.0/8
+              - 169.254.0.0/16
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+        # -- Opt-in IPv6 destinations for builder step pods.
+        ipv6IPBlocks: []
+        # -- Optional list of ports for external egress. Empty allows all ports to the configured ipBlocks.
+        ports: []
+      # -- Extra NetworkPolicy ingress rules appended to the builder steps ingress policy. Empty means default-deny ingress.
+      extraIngress: []
+      # -- Extra NetworkPolicy egress rules appended to the builder steps egress policy (for example a private in-cluster container registry).
+      extraEgress: []
+    # -- Optional egress policy for the `build` (control/supervisor) step pod, which needs Kubernetes API access to create and watch Kaniko sandboxes. Enable once kubernetesApi peers or ipBlocks are configured for your cluster.
+    controlStep:
+      # -- Create an egress NetworkPolicy for the `build` supervisor step pod. Automatically enabled if kubernetesApi peers or ipBlocks are configured, or set true explicitly.
+      enabled: false
+      # -- Pod selector for the `build` supervisor step pod.
+      podSelector:
+        matchLabels:
+          app: nemo-job
+          nhx.nvidia.com/managed_by: jobs-controller
+          nhx.nvidia.com/job_step_name: build
+      # -- Kubernetes API server destinations for the `build` supervisor step pod.
+      kubernetesApi:
+        # -- NetworkPolicyPeer entries matching the Kubernetes API server pods (for clusters where control-plane pods are selectable).
+        peers: []
+        # -- CIDR blocks matching the Kubernetes API server endpoint IPs.
+        ipBlocks: []
+        # -- Kubernetes API server ports.
+        ports:
+          - protocol: TCP
+            port: 443
+          - protocol: TCP
+            port: 6443
+      # -- Extra NetworkPolicy egress rules appended to the `build` supervisor step egress policy.
+      extraEgress: []
 
   # -- Per-step ingress NetworkPolicies created by the jobs controller for steps that declare `network`, such as sandboxed GRPO training.
   # @default -- This object has the following default values for per-step ingress isolation.
@@ -416,7 +798,8 @@ postgresql:
   # -- PostgreSQL authentication configuration.
   auth:
     username: nemo
-    password: nemo
+    # -- PostgreSQL password. If unset, generate a random password on install and reuse the existing Secret on upgrade. This does not rotate passwords in an initialized database; coordinate role password changes and workload restarts separately.
+    password: ""
     database: nemohelix
     # -- Name of an existing secret containing the PostgreSQL password. If set, the chart does not create a secret.
     existingSecret: ""
@@ -607,7 +990,7 @@ externalClickhouse:
 # Applied after the base platform config is evaluated for templates. Enables adding / overriding YAML-based elements in the evaluated platform config.
 # It is usually recommended to use this config section instead of `baseHelixConfig` unless you need to use templating features.
 # For example, you can set the NIM default StorageClass via models.controller.backends.deployments_plugin.default_storage_class.
-# For full configuration reference, see https://docs.nvidia.com/nemo-helix
+# For full configuration reference, see https://docs.nvidia.com/nemo-helix. See the generated workspace roles at the end of `values.yaml` for role overrides.
 platformConfig: {}
 
 # -- Base platform configuration settings
@@ -651,7 +1034,7 @@ baseHelixConfig: |
 
   # -- service is the common configuration for service settings on the platform
   service:
-    host: "0.0.0.0"
+    host: ""
     port: {{ toString .Values.api.service.port }}
     log_format: json
 
@@ -664,8 +1047,26 @@ baseHelixConfig: |
     # -- executor_defaults is the default configuration applied to all executor profiles
     max_active_jobs_per_user: {{ .Values.core.jobs.maxActiveJobsPerUser }}
     max_active_jobs_per_workspace: {{ .Values.core.jobs.maxActiveJobsPerWorkspace }}
+    {{- if eq (include "nemo-helix.distributedScheduler" .) "kai" }}
+    distributed_scheduler: kai
+    {{- end }}
     executor_defaults:
       kubernetes_job:
+        {{- if eq (include "nemo-helix.distributedScheduler" .) "kai" }}
+        scheduler_name: {{ .Values.scheduling.kai.schedulerName | quote }}
+        queue: {{ .Values.scheduling.kai.queue | quote }}
+        queue_label_key: {{ .Values.scheduling.kai.queueLabelKey | quote }}
+        {{- if .Values.scheduling.kai.priorityClassName }}
+        priority_class_name: {{ .Values.scheduling.kai.priorityClassName | quote }}
+        {{- end }}
+        {{- if .Values.scheduling.kai.waitForCapacitySeconds }}
+        ttl_seconds_waiting_for_capacity: {{ .Values.scheduling.kai.waitForCapacitySeconds | int }}
+        {{- end }}
+        {{- if include "nemo-helix.multinodeNetworkingEnabled" . }}
+        # Enable multi-node networking (triggers Kyverno policies for cloud-specific configuration)
+        enable_multi_node_networking: true
+        {{- end }}
+        {{- end }}
         max_active_jobs: {{ .Values.core.jobs.maxActiveJobs }}
         service_account_name: {{ include "nhx-core.jobsServiceAccountName" . | quote }}
         launcher_image: {{ include "nhx-core.image" . | quote }}
@@ -784,6 +1185,9 @@ baseHelixConfig: |
   # -- evals is the configuration specific to the Evals service
   evals:
     allow_insecure_cloudpickle_metrics: {{ .Values.evals.allowInsecureCloudpickleMetrics }}
+    {{- if (.Values.evals.gymProfile | default dict).enabled }}
+    gym_job_executor_profile: gym
+    {{- end }}
     {{- if and .Values.sandboxClusterCapable .Values.builder.enabled }}
     # Harbor taskset runs: enables running harbor dataset evaluation in k8s.
     runs:
@@ -869,6 +1273,10 @@ ingress:
           pathType: Prefix
           service: '{{ include "nemo-helix.ingressBackendService" . }}'
           port: '{{ include "nemo-helix.ingressBackendPort" . }}'
+        - path: /plugin-ui
+          pathType: Prefix
+          service: '{{ include "nemo-helix.ingressBackendService" . }}'
+          port: '{{ include "nemo-helix.ingressBackendPort" . }}'
         - path: /cluster-info
           pathType: Exact
           service: '{{ include "nemo-helix.ingressBackendService" . }}'
@@ -909,6 +1317,8 @@ httpRoute:
         - path: /apis
           type: PathPrefix
         - path: /studio
+          type: PathPrefix
+        - path: /plugin-ui
           type: PathPrefix
         - path: /cluster-info
           type: Exact
@@ -1028,15 +1438,36 @@ api:
   annotations: {}
   # -- Annotations to add to the API service pod.
   podAnnotations: {}
+  otelSdkInjection:
+    # -- Add the API pod UID to its OpenTelemetry resource attributes using the Kubernetes Downward API.
+    enabled: false
   # -- Labels for the API service pod.
   podLabels: {}
+  # -- Run a root init container that chowns the local files volume to the API container's `runAsUser:runAsGroup` (the pod's where the container sets none). Enable once when upgrading from a chart version that ran the API as root (before the UID 1000 default), because `fsGroup` does not re-own existing files on local-path or hostPath volumes. Uses `core.storage.volumePermissionsImage`; no effect when files use object storage.
+  fixVolumeOwnership: false
   # -- Pod-level security context settings for the API service.
   # @default -- This object has the following default values for the pod security context.
   podSecurityContext:
+    # -- UID of the `nvs` user the image files are owned by. Set to `null` (and `runAsGroup`) where the platform assigns UIDs, such as OpenShift. An explicit global `podSecurityContext.runAsUser` / `runAsGroup` takes precedence over this default.
+    runAsUser: 1000
+    # -- GID of the `nvs` user.
+    runAsGroup: 1000
     # -- The file system group ID to use for all containers.
     fsGroup: 1000
   # -- Container-level security context settings for the API service.
-  securityContext: {}
+  # @default -- This object has the following default values for the container security context.
+  securityContext:
+    # -- Refuse to start if the image resolves to UID 0.
+    runAsNonRoot: true
+    # -- Block setuid binaries from gaining privileges.
+    allowPrivilegeEscalation: false
+    # -- Linux capabilities to drop.
+    capabilities:
+      drop:
+        - ALL
+    # -- Seccomp profile applied to the container.
+    seccompProfile:
+      type: RuntimeDefault
   # -- Service configuration for the API service.
   # @default -- This object has the following default values for the service configuration.
   service:
@@ -1274,10 +1705,26 @@ core:
     # -- Pod-level security context settings for the controller service.
     # @default -- This object has the following default values for the pod security context.
     podSecurityContext:
+      # -- UID of the `nvs` user the image files are owned by. Set to `null` (and `runAsGroup`) where the platform assigns UIDs, such as OpenShift. An explicit global `podSecurityContext.runAsUser` / `runAsGroup` takes precedence over this default.
+      runAsUser: 1000
+      # -- GID of the `nvs` user.
+      runAsGroup: 1000
       # -- The file system group ID to use for all containers.
       fsGroup: 1000
     # -- Container-level security context settings for the controller service.
-    securityContext: {}
+    # @default -- This object has the following default values for the container security context.
+    securityContext:
+      # -- Refuse to start if the image resolves to UID 0.
+      runAsNonRoot: true
+      # -- Block setuid binaries from gaining privileges.
+      allowPrivilegeEscalation: false
+      # -- Linux capabilities to drop.
+      capabilities:
+        drop:
+          - ALL
+      # -- Seccomp profile applied to the container.
+      seccompProfile:
+        type: RuntimeDefault
     # -- Kubernetes deployment resources configuration for the controller service.
     resources: {}
 
@@ -1418,7 +1865,7 @@ envoyProxy:
     type: ClusterIP
     # -- The port number to expose for the service.
     port: 8080
-    # -- Expose the Envoy admin port through the Kubernetes Service. Enable only for controlled in-cluster scraping or debugging.
+    # -- Bind the stock Envoy admin listener to the pod network and expose it through the Service. By default it listens only on loopback and the stock /ready probes run inside the container. Enable only for controlled in-cluster scraping or debugging.
     exposeAdminPort: false
     # -- Annotations for the Envoy service.
     annotations: {}
@@ -1514,7 +1961,7 @@ envoyProxy:
   # Example: ["--concurrency", "4"]
   extraArgs: []
 
-  # -- Full Envoy config override. When set, this replaces the chart's default passthrough Envoy config.
+  # -- Full Envoy config override. Bootstrap ConfigMaps are retained across upgrades, rollbacks and uninstall; remove unused revisions manually when no pods or ReplicaSets need them.
   configOverride: ""
 
   # -- Additional volume mounts to add to the Envoy container.
@@ -1535,3 +1982,129 @@ envoyProxy:
     labels: {}
     # -- Additional annotations to add to the ServiceMonitor
     annotations: {}
+
+# Copy the core role definitions you intend to customize into your own values file.
+# Plugin grants are preserved by default. Set preserve_plugin_grants: false
+# on a role to use its configured direct permissions exactly.
+# Use your deployment's Auth bundle to inspect active grants and overrides.
+# BEGIN GENERATED WORKSPACE ROLES
+# platformConfig:
+#   auth:
+#     roles:
+#       Admin:
+#         permissions:
+#           - iam.create
+#           - iam.read
+#           - iam.delete
+#           - iam.list
+#           - intake.sessions.delete
+#           - workspaces.update
+#           - workspaces.delete
+#           - workspaces.members.list
+#           - workspaces.members.create
+#           - workspaces.members.update
+#           - workspaces.members.delete
+#           - models.trust-remote-code.set
+#           - models.tool-call-plugin.set
+#         includes:
+#           - Editor
+#         description: Full workspace management capabilities
+#       Editor:
+#         permissions:
+#           - filesets.create
+#           - filesets.delete
+#           - filesets.update
+#           - guardrails.checks.exec
+#           - guardrails.configs.create
+#           - guardrails.configs.delete
+#           - guardrails.configs.update
+#           - inference.deployment-configs.create
+#           - inference.deployment-configs.delete
+#           - inference.deployments.create
+#           - inference.deployments.delete
+#           - inference.deployments.update
+#           - inference.gateway.model.exec
+#           - inference.gateway.openai.exec
+#           - inference.gateway.provider.exec
+#           - inference.providers.create
+#           - inference.providers.delete
+#           - inference.providers.update
+#           - inference.virtual-models.create
+#           - inference.virtual-models.delete
+#           - inference.virtual-models.update
+#           - intake.annotations.create
+#           - intake.annotations.delete
+#           - intake.evaluations.create
+#           - intake.evaluations.delete
+#           - intake.evaluations.update
+#           - intake.evaluator-results.create
+#           - intake.experiments.create
+#           - intake.experiments.delete
+#           - intake.experiments.update
+#           - intake.ingest.create
+#           - jobs.cancel
+#           - jobs.create
+#           - jobs.delete
+#           - jobs.update
+#           - models.adapters.create
+#           - models.adapters.delete
+#           - models.adapters.update
+#           - models.create
+#           - models.delete
+#           - models.prompts.create
+#           - models.prompts.delete
+#           - models.prompts.update
+#           - models.update
+#           - projects.create
+#           - projects.delete
+#           - projects.update
+#           - secrets.create
+#           - secrets.delete
+#           - secrets.update
+#           - workspaces.update
+#         includes:
+#           - Viewer
+#         description: Read and write access to workspace resources
+#       Viewer:
+#         permissions:
+#           - filesets.list
+#           - filesets.read
+#           - guardrails.configs.list
+#           - guardrails.configs.read
+#           - inference.deployment-configs.list
+#           - inference.deployment-configs.read
+#           - inference.deployments.list
+#           - inference.deployments.read
+#           - inference.gateway.model.exec
+#           - inference.gateway.openai.exec
+#           - inference.gateway.provider.exec
+#           - inference.providers.list
+#           - inference.providers.read
+#           - inference.virtual-models.list
+#           - inference.virtual-models.read
+#           - intake.annotations.list
+#           - intake.annotations.read
+#           - intake.evaluations.read
+#           - intake.evaluator-results.list
+#           - intake.evaluator-results.read
+#           - intake.experiments.read
+#           - intake.sessions.read
+#           - intake.spans.list
+#           - intake.spans.read
+#           - intake.trace-metrics.read
+#           - intake.traces.read
+#           - jobs.list
+#           - jobs.read
+#           - models.adapters.list
+#           - models.adapters.read
+#           - models.list
+#           - models.prompts.read
+#           - models.read
+#           - projects.list
+#           - projects.read
+#           - secrets.list
+#           - secrets.read
+#           - workspaces.list
+#           - workspaces.read
+#         description: Read-only access to workspace resources
+# END GENERATED WORKSPACE ROLES

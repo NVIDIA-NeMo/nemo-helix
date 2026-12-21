@@ -6,12 +6,17 @@ name = "nhx-gym-host"
 version = "0.0.0"
 requires-python = ">=3.13.14,<3.14"
 dependencies = [
-    "nemo-gym==0.7.0",
+    # Only these agents require Ray: anyterminal_agent, harbor_agent, harbor_agent_general,
+    # mini_swe_agent, mini_swe_agent_2, osworld_agent and swe_agents.
+    # Some resource and model servers also use Ray.
+    "nemo-gym[ray]",
     "nemo-sandboxed-gym[runtime]",
     "tiktoken==0.13.0",
 ]
 
 [tool.uv.sources]
+# Keep the commit explicit. Development builds may share a version number.
+nemo-gym = { git = "https://github.com/NVIDIA-NeMo/Gym.git", rev = "b4c8b03daf3f531ee0e43ab6bcbbd0306c013e25" }
 nemo-sandboxed-gym = { path = "../../../packages/sandboxed_gym" }
 # Some first-party packages declare nhx-build-tools in build-system.requires. The standalone
 # gym-host lock project is resolved outside the root workspace, so it must provide an explicit
@@ -23,14 +28,25 @@ nemo-sandboxed-gym = ["nhx-build-tools"]
 
 [tool.uv]
 constraint-dependencies = [
+    "cryptography>=50.0.0",
     "certifi>=2026.10.19",
     "fsspec>=2026.6.0", # GHSA-27vj-qcqg-25rc
     "urllib3>=2.8.0", # GHSA-vxq7-64xx-v4gw and GHSA-8988-9cw3-xx77
     "pip>=26.2.2",
-    "mlflow-skinny>=3.15.0,<3.17.0",
+    "mlflow>=3.17.2",
+    "mlflow-skinny>=3.17.2,<3.18.0",
     "sqlparse>=0.6.0,<0.7",
-    "wandb>=0.30.0",
-    "virtualenv>=21.14.13", # GHSA-cx6f-vjhg-g3cc and GHSA-4f8h-vr72-p32c
+    "hydra-core>=1.4.0rc3", # GHSA-rqx7-p7vv-w7hr, GHSA-c3wx-c55w-pxjq, GHSA-mwj6-rfh8-7qf4
+    "wandb>=0.31.2",
+    # GHSA-cx6f-vjhg-g3cc and GHSA-4f8h-vr72-p32c. 21.19.0 also stops embedding a pip 26.0.1 seed wheel, which
+    # image scanners report as pip's critical advisory although the image's own pip is newer.
+    "virtualenv>=21.19.0",
+    "grpcio>=1.84.1", # A critical advisory fixed in 1.84.1; Ray is the only package here that uses grpcio.
+    "msgpack>=1.2.3",
+    "pyasn1>=0.6.5",
+    "filelock>=4.2.1",
+    "gitpython>=3.2.1",
+    "pillow>=13.0.0",
 ]
 required-version = ">=0.13.4"
 environments = [

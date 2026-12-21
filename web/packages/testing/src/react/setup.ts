@@ -144,32 +144,38 @@ beforeEach(() => {
   /**
    * Mock HTMLCanvasElement.prototype.getContext to avoid jsdom error:
    * "Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)"
+   *
+   * The drawing methods are plain no-ops, not `vi.fn()`. Vitest keeps every mock it has
+   * created, with its full call history, for the rest of the file. An animated canvas such
+   * as Nebula makes hundreds of thousands of draw calls per test, so recording them kept
+   * about 46 MB alive per test. A test that asserts on drawing can install its own spy.
    */
+  const noop = () => undefined;
   HTMLCanvasElement.prototype.getContext = vi.fn().mockReturnValue({
-    fillRect: vi.fn(),
-    clearRect: vi.fn(),
-    getImageData: vi.fn(),
-    putImageData: vi.fn(),
-    createImageData: vi.fn(),
-    setTransform: vi.fn(),
-    drawImage: vi.fn(),
-    save: vi.fn(),
-    fillText: vi.fn(),
-    restore: vi.fn(),
-    beginPath: vi.fn(),
-    moveTo: vi.fn(),
-    lineTo: vi.fn(),
-    closePath: vi.fn(),
-    stroke: vi.fn(),
-    translate: vi.fn(),
-    scale: vi.fn(),
-    rotate: vi.fn(),
-    arc: vi.fn(),
-    fill: vi.fn(),
-    measureText: vi.fn(() => ({ width: 0 })),
-    transform: vi.fn(),
-    rect: vi.fn(),
-    clip: vi.fn(),
+    fillRect: noop,
+    clearRect: noop,
+    getImageData: noop,
+    putImageData: noop,
+    createImageData: noop,
+    setTransform: noop,
+    drawImage: noop,
+    save: noop,
+    fillText: noop,
+    restore: noop,
+    beginPath: noop,
+    moveTo: noop,
+    lineTo: noop,
+    closePath: noop,
+    stroke: noop,
+    translate: noop,
+    scale: noop,
+    rotate: noop,
+    arc: noop,
+    fill: noop,
+    measureText: () => ({ width: 0 }),
+    transform: noop,
+    rect: noop,
+    clip: noop,
   });
 
   // Set up pointer capture mocks

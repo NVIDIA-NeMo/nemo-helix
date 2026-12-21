@@ -7,7 +7,8 @@ import logging
 import os
 import tarfile
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Generator, Mapping
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum, auto
@@ -37,9 +38,12 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from nemo_helix_plugin.api.filter import ComparisonOperation, FilterOperation, FilterOperator, LogicalOperation
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
 from nemo_helix_plugin.api.parsed_filter import ParsedFilter, make_filter_dep
+from nemo_helix_plugin.auth import AuthContext, RuntimePrincipal, current_auth_context, platform_auth_enabled
+from nemo_helix_plugin.auth.access_keys.types import validate_service_attributes
 from nemo_helix_plugin.authz import GENERATED_ROUTE_CALLERS, AuthzScope, path_rule
 from nemo_helix_plugin.client.client import AsyncNemoClient
-from nemo_helix_plugin.client.errors import NemoHTTPError
+from nemo_helix_plugin.client.errors import HTTPClientError, NemoHTTPError, NemoTransportError, NotFoundError
+from nemo_helix_plugin.client.retry import body_was_sent
 from nemo_helix_plugin.client.types import RetryPolicy
 from nemo_helix_plugin.client_provider import get_async_nemo_client
 from nemo_helix_plugin.dependencies import (
@@ -50,6 +54,7 @@ from nemo_helix_plugin.dependencies import (
     get_submission_authorizer,
 )
 from nemo_helix_plugin.entities import EntityClient
+from nemo_helix_plugin.entities.base import parse_qualified_name
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.in_memory_filter import InMemoryFilterRepository
 from nemo_helix_plugin.jobs.client import AsyncJobsClient
@@ -100,17 +105,21 @@ from nemo_helix_plugin.jobs.types import (
     ListAttemptsQueryParams,
     ListJobResultsQueryParams,
     ListJobsQueryParams,
+    StoredJobSpec,
     UpdateHelixJobRequest,
     validate_output_location,
 )
 from nemo_helix_plugin.jobs.types import (
     HelixJobResponse as HelixJob,
 )
+from nemo_helix_plugin.log_utils import sanitize_for_log
+from nemo_helix_plugin.refs import parse_entity_ref
 from nemo_helix_plugin.schema import Page, PaginationData
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    JsonValue,
     RootModel,
     TypeAdapter,
     ValidationError,
@@ -162,6 +171,55 @@ _JOB_PERMISSION_DESCRIPTIONS: dict[str, str] = {
 # strips this reserved field before validating or returning the plugin's public spec.
 _JOB_ROUTE_DISCRIMINATOR_SPEC_KEY = "_nemo_job_route"
 
+#: Retries for creating a job that stored its spec: only after a try the Jobs service can't have acted on, a
+#: connection that never opened or a 429. Every refusal then answers the only try that could have made the job,
+#: so undoing what the spec stored can't break a job an earlier try made.
+_STORED_SPEC_CREATE_RETRY = RetryPolicy(
+    max_retries=2,
+    retryable_status_codes=(429,),
+    retry_all_server_errors=False,
+    resend_after_body_sent=False,
+)
+
+#: Retries for creating a job.
+#: The Jobs service adds ``x-should-retry: false`` when a create fails after it has stored the job, so any other
+#: 5xx means nothing was stored and retrying is safe. A request whose reply was lost (a read timeout or a dropped
+#: connection) is not retried, because the Jobs service may have stored the job before the connection failed.
+_JOB_CREATE_RETRY = RetryPolicy(
+    max_retries=2,
+    retryable_status_codes=(408, 429),
+    retry_all_server_errors=True,
+    respect_retry_decision_headers=True,
+    respect_retry_after_headers=True,
+    resend_after_body_sent=False,
+)
+
+_NO_RETRY_HEADERS = {"x-should-retry": "false"}
+
+
+def _job_may_exist_error(exc: NemoHTTPError | NemoTransportError) -> HTTPException | None:
+    """Return the error to send the submitter when a failed Jobs create may have stored the job.
+
+    Two failures mean the job may exist: the Jobs service replied with ``x-should-retry: false``, or the
+    request was sent but its reply was lost. The returned error carries ``x-should-retry: false`` so the
+    submitter does not retry; each retry would store another job under a new name.
+
+    Returns None when nothing can have been stored, so the original error can be raised and retried.
+    """
+    if isinstance(exc, NemoTransportError):
+        if not body_was_sent(exc.error):
+            return None
+        return HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="The Jobs service did not answer the create request, so the job may or may not exist. "
+            "List the jobs before submitting again.",
+            headers=_NO_RETRY_HEADERS,
+        )
+    if exc.status_code < 500 or exc.http_response.headers.get("x-should-retry") != "false":
+        return None
+    return HTTPException(status_code=exc.status_code, detail=exc.detail, headers=_NO_RETRY_HEADERS)
+
+
 JobConfigT = TypeVar("JobConfigT", bound=BaseModel)
 JobInputT = TypeVar("JobInputT", bound=BaseModel)
 JobOutputT = TypeVar("JobOutputT", bound=BaseModel)
@@ -189,7 +247,7 @@ class BaseJobRequest(BaseModel, Generic[JobConfigT]):
 
 class BaseJob(BaseModel, Generic[JobConfigT]):
     id: str | None = None
-    attempt_id: str | None = None
+    attempt_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     name: str
     description: str | None = None
     project: str | None = None
@@ -589,7 +647,8 @@ InputToOutputTransformerAsync = Callable[
 ]
 
 # A write a transformer defers until the job is about to be created: after compile succeeds, and never
-# on a dry run. Given the canonical spec, it performs the write and returns the spec to store.
+# on a dry run. Given the canonical spec, it performs the write and returns the spec to store, which the
+# route compiles again.
 type DeferredWrite = Callable[[Any], Awaitable[Any]]
 # Registers a :data:`DeferredWrite`. A transformer that accepts a ``defer`` keyword receives one, and one
 # that accepts ``authorize`` receives the caller's :class:`RequestAuthorizer` (``None`` outside the platform).
@@ -597,12 +656,23 @@ type DeferWrite = Callable[[DeferredWrite], None]
 
 # Job name generator: called when user doesn't provide a name
 JobNameGenerator = Callable[[], str]
+NamedJobFilter = Callable[[HelixJob], bool]
 
 # The plugin's checks a ``DRY_RUN`` create runs after transform and compile, after the
 # execution-profile check every dry run makes.
 # Signature: (transformed_spec, platform_spec, workspace, async_client, full) -> checks, where
 # ``full`` (``?dry_run_full=true``) asks for every check in full, such as every dataset row, not a sample.
 DryRunChecks = Callable[[Any, HelixJobSpec, str, AsyncNemoClient, bool], Awaitable[list[JobDryRunCheck]]]
+# Given the canonical spec, workspace, job name (``None`` when the Jobs service will name the job) and client,
+# writes what a new job keeps outside its record and returns the spec it stores instead (``None`` stores the
+# canonical spec). Runs on a create, after compile.
+SpecStorer = Callable[[Any, str, str | None, AsyncNemoClient], Awaitable[StoredJobSpec | None]]
+# Given the canonical spec, workspace and job name (``None`` when the Jobs service will name the job), returns the
+# ``service_attributes`` a new job is created with (``None`` or empty sends none). Runs on a create, after compile.
+type JobServiceAttributes = dict[str, JsonValue]
+ServiceAttributesProvider = Callable[
+    [Any, str, str | None], JobServiceAttributes | None | Awaitable[JobServiceAttributes | None]
+]
 
 
 def _unwrap_annotated_schema(obj: object) -> object:
@@ -794,9 +864,17 @@ async def _run_deferred_writes(deferred: list[DeferredWrite], spec: JobSchemaLik
     Raises:
         HTTPException: 403 when a write raises ``PermissionError``, 422 for any other failure.
     """
-    try:
+    with _submission_write_errors(service_name):
         for write in deferred:
             spec = await write(spec)
+    return spec
+
+
+@contextmanager
+def _submission_write_errors(service_name: str) -> Generator[None]:
+    """Map a failed submission write to 403 for ``PermissionError``, and to 422 for any other failure."""
+    try:
+        yield
     except HTTPException:
         raise
     except PermissionError as e:
@@ -806,7 +884,146 @@ async def _run_deferred_writes(deferred: list[DeferredWrite], spec: JobSchemaLik
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"Failed to submit {service_name} job: {str(e)}",
         ) from e
-    return spec
+
+
+async def _store_job_spec(
+    store_spec: SpecStorer,
+    spec: JobSchemaLike,
+    workspace: str,
+    job_name: str | None,
+    async_client: AsyncNemoClient,
+    service_name: str,
+) -> StoredJobSpec | None:
+    """Run the job type's :data:`SpecStorer`, mapping its failures as a deferred write's are.
+
+    Raises:
+        HTTPException: 403 when it raises ``PermissionError``, 422 for any other failure.
+    """
+    with _submission_write_errors(service_name):
+        return await store_spec(spec, workspace, job_name, async_client)
+
+
+async def _job_service_attributes(
+    provider: ServiceAttributesProvider,
+    spec: JobSchemaLike,
+    workspace: str,
+    job_name: str | None,
+    service_name: str,
+) -> JobServiceAttributes | None:
+    """Run the job type's :data:`ServiceAttributesProvider`, mapping its failures as a deferred write's are.
+
+    Raises:
+        HTTPException: 403 when it raises ``PermissionError``, 422 for any other failure.
+    """
+    with _submission_write_errors(service_name):
+        attributes = provider(spec, workspace, job_name)
+        if inspect.isawaitable(attributes):
+            attributes = await attributes
+        if not attributes:
+            return None
+        validate_service_attributes(attributes)
+        return attributes
+
+
+def _caller_checked_operations(
+    platform_spec: HelixJobSpec, workspace: str, output_location: str | None
+) -> list[tuple[str, str]]:
+    """What the Jobs service does with the creating credential, as ``(method, path)``, in the order it does them.
+
+    Creating the job, reading each secret and input fileset the compiled spec references, and reading the
+    ``output_location`` fileset or creating the job's own. Keep in step with the Jobs service's create checks
+    (``validate_job_secrets`` and the output fileset in its dispatcher).
+    """
+
+    def secret(ref_workspace: str, name: str) -> tuple[str, str]:
+        return "GET", f"/apis/secrets/v2/workspaces/{quote(ref_workspace, safe='')}/secrets/{quote(name, safe='')}"
+
+    def fileset(ref_workspace: str, name: str) -> tuple[str, str]:
+        return "GET", f"/apis/files/v2/workspaces/{quote(ref_workspace, safe='')}/filesets/{quote(name, safe='')}"
+
+    filesets = f"/apis/files/v2/workspaces/{quote(workspace, safe='')}/filesets"
+    operations = [("POST", f"/apis/jobs/v2/workspaces/{quote(workspace, safe='')}/jobs")]
+    for step in platform_spec.steps:
+        for ref in sorted({ref for binding in step.gateway_providers.values() for ref in binding.credentials.values()}):
+            operations.append(secret(*parse_qualified_name(ref, default_workspace=workspace)))
+        # Jobs reads a step's input filesets only when the step has gateway providers.
+        for ref in step.gateway_read_filesets if step.gateway_providers else []:
+            parsed = parse_entity_ref(ref, default_workspace=workspace)
+            operations.append(fileset(parsed.workspace, parsed.name))
+        for env_var in step.environment or []:
+            if env_var.from_secret:
+                parsed = parse_entity_ref(env_var.from_secret.name, default_workspace=workspace)
+                operations.append(secret(parsed.workspace, parsed.name))
+    if output_location is not None:
+        operations.append(fileset(workspace, output_location))
+    else:
+        operations.append(("POST", filesets))
+    return list(dict.fromkeys(operations))
+
+
+def _caller_to_create_for() -> AuthContext | None:
+    """The caller a job that sets ``service_attributes`` is created for; ``None`` when the caller creates it.
+
+    With auth off, or with no request principal, the caller creates the job: Jobs ignores the attributes then.
+    """
+    return current_auth_context() if platform_auth_enabled() else None
+
+
+async def _authorize_job_operations(
+    authorize: RequestAuthorizer | None,
+    platform_spec: HelixJobSpec,
+    workspace: str,
+    output_location: str | None,
+    allowed: set[tuple[str, str]],
+) -> None:
+    """Check with the caller's token what the Jobs service does while creating the job; ``allowed`` is not asked twice.
+
+    The Jobs service accepts ``service_attributes`` only from a platform service acting for a principal, so a job
+    that sets them is created by ``service:<acting_service>`` for the caller's full principal. Jobs, and the
+    Secrets and Files reads and writes it makes while creating the job, then check the caller's permissions but not
+    the scopes of the caller's token. So every one of those operations is checked here, with the request's
+    authorizer: a token that may not read a secret can't have a job read it instead.
+    """
+    if authorize is None:
+        return
+    try:
+        operations = _caller_checked_operations(platform_spec, workspace, output_location)
+    except ValueError as exc:
+        # A secret or fileset reference that names nothing: the Jobs service would refuse it too.
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    for operation in operations:
+        if operation not in allowed:
+            await authorize(*operation)
+            allowed.add(operation)
+
+
+@asynccontextmanager
+async def _job_creating_client(
+    async_client: AsyncNemoClient, acting_service: str | None, create_for: RuntimePrincipal | None
+) -> AsyncGenerator[AsyncNemoClient]:
+    """The client that creates a job: the caller's, or ``service:<acting_service>`` acting for ``create_for``."""
+    if acting_service is None or create_for is None:
+        yield async_client
+        return
+    async with get_async_nemo_client(
+        as_service=acting_service, internal=True, on_behalf_of=create_for
+    ) as service_client:
+        yield service_client
+
+
+async def _discard_stored_spec(stored: StoredJobSpec, *, workspace: str, job_name: str | None) -> None:
+    """Undo what storing a refused job's spec wrote, logging rather than raising, so the refusal surfaces."""
+    if stored.discard is None:
+        return
+    try:
+        await stored.discard()
+    except Exception:
+        logger.warning(
+            "Could not remove what refused job %s/%s stored outside its record",
+            sanitize_for_log(workspace),
+            sanitize_for_log(job_name or "(unnamed)"),
+            exc_info=True,
+        )
 
 
 async def _compile_platform_spec(
@@ -942,7 +1159,14 @@ def job_route_factory(
     jobs_list_filter: type[BaseJobsListFilter] | None = None,
     job_discriminator: str | None = None,
     legacy_job_filter: FilterOperation | None = None,
+    excluded_job_discriminator: str | None = None,
     dry_run_checks: DryRunChecks | None = None,
+    *,
+    store_spec: SpecStorer | None = None,
+    service_attributes: ServiceAttributesProvider | None = None,
+    acting_service: str | None = None,
+    get_job_filter: NamedJobFilter | None = None,
+    named_job_filter: NamedJobFilter | None = None,
 ) -> APIRouter:
     """Create a job router with standard CRUD operations.
 
@@ -961,6 +1185,10 @@ def job_route_factory(
             and the resolved job_name for configuring outputs.
             job_name is None when no name was provided and no generator exists.
         route_options: Which routes to enable (defaults to CORE).
+        get_job_filter: Optional collection check before rendering a single job on GET. A false
+            result returns 404. List filters and mutation routes are unchanged.
+        named_job_filter: Optional collection check for every route targeting a job by name or ID.
+            Rejects other jobs with 404 before reads or mutations. Lists and creates are unchanged.
         job_result_routes: Custom result download routes.
         job_discriminator: Server-owned collection marker in the stored job/attempt specs.
             Removed from public specs and task configuration. Scopes every route.
@@ -969,6 +1197,10 @@ def job_route_factory(
             InMemoryFilterRepository; use predicates with matching SQL/in-memory semantics.
             Unknown non-null markers never fall back to this predicate. Without it,
             unmarked records remain accessible only through core Jobs.
+        excluded_job_discriminator: Marker of another router's jobs that this router must not act on, for a
+            router that shares its source with a discriminated one but carries no marker itself. Name-scoped
+            routes treat a job with this marker as not found. Stamps nothing, so existing jobs are unaffected.
+            Lists are not filtered; scope them with a ``jobs_list_filter`` field such as ``backend``.
         job_output: The job output schema (what gets stored and returned).
             If not provided, defaults to job_input (same type for input/output).
         input_to_output: Transforms job input to job output.
@@ -991,6 +1223,24 @@ def job_route_factory(
             given the canonical spec and the compiled platform spec, such as reading a few dataset
             rows, or every row with ``?dry_run_full=true``. Every dry run first checks that each
             step's execution profile is configured.
+        store_spec: Turns a create's canonical spec into the spec the job stores, an instance of
+            ``job_output``, writing what the job keeps outside its record. It runs after compile, never on a
+            dry run. The route resends that create only after a try the Jobs service can't have acted on, so a
+            refusal means no job was made: when the Jobs service refuses the job with a 4xx, or the
+            connection never opened, it undoes those writes. A 5xx or a lost reply leaves the job's existence
+            unknown, so the writes stay. A job route that stores its spec refuses
+            a ``PATCH`` that sets ``spec`` with 422, since an update would store a canonical spec as is;
+            ``description`` can still change.
+        service_attributes: Supplies the ``service_attributes`` a new job is created with, given the canonical
+            spec, workspace and job name, such as a grant the job's own tokens then carry in the
+            ``nhx_service_attributes`` claim. It runs after compile, never on a dry run. A job that sets them is
+            created by ``service:<acting_service>`` acting for the caller, which the Jobs service requires before
+            it accepts them; the caller's permission to create jobs is still checked. Without it, or when it
+            returns none, the job is created by the caller and sends none. Requires ``acting_service``.
+        acting_service: The plugin's platform service name, such as ``"evals"``: the service that creates a job
+            with ``service_attributes``, and the name the Jobs service stores them under. Not ``service_name``,
+            which is the job's ``source``. Also used for internal collection checks before mutations,
+            defaulting to ``service_name`` for that lookup.
 
     Example with separate input/output types:
         ```python
@@ -1028,11 +1278,18 @@ def job_route_factory(
     """
     _validate_basemodel_or_union(job_input, "job_input")
 
+    if service_attributes is not None and not acting_service:
+        raise ValueError("service_attributes requires acting_service")
+
     if legacy_job_filter is not None and job_discriminator is None:
         raise ValueError("legacy_job_filter requires job_discriminator")
 
     if job_discriminator is not None and (not isinstance(job_discriminator, str) or not job_discriminator.strip()):
         raise ValueError("job_discriminator must be a non-empty string when provided")
+
+    scopes_collection = (
+        job_discriminator is not None or excluded_job_discriminator is not None or named_job_filter is not None
+    )
 
     # Handle job_output defaulting and validation
     job_output, input_to_output = _validate_and_resolve_job_output(job_output, job_input, input_to_output)
@@ -1140,7 +1397,9 @@ def job_route_factory(
     def _matches_job_collection(job_resp: HelixJob) -> bool:
         """Return whether a core Jobs record belongs to this generated router."""
         if job_discriminator is None:
-            return True
+            if excluded_job_discriminator is None or not isinstance(job_resp.spec, Mapping):
+                return True
+            return job_resp.spec.get(_JOB_ROUTE_DISCRIMINATOR_SPEC_KEY) != excluded_job_discriminator
         if job_resp.source != service_name or not isinstance(job_resp.spec, Mapping):
             return False
         marker = job_resp.spec.get(_JOB_ROUTE_DISCRIMINATOR_SPEC_KEY)
@@ -1177,6 +1436,12 @@ def job_route_factory(
             )
         return {**spec, _JOB_ROUTE_DISCRIMINATOR_SPEC_KEY: job_discriminator}
 
+    def _collection_not_found(name: str, workspace: str) -> HTTPException:
+        return HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Job '{name}' not found in the {job_type} job collection in workspace '{workspace}'.",
+        )
+
     async def _require_job_in_collection(
         jobs_client: AsyncJobsClient,
         *,
@@ -1184,12 +1449,18 @@ def job_route_factory(
         name: str,
     ) -> HelixJob | None:
         """Fail closed before a name-scoped route reads or mutates another job kind."""
-        if job_discriminator is None:
+        if not scopes_collection:
             return None
-        job_resp = (await jobs_client.get_job(name=name, workspace=workspace)).data()
-        if not _matches_job_collection(job_resp):
-            # Treat a different source/kind exactly like an unknown name.  This avoids
-            # leaking another collection's inventory through a typed plugin surface.
+        try:
+            job_resp = (await jobs_client.get_job(name=name, workspace=workspace)).data()
+        except NotFoundError as exc:
+            if named_job_filter is None:
+                raise
+            raise _collection_not_found(name, workspace) from exc
+        if not _matches_job_collection(job_resp) or (named_job_filter is not None and not named_job_filter(job_resp)):
+            # Match the unknown-job response even when the router also uses a discriminator.
+            if named_job_filter is not None:
+                raise _collection_not_found(name, workspace)
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Job '{name}' not found in workspace '{workspace}'.",
@@ -1219,13 +1490,13 @@ def job_route_factory(
         holding only the plugin permission could distinguish a matching job (later 403)
         from another collection (404), turning the guard into an inventory oracle.
         """
-        if job_discriminator is None:
+        if not scopes_collection:
             return
         workspace_path = quote(workspace, safe="")
         name_path = quote(name, safe="")
         await authorize(method, f"/apis/jobs/v2/workspaces/{workspace_path}/jobs/{name_path}{suffix}")
         async with get_async_nemo_client(
-            as_service=service_name,
+            as_service=acting_service or service_name,
             internal=True,
             workspace=workspace,
         ) as ownership_client:
@@ -1242,12 +1513,8 @@ def job_route_factory(
     def _noop_mutation_authorizer() -> RequestAuthorizer:
         return _noop_mutation_authorize
 
-    # Preserve the standalone/non-authenticated behavior of every existing,
-    # non-discriminated factory route. Only collections that need a privileged
-    # ownership lookup require the platform's request-scoped authorizer.
-    mutation_authorizer_dependency = (
-        get_request_authorizer if job_discriminator is not None else _noop_mutation_authorizer
-    )
+    # Only routers that need a privileged ownership lookup require the platform's authorizer.
+    mutation_authorizer_dependency = get_request_authorizer if scopes_collection else _noop_mutation_authorizer
 
     def from_response(job_resp: HelixJob) -> TypedJobResponse:
         if not _matches_job_collection(job_resp):
@@ -1279,24 +1546,27 @@ def job_route_factory(
 
     job_output_adapter = TypeAdapter(job_output)
 
-    async def require_own_job(jobs_client: AsyncJobsClient, name: str, workspace: str) -> None:
+    def validate_own_job(job: HelixJob, name: str, workspace: str) -> HelixJob:
         """Refuse a job these routes do not serve, before acting on it.
 
         Services can share a job source, as the customization trainers do, so the stored spec
         must also fit this route's schema. Otherwise the action would land on another service's
         job, and its response could not be rendered.
         """
-        job = (await jobs_client.get_job(name=name, workspace=workspace)).data()
         if job.source == service_name:
             try:
-                job_output_adapter.validate_python(job.spec)
-                return
+                job_output_adapter.validate_python(_public_job_spec(job.spec))
+                return job
             except ValidationError:
                 pass
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Job '{name}' was not found among {job_type} jobs in workspace '{workspace}'.",
         )
+
+    async def require_own_job(jobs_client: AsyncJobsClient, name: str, workspace: str) -> HelixJob:
+        job = (await jobs_client.get_job(name=name, workspace=workspace)).data()
+        return validate_own_job(job, name, workspace)
 
     def attempt_from_response(attempt: HelixJobAttemptResponse) -> TypedJobAttempt:
         return TypedJobAttempt(
@@ -1362,38 +1632,59 @@ def job_route_factory(
                 authorize=authorize,
                 defer=deferred.append,
             )
-            platform_spec = await _compile_platform_spec(
-                platform_job_config_compiler,
-                workspace,
-                input_spec,
-                job_spec,
-                entity_client,
-                job_name,
-                service_name,
-                async_client,
-                submit_controls=_SubmitControls(
-                    profile=request.profile,
-                    options=request.options,
-                ),
-            )
+            submit_controls = _SubmitControls(profile=request.profile, options=request.options)
+
+            async def compile_job(spec: JobSchemaLike) -> HelixJobSpec:
+                return await _compile_platform_spec(
+                    platform_job_config_compiler,
+                    workspace,
+                    input_spec,
+                    spec,
+                    entity_client,
+                    job_name,
+                    service_name,
+                    async_client,
+                    submit_controls=submit_controls,
+                )
+
+            platform_spec = await compile_job(job_spec)
+            # The plugin's service creates jobs with service_attributes on the caller's behalf. Check the
+            # caller's token before returning a dry run or running any deferred writes.
+            caller = _caller_to_create_for() if service_attributes is not None and acting_service is not None else None
+            allowed: set[tuple[str, str]] = set()
+            if caller is not None:
+                await _authorize_job_operations(authorize, platform_spec, workspace, request.output_location, allowed)
+
             if dry_run is not None:
                 checks = await _dry_run_checks(
                     platform_spec, job_spec, workspace, async_client, dry_run_checks, full=dry_run.full
                 )
                 response.status_code = status.HTTP_200_OK
+                preview = cast(BaseModel, job_spec)
+                if (
+                    isinstance(job_output, type)
+                    and isinstance(job_spec, BaseModel)
+                    and not isinstance(job_spec, job_output)
+                ):
+                    # The job's replies render another schema (``NemoJob.stored_spec_schema``), so the spec is
+                    # rendered through it too. Nothing is stored yet, so a job that keeps its spec's parts
+                    # elsewhere once created (agent-evaluate's tasks file) still shows them inline here.
+                    preview = handle_job_spec_mismatch(job_output, job_spec.model_dump(mode="json"))
                 return TypedJobResponse(
                     name=dry_run_name,
                     workspace=workspace,
                     description=request.description,
                     project=request.project,
-                    spec=cast(BaseModel, job_spec),
+                    spec=preview,
                     ownership=request.ownership,
                     custom_fields=request.custom_fields,
                     status_details={"checks": [check.model_dump() for check in checks]},
                 )
 
             # Writes the transformer deferred run only now: after every check and compile have passed.
-            job_spec = await _run_deferred_writes(deferred, job_spec, service_name)
+            if deferred:
+                job_spec = await _run_deferred_writes(deferred, job_spec, service_name)
+                platform_spec = await compile_job(job_spec)
 
             # Create the job through the typed Jobs client.
             # Build call kwargs, only including optional fields when they have values
@@ -1409,7 +1700,30 @@ def job_route_factory(
             # bundle's raw ``bytes``, whose ``ser_json_bytes="base64"`` never runs) that then fail to
             # JSON-encode on the wire (invalid utf-8 on the pickle marker). ``mode="json"`` runs each
             # nested model's own JSON serializer, so bytes base64-encode and round-trip on read.
-            spec_dict = job_spec.model_dump(mode="json") if isinstance(job_spec, BaseModel) else job_spec
+            #
+            # A job type's ``service_attributes`` are resolved before ``store_spec`` runs, so a refusal here leaves
+            # nothing the store wrote to undo. The deferred writes have already run, and stay behind if the hook
+            # raises or the second check refuses, as they do when the Jobs create fails. The hook runs after them
+            # because they produce the spec it is given. The compiled spec is checked again, for what they added.
+            attributes: JobServiceAttributes | None = None
+            create_for: RuntimePrincipal | None = None
+            if service_attributes is not None and acting_service is not None:
+                attributes = await _job_service_attributes(
+                    service_attributes, job_spec, workspace, job_name, service_name
+                )
+                if attributes is not None and caller is not None:
+                    await _authorize_job_operations(
+                        authorize, platform_spec, workspace, request.output_location, allowed
+                    )
+                    create_for = caller.to_principal()
+
+            stored: StoredJobSpec | None = None
+            if store_spec is not None:
+                stored = await _store_job_spec(store_spec, job_spec, workspace, job_name, async_client, service_name)
+            if stored is not None:
+                spec_dict = stored.spec.model_dump(mode="json")
+            else:
+                spec_dict = job_spec.model_dump(mode="json") if isinstance(job_spec, BaseModel) else job_spec
             # Stamp only after transform/compile; metadata must not enter task configuration.
             spec_dict = _stored_job_spec(spec_dict)
 
@@ -1435,8 +1749,27 @@ def job_route_factory(
             if request.output_location is not None:
                 create_fields["output_location"] = request.output_location
 
-            jobs = AsyncJobsClient.from_client(async_client)
-            job_resp = (await jobs.create_job(workspace=workspace, body=CreateHelixJobRequest(**create_fields))).data()
+            if attributes is not None:
+                create_fields["service_attributes"] = attributes
+
+            async with _job_creating_client(async_client, acting_service, create_for) as creating_client:
+                jobs = AsyncJobsClient.from_client(creating_client).with_retry(
+                    _STORED_SPEC_CREATE_RETRY if stored is not None else _JOB_CREATE_RETRY
+                )
+                try:
+                    job_resp = (
+                        await jobs.create_job(workspace=workspace, body=CreateHelixJobRequest(**create_fields))
+                    ).data()
+                except (NemoHTTPError, NemoTransportError) as exc:
+                    if stored is not None:
+                        if isinstance(exc, HTTPClientError) or (
+                            isinstance(exc, NemoTransportError) and not body_was_sent(exc.error)
+                        ):
+                            # Only a definite refusal or a connection that never opened can discard the stored spec.
+                            await _discard_stored_spec(stored, workspace=workspace, job_name=job_name)
+                    if (reply := _job_may_exist_error(exc)) is not None:
+                        raise reply from exc
+                    raise
             return from_response(job_resp)
 
         async def list_jobs(
@@ -1538,6 +1871,8 @@ def job_route_factory(
             job_resp = await _require_job_in_collection(jobs_client, name=name, workspace=workspace)
             if job_resp is None:
                 job_resp = (await jobs_client.get_job(name=name, workspace=workspace)).data()
+            if get_job_filter is not None and not get_job_filter(job_resp):
+                raise _collection_not_found(name, workspace)
             return from_response(job_resp)
 
         @router.patch(
@@ -1553,15 +1888,20 @@ def job_route_factory(
         ) -> TypedJobResponse:
             f"""Update a job for the {service_name} microservice."""
 
-            jobs = AsyncJobsClient.from_client(async_client)
             existing_job = await _require_mutation_target_in_collection(
                 name=name,
                 workspace=workspace,
                 authorize=authorize,
                 method="PATCH",
             )
+            if store_spec is not None and "spec" in request.model_fields_set:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="This job's spec can't be replaced; submit a new job instead.",
+                )
+            jobs = AsyncJobsClient.from_client(async_client)
             update_fields: dict[str, Any] = {}
-            update_identifier = name
+            update_identifier = existing_job.id if existing_job is not None else name
             if "description" in request.model_fields_set:
                 update_fields["description"] = request.description
             if "spec" in request.model_fields_set:
@@ -1613,7 +1953,7 @@ def job_route_factory(
         ) -> Page[TypedJobAttempt]:
             f"""List attempts for a {service_name} job."""
             jobs = AsyncJobsClient.from_client(async_client)
-            await _require_job_in_collection(jobs, name=name, workspace=workspace)
+            checked_job = await _require_job_in_collection(jobs, name=name, workspace=workspace)
             query: ListAttemptsQueryParams = {
                 "page": page_params.page,
                 "page_size": page_params.page_size,
@@ -1624,7 +1964,7 @@ def job_route_factory(
             attempt_page = (
                 await jobs.list_job_attempts(
                     workspace=workspace,
-                    job=name,
+                    job=checked_job.id if checked_job is not None else name,
                     query_params=query,
                 )
             ).page()
@@ -1654,11 +1994,11 @@ def job_route_factory(
         ) -> TypedJobAttempt:
             f"""Get one attempt for a {service_name} job."""
             jobs = AsyncJobsClient.from_client(async_client)
-            await _require_job_in_collection(jobs, name=name, workspace=workspace)
+            checked_job = await _require_job_in_collection(jobs, name=name, workspace=workspace)
             response = (
                 await jobs.get_job_attempt(
                     workspace=workspace,
-                    job=name,
+                    job=checked_job.id if checked_job is not None else name,
                     attempt=attempt,
                 )
             ).data()
@@ -1675,8 +2015,12 @@ def job_route_factory(
         ) -> HelixJobStatusResponse:
             f"""Get the status of a job by name for the {service_name} microservice."""
             jobs_client = AsyncJobsClient.from_client(async_client)
-            await _require_job_in_collection(jobs_client, name=name, workspace=workspace)
-            job_resp = (await jobs_client.get_job_status(name=name, workspace=workspace)).data()
+            checked_job = await _require_job_in_collection(jobs_client, name=name, workspace=workspace)
+            job_resp = (
+                await jobs_client.get_job_status(
+                    name=checked_job.id if checked_job is not None else name, workspace=workspace
+                )
+            ).data()
             return HelixJobStatusResponse(**job_resp.model_dump())
 
         @router.delete(
@@ -1696,13 +2040,15 @@ def job_route_factory(
             f"""Delete a job by name for the {service_name} microservice."""
             try:
                 jobs_client = AsyncJobsClient.from_client(async_client).with_retry(RetryPolicy(max_retries=0))
-                await _require_mutation_target_in_collection(
+                checked_job = await _require_mutation_target_in_collection(
                     name=name,
                     workspace=workspace,
                     authorize=authorize,
                     method="DELETE",
                 )
-                await jobs_client.delete_job(name=name, workspace=workspace)
+                await jobs_client.delete_job(
+                    name=checked_job.id if checked_job is not None else name, workspace=workspace
+                )
             except NemoHTTPError as exc:
                 raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
             return None
@@ -1719,14 +2065,18 @@ def job_route_factory(
             f"""Cancel a job by name for the {service_name} microservice."""
 
             jobs_client = AsyncJobsClient.from_client(async_client)
-            await _require_mutation_target_in_collection(
+            checked_job = await _require_mutation_target_in_collection(
                 name=name,
                 workspace=workspace,
                 authorize=authorize,
                 method="POST",
                 suffix="/cancel",
             )
-            job_resp = (await jobs_client.cancel_job(name=name, workspace=workspace)).data()
+            job_resp = (
+                await jobs_client.cancel_job(
+                    name=checked_job.id if checked_job is not None else name, workspace=workspace
+                )
+            ).data()
             return from_response(job_resp)
 
         # Logs
@@ -1760,9 +2110,13 @@ def job_route_factory(
             if task_id is not None:
                 logs_query["task_id"] = task_id
             jobs_client = AsyncJobsClient.from_client(async_client)
-            await _require_job_in_collection(jobs_client, name=name, workspace=workspace)
+            checked_job = await _require_job_in_collection(jobs_client, name=name, workspace=workspace)
             logs_page = (
-                await jobs_client.list_job_logs(workspace=workspace, name=name, query_params=logs_query)
+                await jobs_client.list_job_logs(
+                    workspace=workspace,
+                    name=checked_job.id if checked_job is not None else name,
+                    query_params=logs_query,
+                )
             ).page()
             return HelixJobLogPage(data=logs_page.items, **logs_page.metadata)
 
@@ -1781,21 +2135,30 @@ def job_route_factory(
             f"""Get the results of a job by name for the {service_name} microservice."""
 
             jobs = AsyncJobsClient.from_client(async_client)
-            await _require_job_in_collection(jobs, name=name, workspace=workspace)
+            checked_job = await _require_job_in_collection(jobs, name=name, workspace=workspace)
             if attempt_id is not None:
                 query_params: ListJobResultsQueryParams = {"attempt_id": attempt_id}
                 results = (
-                    await jobs.list_job_results(name=name, workspace=workspace, query_params=query_params)
+                    await jobs.list_job_results(
+                        name=checked_job.id if checked_job is not None else name,
+                        workspace=workspace,
+                        query_params=query_params,
+                    )
                 ).data()
             else:
-                results = (await jobs.list_job_results(name=name, workspace=workspace)).data()
+                results = (
+                    await jobs.list_job_results(
+                        name=checked_job.id if checked_job is not None else name, workspace=workspace
+                    )
+                ).data()
             result_dicts = [result.model_dump() for result in results.data]
             list_results = []
+            jobs_path = request.url.path.rsplit("/", 2)[0]
             for result_dict in result_dicts:
                 result_name = result_dict["name"]
-                result_dict["download_url"] = str(
-                    request.url.replace(path=f"{request.url.path}/{result_name}/download")
-                )
+                job_id = result_dict["job"]
+                download_path = f"{jobs_path}/{job_id}/results/{result_name}/download"
+                result_dict["download_url"] = str(request.url.replace(path=download_path))
                 list_results.append(HelixJobResultResponse(**result_dict))
 
             return HelixJobListResultResponse(data=list_results)
@@ -1814,12 +2177,18 @@ def job_route_factory(
             f"""Get a result by its job-wide unique name for the {service_name} microservice."""
 
             jobs = AsyncJobsClient.from_client(async_client)
-            await _require_job_in_collection(jobs, name=job, workspace=workspace)
-            result_obj = (await jobs.get_job_result(name=name, job=job, workspace=workspace)).data()
+            checked_job = await _require_job_in_collection(jobs, name=job, workspace=workspace)
+            result_obj = (
+                await jobs.get_job_result(
+                    name=name, job=checked_job.id if checked_job is not None else job, workspace=workspace
+                )
+            ).data()
 
             # Construct the URL for downloading this result
             result_dict = result_obj.model_dump()
-            result_dict["download_url"] = str(request.url.replace(path=f"{request.url.path}/download"))
+            jobs_path = request.url.path.rsplit("/", 3)[0]
+            download_path = f"{jobs_path}/{result_obj.job}/results/{name}/download"
+            result_dict["download_url"] = str(request.url.replace(path=download_path))
             return HelixJobResultResponse(**result_dict)
 
         # Stamp authorization rules on the generated routes. Reads use one shared
@@ -1863,8 +2232,12 @@ def job_route_factory(
             """
 
             jobs = AsyncJobsClient.from_client(async_client)
-            await _require_job_in_collection(jobs, name=job, workspace=workspace)
-            result_info = (await jobs.get_job_result(name=name, job=job, workspace=workspace)).data()
+            checked_job = await _require_job_in_collection(jobs, name=job, workspace=workspace)
+            result_info = (
+                await jobs.get_job_result(
+                    name=name, job=checked_job.id if checked_job is not None else job, workspace=workspace
+                )
+            ).data()
             _, tmp_dir_path = await download_from_result_info(
                 result_name=name,
                 job_name=job,
@@ -1978,16 +2351,22 @@ def job_route_factory(
             f"""Pause a job by name for the {service_name} microservice."""
 
             jobs_client = AsyncJobsClient.from_client(async_client)
-            if job_discriminator is None:
-                await require_own_job(jobs_client, name, workspace)
-            await _require_mutation_target_in_collection(
+            checked_job = await _require_mutation_target_in_collection(
                 name=name,
                 workspace=workspace,
                 authorize=authorize,
                 method="POST",
                 suffix="/pause",
             )
-            job_resp = (await jobs_client.pause_job(name=name, workspace=workspace)).data()
+            if checked_job is None:
+                checked_job = await require_own_job(jobs_client, name, workspace)
+            else:
+                checked_job = validate_own_job(checked_job, name, workspace)
+            job_resp = (
+                await jobs_client.pause_job(
+                    name=checked_job.id if checked_job is not None else name, workspace=workspace
+                )
+            ).data()
             return from_response(job_resp)
 
         @router.post(
@@ -2002,16 +2381,22 @@ def job_route_factory(
             f"""Resume a job by name for the {service_name} microservice."""
 
             jobs_client = AsyncJobsClient.from_client(async_client)
-            if job_discriminator is None:
-                await require_own_job(jobs_client, name, workspace)
-            await _require_mutation_target_in_collection(
+            checked_job = await _require_mutation_target_in_collection(
                 name=name,
                 workspace=workspace,
                 authorize=authorize,
                 method="POST",
                 suffix="/resume",
             )
-            job_resp = (await jobs_client.resume_job(name=name, workspace=workspace)).data()
+            if checked_job is None:
+                checked_job = await require_own_job(jobs_client, name, workspace)
+            else:
+                checked_job = validate_own_job(checked_job, name, workspace)
+            job_resp = (
+                await jobs_client.resume_job(
+                    name=checked_job.id if checked_job is not None else name, workspace=workspace
+                )
+            ).data()
             return from_response(job_resp)
 
         @router.patch("/jobs/{name}/control")
@@ -2025,16 +2410,22 @@ def job_route_factory(
             f"""Change mutable job behavior for the {service_name} microservice."""
 
             jobs_client = AsyncJobsClient.from_client(async_client)
-            if job_discriminator is None:
-                await require_own_job(jobs_client, name, workspace)
-            await _require_mutation_target_in_collection(
+            checked_job = await _require_mutation_target_in_collection(
                 name=name,
                 workspace=workspace,
                 authorize=authorize,
                 method="PATCH",
                 suffix="/control",
             )
-            job_resp = (await jobs_client.update_job_control(name=name, workspace=workspace, body=body)).data()
+            if checked_job is None:
+                checked_job = await require_own_job(jobs_client, name, workspace)
+            else:
+                checked_job = validate_own_job(checked_job, name, workspace)
+            job_resp = (
+                await jobs_client.update_job_control(
+                    name=checked_job.id if checked_job is not None else name, workspace=workspace, body=body
+                )
+            ).data()
             return from_response(job_resp)
 
         _stamp(pause_job, perm="pause", write=True)
@@ -2054,9 +2445,7 @@ def job_route_factory(
             f"""Rerun a failed job by name for the {service_name} microservice."""
 
             jobs_client = AsyncJobsClient.from_client(async_client)
-            if job_discriminator is None:
-                await require_own_job(jobs_client, name, workspace)
-            await _require_mutation_target_in_collection(
+            checked_job = await _require_mutation_target_in_collection(
                 name=name,
                 workspace=workspace,
                 authorize=authorize,
@@ -2065,7 +2454,15 @@ def job_route_factory(
             )
             # Sent once: a retry after a lost response would find the new attempt and fail with 409.
             rerun_client = jobs_client.with_retry(RetryPolicy(max_retries=0))
-            job_resp = (await rerun_client.rerun_job(job=name, workspace=workspace)).data()
+            if checked_job is None:
+                checked_job = await require_own_job(jobs_client, name, workspace)
+            else:
+                checked_job = validate_own_job(checked_job, name, workspace)
+            job_resp = (
+                await rerun_client.rerun_job(
+                    job=checked_job.id if checked_job is not None else name, workspace=workspace
+                )
+            ).data()
             return from_response(job_resp)
 
         _stamp(rerun_job, perm="rerun", write=True)

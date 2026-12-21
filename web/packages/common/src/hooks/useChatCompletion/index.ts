@@ -1,9 +1,15 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { ChatMissingModelError, CHAT_CORS_HEADERS } from '@nemo/common/src/constants/chat';
+import {
+  AGENT_SESSION_ID_HEADER,
+  ChatMissingModelError,
+  CHAT_CORS_HEADERS,
+} from '@nemo/common/src/constants/chat';
 import { PLATFORM_BASE_URL } from '@nemo/common/src/constants/environment';
 import type { ChatCompletionRequestReturn } from '@nemo/common/src/types/chat';
+import { ADAPTERS_INFIX } from '@nemo/common/src/utils/models';
+import { readEnv } from '@nemo/runtime-config';
 import { getGatewayProxyGetQueryKey } from '@nemo/sdk/generated/platform/inference-gateway';
 import { selectOidcBearerToken } from '@nemo/sdk/src/utils/oidcBearerToken';
 import { platformFetch } from '@nemo/sdk/src/utils/platformRequest';
@@ -17,6 +23,7 @@ export type UseChatCompletionParams = ChatCompletionCreateParams & {
   baseURL?: string;
   accessToken?: string;
   signal?: AbortSignal;
+  extraHeaders?: Record<string, string>;
 };
 
 export type UseChatCompletionOptions = Omit<
@@ -42,6 +49,15 @@ const getClient = (baseURL: string): OpenAI => {
   return clientCache.get(baseURL)!;
 };
 
+const ALLOWED_EXTRA_HEADER_NAMES = new Set([AGENT_SESSION_ID_HEADER.toLowerCase()]);
+
+const allowedExtraHeaders = (headers?: Record<string, string>): Record<string, string> =>
+  Object.fromEntries(
+    Object.entries(headers ?? {}).filter(([name]) =>
+      ALLOWED_EXTRA_HEADER_NAMES.has(name.toLowerCase())
+    )
+  );
+
 export const createChatCompletion = async (
   props: UseChatCompletionParams
 ): Promise<ChatCompletionRequestReturn> => {
@@ -54,6 +70,7 @@ export const createChatCompletion = async (
     stream,
     accessToken,
     signal,
+    extraHeaders,
     ...moreOptions
   } = props;
   if (!model) {
@@ -65,7 +82,7 @@ export const createChatCompletion = async (
     // A LoRA composite `base&adapters/{ws}/{name}` can't go in the URL: auth's route
     // matcher reads `{name}` as one segment, so the extra slashes 403 the request.
     // Route on the base model and let the gateway read the adapter from body.model.
-    const routeName = model.split('&adapters/')[0];
+    const routeName = model.split(ADAPTERS_INFIX)[0];
     resolvedBaseURL =
       PLATFORM_BASE_URL + getGatewayProxyGetQueryKey(workspace, routeName, 'v1/')[0];
   } else if (!resolvedBaseURL) {
@@ -88,6 +105,7 @@ export const createChatCompletion = async (
     },
     {
       headers: {
+        ...allowedExtraHeaders(extraHeaders),
         ...CHAT_CORS_HEADERS,
         ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
       },
@@ -124,10 +142,7 @@ export const createChatCompletion = async (
  */
 export const useChatCompletion = (mutationOptions?: UseChatCompletionOptions) => {
   const auth = useAuth();
-  const bearerToken = selectOidcBearerToken(
-    auth?.user,
-    import.meta.env.VITE_AUTH_BEARER_TOKEN_SOURCE
-  );
+  const bearerToken = selectOidcBearerToken(auth?.user, readEnv('VITE_AUTH_BEARER_TOKEN_SOURCE'));
   return useMutation({
     ...mutationOptions,
     mutationFn: (params: UseChatCompletionParams) =>

@@ -13,3 +13,16 @@
 /opt/nemo_rl_venv/lib/python3.*/site-packages/soundfile.py
 /opt/ray_venvs/*/lib/python3.*/site-packages/soundfile.py
 /opt/uv_cache/archive-v0/*/soundfile.py
+
+# PyNvVideoCodec ships its own FFmpeg (libav*.so and the ffmpeg source tarball) that nSpect flags separately
+# from the system copy. warm-uv-cache.sh already drops it from the cache; this late pass also covers worker venvs
+# and any cache entry that a later uv sync restores. The venv entries go first so no symlink dangles mid-pass.
+/opt/nemo_rl_venv/lib/python3.*/site-packages/PyNvVideoCodec
+/opt/nemo_rl_venv/lib/python3.*/site-packages/pynvvideocodec-*.data
+/opt/ray_venvs/*/lib/python3.*/site-packages/PyNvVideoCodec
+/opt/ray_venvs/*/lib/python3.*/site-packages/pynvvideocodec-*.data
+/opt/gym_venvs/*/lib/python3.*/site-packages/PyNvVideoCodec
+/opt/gym_venvs/*/lib/python3.*/site-packages/pynvvideocodec-*.data
+/opt/uv_cache/archive-v0/*/PyNvVideoCodec
+/opt/uv_cache/archive-v0/*/pynvvideocodec-*.data
+/opt/uv_cache/archive-v0/*/external/ffmpeg

@@ -6,6 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
+from nemo_helix_plugin.auth import current_auth_context, platform_auth_enabled
 from nemo_helix_plugin.client.errors import NemoClientError
 from nemo_helix_plugin.entities import CLIENT_ERRORS
 from nemo_helix_plugin.entities.types import EntityWriteValidationErrorResponse
@@ -24,13 +25,20 @@ from nemo_helix_plugin.jobs.client import AsyncJobsClient
 from nemo_helix_plugin.jobs.image import get_qualified_image
 from nemo_helix_plugin.jobs.spec import HelixJobSpec as HelixJobSpecModel
 from nemo_helix_plugin.jobs.types import CreateHelixJobRequest
+from nemo_helix_plugin.models.types import UpdateModelMetadataRequest
 from nhx.common.api.common import ErrorResponse, Page
 from nhx.common.api.parsed_filter import ParsedFilter, make_filter_dep
 from nhx.common.api.utils import generate_openapi_extra_params
-from nhx.common.auth import AuthClient, get_auth_client
+from nhx.common.auth import AuthClient, Principal, get_auth_client
+from nhx.common.auth.target import workspace_scoped_access
 from nhx.common.client_factory import get_async_nemo_client
 from nhx.common.entities.client import EntityConflictError, EntityNotFoundError, EntityValidationError
-from nhx.core.models.api.dependencies import get_adapter_entity_service, get_files_client, get_model_entity_service
+from nhx.core.models.api.dependencies import (
+    get_adapter_entity_service,
+    get_files_client,
+    get_metadata_resolver,
+    get_model_entity_service,
+)
 from nhx.core.models.api.permissions import check_fileset_access
 from nhx.core.models.api.service.adapter_entity_service import AdapterEntityService
 from nhx.core.models.api.service.model_entity_service import (
@@ -38,12 +46,17 @@ from nhx.core.models.api.service.model_entity_service import (
     InvalidFilterError,
     ModelEntityService,
     _has_tool_call_plugin,
+    _model_to_model_entity,
     fileset_has_tool_call_plugin,
     is_trusted_repo_id,
     validate_tool_call_plugin_allowed,
 )
 from nhx.core.models.config import config as models_config
 from nhx.core.models.entities import Model
+from nhx.core.models.metadata.controller import (
+    MetadataLookupResponse,
+    ModelMetadataController,
+)
 from nhx.core.models.schemas import (
     Adapter,
     CreateModelAdapterRequest,
@@ -178,12 +191,14 @@ async def create_model(
     status_code=status.HTTP_200_OK,
     response_model=Page[ModelEntity],
     response_model_exclude_none=True,
+    dependencies=[workspace_scoped_access()],
     openapi_extra=generate_openapi_extra_params(
         filter_schema=ModelEntityFilter,
         filter_description=(
             "Filter models by name, project, workspace, base_model, adapters, "
             "finetuning_type, prompt, lora_enabled, family, model_providers, description, "
-            "created_at, and updated_at."
+            "metadata fields (display_name, capabilities, input_modalities, output_modalities, "
+            "context_length, max_output_tokens, parameter_count), created_at, and updated_at."
         ),
     ),
 )
@@ -200,6 +215,7 @@ async def list_models(
         description="Whether to include full spec details",
     ),
     service: ModelEntityService = Depends(get_model_entity_service),
+    auth_client: AuthClient = Depends(get_auth_client),
 ) -> Page[ModelEntity]:
     """
     List Models endpoint with filtering, pagination, and sorting.
@@ -210,6 +226,14 @@ async def list_models(
     try:
         # Extract workspace — inject from path param if not in filter
         filter_workspace = parsed_filter.remove("workspace") or workspace
+        workspace_only = auth_client.scoped_workspace_id() is not None
+        if workspace_only and filter_workspace != workspace:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access key workspace restriction")
+        if workspace_only and parsed_filter.has("adapters"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Workspace-restricted keys cannot filter on adapter relationships",
+            )
 
         result = await service.list_model_entities(
             workspace=filter_workspace,
@@ -218,6 +242,7 @@ async def list_models(
             page_size=page_params.page_size,
             sort=sort,
             verbose=verbose,
+            workspace_only=workspace_only,
         )
 
         return result
@@ -235,6 +260,7 @@ async def list_models(
 
 @router.get(
     "/v2/workspaces/{workspace}/models/{name}",
+    dependencies=[workspace_scoped_access()],
     summary="Get Model by Workspace and Name",
     response_description="Return model details",
     responses={404: {"model": ErrorResponse, "description": "Model not found"}},
@@ -249,6 +275,7 @@ async def get_model(
         description="Whether to include full spec details",
     ),
     service: ModelEntityService = Depends(get_model_entity_service),
+    auth_client: AuthClient = Depends(get_auth_client),
 ) -> ModelEntity:
     """
     Get Model by Workspace and Name.
@@ -259,8 +286,9 @@ async def get_model(
     logger.debug(f"Getting model entity: {workspace}/{model_name}")
 
     try:
-        # Get the model using service
-        model_entity = await service.get_model_entity(workspace, model_name, verbose=verbose)
+        model_entity = await service.get_model_entity(
+            workspace, model_name, verbose=verbose, workspace_only=auth_client.scoped_workspace_id() is not None
+        )
 
         if model_entity is None:
             logger.debug(f"Model not found: {workspace}/{model_name}")
@@ -280,8 +308,47 @@ async def get_model(
     return model_entity
 
 
+def _model_spec_job_on_behalf_of() -> Principal | None:
+    """The principal the model-spec Job should run on behalf of.
+
+    The Job carries the identity of whoever triggered the model write rather than the
+    ``models`` service itself, so that under workload token exchange its exchanged token
+    is scoped to that requester's permissions instead of the service's own, matching how
+    other services submit work on behalf of their caller.
+
+    Returns the full request principal (not just its id) so the delegated identity carries
+    the requester's groups, email, and aliases; ``delegated_principal_headers`` resolves
+    its ``effective_principal`` — the on-behalf-of user when the caller is itself delegated,
+    otherwise the caller. Dropping the groups would make a fileset read that depends on
+    group membership fail where the requester's own read succeeds.
+
+    Returns ``None`` when platform auth is disabled (trusted-header/dev mode, where there
+    is no exchange and no principal to carry).
+    """
+    if not platform_auth_enabled():
+        return None
+    context = current_auth_context()
+    if context is None:
+        return None
+    # Mirror of ``AuthContext.to_principal`` with the concrete ``Principal`` return type the
+    # client factory expects, carrying both the actor's and the on-behalf-of identity so
+    # ``delegated_principal_headers`` can resolve the effective requester with their groups.
+    return Principal(
+        id=context.principal_id,
+        account_id=context.principal_account_id,
+        email=context.principal_email,
+        groups=context.principal_groups,
+        authz_aliases=context.principal_authz_aliases,
+        on_behalf_of=context.principal_on_behalf_of,
+        on_behalf_of_groups=context.principal_on_behalf_of_groups,
+        on_behalf_of_email=context.principal_on_behalf_of_email,
+        on_behalf_of_account_id=context.principal_on_behalf_of_account_id,
+        on_behalf_of_authz_aliases=context.principal_on_behalf_of_authz_aliases,
+    )
+
+
 async def start_update_model_spec_job(model_entity: ModelEntity):
-    client = get_async_nemo_client(as_service="models", internal=True)
+    client = get_async_nemo_client(as_service="models", internal=True, on_behalf_of=_model_spec_job_on_behalf_of())
     model_spec_task_config = ModelSpecTaskConfig(workspace=model_entity.workspace, name=model_entity.name)
     task_spec = HelixJobSpec(
         steps=[
@@ -346,6 +413,22 @@ async def start_update_model_spec_job(model_entity: ModelEntity):
         logger.warning(f"Failed to create model spec job. {err}")
     finally:
         await client.close()
+
+
+@router.post(
+    "/v2/workspaces/{workspace}/models/{model_id}/metadata/lookup",
+    include_in_schema=False,
+)
+async def lookup_model_metadata(
+    workspace: str,
+    model_id: str,
+    service: ModelEntityService = Depends(get_model_entity_service),
+    resolver: ModelMetadataController = Depends(get_metadata_resolver),
+) -> MetadataLookupResponse:
+    """Fetch metadata through the Models service without returning provider credentials."""
+    model = await service.get_model_by_id(workspace, model_id)
+    result = await resolver.lookup_registered_model(_model_to_model_entity(model, verbose=False))
+    return MetadataLookupResponse(metadata=result.metadata, provider_failed=result.failure is not None)
 
 
 @router.patch(
@@ -447,6 +530,41 @@ async def update_model(
         await start_update_model_spec_job(updated_model)
 
     return updated_model
+
+
+@router.get(
+    "/v2/workspaces/{workspace}/models/{model_id}/metadata",
+    include_in_schema=False,
+    response_model_include={
+        "id": True,
+        "workspace": True,
+        "name": True,
+        "db_version": True,
+        "model_providers": True,
+        "metadata": True,
+        "api_endpoint": {"model_id"},
+    },
+)
+async def get_model_metadata_snapshot(
+    workspace: str,
+    model_id: str,
+    service: ModelEntityService = Depends(get_model_entity_service),
+) -> Model:
+    return await service.get_model_by_id(workspace, model_id)
+
+
+@router.patch(
+    "/v2/workspaces/{workspace}/models/{model_id}/metadata",
+    status_code=status.HTTP_204_NO_CONTENT,
+    include_in_schema=False,
+)
+async def update_model_metadata(
+    workspace: str,
+    model_id: str,
+    request: UpdateModelMetadataRequest,
+    service: ModelEntityService = Depends(get_model_entity_service),
+) -> None:
+    await service.update_model_metadata(workspace, model_id, request)
 
 
 @router.delete(

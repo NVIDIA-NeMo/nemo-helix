@@ -10,15 +10,17 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/NVIDIA-NeMo/nemo-helix/services/core/jobs/jobs-launcher/nhxclient"
 	"github.com/spf13/cobra"
@@ -26,7 +28,10 @@ import (
 
 const secretFetchTimeout = 30 * time.Second
 
-const stepConfigFetchTimeout = 30 * time.Second
+// secretClient is the client runExec fetches the job's Secrets with; tests replace it.
+var secretClient = func(session *nhxclient.Session, endpoint nhxclient.Endpoint, principal *nhxclient.Principal) nhxclient.SecretClient {
+	return session.SecretClient(endpoint, principal)
+}
 
 // fetchStepConfig makes the launcher download the step config from the jobs API
 // before starting the workload. Runtimes with no way to place a file in the
@@ -81,9 +86,7 @@ func writeStepConfigFromAPI(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("jobs endpoint is not configured (NHX_JOBS_URL or NHX_BASE_URL): %w", err)
 	}
-	httpClient := *endpoint.HTTPClient()
-	httpClient.Timeout = stepConfigFetchTimeout
-	client := nhxclient.NewJobStepClientWithHTTPClient(endpoint.ConnectBaseURL, nhxclient.PrincipalFromEnv(), &httpClient)
+	client := launcherSession(ctx).JobStepClient(endpoint, nhxclient.PrincipalFromEnv())
 
 	workspace, job, step := required["NEMO_JOB_WORKSPACE"], required["NEMO_JOB_ID"], required["NEMO_JOB_STEP"]
 	logger.Printf("Fetching step config for %s/%s/%s...\n", workspace, job, step)
@@ -131,11 +134,23 @@ type secretReference struct {
 	envVarName string
 	workspace  string
 	secretName string
+	// secretID is the ID the Secret had when the Job was authorized. Empty for the platform's environment-backed
+	// default NGC API key, which has no stored entity.
+	secretID string
 }
 
-// parseSecretReferences parses the NEMO_JOB_SECRETS environment variable
-// Format: ENV_VAR=workspace/secret_name,ENV_VAR2=workspace/secret_name2
-// Returns a list of secret references
+var (
+	// environmentVariableName matches the names the Jobs service accepts for from_secret variables.
+	environmentVariableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	// recordedSecretID matches the IDs the entity store generates; empty is the default NGC key's binding.
+	recordedSecretID = regexp.MustCompile(`^[A-Za-z0-9_.-]*$`)
+	// encodedReferenceSegment matches a percent-encoded workspace or name: unreserved characters and %XX escapes.
+	encodedReferenceSegment = regexp.MustCompile(`^(?:[A-Za-z0-9_.~-]|%[0-9A-Fa-f]{2})+$`)
+)
+
+// parseSecretReferences parses NEMO_JOB_SECRETS: comma-separated ENV=workspace/name#id entries, workspace and name
+// percent-encoded. The ID is empty for the default NGC API key; an entry without '#' predates IDs and is refused.
+// The Python subprocess runtime shares this grammar through cmd/testdata/secret_references.json.
 func parseSecretReferences(secretsEnv string) ([]secretReference, error) {
 	if secretsEnv == "" {
 		return nil, nil
@@ -145,66 +160,65 @@ func parseSecretReferences(secretsEnv string) ([]secretReference, error) {
 	result := make([]secretReference, 0, len(pairs))
 
 	for _, pair := range pairs {
-		pair = strings.TrimSpace(pair)
+		pair = strings.Trim(pair, " \t")
 		if pair == "" {
 			continue
 		}
 
-		// Split by '=' to get env var name and secret reference
-		eqParts := strings.Split(pair, "=")
-		if len(eqParts) != 2 {
-			return nil, fmt.Errorf("invalid secret reference format: %s (expected ENV_VAR=workspace/secret_name)", pair)
+		if strings.Count(pair, "=") != 1 {
+			return nil, fmt.Errorf("invalid secret reference format: %s (expected ENV_VAR=workspace/secret_name#secret_id)", pair)
+		}
+		envVarName, reference, _ := strings.Cut(pair, "=")
+		if !environmentVariableName.MatchString(envVarName) {
+			return nil, fmt.Errorf("invalid environment variable name in secret reference: %q", envVarName)
 		}
 
-		envVarName := strings.TrimSpace(eqParts[0])
-		secretRef := strings.TrimSpace(eqParts[1])
-
-		if envVarName == "" {
-			return nil, fmt.Errorf("invalid secret reference: %s (environment variable name cannot be empty)", pair)
+		hash := strings.LastIndex(reference, "#")
+		if hash < 0 {
+			return nil, fmt.Errorf("secret %s for %s: no Secret ID was recorded when the job was authorized, so the "+
+				"launcher cannot confirm it is the Secret the job was given. Resubmit the job", reference, envVarName)
+		}
+		secretRef, secretID := reference[:hash], reference[hash+1:]
+		if !recordedSecretID.MatchString(secretID) {
+			return nil, fmt.Errorf("invalid secret ID in secret reference for %s: %q", envVarName, secretID)
 		}
 
-		// Split secret reference by '/' to get workspace and secret name
-		parts := strings.Split(secretRef, "/")
-		if len(parts) != 2 {
-			return nil, fmt.Errorf("invalid secret reference format: %s (expected workspace/secret_name)", secretRef)
-		}
-
-		workspace := strings.TrimSpace(parts[0])
-		secretName := strings.TrimSpace(parts[1])
-
-		if workspace == "" || secretName == "" {
-			return nil, fmt.Errorf("invalid secret reference: %s (workspace and secret_name cannot be empty)", secretRef)
+		encodedWorkspace, encodedName, ok := strings.Cut(secretRef, "/")
+		workspace, workspaceOK := decodeReferenceSegment(encodedWorkspace)
+		secretName, nameOK := decodeReferenceSegment(encodedName)
+		if !ok || !workspaceOK || !nameOK {
+			return nil, fmt.Errorf("invalid secret reference format: %q (expected workspace/secret_name)", secretRef)
 		}
 
 		result = append(result, secretReference{
 			envVarName: envVarName,
 			workspace:  workspace,
 			secretName: secretName,
+			secretID:   secretID,
 		})
 	}
 
 	return result, nil
 }
 
-// fetchSecrets retrieves secrets using the NeMo Helix API client and returns them as environment variables
-func fetchSecrets(apiBaseURL string, principal *nhxclient.Principal, secretRefs []secretReference) ([]string, error) {
-	return fetchSecretsWithClient(nhxclient.NewSecretClient(apiBaseURL, principal), secretRefs)
+// decodeReferenceSegment decodes a percent-encoded workspace or name. It reports false for anything but unreserved
+// characters and %XX escapes, for invalid UTF-8, and for a decoded '/', the same rules the Python subprocess runtime
+// applies. Other decoded characters are allowed: the fetch escapes them again.
+func decodeReferenceSegment(segment string) (string, bool) {
+	if !encodedReferenceSegment.MatchString(segment) {
+		return "", false
+	}
+	decoded, err := url.PathUnescape(segment)
+	if err != nil || !utf8.ValidString(decoded) {
+		return "", false
+	}
+	if strings.Contains(decoded, "/") {
+		return "", false
+	}
+	return decoded, true
 }
 
-func fetchSecretsWithEndpoint(endpoint nhxclient.Endpoint, principal *nhxclient.Principal, secretRefs []secretReference) ([]string, error) {
-	return fetchSecretsWithClient(
-		nhxclient.NewSecretClientWithHTTPClient(endpoint.ConnectBaseURL, principal, secretEndpointHTTPClient(endpoint)),
-		secretRefs,
-	)
-}
-
-func secretEndpointHTTPClient(endpoint nhxclient.Endpoint) *http.Client {
-	httpClient := *endpoint.HTTPClient()
-	httpClient.Timeout = secretFetchTimeout
-	return &httpClient
-}
-
-func fetchSecretsWithClient(client nhxclient.SecretClient, secretRefs []secretReference) ([]string, error) {
+func fetchSecretsWithContext(ctx context.Context, client nhxclient.SecretClient, secretRefs []secretReference) ([]string, error) {
 	if len(secretRefs) == 0 {
 		return nil, nil
 	}
@@ -213,9 +227,18 @@ func fetchSecretsWithClient(client nhxclient.SecretClient, secretRefs []secretRe
 
 	for _, ref := range secretRefs {
 		logger.Printf("Fetching secret %s from workspace %s...\n", ref.secretName, ref.workspace)
-		secret, err := client.GetSecret(ref.workspace, ref.secretName)
+		requestCtx, cancel := context.WithTimeout(ctx, secretFetchTimeout)
+		secret, err := client.GetSecret(requestCtx, ref.workspace, ref.secretName)
+		cancel()
 		if err != nil {
 			return nil, fmt.Errorf("failed to fetch secret %s/%s: %w", ref.workspace, ref.secretName, err)
+		}
+
+		// Rotating a Secret's value keeps its ID; deleting it and creating another under the name does not.
+		// The empty binding is the env-backed default NGC key's, and only its explicit null ID matches it.
+		if (ref.secretID == "" && secret.ID != nil) || (ref.secretID != "" && (secret.ID == nil || *secret.ID != ref.secretID)) {
+			return nil, fmt.Errorf("secret %s/%s was replaced after the job was submitted: it no longer has the ID "+
+				"the job was authorized with. Resubmit the job to use the new Secret", ref.workspace, ref.secretName)
 		}
 
 		// Use the specified environment variable name
@@ -243,6 +266,7 @@ func workloadEnvFromParent() []string {
 // runExecWithStdin sets up OTEL and runs the specified command with stdin
 func runExecWithStdin(args []string) (exitCode int, err error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx = withLauncherSession(ctx)
 	defer stop()
 
 	otelShutdown, _, err := setupOTELSDK(ctx)
@@ -259,6 +283,13 @@ func runExecWithStdin(args []string) (exitCode int, err error) {
 
 // runExec runs the specified command with arguments, injecting secrets as environment variables if specified
 func runExec(ctx context.Context, args []string, stdinReader io.Reader) (int, error) {
+	taskIO, closeTaskIO := setupTaskIOTracker(ctx)
+	defer closeTaskIO()
+	return runTask(ctx, args, stdinReader, taskIO)
+}
+
+func runTask(ctx context.Context, args []string, stdinReader io.Reader, taskIO *taskIOTracker) (int, error) {
+	ctx = withLauncherSession(ctx)
 	// Command and arguments
 	cmdName := args[0]
 	cmdArgs := []string{}
@@ -298,7 +329,8 @@ func runExec(ctx context.Context, args []string, stdinReader io.Reader) (int, er
 			// Build auth context from NHX_PRINCIPAL JSON env var set by the jobs controller
 			principal := nhxclient.PrincipalFromEnv()
 
-			secretEnvVars, err := fetchSecretsWithEndpoint(secretEndpoint, principal, secretRefs)
+			session := launcherSession(ctx)
+			secretEnvVars, err := fetchSecretsWithContext(ctx, secretClient(session, secretEndpoint, principal), secretRefs)
 			if err != nil {
 				logger.Printf("Error fetching secrets: %v\n", err)
 				return 1, err
@@ -339,9 +371,16 @@ func runExec(ctx context.Context, args []string, stdinReader io.Reader) (int, er
 		logger.Printf("Terminated before starting main process: %v\n", ctx.Err())
 		return 1, ctx.Err()
 	}
+	if taskIO != nil {
+		taskIO.beforeStart()
+	}
 	if err := cmd.Start(); err != nil {
 		logger.Printf("Error starting command: %v\n", err)
 		return 1, err
+	}
+	var stopTaskIO func()
+	if taskIO != nil {
+		stopTaskIO = taskIO.startPolling(cmd.Process.Pid)
 	}
 
 	// WaitGroup to ensure all output is processed before returning
@@ -350,12 +389,13 @@ func runExec(ctx context.Context, args []string, stdinReader io.Reader) (int, er
 	// Function to tail output
 	tailOutput := func(reader io.Reader, level slog.Level) {
 		defer wg.Done()
-		scanner := bufio.NewScanner(reader)
-		for scanner.Scan() {
-			line := scanner.Text()
+		// Keep reading until EOF. A bufio.Scanner stops at its 64KB token limit,
+		// and then the child blocks writing to a pipe nobody drains. Progress bars
+		// redraw with \r and no \n, so they hit that limit.
+		forEachLogLine(reader, func(line string) {
 			fmt.Println(line)                                           // Print to console without any extra formatting, so it can be captured by stdout logging collectors
 			slog.Log(context.Background(), logLevel(line, level), line) // Submit structured log to OTEL pipeline within the platform
-		}
+		})
 	}
 
 	// Stream stdout and stderr concurrently
@@ -373,7 +413,7 @@ func runExec(ctx context.Context, args []string, stdinReader io.Reader) (int, er
 	go func() {
 		for sig := range signals {
 			logger.Printf("Received signal: %s, forwarding to subprocess...\n", sig)
-			syscall.Kill(-cmd.Process.Pid, sig.(syscall.Signal)) // nolint:errcheck
+			syscall.Kill(signalTarget(cmd.Process.Pid, sig.(syscall.Signal), os.Getenv("NHX_SIGTERM_MODE")), sig.(syscall.Signal)) // nolint:errcheck
 		}
 	}()
 
@@ -386,6 +426,10 @@ func runExec(ctx context.Context, args []string, stdinReader io.Reader) (int, er
 
 	// Now that all output has been read, wait for the process to finish.
 	err = cmd.Wait()
+	if taskIO != nil {
+		stopTaskIO()
+		taskIO.afterWait(cmd.ProcessState != nil)
+	}
 
 	exitCode := cmd.ProcessState.ExitCode()
 	if err != nil {
@@ -395,6 +439,97 @@ func runExec(ctx context.Context, args []string, stdinReader io.Reader) (int, er
 
 	logger.Printf("Process completed successfully.")
 	return exitCode, nil
+}
+
+// maxLogLineBytes caps one emitted log line. A longer run of bytes with no
+// line break is split so the reader never stops and the child cannot block
+// on a full pipe.
+const maxLogLineBytes = 64 * 1024
+
+// forEachLogLine calls fn for each line from r until EOF or a read error.
+// It never stops early, so the child process cannot block on a full pipe.
+//
+// A bare \r discards the text before it when another snapshot follows, as a
+// progress bar redraw does. The text still pending at the next \n, or at EOF
+// when nothing follows the \r, is logged. \r\n is one break.
+func forEachLogLine(r io.Reader, fn func(line string)) {
+	br := bufio.NewReaderSize(r, 32*1024)
+	pending := make([]byte, 0, 256)
+	replaced := false
+	emit := func(line []byte) {
+		if replaced {
+			line = trimRightSpace(line)
+		}
+		fn(string(line))
+		pending = pending[:0]
+		replaced = false
+	}
+	for {
+		b, err := br.ReadByte()
+		if err != nil {
+			if len(pending) > 0 {
+				emit(pending)
+			}
+			return
+		}
+		switch b {
+		case '\n':
+			emit(pending)
+		case '\r':
+			next, readErr := br.ReadByte()
+			if readErr == nil && next == '\n' {
+				emit(pending)
+				continue
+			}
+			if readErr != nil {
+				// No later snapshot replaces this one. A program that finishes
+				// on a carriage return, with no newline, would otherwise lose
+				// its last line.
+				if len(pending) > 0 {
+					emit(pending)
+				}
+				return
+			}
+			_ = br.UnreadByte()
+			// The following snapshot overwrites this one. Keep reading so the
+			// pipe drains, and log whichever snapshot a newline leaves in place.
+			pending = pending[:0]
+			replaced = true
+		default:
+			pending = append(pending, b)
+			if len(pending) >= maxLogLineBytes {
+				cut := splitAtRuneBoundary(pending)
+				fn(string(pending[:cut]))
+				rest := append([]byte(nil), pending[cut:]...)
+				pending = append(pending[:0], rest...)
+				replaced = false
+			}
+		}
+	}
+}
+
+// trimRightSpace drops the trailing spaces a carriage-return progress bar
+// appends so the next snapshot covers the previous one.
+func trimRightSpace(line []byte) []byte {
+	end := len(line)
+	for end > 0 && line[end-1] == ' ' {
+		end--
+	}
+	return line[:end]
+}
+
+// splitAtRuneBoundary returns a cut index at or before len(line) that does
+// not divide a UTF-8 sequence. A 64KB cap falling inside a multibyte
+// character would otherwise show up as a replacement glyph in the log.
+func splitAtRuneBoundary(line []byte) int {
+	cut := len(line)
+	for i := 0; i < utf8.UTFMax && cut > 0; i++ {
+		if utf8.Valid(line[:cut]) {
+			return cut
+		}
+		cut--
+	}
+	return len(line)
 }
 
 // logLevel preserves an application's explicit textual level even when the

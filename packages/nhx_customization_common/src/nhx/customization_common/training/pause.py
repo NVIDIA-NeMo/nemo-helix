@@ -13,7 +13,10 @@ knows it must restore a checkpoint rather than start from scratch.
 """
 
 import logging
+import os
+import signal
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from types import TracebackType
@@ -21,7 +24,7 @@ from typing import NoReturn, Self
 
 import httpx
 from nemo_helix_plugin.jobs.client import JobsClient
-from nemo_helix_plugin.jobs.constants import PAUSE_EXIT_CODE
+from nemo_helix_plugin.jobs.constants import PAUSE_EXIT_CODE, SIGTERM_MODE_ENVVAR, SIGTERM_MODE_PAUSE
 from nemo_helix_plugin.jobs.schemas import HelixJobStatus
 from nhx.common.client_factory import get_task_nemo_client
 from nhx.customization_common.service.context import NHXJobContext
@@ -200,3 +203,107 @@ class PausePoller:
                 self._on_pause()
             except Exception:
                 logger.exception("Pause handler failed")
+
+
+def hold_sigterm_for_pause(
+    job_ctx: NHXJobContext,
+    service_name: str,
+    training_exited: Callable[[], bool],
+    *,
+    detect_seconds: float = 30.0,
+    jobs: JobsClient | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> bool:
+    """After SIGTERM, wait for a step the platform is pausing (a preempted pod) to checkpoint and exit.
+
+    Waits while the step is ``pausing``, and up to ``detect_seconds`` while it is still ``pending`` or ``active``. Any other status,
+    such as ``cancelling``, returns at once. Returns True when training exited by itself.
+    """
+    owned_client = None
+    if jobs is None:
+        if not job_ctx.is_configured:
+            return False
+        owned_client = get_task_nemo_client(service_name)
+        jobs = JobsClient.from_client(owned_client).with_options(timeout=_POLL_TIMEOUT)
+    try:
+        started = clock()
+        status = HelixJobStatus.ACTIVE
+        while not training_exited():
+            try:
+                status = (
+                    jobs.get_job_step(name=job_ctx.step, workspace=job_ctx.workspace, job=job_ctx.job_id).data().status
+                )
+            except Exception as e:
+                # Keep a confirmed pause through a failed read. Otherwise the step still counts as active.
+                logger.warning(f"Could not read the step status after SIGTERM: {e}")
+            if status in (HelixJobStatus.PENDING, HelixJobStatus.ACTIVE):
+                if clock() - started >= detect_seconds:
+                    return False
+            elif status != HelixJobStatus.PAUSING:
+                return False
+            sleep(2.0)
+        return True
+    finally:
+        if owned_client is not None:
+            owned_client.close()
+
+
+class SigtermPauseGuard:
+    """Hold the scheduler's SIGTERM while the step is ``pausing``; for a cancel, send it to the process group.
+
+    A no-op unless ``SIGTERM_MODE_ENVVAR`` is set. Install after the wrapper's own handler.
+    """
+
+    def __init__(
+        self,
+        job_ctx: NHXJobContext,
+        service_name: str,
+        *,
+        detect_seconds: float = 30.0,
+        hold: Callable[..., bool] | None = None,
+        broadcast: Callable[[], None] | None = None,
+    ) -> None:
+        self._job_ctx = job_ctx
+        self._service_name = service_name
+        self._detect_seconds = detect_seconds
+        self._hold = hold or hold_sigterm_for_pause
+        self._broadcast = broadcast or _sigterm_own_process_group
+        self._previous: Callable[..., object] | int = signal.SIG_DFL
+        self._deciding = threading.Event()
+        self._released = threading.Event()
+
+    def install(self) -> None:
+        if os.environ.get(SIGTERM_MODE_ENVVAR) == SIGTERM_MODE_PAUSE and self._job_ctx.is_configured:
+            self._previous = signal.getsignal(signal.SIGTERM) or signal.SIG_DFL  # None: not set from Python
+            signal.signal(signal.SIGTERM, self._on_sigterm)
+
+    def _on_sigterm(self, signum: int, frame: object) -> None:
+        if self._released.is_set():
+            self._run_previous(signum, frame)
+        elif not self._deciding.is_set():
+            self._deciding.set()
+            logger.warning("SIGTERM received; holding it while the platform decides whether this step is pausing")
+            threading.Thread(target=self._decide, name="sigterm-pause-hold", daemon=True).start()
+
+    def _decide(self) -> None:
+        # Holds until the step stops pausing; a pause ends with the process exiting.
+        try:
+            self._hold(self._job_ctx, self._service_name, lambda: False, detect_seconds=self._detect_seconds)
+        except Exception:  # an unreadable step must not leave SIGTERM held until SIGKILL
+            logger.exception("Could not tell whether the step is pausing")
+        logger.warning("The step is not pausing; terminating")
+        self._released.set()
+        self._broadcast()
+
+    def _run_previous(self, signum: int, frame: object) -> None:
+        previous = self._previous
+        if callable(previous):
+            previous(signum, frame)
+        elif previous != signal.SIG_IGN:
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
+            os.kill(os.getpid(), signal.SIGTERM)
+
+
+def _sigterm_own_process_group() -> None:
+    os.killpg(os.getpgrp(), signal.SIGTERM)

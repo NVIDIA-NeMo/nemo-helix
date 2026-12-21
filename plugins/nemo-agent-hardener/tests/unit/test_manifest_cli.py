@@ -10,16 +10,17 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 from nemo_agent_hardener_plugin.cli import _shared
+from nemo_helix_plugin.client.errors import NotFoundError
 from typer.testing import CliRunner
 
 
 def _patch_cli(cli_main: Any, monkeypatch: pytest.MonkeyPatch, manifests: Any) -> Any:
     fake_sdk = SimpleNamespace(agent_hardener=SimpleNamespace(manifests=manifests))
-    monkeypatch.setattr(_shared.checks, "require_preflight", lambda _c: None)
-    monkeypatch.setattr(_shared, "make_sdk", lambda _u: fake_sdk)
-    monkeypatch.setattr(_shared, "base_url", lambda: "http://localhost:8080")
+    monkeypatch.setattr(_shared, "require_host_preflight", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(_shared, "platform_client", lambda: fake_sdk)
     monkeypatch.setattr(
         _shared.AgentHardenerConfig,
         "get",
@@ -183,6 +184,7 @@ def test_cli_init_sends_model_selection(monkeypatch: pytest.MonkeyPatch) -> None
 
     captured: dict[str, Any] = {}
     manifests = _manifests(
+        get=_missing,
         create=lambda *, workspace, **body: captured.update(body) or {"name": body["name"]},
     )
     app = _patch_cli(cli_main, monkeypatch, manifests)
@@ -200,6 +202,7 @@ def test_cli_init_omits_models_when_unset(monkeypatch: pytest.MonkeyPatch) -> No
 
     captured: dict[str, Any] = {}
     manifests = _manifests(
+        get=_missing,
         create=lambda *, workspace, **body: captured.update(body) or {"name": body["name"]},
     )
     app = _patch_cli(cli_main, monkeypatch, manifests)
@@ -207,6 +210,11 @@ def test_cli_init_omits_models_when_unset(monkeypatch: pytest.MonkeyPatch) -> No
 
     assert result.exit_code == 0, result.output
     assert "models" not in captured
+
+
+def _missing(name: str, *, workspace: str) -> dict:
+    """`manifests.get` for a name nothing is saved under yet, as `init` sees it."""
+    raise NotFoundError(httpx.Response(404, json={"detail": f"{name} not found"}))
 
 
 def _manifests(*, ok: bool = True, probes: list | None = None, **extra: Any) -> Any:
@@ -379,8 +387,114 @@ def test_cli_init_rejects_an_unusable_model(monkeypatch: pytest.MonkeyPatch) -> 
     def _create(*_a: Any, **_k: Any) -> dict:  # pragma: no cover - must not run
         raise AssertionError("an unusable model must not be stored")
 
-    app = _patch_cli(cli_main, monkeypatch, _manifests(ok=False, create=_create))
+    app = _patch_cli(cli_main, monkeypatch, _manifests(ok=False, get=_missing, create=_create))
     result = CliRunner().invoke(app, ["init", "--agent", "react-agent", "--attack-model", "bad/model"])
 
     assert result.exit_code == 1
     assert "not usable" in result.output
+
+
+def test_cli_init_stores_a_model_whose_endpoint_is_only_busy(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nemo_agent_hardener_plugin.cli import main as cli_main
+
+    created: list[dict] = []
+    manifests = _manifests(get=_missing, create=lambda **kw: created.append(kw) or {"name": "react-agent"})
+    manifests.validate_model = lambda **_k: {"ok": False, "reason": "provider_error", "detail": "HTTP 429"}
+    app = _patch_cli(cli_main, monkeypatch, manifests)
+    result = CliRunner().invoke(app, ["init", "--agent", "react-agent", "--attack-model", "busy/model"])
+
+    assert result.exit_code == 0, result.output
+    assert "busy" in result.output
+    assert created
+
+
+@pytest.mark.parametrize("image", ["reg.example/victim:1", ""])
+def test_manifest_set_records_or_clears_the_victim_image(monkeypatch: pytest.MonkeyPatch, image: str) -> None:
+    from nemo_agent_hardener_plugin.cli import main as cli_main
+
+    captured: dict[str, Any] = {}
+    app = _patch_cli(cli_main, monkeypatch, SimpleNamespace(update=lambda _name, **kw: captured.update(kw) or {}))
+
+    result = CliRunner().invoke(app, ["manifest", "set", "finance", "--victim-image", image])
+
+    assert result.exit_code == 0, result.output
+    assert captured == {"workspace": "default", "victim_image": image}
+
+
+def _patch_stage(cli_main: Any, monkeypatch: pytest.MonkeyPatch, result: dict[str, Any]) -> Any:
+    app = _patch_cli(cli_main, monkeypatch, SimpleNamespace())
+    fake = SimpleNamespace(stage_victim_context=lambda **_kw: result)
+    monkeypatch.setattr(_shared, "platform_client", lambda: SimpleNamespace(agent_hardener=fake))
+    return app
+
+
+def test_stage_prints_the_build_push_and_record_steps(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nemo_agent_hardener_plugin.cli import main as cli_main
+
+    app = _patch_stage(
+        cli_main, monkeypatch, {"status": "completed", "context_archive": "/tmp/job dir/finance-victim-context.tar.gz"}
+    )
+
+    result = CliRunner().invoke(app, ["stage", "--manifest-id", "finance", "--workspace", "team"])
+
+    assert result.exit_code == 0, result.output
+    assert "docker build -t <registry>/<image>:<tag> - < '/tmp/job dir/finance-victim-context.tar.gz'" in result.output
+    assert "nemo agent-hardener manifest set finance --workspace team --victim-image" in result.output
+
+
+def test_stage_failure_shows_the_cause_and_its_remedy(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nemo_agent_hardener_plugin.cli import main as cli_main
+
+    error = {"message": "agent-hardener is not provisioned", "remediation": "Run `nemo agent-hardener setup`."}
+    app = _patch_stage(cli_main, monkeypatch, {"status": "failed", "error": error})
+
+    result = CliRunner().invoke(app, ["stage", "--manifest-id", "finance"])
+
+    assert result.exit_code == 1
+    assert "agent-hardener is not provisioned" in result.output
+    assert "Run `nemo agent-hardener setup`." in result.output
+
+
+def test_stage_build_submits_the_job_with_build_and_reports_the_recorded_image(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from nemo_agent_hardener_plugin.cli import lifecycle
+    from nemo_agent_hardener_plugin.cli import main as cli_main
+
+    submitted: dict[str, Any] = {}
+    image = "registry.test/nhx/team/ah-victim-finance@sha256:" + "a" * 64
+
+    def _submit(**kwargs: Any) -> dict[str, Any]:
+        submitted.update(kwargs)
+        return {"name": "victim-context-abc"}
+
+    fake = SimpleNamespace(
+        submit_victim_context=_submit,
+        manifests=SimpleNamespace(get=lambda name, *, workspace: {"name": name, "victim_image": image}),
+    )
+    app = _patch_cli(cli_main, monkeypatch, SimpleNamespace())
+    monkeypatch.setattr(_shared, "platform_client", lambda: SimpleNamespace(agent_hardener=fake))
+    waited: list[str] = []
+    monkeypatch.setattr(lifecycle, "wait_for_job", lambda _url, _ws, name: waited.append(name) or True)
+
+    result = CliRunner().invoke(app, ["stage", "--manifest-id", "finance", "--workspace", "team", "--build"])
+
+    assert result.exit_code == 0, result.output
+    assert submitted == {"manifest_id": "finance", "build": True, "workspace": "team"}
+    assert waited == ["victim-context-abc"]
+    assert image in result.output
+    assert "docker build" not in result.output
+
+
+def test_stage_build_exits_non_zero_when_the_job_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nemo_agent_hardener_plugin.cli import lifecycle
+    from nemo_agent_hardener_plugin.cli import main as cli_main
+
+    fake = SimpleNamespace(submit_victim_context=lambda **_kw: {"name": "victim-context-abc"})
+    app = _patch_cli(cli_main, monkeypatch, SimpleNamespace())
+    monkeypatch.setattr(_shared, "platform_client", lambda: SimpleNamespace(agent_hardener=fake))
+    monkeypatch.setattr(lifecycle, "wait_for_job", lambda *_a: False)
+
+    result = CliRunner().invoke(app, ["stage", "--manifest-id", "finance", "--build"])
+
+    assert result.exit_code == 1

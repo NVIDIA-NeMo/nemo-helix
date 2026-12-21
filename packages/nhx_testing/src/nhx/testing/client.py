@@ -12,6 +12,7 @@ import time
 import uuid
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from time import sleep
 from typing import Awaitable, Callable, Coroutine, Generator, Mapping, Protocol, TypeVar
@@ -40,7 +41,7 @@ from nhx.common.service.dependencies import (
 from nhx.core.entities.config import EntitiesConfig
 from nhx.core.entities.service import EntitiesService
 from nhx.core.inference_gateway.config import InferenceGatewayConfig
-from nhx.core.inference_gateway.service import InferenceGatewayService
+from nhx.core.inference_gateway.service import InferenceGatewayService, warm_typed_adapters
 from nhx.platform_runner.loader import order_services_by_dependencies
 from nhx.platform_runner.server import create_app
 from nhx.testing.access_log import AccessLog, AccessLogMiddleware
@@ -397,7 +398,8 @@ def _create_svc(
 
 _DEFAULT_WORKSPACES = ["default"]
 _DEFAULT_PROJECTS = ["default/test-project"]
-_AUTH_WARMUP_DEADLINE_SECONDS = 5.0
+_AUTH_WARMUP_DEADLINE_SECONDS = 30.0
+_AUTH_WARMUP_MIN_ATTEMPTS = 5
 _AUTH_WARMUP_PAUSE_SECONDS = 0.05
 
 
@@ -424,15 +426,32 @@ def _post_after_auth_warmup(
 
     The embedded PDP can deny the first request after role-binding seed. A 403
     in that window is retried. A later non-success is raised instead of ignored.
+
+    A 403 is retried at least ``_AUTH_WARMUP_MIN_ATTEMPTS`` times even after the
+    deadline. On a loaded CI runner, a single request (which reloads policy data
+    when ``bundle_cache_seconds=0``) can take longer than the deadline. Without a
+    minimum, the first denial would be raised with no retry.
     """
     deadline = time.monotonic() + _AUTH_WARMUP_DEADLINE_SECONDS
+    attempts = 0
     while True:
         response = client.post(url, json=json, headers=headers)
+        attempts += 1
         if response.status_code in {200, 201, 409}:
             return
-        if response.status_code != 403 or time.monotonic() >= deadline:
+        out_of_retries = attempts >= _AUTH_WARMUP_MIN_ATTEMPTS and time.monotonic() >= deadline
+        if response.status_code != 403 or out_of_retries:
             raise RuntimeError(f"POST {url} failed: {response.status_code} {response.text}")
         sleep(_AUTH_WARMUP_PAUSE_SECONDS)
+
+
+@cache
+def _warm_gateway_adapters_once() -> None:
+    # Otherwise the gateway's startup thread imports openai while the test thread imports overlapping modules.
+    try:
+        warm_typed_adapters()
+    except Exception:
+        logger.exception("Failed to build typed inference adapters before starting the test platform")
 
 
 @contextmanager
@@ -649,6 +668,8 @@ def create_test_client(
         # roots (e.g. entities) start before dependents (e.g. guardrails).
         services_to_start = [_create_svc(svc, configs) for svc in services_to_create]
         services_to_start = order_services_by_dependencies(services_to_start)
+        if any(isinstance(svc, InferenceGatewayService) for svc in services_to_start):
+            _warm_gateway_adapters_once()
 
         # Create transport and http_client BEFORE the app, so we can inject the client
         # into create_app() for middleware (AuthorizationMiddleware). We set transport.app
@@ -776,7 +797,7 @@ def create_test_client(
                             raise RuntimeError("Auth role binding seeding failed in test setup")
                         # With bundle_cache_seconds > 0, PDP eval does not reload policy each time.
                         # Push seeded role bindings into WASM immediately so tests see admin/etc.
-                        await load_policy_data(seeding_entity_client)
+                        await load_policy_data()
 
                     asyncio.run(_run())
 

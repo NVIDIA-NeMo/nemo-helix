@@ -75,7 +75,9 @@ export const useGenerateBenignSuite = (
   // job held its sandbox until the HITL timeout, which then collided with the next attempt.
   const adoptedFor = useRef('');
   useEffect(() => {
-    if (jobName || adoptedFor.current === manifestName) return;
+    if (jobName || adoptedFor.current === manifestName) {
+      return;
+    }
     adoptedFor.current = manifestName;
     void (async () => {
       const { data } = await agentHardenerListRuns(workspace, {
@@ -117,8 +119,12 @@ export const useGenerateBenignSuite = (
   const review = pendingReview(details);
 
   const patch = useJobsUpdateJobAttemptStatusDetails();
-  const respond = (data: Record<string, unknown>) =>
-    job && patch.mutate({ workspace, job: jobName, attempt: job.attempt_id, data });
+  const respond = (data: Record<string, unknown>) => {
+    if (!job?.attempt_id) {
+      return;
+    }
+    patch.mutate({ workspace, job: jobName, attempt: job.attempt_id, data });
+  };
 
   const status = job?.status;
   const terminal = Boolean(status && CJobTerminalStatuses.includes(status));
@@ -132,7 +138,9 @@ export const useGenerateBenignSuite = (
   useEffect(() => {
     if (jobName && terminal && completedFor.current !== jobName) {
       completedFor.current = jobName;
-      if (status === 'completed') onComplete?.();
+      if (status === 'completed') {
+        onComplete?.();
+      }
     }
   }, [jobName, terminal, status, onComplete]);
 

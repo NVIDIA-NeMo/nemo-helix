@@ -54,7 +54,9 @@ const envName = (yamlFile: string) => yamlFile.replace(/-values\.yaml$/, '').toU
 function matchAll<T>(re: RegExp, src: string, mapper: (m: RegExpExecArray) => T): T[] {
   const results: T[] = [];
   let m: RegExpExecArray | null;
-  while ((m = re.exec(src))) results.push(mapper(m));
+  while ((m = re.exec(src))) {
+    results.push(mapper(m));
+  }
   return results;
 }
 
@@ -80,13 +82,13 @@ function parseStudioDefaults(src: string): Record<string, string> {
 
 /**
  * Parse deployment defaults from env_mappings.py.
- * Looks for EnvMapping entries with marker="STUDIO_UI_VITE_FF_*" and extracts the
+ * Looks for EnvMapping entries with key="VITE_FF_*" and extracts the
  * `default` value. This is the base default for all deployed environments (DEV,
  * INTERNAL, PROD, etc.) before any Helm values yaml overrides are applied.
  */
 function parseEnvMappings(src: string): Record<string, string> {
   const re =
-    /marker="STUDIO_UI_(VITE_FF_\w+)"[\s\S]*?config_path="studio\.feature_flags\.(\w+)"[\s\S]*?default="([^"]*)"/g;
+    /key="(VITE_FF_\w+)"[^)]*?config_path="studio\.feature_flags\.(\w+)"[^)]*?default="([^"]*)"/g;
   const entries = matchAll(re, src, (m) => [snakeToCamel(m[2]), m[3]] as const);
   return Object.fromEntries(entries);
 }
@@ -100,7 +102,9 @@ function parseLocalEnv(src: string): Record<string, string> {
   const re = /^VITE_FF_(\w+)=(.+)$/gm;
   const trimQuotes = (s: string) => {
     const q = s[0];
-    if ((q === "'" || q === '"') && s.endsWith(q)) return s.slice(1, -1);
+    if ((q === "'" || q === '"') && s.endsWith(q)) {
+      return s.slice(1, -1);
+    }
     return s;
   };
   const entries = matchAll(re, src, (m) => [snakeToCamel(m[1]), trimQuotes(m[2].trim())] as const);
@@ -119,7 +123,9 @@ function parseHelmYaml(src: string): Record<string, string> {
     | Record<string, unknown>
     | undefined;
   const flags = featureFlags?.feature_flags as Record<string, unknown> | undefined;
-  if (!flags) return {};
+  if (!flags) {
+    return {};
+  }
   return Object.fromEntries(
     Object.entries(flags).map(([k, v]) => [snakeToCamel(k), String(v).trim()])
   );
@@ -231,9 +237,15 @@ if (process.argv.includes('--json')) {
   const W = Math.max(28, ...ciFiles.map((f) => f.length + 6));
 
   const colorize = (v: string): string => {
-    if (v === UNSET) return `\x1b[2m${v}\x1b[0m`;
-    if (v === 'false') return `\x1b[31m${v}\x1b[0m`;
-    if (v === 'preview') return `\x1b[33m${v}\x1b[0m`;
+    if (v === UNSET) {
+      return `\x1b[2m${v}\x1b[0m`;
+    }
+    if (v === 'false') {
+      return `\x1b[31m${v}\x1b[0m`;
+    }
+    if (v === 'preview') {
+      return `\x1b[33m${v}\x1b[0m`;
+    }
     return `\x1b[32m${v}\x1b[0m`;
   };
   const pad = (s: string, w: number) => s + ' '.repeat(Math.max(0, w - s.length));

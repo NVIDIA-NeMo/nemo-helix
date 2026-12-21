@@ -9,7 +9,7 @@ Resolve the CLI and the platform URL first: `SKILL.md` § **Pre-flight**.
 
 ## Platform unreachable (connection error)
 
-`SKILL.md` § **Pre-flight** decides whether to start the platform. When the user agrees, run this from the **nemo-helix** git root. It starts the platform in the background and logs to `nemo-services.log`; poll until healthy, then retry the failed command:
+`SKILL.md` § **Pre-flight** decides whether to start the platform. When the user agrees, run this. It needs no repository checkout. It starts the platform in the background and logs to `nemo-services.log`; poll until healthy, then retry the failed command:
 
 ```bash
 nohup nemo services run \
@@ -69,7 +69,7 @@ Check both before any data work, after `SKILL.md`'s platform check passes. Neith
 **Training image.** The platform resolves each backend's image when it starts, from its environment:
 
 - `NHX_<BACKEND>_TRAINING_IMAGE` (`NHX_AUTOMODEL_…`, `NHX_UNSLOTH_…`, `NHX_RL_…`), if set, is the image verbatim.
-- Otherwise it is `<registry>/nhx-<backend>-training:<tag>`: `<registry>` is `NHX_<BACKEND>_IMAGE_REGISTRY`, else `NHX_IMAGE_REGISTRY`; `<tag>` is `NHX_IMAGE_TAG`. With neither set, a local platform uses `my-registry` and `local`, which exist only if built on that host. A Helm install uses `nvcr.io/nvidia/nemo-helix` and the chart's app version. The CPU steps' image is resolved the same way, as `nhx-customizer-tasks` for automodel and rl and `nhx-unsloth-tasks` for unsloth, with `NHX_<BACKEND>_TASKS_IMAGE` as its override.
+- Otherwise it is `<registry>/nhx-<backend>-training:<tag>`: `<registry>` is `NHX_<BACKEND>_IMAGE_REGISTRY`, else `NHX_IMAGE_REGISTRY`; `<tag>` is `NHX_IMAGE_TAG`. With neither set, a platform run from a source checkout uses `my-registry` and `local`, which exist only if built on that host, while one installed from a published wheel uses that release's images: `nvcr.io/nvidia/nemo-helix` at the release version for stable releases and pre-releases (`0.12.0`, `0.12.0-rc1`), and `ghcr.io/nvidia-nemo/nemo-helix` at `rc-<timestamp>` for release candidates. A Helm install uses `nvcr.io/nvidia/nemo-helix` and the chart's app version. The CPU steps' image is resolved the same way, as `nhx-customizer-tasks` for automodel and rl and `nhx-unsloth-tasks` for unsloth, with `NHX_<BACKEND>_TASKS_IMAGE` as its override.
 
 When you do not know the platform's environment (you did not start it), ask the user for the image or its registry and tag. Then check it:
 
@@ -172,7 +172,7 @@ export NHX_IMAGE_TAG=<tag>
 
 ### Build on the target host (unsloth)
 
-Run on the **platform host** (SSH, console, or CI on that box — not from the agent when the platform is remote):
+Run on the **platform host** (SSH, console, or CI on that box — not from the agent when the platform is remote). The bake file lives in the nemo-helix repository, so this one needs a checkout:
 
 ```bash
 cd /path/to/nemo-helix
@@ -203,11 +203,14 @@ When submit or poll returns a missing-image error and the base URL is **user-ove
 
 ```bash
 export NHX_BASE_URL=<user's platform URL>
-cd /path/to/nemo-helix
 nemo customization <plugin> --job-json /tmp/job.json --workspace default [--profile <gpu-profile>]
 ```
 
 Then poll until terminal status. Offer to re-submit once the user confirms the image is on the target — do not attempt a local Docker build from the agent for a remote platform.
+
+## Deployment fails with `ImageNotFound` / `No such image`
+
+This is a **model deployment** (vLLM, NIM, LoRA adapter serving), not a job step. The deployments plugin's Docker executor pulls missing images only when `pull_images` is `true` on the executor (the bundled local config sets it). If the platform runs with a custom `--config` that sets `pull_images: false` on `local-docker`, set it to `true` and restart the platform (`nemo services restart`), or pre-pull the missing image named in the error on the platform's daemon (`docker pull <image>`). Only after that, check the registry and credentials if the pull itself fails (`Failed to pull image …`).
 
 ## W&B / integrations not working
 
@@ -215,15 +218,15 @@ Job JSON has `integrations.wandb` (and/or `integrations.mlflow`) but tracking fa
 
 | Symptom / log excerpt | Likely cause | Fix |
 |-----------------------|--------------|-----|
-| Training logs **omit** `[launcher]` lines; entrypoint is the training module directly (e.g. `Running main process: /opt/venv/bin/python [-m nhx.unsloth.tasks.training]` with **no** preceding `Fetching secret wandb-api-key`) | **jobs-launcher** binary missing or `launcher_tool_path` wrong — secrets are never injected | Build launcher on the **platform host**, set absolute `launcher_tool_path`, restart services. See § **jobs-launcher missing** below and `integrations-setup.md` § **jobs-launcher**. |
-| `wandb: ERROR` / HTTP 401 / `permission denied` after launcher lines present | Platform secret `wandb-api-key` has wrong or placeholder value; local `wandb login` cache is **not** used | `uv run nemo secrets update wandb-api-key --value "$WANDB_API_KEY" --workspace default` (or `--from-file -`). Re-submit. |
+| Job step fails with `No jobs-launcher for the job container: ...` | The Docker executor could not find the **jobs-launcher** on the platform host or copy it out of `launcher_image` (default: the platform API image) | Make the API image pullable, or set `launcher_image` or an absolute `launcher_tool_path`, then restart services. See § **jobs-launcher missing** below and `integrations-setup.md` § **jobs-launcher**. |
+| `wandb: ERROR` / HTTP 401 / `permission denied` after launcher lines present | Platform secret `wandb-api-key` has wrong or placeholder value; local `wandb login` cache is **not** used | `nemo secrets update wandb-api-key --value "$WANDB_API_KEY" --workspace default` (or `--from-file -`). Re-submit. |
 | `RuntimeError: WandbCallback requires wandb to be installed` (unsloth) | `nhx-unsloth-training` image lacks `wandb` | Rebuild image with `nhx-unsloth[integrations]` extra; set `NHX_UNSLOTH_TRAINING_IMAGE`; restart platform. See **Missing training images**. |
 | Compile/submit warning: `integrations.wandb is configured but api_key_secret is missing` | Job JSON has `wandb` block without `api_key_secret` | Add `"api_key_secret": "default/wandb-api-key"` (or your secret ref). |
 | MLflow run never appears; W&B works | `tracking_uri` unreachable from container (`localhost`, wrong port) | Use `docker0` host IP + published port (e.g. `http://${DOCKER_HOST_IP}:5001`). See `integrations-setup.md` § **`tracking_uri`**. |
 
-### jobs-launcher missing (W&B secret not injected)
+### jobs-launcher missing
 
-The Docker executor wraps the training entrypoint with **jobs-launcher** only when `launcher_tool_path` points to a built binary on the platform host. If the path is missing or still the default stub, the container runs training **without** secret injection — `WANDB_API_KEY` never reaches the process even when `integrations.wandb.api_key_secret` is set in job JSON.
+The Docker executor runs every job container under **jobs-launcher**, which injects secrets such as `WANDB_API_KEY` and exports the logs. It uses the binary at `launcher_tool_path` (default `/tools/jobs-launcher`) when the platform host has it, and otherwise copies it out of `launcher_image`, which defaults to the platform API image. When neither works, the step fails with `No jobs-launcher for the job container: <path> is not on this machine and could not be copied from <image> (<reason>)`.
 
 **Working** — launcher fetched the secret before training:
 
@@ -236,22 +239,7 @@ The Docker executor wraps the training entrypoint with **jobs-launcher** only wh
 wandb: Syncing run my-run
 ```
 
-**Broken** — no launcher wrapper (typical when binary was never built or path is wrong):
-
-```text
-2026-06-11 21:47:42,848 - __main__ - INFO - Container: CUDA_VISIBLE_DEVICES=0
-...
-# No wandb: Syncing run … — W&B never initialized because WANDB_API_KEY was not injected
-```
-
-On the platform host:
-
-```bash
-cd /path/to/nemo-helix/services/core/jobs/jobs-launcher
-./build-manual.sh linux amd64
-```
-
-Set `jobs.executors.docker.launcher_tool_path` in `~/.nemo/config.yaml` to the **absolute** path of the built `jobs-launcher` binary, then `uv run nemo services restart`. Re-submit with a fresh `output.name`.
+To fix the error, check the reason in the message. Usually the API image cannot be pulled from the platform host (registry login, or a placeholder `platform.image_registry` / `image_tag`). Otherwise set `launcher_image` on the Docker executor, in the platform config file Helix services run with (their `--config` file or `NHX_CONFIG_FILE_PATH`), to an image that has the launcher at `launcher_tool_path`, or set `launcher_tool_path` to the absolute path of a built binary (`services/core/jobs/jobs-launcher/build-manual.sh linux amd64`). Then `nemo services restart`, which reuses that file (or `--config <platform-config.yaml>` for an edited copy), and re-submit with a fresh `output.name`.
 
 ## Unsloth submit errors
 
@@ -261,8 +249,24 @@ Set `jobs.executors.docker.launcher_tool_path` in `~/.nemo/config.yaml` to the *
 | Unknown execution profile | Default `gpu` profile missing or wrong | Re-list profiles; pass `--profile <exact-name>` on submit |
 | Missing `nhx-unsloth-training` image / `Failed to pull image` / `manifest unknown` | Image not on the **platform host's** Docker daemon | **Missing training images** above |
 | `torch.cuda.is_available()` False in training step logs | GPU not exposed to the container step | Confirm the execution profile is GPU-backed; check platform Docker GPU setup |
-| Job stuck in `active` after training step completes | Upload / model-entity steps still running | Keep polling (`SKILL.md` § **Workflow** step 6) |
+| Job stuck in `active` after training step completes | Upload / model-entity steps still running | Keep waiting (`--wait` does; otherwise `references/in-depth-workflow.md` step 7) |
 
+
+## Vision-language jobs
+
+| Symptom | Likely cause | Fix |
+|---------|--------------|-----|
+| Dry-run says an image row needs a vision tower, or the job compiles as text SFT | Model spec is still empty, so `has_vision_tower` is not true yet | Poll `nemo models get` until the spec reports a vision tower, then dry-run |
+| Training cannot find images, or paths look nested | Upload omitted the trailing slash, or a retry duplicated files | Upload `./cord-v2/` (trailing slash) to a new fileset name |
+| vLLM exits at startup sizing a 1M-token cache, or Qwen3-VL sizes for 262144 | `--max-model-len` was not set | Super VL: `114688`. Qwen3-VL-8B on one GPU: `8192`. Pass it in `deployment_config.additional_args` |
+| First image request 404s after the deployment is READY | The adapter route is not routable yet | Wait for `default/<model>&adapters/default/<adapter>` |
+| `no matching PunicaWrapper` for `visual.*` | vLLM skips LoRA on the vision tower | Harmless. The vision-language compiler already freezes that tower |
+| Evaluator says the reference must be a string | The label template resolved to a list | Use `{{ item.messages[-1].content }}` |
+| GRPO vision package starts the wrong Gym | The package was built from a different Gym than the RL image pins | Rebuild with `--nemo-rl-root` pointed at the image's checkout |
+| `expert_parallel_size` or `vllm_expert_parallel_size` rejected | The value does not divide the GPU count, or it spans nodes | Keep expert parallel within one node, and make it divide the world size. Leave `PYTORCH_CUDA_ALLOC_CONF` unset |
+| `dispatcher 'deepep' cannot split an expert group across nodes` | `deepep` with `expert_parallel_size` larger than `num_gpus_per_node` on nodes with fewer than 8 GPUs, or an expert group that is not a multiple of 8 | Use `hybridep`, keep `expert_parallel_size` within one node, or use 8 GPUs per node with `expert_parallel_size` a multiple of 8 |
+| `deepep` or `hybridep` fails at step 0 with `named symbol not found` or `cudaErrorNoKernelImageForDevice` | GPU older than Hopper (SM 8.x) | Use `dispatcher: torch`, or run on Hopper or Blackwell |
+| `hybridep` across nodes aborts with `internode_doca.cu ... get_gpu_handler ... Assertion` | The NVIDIA driver is not loaded with `PeerMappingOverride=1`, which GPU-initiated RDMA needs | Ask the cluster admin to set it, keep the expert group within one node, or use `torch` |
 
 ## Runtime failures
 
@@ -298,6 +302,23 @@ fileset so frozen `eval_beir` is not regenerated). Do not lower
 `train_n_passages` to hide an unmined fileset. Conductor:
 `nemo-retrieval-recipes` `references/sdg.md`.
 
+## Tokenizer fails to load (`MistralCommonBackend`, `No tokenizer file found.`)
+
+Symptom: an Automodel job or a `retrieval-prepare` mining step fails while loading the tokenizer with
+`Some kwargs in {...} are not supported by MistralCommonBackend.from_pretrained` or
+`ValueError: No tokenizer file found.`
+
+Cause: Automodel's default tokenizer route (`nemo_auto`) uses a tokenizer registered for the checkpoint's
+`model_type`. For Mistral-family types (`mistral`, `mistral3`, `ministral3`, ...) that is Mistral's
+`tekken.json` format. A checkpoint of that type that ships only a Hugging Face `tokenizer.json`, such as
+Nemotron 3 Embed 1B (`ministral3`), cannot load it.
+
+Fix: load the checkpoint's Hugging Face tokenizer with `tokenizer_backend: "nemo_wrapped_auto"`:
+- **Embedding and reranker training and mining:** already the default, so remove any `tokenizer_backend: "nemo_auto"` from the job or the `retrieval-prepare` spec.
+- **`sft` or `distillation` on such a checkpoint:** set `training.tokenizer_backend: "nemo_wrapped_auto"`.
+
+Details in `hyperparameters-automodel.md` § **Tokenizer backend**.
+
 ## CLI quick reference
 
 Shared:
@@ -305,7 +326,7 @@ Shared:
 | Action | Command |
 |--------|---------|
 | Execution profiles | `nemo jobs list-execution-profiles -f json` |
-| Create dataset fileset | `nemo files filesets create <name> --workspace default --purpose dataset` (a new name when the data changes: `SKILL.md` § **Workflow** step 2) |
+| Create dataset fileset | `nemo files filesets create <name> --workspace default --purpose dataset` (a new name when the data changes: `SKILL.md` § **Workflow** step 1) |
 | Create HF weights fileset (public) | `nemo files filesets create <name> --workspace default --purpose model --exist-ok --storage '{"type":"huggingface","repo_id":"<repo>","repo_type":"model","revision":"main"}'` |
 | Create HF weights fileset (gated) | Same as above plus `"token_secret":"hf-token"` — see § **Gated HuggingFace models** |
 | Upload | `nemo files upload <local> <fileset> --workspace default --remote-path train.jsonl` |

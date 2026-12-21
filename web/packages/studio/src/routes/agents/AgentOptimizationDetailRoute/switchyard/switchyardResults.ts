@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { asNonEmptyString } from '@nemo/common/src/utils/asString';
 import { isPlainObject } from '@nemo/common/src/utils/isPlainObject';
 import type { RoutingStrategyId } from '@studio/routes/agents/AgentDetailRoute/optimizations/SwitchyardOptimizationForm/formValues';
 import {
@@ -35,9 +36,6 @@ export interface SwitchyardResults {
   location: { workspace: string; fileset: string };
 }
 
-const asString = (value: unknown): string | undefined =>
-  typeof value === 'string' && value ? value : undefined;
-
 /** The index's `agent_config` is a file name beside the index itself. */
 const siblingPath = (indexPath: string, fileName: string): string => {
   const slash = indexPath.lastIndexOf('/');
@@ -51,23 +49,29 @@ export const parseSwitchyardIndex = (
   fallbackWorkspace: string
 ): SwitchyardResults => {
   const raw: unknown = JSON.parse(text);
-  if (!isPlainObject(raw)) throw new Error(`${SWITCHYARD_INDEX_FILE} is not a JSON object.`);
+  if (!isPlainObject(raw)) {
+    throw new Error(`${SWITCHYARD_INDEX_FILE} is not a JSON object.`);
+  }
 
   const combinations = Array.isArray(raw.combinations) ? raw.combinations : [];
   const routes = combinations.flatMap<SwitchyardRoute>((entry) => {
-    if (!isPlainObject(entry)) return [];
-    const virtualModel = asString(entry.virtual_model);
-    const capable = asString(entry.capable);
-    const efficient = asString(entry.efficient);
-    if (!virtualModel || !capable || !efficient) return [];
-    const agentConfig = asString(entry.agent_config);
+    if (!isPlainObject(entry)) {
+      return [];
+    }
+    const virtualModel = asNonEmptyString(entry.virtual_model);
+    const capable = asNonEmptyString(entry.capable);
+    const efficient = asNonEmptyString(entry.efficient);
+    if (!virtualModel || !capable || !efficient) {
+      return [];
+    }
+    const agentConfig = asNonEmptyString(entry.agent_config);
     return [
       {
         virtualModel,
-        configType: asString(entry.config_type) ?? 'random_routing',
+        configType: asNonEmptyString(entry.config_type) ?? 'random_routing',
         capable,
         efficient,
-        judge: asString(entry.judge) ?? null,
+        judge: asNonEmptyString(entry.judge) ?? null,
         config: isPlainObject(entry.config) ? entry.config : {},
         agentConfigPath: agentConfig ? siblingPath(indexPath, agentConfig) : undefined,
       },
@@ -75,8 +79,8 @@ export const parseSwitchyardIndex = (
   });
 
   return {
-    agent: asString(raw.agent) ?? '',
-    workspace: asString(raw.workspace) ?? fallbackWorkspace,
+    agent: asNonEmptyString(raw.agent) ?? '',
+    workspace: asNonEmptyString(raw.workspace) ?? fallbackWorkspace,
     routes,
     location,
   };
@@ -90,7 +94,9 @@ export const fetchSwitchyardResults = async (
 ): Promise<SwitchyardResults | null> => {
   const located = await locateJobResultFiles(workspace, jobName, [SWITCHYARD_INDEX_FILE], signal);
   const indexPath = located?.paths[SWITCHYARD_INDEX_FILE];
-  if (!located || !indexPath) return null;
+  if (!located || !indexPath) {
+    return null;
+  }
 
   const location = { workspace: located.workspace, fileset: located.fileset };
   const text = await downloadText(location.workspace, location.fileset, indexPath, signal);
@@ -104,9 +110,13 @@ export const fetchRouteAgentConfig = async (
   signal?: AbortSignal
 ): Promise<Record<string, unknown>> => {
   const text = await downloadText(location.workspace, location.fileset, path, signal);
-  if (!text) throw new Error(`The agent config "${path}" is empty.`);
+  if (!text) {
+    throw new Error(`The agent config "${path}" is empty.`);
+  }
   const parsed: unknown = YAML.parse(text);
-  if (!isPlainObject(parsed)) throw new Error(`The agent config "${path}" is not a YAML mapping.`);
+  if (!isPlainObject(parsed)) {
+    throw new Error(`The agent config "${path}" is not a YAML mapping.`);
+  }
   return parsed;
 };
 

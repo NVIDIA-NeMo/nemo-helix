@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 
 import httpx
 import nhx_evals_sdk.inference as inference
+from nhx_evals_sdk.agent_eval.progress import TrialProgressListener, gather_or_cancel, tell
 from nhx_evals_sdk.agent_eval.results import AgentEvalResult, AgentEvalSummary, RunMetadata
 from nhx_evals_sdk.agent_eval.scores import (
     AgentEvalDiagnostic,
@@ -29,6 +30,7 @@ from nhx_evals_sdk.agent_eval.scores import (
     AgentEvalTaskScore,
     TRIAL_STATUS_DETAIL,
 )
+from nhx_evals_sdk.agent_eval.reward_keys import GYM_COUNT_AS_ZERO_KEY
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig, AgentEvalTask, as_base_task, _base_task_fields
 from nhx_evals_sdk.agent_eval.trials import (
     AgentEvalTarget,
@@ -67,10 +69,14 @@ from nhx_evals_sdk.execution.metric_execution import (
     run_sync,
 )
 from nhx_evals_sdk.resilience.target_runtime import measure_target_runtime
+from nhx_evals_sdk.execution.pipeline import wait_for_workers
 from nhx_evals_sdk.session import begin_evaluation_session
 from nhx_evals_sdk.execution.samples import build_metric_input
-from nhx_evals_sdk.inference import InferenceFn
+from nhx_evals_sdk.execution.scoring import find_token_budget_error, ignored_budget_error
+from nhx_evals_sdk.execution.values import EvaluationError, EvaluationPhase
+from nhx_evals_sdk.inference import InferenceFn, TokenBudgetExhaustedError
 from nhx_evals_sdk.metrics.protocol import Metric, MetricWithPreflight, validate_metric_result
+from nhx_evals_sdk.metrics.runner_rewards import GymRewardMetric
 from nhx_evals_sdk.metrics.utils import metric_type_name
 from nhx_evals_sdk.values import (
     Agent,
@@ -122,6 +128,7 @@ class AgentEvaluator:
         agent_inference_fn_factory: None = None,
         client: AsyncOpenAI | httpx.AsyncClient | None = None,
         default_headers: dict[str, str] | None = None,
+        progress: TrialProgressListener | None = None,
     ) -> None: ...
 
     @overload
@@ -132,6 +139,7 @@ class AgentEvaluator:
         agent_inference_fn_factory: AgentInferenceFnFactory,
         client: AsyncOpenAI | httpx.AsyncClient | None = None,
         default_headers: dict[str, str] | None = None,
+        progress: TrialProgressListener | None = None,
     ) -> None: ...
 
     def __init__(
@@ -141,6 +149,7 @@ class AgentEvaluator:
         agent_inference_fn_factory: AgentInferenceFnFactory | None = None,
         client: AsyncOpenAI | httpx.AsyncClient | None = None,
         default_headers: dict[str, str] | None = None,
+        progress: TrialProgressListener | None = None,
     ) -> None:
         """Configure runtime dependencies for live target generation.
 
@@ -153,6 +162,8 @@ class AgentEvaluator:
             client: Optional transport client matching the target type: ``AsyncOpenAI`` for
                 models or ``httpx.AsyncClient`` for agents.
             default_headers: Additional HTTP headers forwarded to live inference requests.
+            progress: Told how many trials a model or agent target will produce, then each as it finishes.
+                A runner target reports its own progress.
         """
         if inference_fn is not None and agent_inference_fn_factory is not None:
             raise ValueError("provide either inference_fn or agent_inference_fn_factory, not both")
@@ -160,6 +171,7 @@ class AgentEvaluator:
         self.agent_inference_fn_factory = agent_inference_fn_factory
         self.client = client
         self.default_headers = default_headers
+        self.progress = progress
 
     async def run(
         self,
@@ -177,6 +189,8 @@ class AgentEvaluator:
         task_list = list(tasks)
         if not task_list:
             raise ValueError("at least one task is required")
+        # A runner's scoring hook may add a task's metrics, or drop declared ones that it leaves nothing to score.
+        declared = {task.id for task in task_list if task.metrics}
 
         run_id = resolved_config.run_id or _new_run_id()
         runtime_config = resolved_config.model_copy(update={"run_id": run_id})
@@ -186,7 +200,7 @@ class AgentEvaluator:
         if trials is not None and target is not None:
             raise ValueError(seam_error)
 
-        async with begin_evaluation_session():
+        async with begin_evaluation_session(runtime_config.params):
             # Branch on which seam was supplied so the type checker narrows each of ``trials`` and
             # ``target`` to a concrete type without a cast. The final arm is the "neither" case.
             if trials is not None:
@@ -218,6 +232,9 @@ class AgentEvaluator:
             else:
                 # Runners may need subclass fields to execute; scoring and results use base tasks.
                 task_list = [as_base_task(task) for task in task_list]
+            for task in task_list:
+                if not task.metrics and task.id not in declared:
+                    raise ValueError(f"task {task.id!r} does not declare any metrics")
             scores = await self._score_trials(
                 tasks=task_list,
                 trials=trial_list,
@@ -273,10 +290,6 @@ class AgentEvaluator:
         # changes, including balanced swaps that regrouping alone cannot detect.
         trials_by_task = _trials_by_task(tasks, trials)
 
-        for task in tasks:
-            if not task.metrics:
-                raise ValueError(f"task {task.id!r} does not declare any metrics")
-
         await _preflight_task_metrics(tasks, trials_by_task)
 
         semaphore = asyncio.Semaphore(config.parallelism)
@@ -284,7 +297,10 @@ class AgentEvaluator:
         async def guarded_score(task: AgentEvalTask, trial: AgentEvalTrial, metric: Metric) -> AgentEvalTaskScore:
             async with semaphore:
                 row_index = task_index_by_id[task.id]
-                if trial.status == AgentEvalTrialStatus.FAILED:
+                # Gym can explicitly score a failure as zero. Other metrics still have no candidate to grade.
+                if trial.status == AgentEvalTrialStatus.FAILED and not (
+                    isinstance(metric, GymRewardMetric) and trial.metadata.get(GYM_COUNT_AS_ZERO_KEY) is True
+                ):
                     return _failed_metric_score(
                         run_id=run_id,
                         task=task,
@@ -309,7 +325,16 @@ class AgentEvaluator:
                         row_index=row_index,
                     )
                 except Exception as exc:
-                    if config.fail_fast:
+                    if budget_error := find_token_budget_error(exc):
+                        if not (isinstance(config.params, RunConfigOnline) and config.params.ignore_request_failure):
+                            raise EvaluationError(
+                                row_index,
+                                str(budget_error),
+                                phase=EvaluationPhase.METRIC_SCORING,
+                                metric_key=metric_type_name(metric),
+                            ) from budget_error
+                        exc = budget_error
+                    elif config.fail_fast:
                         raise
                     log.warning(
                         "metric %s failed for trial %r (task %r): %s",
@@ -327,14 +352,13 @@ class AgentEvaluator:
                         diagnostic=_exception_diagnostic(exc, metric_type_name(metric)),
                     )
 
-        return await asyncio.gather(
-            *[
-                guarded_score(task, trial, metric)
-                for task in tasks
-                for trial in trials_by_task.get(task.id, [])
-                for metric in task.metrics
-            ]
+        scores = (
+            guarded_score(task, trial, metric)
+            for task in tasks
+            for trial in trials_by_task.get(task.id, [])
+            for metric in task.metrics
         )
+        return await wait_for_workers(gather_or_cancel(scores))
 
     async def _generate_trials(
         self,
@@ -408,15 +432,34 @@ class AgentEvaluator:
                                 agent_eval_context=agent_eval_context,
                             )
                         except Exception as exc:
+                            budget_error = find_token_budget_error(exc)
                             if params.ignore_request_failure:
-                                return _failed_generation_trial(task, target, exc, runtime_sec=target_runtime.seconds)
+                                return _failed_generation_trial(
+                                    task, target, budget_error or exc, runtime_sec=target_runtime.seconds
+                                )
+                            if budget_error:
+                                raise EvaluationError(
+                                    index, str(budget_error), phase=EvaluationPhase.SAMPLE_GENERATION
+                                ) from budget_error
                             raise
                     return _trial_from_sample(task, target, sample, runtime_sec=target_runtime.seconds)
 
-            return await asyncio.gather(*(generate_one(index, task) for index, task in enumerate(tasks)))
+            async def generate_reporting(index: int, task: AgentEvalTask) -> AgentEvalTrial:
+                trial = await generate_one(index, task)
+                if self.progress is not None:
+                    await tell(self.progress.finished([trial]))
+                return trial
+
+            if self.progress is not None:
+                await tell(self.progress.planned(len(tasks)))
+            return await gather_or_cancel(generate_reporting(index, task) for index, task in enumerate(tasks))
         finally:
-            if close_client is not None:
-                await close_client()
+            try:
+                if close_client is not None:
+                    await close_client()
+            finally:
+                if self.progress is not None:
+                    await tell(self.progress.stopped())
 
 
 def _trials_by_task(
@@ -554,6 +597,8 @@ async def _generate_sample(
             prompt_template=prompt_template,
             params=model_params,
             inference_fn=model_inference_fn,
+            # _trial_from_sample uses reasoning_content when final text is absent.
+            allow_reasoning_fallback=True,
             client=client if isinstance(client, AsyncOpenAI) else None,
             preprocess_hooks=preprocess_hooks,
             postprocess_hooks=postprocess_hooks,
@@ -580,12 +625,15 @@ async def _generate_sample(
 def _trial_from_sample(
     task: AgentEvalTask, target: Model | Agent, sample: dict[str, Any], *, runtime_sec: float | None = None
 ) -> AgentEvalTrial:
+    trial_id = f"{task.id}:{target.name}"
     output_text = sample.get("output_text")
     if not (isinstance(output_text, str) and output_text.strip()):
         # Reasoning models that exhaust the token budget can return only
         # `reasoning_content` with empty `content`. Fall back to that text so the
         # trial stays scorable instead of being dropped as empty output.
-        output_text = _reasoning_content_fallback(sample.get("response"))
+        output_text = inference.reasoning_content_fallback(sample.get("response"))
+        if output_text is not None:
+            log.warning("Trial %r has no final answer. Using reasoning_content as the trial output.", trial_id)
     evidence = sample.get("evidence")
     if evidence is not None and not isinstance(evidence, CandidateEvidence):
         evidence = CandidateEvidence.model_validate(evidence)
@@ -618,7 +666,6 @@ def _trial_from_sample(
     invocation_metadata = sample.get("invocation_metadata")
     if not isinstance(invocation_metadata, dict):
         invocation_metadata = {}
-    trial_id = f"{task.id}:{target.name}"
 
     return AgentEvalTrial(
         id=trial_id,
@@ -725,22 +772,6 @@ def _warn_invalid_live_usage_counts(trial_id: str, usage: Mapping[str, Any]) -> 
             )
 
 
-def _reasoning_content_fallback(response: Any) -> str | None:
-    if not isinstance(response, dict):
-        return None
-    choices = response.get("choices")
-    if not isinstance(choices, list):
-        return None
-    for choice in choices:
-        message = choice.get("message") if isinstance(choice, dict) else None
-        if not isinstance(message, dict):
-            continue
-        reasoning = message.get("reasoning_content")
-        if isinstance(reasoning, str) and reasoning.strip():
-            return reasoning
-    return None
-
-
 def _failed_generation_trial(
     task: AgentEvalTask, target: Model | Agent, exc: Exception, *, runtime_sec: float | None = None
 ) -> AgentEvalTrial:
@@ -783,6 +814,15 @@ async def _score_metric(
         output_spec,
     )
     metric_type = metric_type_name(metric)
+    if message := ignored_budget_error(metric_result):
+        return _failed_metric_score(
+            run_id=run_id,
+            task=task,
+            trial=trial,
+            metric=metric,
+            row_index=row_index,
+            diagnostic=_exception_diagnostic(TokenBudgetExhaustedError(message), metric_type),
+        )
     return AgentEvalTaskScore(
         id=_score_id(run_id, task.id, trial.id, metric_type),
         run_id=run_id,
@@ -805,6 +845,8 @@ async def _score_metric(
         metadata={
             "row_index": row_index,
             "trial_metadata": trial.metadata,
+            # A failed trial can still emit a scalar Gym zero. Keep its status for omitted outputs.
+            **({TRIAL_STATUS_DETAIL: trial.status.value} if trial.status is AgentEvalTrialStatus.FAILED else {}),
         },
     )
 

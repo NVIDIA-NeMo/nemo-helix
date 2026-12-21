@@ -16,6 +16,7 @@ payload and calls the job with an explicit local ``JobContext``.
 from __future__ import annotations
 
 import io
+import logging
 import tarfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -395,6 +396,7 @@ class TestSyncRun:
 # ---------------------------------------------------------------------------
 
 _JOB_PAYLOAD = {
+    "id": "platform-job-original",
     "name": "audit-job-abc123",
     "workspace": "default",
     "status": "created",
@@ -577,7 +579,12 @@ async def test_async_run_resolves_names_and_calls_job_in_thread() -> None:
 # GarakJobResource
 # ---------------------------------------------------------------------------
 
-_STATUS_PAYLOAD = {"name": "audit-job-abc123", "status": "active", "workspace": "default"}
+_STATUS_PAYLOAD = {
+    "id": "platform-job-original",
+    "name": "audit-job-abc123",
+    "status": "active",
+    "workspace": "default",
+}
 
 
 def _make_tar_bytes() -> bytes:
@@ -588,6 +595,26 @@ def _make_tar_bytes() -> bytes:
         info.size = len(content)
         tar.addfile(info, io.BytesIO(content))
     return buf.getvalue()
+
+
+@pytest.fixture
+def wait_log_pages() -> list[MagicMock]:
+    # Warning captured from HelixTaskLoggingProvider with log_format="json".
+    platform_warning = (
+        '{"level": "warning", "logger": "nemo_garak.audit", "timestamp": "2026-12-09T20:20:03.146998Z", '
+        '"filename": "<string>", "func_name": "<module>", "lineno": 1, "message": "Processing probe"}'
+    )
+    entries = [
+        {"message": platform_warning},
+        {"message": "plain text"},
+        {"message": "{malformed"},
+        {"message": '{"message":"missing metadata"}'},
+        {"message": '{"logger":"nemo_garak","level":42,"message":"bad severity"}'},
+        {"message": '{"name":"other","levelname":"ERROR","message":"unrelated"}'},
+        {"message": None},
+    ]
+    legacy = {"message": 'prefix {"name":"nemo_garak.audit","levelname":"INFO","message":"Legacy record"}'}
+    return [_ok_response({"data": entries, "next_page": "page-2"}), _ok_response({"data": [legacy]})]
 
 
 class TestGarakJobResource:
@@ -617,7 +644,7 @@ class TestGarakJobResource:
 
     def test_get_job_status_hits_status_url(self) -> None:
         platform, resource = self._make_resource()
-        platform.http.get.return_value = _ok_response({"status": "active"})
+        platform.http.get.return_value = _ok_response({"id": "platform-job-original", "status": "active"})
 
         status = resource.get_job_status()
 
@@ -628,64 +655,64 @@ class TestGarakJobResource:
 
     def test_check_if_complete_returns_true_when_completed(self) -> None:
         platform, resource = self._make_resource()
-        platform.http.get.return_value = _ok_response({"status": "completed"})
+        platform.http.get.return_value = _ok_response({"id": "platform-job-original", "status": "completed"})
         assert resource.check_if_complete() is True
 
     def test_check_if_complete_returns_false_when_active(self) -> None:
         platform, resource = self._make_resource()
-        platform.http.get.return_value = _ok_response({"status": "active"})
+        platform.http.get.return_value = _ok_response({"id": "platform-job-original", "status": "active"})
         assert resource.check_if_complete() is False
 
     def test_check_if_complete_raises_when_requested(self) -> None:
         platform, resource = self._make_resource()
-        platform.http.get.return_value = _ok_response({"status": "error"})
+        platform.http.get.return_value = _ok_response({"id": "platform-job-original", "status": "error"})
         with pytest.raises(RuntimeError):
             resource.check_if_complete(raise_if_not_complete=True)
 
-    def test_wait_until_done_polls_until_completed(self) -> None:
+    def test_wait_until_done_polls_until_completed(
+        self, wait_log_pages: list[MagicMock], caplog: pytest.LogCaptureFixture
+    ) -> None:
         platform, resource = self._make_resource()
-        # Status sequence: active → completed; logs return empty pages each time.
-        status_responses = [
-            _ok_response({"status": "active"}),
-            _ok_response({"status": "active"}),
-            _ok_response({"status": "completed"}),
-        ]
-        logs_response = _ok_response({"data": [], "next_page": None})
-        platform.http.get.side_effect = (
-            status_responses[:1] + [logs_response, status_responses[1]] + [logs_response, status_responses[2]]
-        )
+        caplog.set_level(logging.INFO, logger="nemo_garak.sdk_resources.job_resources")
+        active = _ok_response({"id": "platform-job-original", "status": "active"})
+        completed = _ok_response({"id": "platform-job-original", "status": "completed"})
+        platform.http.get.side_effect = [active, *wait_log_pages, active, *wait_log_pages, completed]
 
         with patch("nemo_garak.sdk_resources.job_resources._pause"):
             resource.wait_until_done()
 
-        # Final status call resolves to "completed" — no RuntimeError raised.
+        assert [
+            (r.levelname, r.getMessage()) for r in caplog.records if r.name == "nemo_garak.sdk_resources.job_resources"
+        ] == [
+            ("WARNING", "Processing probe"),
+            ("INFO", "Legacy record"),
+            ("WARNING", "Audit job completed with warnings."),
+        ]
 
-    def test_wait_until_done_exits_on_terminal_failure(self) -> None:
+    @pytest.mark.parametrize("status", ["error", "cancelled"])
+    def test_wait_until_done_exits_on_terminal_failure(
+        self, status: str, wait_log_pages: list[MagicMock], caplog: pytest.LogCaptureFixture
+    ) -> None:
         platform, resource = self._make_resource()
-        status_responses = [
-            _ok_response({"status": "active"}),
-            _ok_response({"status": "error"}),
-        ]
-        logs_response = _ok_response({"data": [], "next_page": None})
-        platform.http.get.side_effect = [
-            status_responses[0],
-            logs_response,
-            status_responses[1],
-        ]
+        active = _ok_response({"id": "platform-job-original", "status": "active"})
+        terminal = _ok_response({"id": "platform-job-original", "status": status})
+        platform.http.get.side_effect = [active, *wait_log_pages, terminal, *wait_log_pages]
 
         with patch("nemo_garak.sdk_resources.job_resources._pause"):
-            resource.wait_until_done()  # must not raise — just logs error and returns
+            resource.wait_until_done()
+
+        assert f"Audit job terminated with status {status!r}." in caplog.messages
 
     def test_download_artifacts_raises_when_not_completed(self) -> None:
         platform, resource = self._make_resource()
-        platform.http.get.return_value = _ok_response({"status": "active"})
+        platform.http.get.return_value = _ok_response({"id": "platform-job-original", "status": "active"})
 
         with pytest.raises(RuntimeError, match="status 'active'"):
             resource.download_artifacts()
 
     def test_download_artifacts_extracts_tarball(self, tmp_path: Path) -> None:
         platform, resource = self._make_resource()
-        status_resp = _ok_response({"status": "completed"})
+        status_resp = _ok_response({"id": "platform-job-original", "status": "completed"})
         tar_resp = MagicMock(spec=httpx.Response)
         tar_resp.raise_for_status.return_value = None
         tar_resp.content = _make_tar_bytes()
@@ -695,7 +722,7 @@ class TestGarakJobResource:
 
         assert result == tmp_path
         platform.http.get.assert_called_with(
-            "http://test:8000/apis/garak/v2/workspaces/default/jobs/audit/audit-job-abc123/results/artifacts/download"
+            "http://test:8000/apis/garak/v2/workspaces/default/jobs/audit/platform-job-original/results/artifacts/download"
         )
 
     def test_poll_safe_returns_fallback_on_transient_error(self) -> None:
@@ -737,7 +764,7 @@ class TestAsyncGarakJobResource:
 
     async def test_get_job_status_hits_status_url(self) -> None:
         platform, resource = self._make_resource()
-        platform.http.get.return_value = _ok_response({"status": "completed"})
+        platform.http.get.return_value = _ok_response({"id": "platform-job-original", "status": "completed"})
 
         status = await resource.get_job_status()
 
@@ -748,40 +775,39 @@ class TestAsyncGarakJobResource:
 
     async def test_check_if_complete_returns_true_when_completed(self) -> None:
         platform, resource = self._make_resource()
-        platform.http.get.return_value = _ok_response({"status": "completed"})
+        platform.http.get.return_value = _ok_response({"id": "platform-job-original", "status": "completed"})
         assert await resource.check_if_complete() is True
 
     async def test_check_if_complete_raises_when_requested(self) -> None:
         platform, resource = self._make_resource()
-        platform.http.get.return_value = _ok_response({"status": "cancelled"})
+        platform.http.get.return_value = _ok_response({"id": "platform-job-original", "status": "cancelled"})
         with pytest.raises(RuntimeError):
             await resource.check_if_complete(raise_if_not_complete=True)
 
-    async def test_wait_until_done_polls_until_completed(self) -> None:
+    async def test_wait_until_done_polls_until_completed(
+        self, wait_log_pages: list[MagicMock], caplog: pytest.LogCaptureFixture
+    ) -> None:
         platform, resource = self._make_resource()
-        status_responses = [
-            _ok_response({"status": "active"}),
-            _ok_response({"status": "active"}),
-            _ok_response({"status": "completed"}),
-        ]
-        logs_response = _ok_response({"data": [], "next_page": None})
-        platform.http.get.side_effect = (
-            status_responses[:1] + [logs_response, status_responses[1]] + [logs_response, status_responses[2]]
-        )
+        active = _ok_response({"id": "platform-job-original", "status": "active"})
+        completed = _ok_response({"id": "platform-job-original", "status": "completed"})
+        platform.http.get.side_effect = [active, *wait_log_pages, active, *wait_log_pages, completed]
 
         with patch("nemo_garak.sdk_resources.job_resources._async_pause", new=AsyncMock()):
             await resource.wait_until_done()
 
+        assert caplog.messages.count("Processing probe") == 1
+        assert "Audit job completed with warnings." in caplog.messages
+
     async def test_download_artifacts_raises_when_not_completed(self) -> None:
         platform, resource = self._make_resource()
-        platform.http.get.return_value = _ok_response({"status": "pending"})
+        platform.http.get.return_value = _ok_response({"id": "platform-job-original", "status": "pending"})
 
         with pytest.raises(RuntimeError, match="status 'pending'"):
             await resource.download_artifacts()
 
     async def test_download_artifacts_extracts_tarball(self, tmp_path: Path) -> None:
         platform, resource = self._make_resource()
-        status_resp = _ok_response({"status": "completed"})
+        status_resp = _ok_response({"id": "platform-job-original", "status": "completed"})
         tar_resp = MagicMock(spec=httpx.Response)
         tar_resp.raise_for_status.return_value = None
         tar_resp.content = _make_tar_bytes()

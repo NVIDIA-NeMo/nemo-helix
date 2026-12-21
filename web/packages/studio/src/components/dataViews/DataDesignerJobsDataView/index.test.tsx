@@ -3,11 +3,8 @@
 
 import { ENTITY_EMPTY_STATES } from '@nemo/common/src/components/EntityEmptyState/registry';
 import { getDataDesignerListCreateJobsQueryKey } from '@nemo/sdk/generated/data-designer/data-designer';
-import {
-  type CreateJob,
-  type CreateJobsPage,
-  HelixJobStatus,
-} from '@nemo/sdk/generated/data-designer/schema';
+import type { CreateJob, CreateJobsPage } from '@nemo/sdk/generated/data-designer/schema';
+import { HelixJobStatus } from '@nemo/sdk/generated/data-designer/schema/HelixJobStatus';
 import { DataDesignerJobsDataView } from '@studio/components/dataViews/DataDesignerJobsDataView';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { ROUTES } from '@studio/constants/routes';
@@ -166,7 +163,7 @@ describe('DataDesignerJobsDataView', () => {
 
       const dialog = await openDialog(user);
 
-      expect(within(dialog).getByText(`Cancel ${JOB}`)).toBeInTheDocument();
+      expect(within(dialog).getByText(`Cancel Data Designer job '${JOB}'?`)).toBeInTheDocument();
       expect(counter.posts).toBe(0);
     });
 
@@ -187,34 +184,119 @@ describe('DataDesignerJobsDataView', () => {
       });
       const dialog = await openDialog(user);
 
-      await user.dblClick(within(dialog).getByRole('button', { name: 'Cancel Job' }));
+      await user.dblClick(within(dialog).getByRole('button', { name: 'Cancel Data Designer Job' }));
 
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
       expect(counter.posts).toBe(1);
     });
 
-    it('shows a 409 detail in the open dialog and closes after a successful retry', async () => {
-      let n = 0;
+    it('closes and shows a 409 detail as an error toast', async () => {
       const { user, counter } = await setup(HelixJobStatus.pending, () =>
-        ++n === 1
-          ? HttpResponse.json({ detail: 'Job is already finishing' }, { status: 409 })
-          : ok()
+        HttpResponse.json({ detail: 'Job is already finishing' }, { status: 409 })
       );
       const dialog = await openDialog(user);
 
-      await user.click(within(dialog).getByRole('button', { name: 'Cancel Job' }));
-      expect(await within(dialog).findByText('Job is already finishing')).toBeInTheDocument();
-      await user.click(within(dialog).getByRole('button', { name: 'Cancel Job' }));
+      await user.click(within(dialog).getByRole('button', { name: 'Cancel Data Designer Job' }));
+      expect(await screen.findByTestId('mock-toast-error')).toHaveTextContent(
+        'Job is already finishing'
+      );
 
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-      expect(counter.posts).toBe(2);
+      expect(counter.posts).toBe(1);
     });
 
-    it('shows no Cancel item for a completed job', async () => {
-      await setup(HelixJobStatus.completed, ok);
+    it.each([HelixJobStatus.completed, HelixJobStatus.creation_pending])(
+      'shows Delete and no Cancel item for a %s job',
+      async (status) => {
+        await setup(status, ok);
 
-      await screen.findByRole('menuitem', { name: /clone/i });
-      expect(screen.queryByRole('menuitem', { name: 'Cancel' })).not.toBeInTheDocument();
+        expect(await screen.findByRole('menuitem', { name: 'Delete' })).toBeInTheDocument();
+        expect(screen.queryByRole('menuitem', { name: 'Cancel' })).not.toBeInTheDocument();
+      }
+    );
+
+    it.each([HelixJobStatus.active, HelixJobStatus.queued, HelixJobStatus.paused])(
+      'shows Cancel and no Delete item for a %s job',
+      async (status) => {
+        await setup(status, ok);
+
+        expect(await screen.findByRole('menuitem', { name: 'Cancel' })).toBeInTheDocument();
+        expect(screen.queryByRole('menuitem', { name: 'Delete' })).not.toBeInTheDocument();
+      }
+    );
+  });
+
+  describe('delete confirmation', () => {
+    const DELETE_URL = `${PLATFORM_BASE_URL}/apis/data-designer/v2/workspaces/:workspace/jobs/create/:name`;
+    const DESCRIPTION_ONE = "The job is removed from this workspace and can't be restored.";
+    const DESCRIPTION_MANY = "The jobs are removed from this workspace and can't be restored.";
+
+    const setup = async (names: string[]) => {
+      const deleted: string[] = [];
+      server.use(
+        http.get(LIST_URL, () =>
+          HttpResponse.json(
+            makePage(names.map((name) => ({ ...makeJob(name), status: HelixJobStatus.completed })))
+          )
+        ),
+        http.delete(DELETE_URL, ({ params }) => {
+          deleted.push(String(params.name));
+          return new HttpResponse(null, { status: 204 });
+        })
+      );
+      const user = userEvent.setup();
+      renderComponent();
+      await screen.findByText(names[0], undefined, { timeout: XL_SELECTOR_TIMEOUT });
+      return { user, deleted };
+    };
+
+    const selectRow = async (user: UserEvent, index: number) => {
+      const rowCheckboxAt = () =>
+        screen.getAllByRole('checkbox', { name: /(De)?select row/i })[index];
+      await waitFor(() => expect(rowCheckboxAt()).toBeEnabled());
+      await user.click(rowCheckboxAt());
+      await waitFor(() => expect(rowCheckboxAt()).toBeChecked());
+    };
+
+    it('names the job from the row Delete action and deletes it on confirm', async () => {
+      const { user, deleted } = await setup(['delete-me']);
+      await user.click(screen.getAllByRole('button', { name: /actions/i })[0]);
+      await user.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+
+      const dialog = await screen.findByRole('dialog');
+      expect(
+        within(dialog).getByRole('heading', { name: "Delete Data Designer job 'delete-me'?" })
+      ).toBeInTheDocument();
+      expect(within(dialog).getByText(DESCRIPTION_ONE)).toBeInTheDocument();
+
+      await user.click(within(dialog).getByRole('button', { name: 'Delete Data Designer Job' }));
+
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      expect(deleted).toEqual(['delete-me']);
+      expect(await screen.findByTestId('mock-toast-success')).toHaveTextContent(
+        "Deleted Data Designer job 'delete-me'."
+      );
+    });
+
+    it('lists every selected job in the bulk dialog and deletes them all', async () => {
+      const { user, deleted } = await setup(['job-a', 'job-b']);
+      await screen.findByText('job-b');
+      await selectRow(user, 0);
+      await selectRow(user, 1);
+      await user.click(await screen.findByRole('button', { name: 'Delete selected jobs' }));
+
+      const dialog = await screen.findByRole('dialog');
+      expect(
+        within(dialog).getByRole('heading', { name: 'Delete 2 Data Designer jobs?' })
+      ).toBeInTheDocument();
+      expect(within(dialog).getByText(DESCRIPTION_MANY)).toBeInTheDocument();
+      expect(within(dialog).getByText('job-a')).toBeInTheDocument();
+      expect(within(dialog).getByText('job-b')).toBeInTheDocument();
+
+      await user.click(within(dialog).getByRole('button', { name: 'Delete 2 Data Designer Jobs' }));
+
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      expect([...deleted].sort()).toEqual(['job-a', 'job-b']);
     });
   });
 });

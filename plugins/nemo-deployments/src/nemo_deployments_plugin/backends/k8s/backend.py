@@ -19,6 +19,7 @@ from nemo_deployments_plugin.backends.base import (
 from nemo_deployments_plugin.backends.k8s.client import KubernetesClients
 from nemo_deployments_plugin.backends.k8s.config import K8sExecutorConfig
 from nemo_deployments_plugin.backends.labels import deployment_identity_labels
+from nemo_deployments_plugin.deployment_auth import resolve_deployment_auth_config
 from nemo_deployments_plugin.entities import Deployment, DeploymentConfig
 from nemo_deployments_plugin.secrets import SecretResolutionError, resolve_deployment_secret_env
 from nemo_helix_plugin.auth import AuthContext
@@ -94,7 +95,8 @@ class K8sDeploymentBackend(DeploymentBackend):
         return self._clients
 
     async def _load_deployment_config(self, workspace: str, config_name: str) -> DeploymentConfig:
-        return await self._entities.get(DeploymentConfig, config_name, workspace=workspace)
+        config = await self._entities.get(DeploymentConfig, config_name, workspace=workspace)
+        return resolve_deployment_auth_config(config)
 
     async def _load_deployment_context(
         self,

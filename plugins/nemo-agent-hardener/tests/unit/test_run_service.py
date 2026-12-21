@@ -12,17 +12,23 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 import yaml
 from _doubles import make_job_context, make_sdk
 from nemo_agent_hardener_plugin.config import AgentHardenerConfig
+from nemo_agent_hardener_plugin.entities import AgentHardenerManifest
 from nemo_agent_hardener_plugin.filesets import UploadedFileset
 from nemo_agent_hardener_plugin.jobs import _common, artifacts, benign_suite, execution
 from nemo_agent_hardener_plugin.jobs import manifest as manifest_mod
 from nemo_agent_hardener_plugin.jobs import run as run_module
-from nemo_agent_hardener_plugin.jobs.errors import AgentHardenerRunError
+from nemo_agent_hardener_plugin.jobs.errors import CATEGORY_MANIFEST, AgentHardenerRunError
+from nemo_agent_hardener_plugin.jobs.records import _manifest_models, _manifest_rounds
 from nemo_helix_plugin.client.client import NemoClient
+from nemo_helix_plugin.client.errors import PermissionDeniedError
 from nemo_helix_plugin.job_context import JobContext
+
+pytestmark = pytest.mark.usefixtures("no_provisioned_inference_key")
 
 
 def _provisioned_config(tmp_path: Path) -> AgentHardenerConfig:
@@ -237,6 +243,58 @@ def test_native_process_boundary_scrubs_platform_auth_without_mutating_caller(
     assert supplied == {**_PLATFORM_AUTH_ENV, **_NATIVE_RUNTIME_ENV}
 
 
+def test_the_complete_agent_hardener_log_is_saved_as_a_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    saved: dict[str, str] = {}
+
+    def on_save(name: str, path: Path) -> SimpleNamespace:
+        saved[name] = Path(path).read_text(encoding="utf-8")
+        return SimpleNamespace(model_dump=lambda: {"name": name})
+
+    ctx = make_job_context(tmp_path, on_save=on_save)
+    stale = ctx.storage.persistent / "agent-hardener-full.log"
+    stale.parent.mkdir(parents=True, exist_ok=True)
+    stale.write_text("an earlier command's log", encoding="utf-8")
+
+    def write_full_log(_cmd, env, *_args, **_kwargs):
+        Path(env["AGENT_HARDENER_LOG_FILE"]).write_text("Traceback (most recent call last): ...", encoding="utf-8")
+        return SimpleNamespace(returncode=0), "", None
+
+    monkeypatch.setattr(run_module._common, "execute", write_full_log)
+
+    *_rest, full_log_ref = execution._run_agent_hardener(
+        ["agent-hardener", "run"],
+        {},
+        ctx.storage.persistent / "agent-hardener.log",
+        ctx,
+        artifact_name="agent-hardener-log",
+    )
+
+    assert saved == {"agent-hardener-log-full": "Traceback (most recent call last): ..."}  # not the stale one
+    assert run_module._results(execution.RunOutcome("completed", 0, full_log_ref=full_log_ref)) == {
+        "agent-hardener-log-full": full_log_ref.model_dump()
+    }
+
+
+def test_no_complete_log_or_a_failed_upload_never_costs_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx = _ctx(tmp_path)
+    log_path = ctx.storage.persistent / "agent-hardener.log"
+    monkeypatch.setattr(
+        run_module._common, "execute", lambda *_a, **_k: (SimpleNamespace(returncode=0), "", None)
+    )  # an agent-hardener that predates AGENT_HARDENER_LOG_FILE writes nothing
+    assert execution._run_agent_hardener(["agent-hardener", "run"], {}, log_path, ctx, artifact_name="x")[-1] is None
+
+    full_log = log_path.with_name("agent-hardener-full.log")
+    full_log.write_text("log", encoding="utf-8")
+
+    def broken_save(*_args, **_kwargs):
+        raise OSError("fileset unavailable")
+
+    monkeypatch.setattr(ctx.results, "save", broken_save)
+    assert execution._save_full_log(full_log, ctx, "agent-hardener-log-full") is None
+
+
 def test_war_game_generated_victim_env_cannot_reload_platform_identity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -388,6 +446,8 @@ async def test_compile_builds_subprocess_step_carrying_the_spec() -> None:
         "defense_policy": None,
         "source_run": None,
         "models": None,
+        "pinned_models": None,
+        "pinned_secret_refs": {},
     }
 
 
@@ -397,7 +457,7 @@ async def test_compile_precreates_run_record_for_service_manifest() -> None:
     class FakeEntityClient:
         async def get(self, _entity_type: Any, *, name: str, workspace: str) -> Any:
             assert name == "m1"
-            return SimpleNamespace(agent="default/clockbot", port=8000)
+            return AgentHardenerManifest(name=name, workspace=workspace, agent="default/clockbot", port=8000)
 
         async def create(self, entity: Any) -> Any:
             created["entity"] = entity
@@ -423,11 +483,15 @@ async def test_compile_skips_precreation_when_generating_suite() -> None:
     job_spec = await run_module.AgentHardenerRunJob.compile(
         workspace="default",
         spec=spec,
-        entity_client=SimpleNamespace(get=_fail, create=_fail),
+        entity_client=SimpleNamespace(get=_saved_manifest, create=_fail),
         job_name="job-1",
         async_sdk=None,
     )
     assert "run_name" not in list(job_spec["steps"])[0]["config"]
+
+
+async def _saved_manifest(_entity_type: Any, *, name: str, workspace: str) -> AgentHardenerManifest:
+    return AgentHardenerManifest(name=name, workspace=workspace)
 
 
 def test_materialize_manifest_writes_yaml_from_agent_ref(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -444,6 +508,32 @@ def test_materialize_manifest_writes_yaml_from_agent_ref(tmp_path: Path, monkeyp
 
     assert path.endswith("agent-hardener.yaml")
     assert "clockbot" in (tmp_path / "agent-hardener.yaml").read_text(encoding="utf-8")
+
+
+def test_materialize_saved_manifest_sends_workload_bearer_to_hardener(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def manifest_response(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        assert request.url.path == "/apis/agent-hardener/v2/workspaces/default/manifests/saved"
+        assert request.headers["Authorization"] == "Bearer workload-token"
+        return httpx.Response(
+            200,
+            json={
+                "name": "saved",
+                "workspace": "default",
+                "agent": "default/clockbot",
+                "agent_fileset": "default/agent-bundle",
+                "manifest_yaml": "agent:\n  name: clockbot\n",
+            },
+        )
+
+    monkeypatch.setattr(manifest_mod, "download_and_extract_project", lambda *_a, **_k: tmp_path / "bundle")
+    with httpx.Client(transport=httpx.MockTransport(manifest_response)) as transport:
+        client = NemoClient(base_url="https://testserver", auth="workload-token", http_client=transport)
+        path = manifest_mod._materialize_manifest(client, "saved", make_job_context(tmp_path))
+
+    assert yaml.safe_load(Path(path).read_text(encoding="utf-8"))["agent"]["name"] == "clockbot"
 
 
 def test_materialize_manifest_needs_sdk(tmp_path: Path) -> None:
@@ -489,15 +579,21 @@ def _capturing_sdk() -> tuple[NemoClient, list[dict[str, Any]]]:
     return make_sdk(entities), captured
 
 
-def test_run_boundary_records_classified_subprocess_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+# "defenders_failed" is an agent-hardener category Helix has no entry for: it must pass through, not degrade.
+@pytest.mark.parametrize("category", ["sandbox", "defenders_failed"])
+def test_run_boundary_records_classified_subprocess_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, category: str
+) -> None:
     manifest = tmp_path / "agent-hardener.yaml"
     manifest.write_text("agent:\n  name: clockbot\n  port: 1\n", encoding="utf-8")
     monkeypatch.setattr(run_module.AgentHardenerConfig, "get", lambda: _provisioned_config(tmp_path))
 
-    def failing_execute(_cmd, env, _log_path, _ctx, *, artifact_name):  # noqa: ANN001, ANN202 - test stub
-        # agent-hardener writes a structured cause to the error file, then exits non-zero.
+    def failing_execute(
+        _cmd: list[str], env: dict[str, str], _log_path: Path, _ctx: JobContext, *, artifact_name: str
+    ) -> tuple[SimpleNamespace, str, None]:
+        # agent-hardener's run-error.json schema (agent_hardener.errors.write_run_error), then a non-zero exit.
         Path(env["AGENT_HARDENER_ERROR_FILE"]).write_text(
-            json.dumps({"category": "sandbox", "message": "docker down", "remediation": "start docker"}),
+            json.dumps({"category": category, "message": "it broke", "remediation": "do this", "stack": "trace"}),
             encoding="utf-8",
         )
         return SimpleNamespace(returncode=1), "log", None
@@ -505,16 +601,20 @@ def test_run_boundary_records_classified_subprocess_failure(tmp_path: Path, monk
     monkeypatch.setattr(run_module._common, "execute", failing_execute)
     sdk, captured = _capturing_sdk()
     job = run_module.AgentHardenerRunJob()
-    monkeypatch.setattr(job, "report_progress", lambda *a, **k: None)
+    progress: list[dict[str, Any]] = []
+    monkeypatch.setattr(job, "report_progress", lambda *_a, **k: progress.append(k))
 
     result = job.run({"config": str(manifest)}, ctx=_ctx(tmp_path), sdk=sdk)
 
     assert result["status"] == "failed"
-    assert result["error"]["category"] == "sandbox"
-    assert "docker down" in result["error"]["message"]
+    assert result["error"]["category"] == category
     assert captured[-1]["status"] == "failed"
-    assert captured[-1]["error_category"] == "sandbox"
-    assert captured[-1]["error_remediation"] == "start docker"
+    assert captured[-1]["error_category"] == category
+    assert captured[-1]["error_remediation"] == "do this"
+    # error_details is what Studio's endedJobFailure renders: the cause and its fix, not a generic failure.
+    assert progress[-1]["status"] == "failed"
+    details = progress[-1]["details"]
+    assert (details["type"], details["message"], details["remediation"]) == (category, "it broke", "do this")
 
 
 def test_failure_preserves_the_precreated_agent_and_port(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -883,13 +983,16 @@ def test_explicit_garak_report_dir_uses_an_invocation_unique_prefix(
     assert uploaded == [own_hitlog]
 
 
-def test_unscoped_capture_fails_closed_and_cleanup_removes_private_manifest(tmp_path: Path) -> None:
+def test_unscopable_capture_fails_the_run_and_cleanup_removes_private_manifest(tmp_path: Path) -> None:
+    """Running unscoped would publish nothing, or another job's outputs, so it fails as a manifest problem."""
     bad_manifest = tmp_path / "bad.yaml"
     bad_manifest.write_text("- not\n- a mapping\n", encoding="utf-8")
     capture = artifacts.ArtifactCapture()
-    assert artifacts._prepare_artifact_capture(capture, str(bad_manifest)) == str(bad_manifest)
+    with pytest.raises(AgentHardenerRunError) as raised:
+        artifacts._prepare_artifact_capture(capture, str(bad_manifest))
+    assert raised.value.category == CATEGORY_MANIFEST
     assert capture.run_dir is None
-    assert artifacts._save_hitlog_fileset(object(), "default", capture) == ""
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["bad.yaml"]
 
     manifest = tmp_path / "agent-hardener.yaml"
     manifest.write_text("agent:\n  name: clockbot\n", encoding="utf-8")
@@ -1023,7 +1126,7 @@ def test_selected_defenders_match_agent_hardeners_own_defaults() -> None:
     implementations = {key: entry["implementation"] for key, entry in manifest_mod.DEFENDER_ENTRIES.items()}
 
     assert implementations["openshell"].startswith("agent_hardener.agents.defenders.openshell_defender_v2")
-    assert implementations["guardrails"].startswith("agent_hardener.agents.defenders.guardrails_defender_v2")
+    assert implementations["guardrails"] == "agent_hardener.agents.defenders.guardrails_defender:run"
 
 
 def test_apply_manifest_overrides_applies_explicit_port_only() -> None:
@@ -1286,12 +1389,12 @@ def test_frozen_manifest_takes_the_current_gateway_route(tmp_path: Path, monkeyp
 
 def test_legacy_manifest_re_resolves_then_freezes_itself(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Manifests made before freezing keep working, and upgrade on their first run — no user action."""
-    record = SimpleNamespace(data={"agent": "default/clockbot"})  # no agent_fileset
+    record = SimpleNamespace(id="manifest-id", db_version=4, data={"agent": "default/clockbot"})  # no agent_fileset
     updated: dict[str, Any] = {}
     sdk = SimpleNamespace(
         entities=SimpleNamespace(
             get_entity_by_name=lambda **_k: record,
-            update_entity_by_name=lambda **kw: updated.update(kw),
+            update_entity_by_id=lambda **kw: updated.update(kw),
         )
     )
     seen = _capture_resolve(monkeypatch)
@@ -1304,9 +1407,13 @@ def test_legacy_manifest_re_resolves_then_freezes_itself(tmp_path: Path, monkeyp
     manifest_mod._materialize_manifest(sdk, "clockbot-hardening", make_job_context(tmp_path))
 
     assert seen != {}, "the legacy path still resolves"
-    assert updated["data"]["agent_fileset"] == "default/new-fs"
-    assert updated["data"]["agent_fileset_id"] == "scaffold-id"
-    assert updated["data"]["manifest_yaml"]
+    assert updated["entity_id"] == "manifest-id"
+    assert updated["workspace"] == "default"
+    assert updated["entity_type"] == manifest_mod.AGENT_HARDENER_MANIFEST_TYPE
+    assert updated["body"].expected_db_version == 4
+    assert updated["body"].data["agent_fileset"] == "default/new-fs"
+    assert updated["body"].data["agent_fileset_id"] == "scaffold-id"
+    assert updated["body"].data["manifest_yaml"]
 
 
 def test_legacy_upgrade_failure_does_not_fail_the_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1673,6 +1780,18 @@ def test_manifest_secret_values_let_explicit_refs_win_over_the_deployments(
     assert ("default", "deployed") not in lookups
 
 
+def test_manifest_secret_values_are_the_refs_pinned_at_submit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A manifest edited while the job was queued is not read: the step's grant covers only the pinned refs."""
+    sdk = _agent_manifest_sdk(secret_refs={"SHARED": "ws2/edited-after-submit"})
+    _fake_secret_store(monkeypatch, {"ws2/explicit": "vx", "ws2/edited-after-submit": "wrong"})
+
+    values = manifest_mod._manifest_secret_values(
+        sdk, "m1", make_job_context(tmp_path), pinned_refs={"SHARED": "ws2/explicit"}
+    )
+
+    assert values == {"SHARED": "vx"}
+
+
 def test_manifest_secret_values_are_empty_without_refs(tmp_path: Path) -> None:
     assert manifest_mod._manifest_secret_values(_agent_manifest_sdk(), "m1", make_job_context(tmp_path)) == {}
 
@@ -1695,3 +1814,61 @@ def test_manifest_secrets_land_in_the_victim_dotenv(tmp_path: Path, monkeypatch:
     job.run({"manifest_id": "m1"}, ctx=_ctx(tmp_path), sdk=sdk)
 
     assert f"REMOTE_TOKEN={_SECRET_VALUE}" in (tmp_path / ".env").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("config", "expected_models"),
+    [
+        ({"manifest_id": "m1", "pinned_models": None}, {}),
+        ({"manifest_id": "m1", "pinned_models": {"safety": {"model": "pinned/guard"}}}, None),
+        ({"manifest_id": "m1"}, "absent"),
+    ],
+    ids=["pinned-none", "pinned", "compiled-before-pinning"],
+)
+def test_a_run_with_pinned_models_ignores_models_added_to_the_manifest_later(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: dict[str, Any], expected_models: object
+) -> None:
+    """A safety model added to the manifest while the job was queued must not become the run's judge."""
+    manifest = _manifest_with_secret(tmp_path)
+    overrides: dict[str, Any] = {}
+
+    def materialize(_sdk: Any, _manifest_id: str, _ctx: Any, config_overrides: dict[str, Any]) -> str:
+        overrides.update(config_overrides)
+        return str(manifest)
+
+    monkeypatch.setattr(run_module.AgentHardenerConfig, "get", lambda: _provisioned_config(tmp_path))
+    monkeypatch.setattr(run_module._common, "resolve_model_key", lambda *_a, **_k: None)
+    monkeypatch.setattr(run_module._common, "build_model_env", lambda *_a, **_k: {})
+    monkeypatch.setattr(run_module, "_manifest_models", lambda *_a: {"safety": {"model": "added/later"}})
+    monkeypatch.setattr(run_module, "_materialize_manifest", materialize)
+    monkeypatch.setattr(run_module, "_agent_staleness_warning", lambda *_a: None)
+    monkeypatch.setattr(run_module, "_manifest_secret_values", lambda *_a: {})
+    monkeypatch.setattr(run_module, "_cached_benign_suite", lambda *_a: [])
+    monkeypatch.setattr(run_module, "_manifest_rounds", lambda *_a: 1)
+    monkeypatch.setattr(run_module, "_run_one_shot", lambda *_a, **_k: execution.RunOutcome("completed", 0))
+    sdk, _ = _capturing_sdk()
+    job = run_module.AgentHardenerRunJob()
+    monkeypatch.setattr(job, "report_progress", lambda *a, **k: None)
+
+    job.run(config, ctx=_ctx(tmp_path), sdk=sdk)
+
+    if expected_models == "absent":
+        assert overrides["models"]["safety"]["model"] == "added/later"
+    elif expected_models is None:
+        assert overrides["models"]["safety"]["model"] == "pinned/guard"
+    else:
+        assert overrides["models"] == expected_models
+
+
+@pytest.mark.parametrize("read", [_manifest_rounds, _manifest_models])
+def test_an_unreadable_manifest_fails_the_run_instead_of_using_defaults(tmp_path: Path, read: Any) -> None:
+    """A refused read must not quietly run one round or agent-hardener's default models."""
+
+    def refuse_manifest(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/apis/agent-hardener/v2/workspaces/default/manifests/m"
+        return httpx.Response(403, json={"detail": "Manifest read denied"})
+
+    with httpx.Client(transport=httpx.MockTransport(refuse_manifest)) as transport:
+        client = NemoClient(base_url="https://testserver", auth="workload-token", http_client=transport)
+        with pytest.raises(PermissionDeniedError):
+            read(client, "m", make_job_context(tmp_path))

@@ -8,17 +8,20 @@ How a build runs is set here, never in the request.
 
 from __future__ import annotations
 
-from typing import Any, ClassVar, Self
+import logging
+from typing import Any, ClassVar, Literal, Self
 
 from nemo_builder_plugin.identity import (
     PLATFORM_PATTERN,
     ImageIdentityError,
+    Platform,
     normalize_registry,
     platform_name,
     validate_registry_host,
     validate_repository,
 )
 from nemo_helix_plugin.config import NemoConfig
+from nemo_helix_plugin.refs import parse_entity_ref
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -28,6 +31,25 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+
+logger = logging.getLogger(__name__)
+
+
+def _registry_host(value: str) -> str:
+    if "/" in value:
+        raise ValueError(f"registry must be a host without a path, got {value!r}; the path goes in the repository")
+    try:
+        return validate_registry_host(value)
+    except ImageIdentityError as exc:
+        raise ValueError(f"registry must be a host, optionally with a port, got {value!r}") from exc
+
+
+def _secret_ref(value: str | None) -> str | None:
+    """Refuse a platform secret name Jobs can't resolve: ``name`` (the submitting workspace's) or ``workspace/name``."""
+    if value is not None:
+        # The placeholder workspace only lets a bare name parse; the submitting workspace is known at submit.
+        parse_entity_ref(value, default_workspace="submitting-workspace")
+    return value
 
 
 class SandboxConfig(BaseModel):
@@ -62,12 +84,74 @@ class SandboxConfig(BaseModel):
     )
 
 
+class RemoteConfig(BaseModel):
+    """A build service outside the cluster, with `backend: remote`. The builder names no service: the step
+    image holds its client, and `settings` holds what that client needs."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    registry: str = Field(description="Host of the registry the service publishes every image to.")
+    repository: str = Field(description="The one repository, on `registry`, the service publishes every image to.")
+    profile: str = Field(description="The Jobs execution profile, provider `cpu`, the build step runs on.")
+    image: str = Field(description="The step image: it holds the service's client and calls `step_main`.")
+    command: list[str] = Field(min_length=1, description="The step image's command.")
+    credential_secret: str | None = Field(
+        default=None,
+        min_length=1,
+        description=(
+            "The platform secret holding the service's credential, which the step gets in its environment: "
+            "`<workspace>/<name>`, or a bare name read from the submitting workspace. Null for a step that uses its "
+            "own identity, such as Workload Identity."
+        ),
+    )
+    per_workspace: bool = Field(
+        default=True,
+        description=(
+            "Publish each image under `<repository>/<workspace>/<set>/<name>`, as the in-cluster backend does, so "
+            "registry access can be granted per workspace. Set false for a service that publishes only to "
+            "`repository` itself: every workspace's images then share it, told apart by tag."
+        ),
+    )
+    platforms: list[str] = Field(
+        default_factory=lambda: ["linux/amd64"], min_length=1, description="The platforms the service builds."
+    )
+    build_timeout_seconds: int = Field(
+        default=1800, gt=0, description="How long one image may build before the step cancels it."
+    )
+    settings: dict[str, str] = Field(
+        default_factory=dict,
+        description="Passed unread to the service's client: an endpoint, project or bucket, say. Never a secret.",
+    )
+
+    _registry = field_validator("registry")(_registry_host)
+    _credential_secret = field_validator("credential_secret")(_secret_ref)
+
+    @field_validator("repository")
+    @classmethod
+    def _repository_is_a_path(cls, value: str) -> str:
+        return validate_repository(value.strip("/"))
+
+    @field_validator("platforms")
+    @classmethod
+    def _platform_names(cls, value: list[str]) -> list[str]:
+        return list(dict.fromkeys(str(Platform.parse(platform)) for platform in value))
+
+
 class BuilderConfig(NemoConfig):
-    """Configuration for in-cluster container image builds."""
+    """Configuration for container image builds, in this cluster or by a remote build service."""
 
     plugin_name: ClassVar[str] = "builder"
-    plugin_description: ClassVar[str] = "In-cluster container image builds for NeMo Helix."
+    plugin_description: ClassVar[str] = (
+        "Container image builds for NeMo Helix, in-cluster or by a remote build service."
+    )
 
+    backend: Literal["in-cluster", "remote"] = Field(
+        default="in-cluster",
+        description="Where images are built: `in-cluster`, in sandboxes in this cluster; or `remote`, by the build service that `builder.remote` names.",
+    )
+    remote: RemoteConfig | None = Field(
+        default=None, description="The build service `backend: remote` uses. Unset refuses every remote submit."
+    )
     sandbox: SandboxConfig = Field(default_factory=SandboxConfig)
 
     fetch_profile: str = Field(
@@ -89,13 +173,10 @@ class BuilderConfig(NemoConfig):
 
     max_concurrent_builds: int | None = Field(
         default=None,
-        ge=1,
+        deprecated=True,
         description=(
-            "Most build jobs running at once, across every workspace. Set, every submit returns its images `queued`, "
-            "and the `builder-queue` controller starts each job, oldest first, while fewer than this many run. Size "
-            "it to the build namespace's ResourceQuota: each running build holds a sandbox plus a step pod. Null "
-            "skips the queue and creates every job as it is submitted; jobs the ResourceQuota then rejects fail "
-            "without a retry."
+            "Deprecated and ignored since 0.11: Jobs caps builds now. Set the build profiles' `max_active_jobs` "
+            "instead, which the Helm chart's `builder.maxConcurrentBuilds` does."
         ),
     )
 
@@ -139,16 +220,7 @@ class BuilderConfig(NemoConfig):
     @field_validator("registry")
     @classmethod
     def _registry_is_a_host(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        if "/" in value:
-            raise ValueError(
-                f"registry must be a host without a path, got {value!r}. Put the path in `repository_prefix`."
-            )
-        try:
-            return validate_registry_host(value)
-        except ImageIdentityError as exc:
-            raise ValueError(f"registry must be a host, optionally with a port, got {value!r}") from exc
+        return None if value is None else _registry_host(value)
 
     @field_validator("repository_prefix")
     @classmethod
@@ -209,6 +281,20 @@ class BuilderConfig(NemoConfig):
             "every image with. Its public half is what the workspace's images verify against. Null publishes "
             "images unsigned."
         ),
+    )
+
+    @model_validator(mode="after")
+    def _warn_max_concurrent_builds(self) -> Self:
+        # Read from the field set, not the attribute: reading a deprecated field warns on every read.
+        if "max_concurrent_builds" in self.model_fields_set:
+            logger.warning(
+                "builder.max_concurrent_builds is deprecated and ignored: set the build profiles' max_active_jobs "
+                "instead (the Helm chart's builder.maxConcurrentBuilds does)"
+            )
+        return self
+
+    _secrets = field_validator("registry_username_secret", "registry_password_secret", "signing_key_secret")(
+        _secret_ref
     )
 
     @model_validator(mode="after")

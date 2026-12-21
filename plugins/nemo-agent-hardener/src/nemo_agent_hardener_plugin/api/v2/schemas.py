@@ -15,6 +15,7 @@ from nemo_helix_plugin.agent_hardener.types import (
     ApplyMitigationResponse,
     ComposeDefenseRequest,
     ComposeDefenseResponse,
+    ExecutionSettings,
     InspectAgentRequest,
     InspectAgentResponse,
     InspectProjectRequest,
@@ -23,6 +24,7 @@ from nemo_helix_plugin.agent_hardener.types import (
     ManifestInit,
     ManifestUpdate,
     RunFilter,
+    RunRecord,
     ValidateModelRequest,
     ValidateModelResponse,
 )
@@ -32,6 +34,7 @@ __all__ = [
     "ApplyMitigationResponse",
     "ComposeDefenseRequest",
     "ComposeDefenseResponse",
+    "ExecutionSettings",
     "InspectAgentRequest",
     "InspectAgentResponse",
     "InspectProjectRequest",
@@ -40,6 +43,7 @@ __all__ = [
     "ManifestInit",
     "ManifestUpdate",
     "RunFilter",
+    "RunRecord",
     "ValidateModelRequest",
     "ValidateModelResponse",
 ]

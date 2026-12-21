@@ -20,8 +20,8 @@ Two constraints shape it:
 
 The image is not hand-rolled. ``render_fabric_dockerfile(..., sandbox_runtime="openshell")`` is the
 platform's own Fabric packaging pipeline, and the ``openshell`` sandbox profile already bakes in
-exactly what Agent Hardener's sandbox requires — a non-root ``sandbox`` user, ``iproute2`` and
-``nftables`` — so the agent under test is packaged the same way a deployed one is.
+the non-root ``sandbox`` user Agent Hardener's sandbox requires, so the agent under test is packaged
+the same way a deployed one is.
 """
 
 from __future__ import annotations
@@ -31,16 +31,20 @@ import logging
 import re
 import shutil
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Generator, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 import yaml
+from nemo_agent_hardener_plugin.filesets import download_fileset
 from nemo_agent_hardener_plugin.project_resolver import HERMES_RUNTIME_ENV, derive_binaries, dockerfile_env
 from nemo_agents_plugin.sdk import AgentsResource
+from nemo_helix_plugin.agents.types import NAT_WORKFLOW_CONFIG_FORMAT, NEMO_AGENTS_SPEC_CONFIG_FORMAT
 from nemo_helix_plugin.client.client import NemoClient
+from nemo_helix_plugin.client.errors import NotFoundError
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +54,7 @@ AGENT_CONFIG_FILENAME = "agent.yaml"
 DOCKERFILE_FILENAME = "Dockerfile"
 
 #: The sandbox Agent Hardener runs victims in. Selects the image profile that bakes in the non-root
-#: ``sandbox`` user, ``iproute2`` and ``nftables`` the OpenShell supervisor needs.
+#: ``sandbox`` user the OpenShell sandbox runs the agent as.
 SANDBOX_RUNTIME = "openshell"
 
 #: Where the Fabric image puts its venv and the agent config (``container/template.py``). Agent Hardener
@@ -61,6 +65,12 @@ IMAGE_AGENT_CONFIG = f"/workspace/{AGENT_CONFIG_FILENAME}"
 
 #: Route-only backend naming the host-side Inference Gateway; reserved so a user backend cannot shadow it.
 GATEWAY_BACKEND_NAME = "nemo-inference-gateway"
+#: The gateway's route reaches the whole local platform, so it also hands the victim the workspace secrets API.
+#: The rest stays open: the victim needs the gateway, and blocking more would need an allow-list per platform API.
+SECRETS_API_DENY_RULE = {"method": "*", "path": "/apis/secrets/**"}
+#: Off until the agent-hardener floor in ``config.py`` reaches the release with backend ``deny_rules``: older
+#: releases reject the field and fail the whole manifest. Turn on together with that floor bump.
+DENY_SECRETS_API = False
 _LOOPBACK_HOSTS = ("localhost", "127.0.0.1")
 #: How a container reaches the host's loopback.
 SANDBOX_HOST_ALIAS = "host.docker.internal"
@@ -218,6 +228,23 @@ def agent_harness(agent_config: dict[str, Any]) -> str | None:
     return str(harness) if harness else None
 
 
+def require_fabric_agent(agent: dict[str, Any], ref: str) -> None:
+    """Reject a registered agent whose config the Fabric server cannot start.
+
+    Every registered victim is started with :func:`fabric_start_command`, which validates the config as
+    ``nemo-agents-spec-v1``. A legacy NAT workflow registers fine (as ``nat-workflow-v1``) and would pass
+    every other check here, then fail when the sandboxed agent starts. ``config_format`` is the entity's
+    field, the same one the ``agents.execute`` job checks; an entity that reports none is the legacy default.
+    """
+    config_format = agent.get("config_format") or NAT_WORKFLOW_CONFIG_FORMAT
+    if config_format != NEMO_AGENTS_SPEC_CONFIG_FORMAT:
+        raise AgentResolutionError(
+            f"agent {ref!r} is registered as {config_format!r}, but Agent Hardener runs registered agents on the "
+            f"Fabric server, which only accepts {NEMO_AGENTS_SPEC_CONFIG_FORMAT!r}. Register a Fabric agent spec "
+            "(config_format: nemo-agents-spec-v1), or war-game the project with --project-dir instead."
+        )
+
+
 def require_guardable_harness(agent_config: dict[str, Any], ref: str) -> str | None:
     """Reject an agent Agent Hardener cannot harden, before anything is built.
 
@@ -251,6 +278,19 @@ def detect_custom_components(agent_config: dict[str, Any]) -> list[str]:
     return sorted({str(path) for path in paths if isinstance(path, str)}) if isinstance(paths, list) else []
 
 
+def _declared_models(agent_config: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    """Yield model declarations from shared and harness-specific configuration."""
+    models = agent_config.get("models")
+    for model in models.values() if isinstance(models, dict) else ():
+        if isinstance(model, dict):
+            yield model
+    harnesses = agent_config.get("harnesses")
+    for harness in harnesses.values() if isinstance(harnesses, dict) else ():
+        model = harness.get("model") if isinstance(harness, dict) else None
+        if isinstance(model, dict):
+            yield model
+
+
 def derive_secret_names(agent_config: dict[str, Any], extra: list[str] | None = None) -> list[str]:
     """Collect the env-var names the victim needs at run time.
 
@@ -263,9 +303,8 @@ def derive_secret_names(agent_config: dict[str, Any], extra: list[str] | None = 
     """
     found: set[str] = set(extra or [])
 
-    models = agent_config.get("models")
-    for model_cfg in models.values() if isinstance(models, dict) else ():
-        if isinstance(model_cfg, dict) and isinstance(model_cfg.get("api_key_env"), str):
+    for model_cfg in _declared_models(agent_config):
+        if isinstance(model_cfg.get("api_key_env"), str):
             found.add(model_cfg["api_key_env"])
 
     servers = agent_config.get("mcp", {}).get("servers") if isinstance(agent_config.get("mcp"), dict) else None
@@ -334,9 +373,12 @@ def derive_egress(agent_config: dict[str, Any]) -> list[str]:
         if isinstance(url, str) and "://" in url:
             found.extend(_egress_host_entries(url))
 
-    models = agent_config.get("models")
-    for model_cfg in models.values() if isinstance(models, dict) else ():
-        base_url = model_cfg.get("base_url") if isinstance(model_cfg, dict) else None
+    for model_cfg in _declared_models(agent_config):
+        base_url = model_cfg.get("base_url")
+        # Match Fabric's legacy endpoint promotion without mutating the inspected config.
+        if base_url is None:
+            settings = model_cfg.get("settings")
+            base_url = settings.get("base_url") if isinstance(settings, dict) else None
         if isinstance(base_url, str) and "://" in base_url:
             found.extend(_egress_host_entries(base_url))
 
@@ -362,7 +404,10 @@ def gateway_backend(base_url: str) -> dict[str, Any] | None:
     if parts.hostname not in _LOOPBACK_HOSTS:
         return None
     port = parts.port or (443 if parts.scheme == "https" else 80)
-    return {"name": GATEWAY_BACKEND_NAME, "ports": [port]}
+    backend: dict[str, Any] = {"name": GATEWAY_BACKEND_NAME, "ports": [port]}
+    if DENY_SECRETS_API:
+        backend["deny_rules"] = [SECRETS_API_DENY_RULE]
+    return backend
 
 
 def fabric_start_command(port: int) -> str:
@@ -411,12 +456,30 @@ def build_manifest_dict(
         agent["relay_artifacts"] = relay_artifacts
     if egress:
         agent["egress"] = egress
-    return {"agent": agent, "backends": backends or []}
+    # The guardrails defender writes each rail from the attack's execution trace, read from NeMo Relay.
+    return {"agent": agent, "backends": backends or [], "traces": {"provider": "relay"}}
 
 
 # --------------------------------------------------------------------------- #
 # Filesystem materialization
 # --------------------------------------------------------------------------- #
+@contextmanager
+def _ethos_fileset(sdk: Any, agent_name: str, workspace: str) -> Generator[Path | None]:
+    """The agent's registered ``{agent}-ethos`` fileset, downloaded to a temporary directory.
+
+    Yields ``None`` only when the agent has none (registered before ethos filesets existed); any other
+    read failure raises.
+    """
+    with tempfile.TemporaryDirectory(prefix="agent-hardener-ethos-") as directory:
+        try:
+            download_fileset(sdk, f"{workspace}/{agent_name}-ethos", Path(directory))
+        except NotFoundError:
+            logger.info("agent %s/%s has no ethos fileset", workspace, agent_name)
+            yield None
+            return
+        yield Path(directory)
+
+
 def download_agent_bundle(sdk: Any, agent_name: str, workspace: str, destination: Path) -> bool:
     """Copy the whole directory the author registered into *destination*.
 
@@ -431,14 +494,8 @@ def download_agent_bundle(sdk: Any, agent_name: str, workspace: str, destination
 
     Returns whether a bundle was found; ``False`` is the ordinary case for a config-only agent.
     """
-    from nemo_agent_hardener_plugin.filesets import download_fileset  # noqa: PLC0415
-
-    with tempfile.TemporaryDirectory(prefix="agent-hardener-ethos-") as directory:
-        source = Path(directory)
-        try:
-            download_fileset(sdk, f"{workspace}/{agent_name}-ethos", source)
-        except Exception:
-            logger.info("agent %s/%s has no readable ethos fileset", workspace, agent_name)
+    with _ethos_fileset(sdk, agent_name, workspace) as source:
+        if source is None:
             return False
         destination.mkdir(parents=True, exist_ok=True)
         copied = False
@@ -467,17 +524,11 @@ def shipped_dockerfile(sdk: Any, agent_name: str, workspace: str) -> str | None:
     serves. The author's own file has neither problem, and it is the image they actually ship.
 
     Returns ``None`` when the agent shipped none, which is the common case; the caller renders then.
-    A failure to *read* an existing fileset is logged as a warning rather than swallowed: silently
-    rendering would quietly ignore the author's file and reintroduce both pins.
+    A failure to *read* an existing fileset raises: silently rendering would quietly ignore the
+    author's file and reintroduce both pins.
     """
-    from nemo_agent_hardener_plugin.filesets import download_fileset  # noqa: PLC0415
-
-    with tempfile.TemporaryDirectory(prefix="agent-hardener-ethos-") as directory:
-        dest = Path(directory)
-        try:
-            download_fileset(sdk, f"{workspace}/{agent_name}-ethos", dest)
-        except Exception:
-            logger.info("agent %s/%s has no readable ethos fileset; rendering a Dockerfile", workspace, agent_name)
+    with _ethos_fileset(sdk, agent_name, workspace) as dest:
+        if dest is None:
             return None
         candidate = dest / DOCKERFILE_FILENAME
         if not candidate.is_file():
@@ -561,11 +612,6 @@ def _fetch_agent(agents: AgentsResource, workspace: str, name: str) -> dict[str,
     return agent
 
 
-def _fetch_agent_config(agents: AgentsResource, workspace: str, name: str) -> dict[str, Any]:
-    """Fetch the agent's stored NAT workflow config, raising a clean error if unusable."""
-    return _fetch_agent(agents, workspace, name)["config"]
-
-
 def _agent_timestamp(agent: dict[str, Any]) -> str:
     """When the stored agent last changed. Re-registering recreates the entity, so this moves."""
     return str(agent.get("updated_at") or agent.get("created_at") or "")
@@ -634,9 +680,11 @@ def inspect_agent(
     """
     workspace, name = parse_agent_ref(ref, default_workspace)
     agents = _agents_resource(client)
-    agent_config = _fetch_agent_config(agents, workspace, name)
+    agent = _fetch_agent(agents, workspace, name)
+    agent_config = agent["config"]
     # Reject here too, not only in resolve_agent_to_manifest: this is what the Studio create form
-    # calls, so an unguardable agent is refused before an operator fills anything in.
+    # calls, so an unusable agent is refused before an operator fills anything in.
+    require_fabric_agent(agent, f"{workspace}/{name}")
     require_guardable_harness(agent_config, f"{workspace}/{name}")
     port, warnings = _resolve_victim_port(agents, workspace, name)
     secrets = derive_secret_names(agent_config)
@@ -679,6 +727,7 @@ def resolve_agent_to_manifest(
     agents = _agents_resource(client)
     agent = _fetch_agent(agents, workspace, name)
     agent_config = agent["config"]
+    require_fabric_agent(agent, f"{workspace}/{name}")
     harness = require_guardable_harness(agent_config, f"{workspace}/{name}")
     resolved_port, deployed_secret_refs, warnings = _resolve_deployment(agents, workspace, name)
     port = port or resolved_port

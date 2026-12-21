@@ -3,11 +3,17 @@
 
 """Merging task bundles gives the summary one run over the same tasks would."""
 
+import json
 from datetime import timedelta
+from hashlib import sha256
+from unittest.mock import AsyncMock
 
 import pytest
+from nemo_evals.jobs.attempt_tasks import frozen_tasks_bytes
 from nemo_evals.jobs.harbor_scoring import harbor_scoring_task
-from nemo_evals.taskset_runs.bundle_writer import load_task_bundle, merge_task_bundles
+from nemo_evals.taskset_runs import bundle_writer
+from nemo_evals.taskset_runs.bundle_writer import load_task_bundle, merge_task_bundles, write_taskset_bundle
+from nemo_evals.taskset_runs.plan_storage import PlanDigestMismatchError, store_plan
 from nemo_evals.taskset_runs.specs import AcceptedTaskOutput, TasksetBundleSpec
 from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
 from nhx_evals_sdk.agent_eval.persistence import read_trials
@@ -16,6 +22,12 @@ from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, AgentOutput
 
 REWARDS = {0: (1.0, 1.0), 1: (0.0, 1.0)}  # task index → (reward, format_ok)
+
+
+@pytest.fixture(autouse=True)
+def _no_usage_reads(monkeypatch):
+    """Layout tests don't exercise Intake; model usage has its own tests."""
+    monkeypatch.setattr(bundle_writer, "read_model_usage", AsyncMock(return_value={}))
 
 
 def trial(task_id: str, index: int, n: int = 0) -> AgentEvalTrial:
@@ -101,11 +113,57 @@ def test_task_without_a_bundle_is_listed_but_adds_no_rows(harbor_plan, harbor_ru
     assert {score.task_id for score in merged.scores} == {harbor_plan.spec.tasks[0].id}
 
 
-def test_merged_bundle_has_the_docker_layout(harbor_plan, harbor_run, task_bundles, tmp_path):
-    parts = [load_task_bundle(directory, accepted) for directory, accepted in task_bundles]
-    merged = merge_task_bundles(spec_for(harbor_plan, harbor_run, [a for _, a in task_bundles]), harbor_plan, parts)
+@pytest.mark.parametrize(
+    "patterns, count, legacy, retained",
+    [
+        ([], 2, False, True),
+        ([], 1, False, True),
+        (["*.tmp"], 2, False, True),
+        (["frozen_tasks.json"], 2, False, False),
+        (["frozen*.json"], 2, False, False),
+        ([], 2, True, False),
+    ],
+)
+async def test_merged_bundle_has_the_docker_layout(
+    harbor_plan,
+    harbor_run,
+    task_bundles,
+    tmp_path,
+    files_client,
+    files_service,
+    monkeypatch,
+    patterns,
+    count,
+    legacy,
+    retained,
+):
+    harbor_plan.spec.result_ignore_patterns = patterns
+    stored = await store_plan(files_client, harbor_plan)
+    expected = frozen_tasks_bytes(harbor_plan.spec.model_dump(mode="json"))
+    accepted = [a for _, a in task_bundles[:count]]
+    spec = spec_for(harbor_plan, harbor_run, accepted).model_copy(
+        update={
+            "plan_ref": stored.ref,
+            "plan_digest": stored.digest,
+            "frozen_tasks_digest": None if legacy else sha256(expected).hexdigest(),
+        }
+    )
+    parts = [load_task_bundle(directory, item) for directory, item in task_bundles[:count]]
+    read = AsyncMock(side_effect=parts)
+    monkeypatch.setattr(bundle_writer, "read_task_bundle", read)
     out = tmp_path / "merged"
-    merged.persist(out, write_dashboard=True)
+    merged = await write_taskset_bundle(spec, out, files=files_client, intake=AsyncMock())
+
+    assert [call.args[1] for call in read.await_args_list] == accepted
+    assert [op for op, _, _ in files_service.calls if op == "download"] == ["download"]  # plan only
+    artifacts = json.loads((out / "run.json").read_text())["artifacts"]
+    snapshot = out / "frozen_tasks.json"
+    if retained:
+        assert artifacts["frozen_tasks"] == snapshot.name
+        assert snapshot.read_bytes() == expected
+        assert json.loads(expected)["trials"] is None
+    else:
+        assert not snapshot.exists() and "frozen_tasks" not in artifacts
     assert {p.name for p in out.iterdir()} >= {
         "run.json",
         "metadata.json",
@@ -115,15 +173,59 @@ def test_merged_bundle_has_the_docker_layout(harbor_plan, harbor_run, task_bundl
         "summary.json",
         "report.html",
     }
-    assert len(read_trials(out)) == 4
+    assert len(read_trials(out)) == 2 * count
+    assert {s.task_id for s in merged.scores} == {t.id for t in harbor_plan.spec.tasks[:count]}
     assert merged.metadata.duration_sec == 300
+
+
+async def test_snapshot_preserves_tasks_before_a_field_was_added(
+    harbor_plan, harbor_run, task_bundles, tmp_path, files_client, files_service, monkeypatch
+):
+    # Simulate a submission before the worker's task model added metadata with a default of [].
+    plan = harbor_plan.model_dump(mode="json")
+    for task in plan["spec"]["tasks"]:
+        del task["metadata"]
+    body = json.dumps(plan).encode()
+    files_service.filesets[("default", "run-plan")] = {"plan.json": body}
+    expected = frozen_tasks_bytes(plan["spec"])
+    directory, accepted = task_bundles[0]
+    spec = spec_for(harbor_plan, harbor_run, [accepted]).model_copy(
+        update={"plan_digest": sha256(body).hexdigest(), "frozen_tasks_digest": sha256(expected).hexdigest()}
+    )
+    monkeypatch.setattr(
+        bundle_writer, "read_task_bundle", AsyncMock(return_value=load_task_bundle(directory, accepted))
+    )
+
+    out = tmp_path / "merged"
+    await write_taskset_bundle(spec, out, files=files_client, intake=AsyncMock())
+
+    assert (out / "frozen_tasks.json").read_bytes() == expected
+
+
+@pytest.mark.parametrize("bad_plan", [True, False], ids=["plan", "snapshot"])
+async def test_digest_mismatch_stops_before_reading_children(
+    harbor_plan, harbor_run, task_bundles, tmp_path, files_client, monkeypatch, bad_plan
+):
+    stored = await store_plan(files_client, harbor_plan)
+    spec = spec_for(harbor_plan, harbor_run, [a for _, a in task_bundles]).model_copy(
+        update={
+            "plan_ref": stored.ref,
+            "plan_digest": "a" * 64 if bad_plan else stored.digest,
+            "frozen_tasks_digest": "b" * 64,
+        }
+    )
+    read = AsyncMock()
+    monkeypatch.setattr(bundle_writer, "read_task_bundle", read)
+    out = tmp_path / "merged"
+    with pytest.raises(PlanDigestMismatchError if bad_plan else ValueError, match="digest mismatch"):
+        await write_taskset_bundle(spec, out, files=files_client, intake=AsyncMock())
+    read.assert_not_awaited()
+    assert not out.exists()
 
 
 def test_relative_evidence_is_linked_to_the_task_bundle(harbor_plan, task_bundles):
     directory, accepted = task_bundles[0]
     rows = (directory / "trials.jsonl").read_text().splitlines()
-    import json
-
     row = json.loads(rows[0])
     row["evidence"] = {"descriptors": {"log": {"kind": "file", "ref": "evidence/trial-0/agent.log"}}}
     (directory / "trials.jsonl").write_text("\n".join([json.dumps(row), *rows[1:]]) + "\n")

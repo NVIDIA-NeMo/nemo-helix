@@ -95,7 +95,9 @@ export const AgentSelect: FC<AgentSelectProps> = (props) => {
   const handleOpenChange = useCallback(
     (nextOpen: boolean) => {
       setOpen(nextOpen);
-      if (!nextOpen) setSearch('');
+      if (!nextOpen) {
+        setSearch('');
+      }
       onOpenChange?.(nextOpen);
     },
     [onOpenChange]
@@ -128,7 +130,9 @@ export const AgentSelect: FC<AgentSelectProps> = (props) => {
   }, []);
 
   const renderRow = (row: AgentRow) => {
-    if (row.kind === 'heading') return <DropdownHeading>{row.label}</DropdownHeading>;
+    if (row.kind === 'heading') {
+      return <DropdownHeading>{row.label}</DropdownHeading>;
+    }
     const name = row.agent.name ?? '';
     const isSelected = selected.includes(name);
     const disabledReason =

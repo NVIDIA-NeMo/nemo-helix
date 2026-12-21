@@ -18,6 +18,7 @@ from nemo_evals.jobs.retrieve_eval import (
     RetrieveEvalSpec,
 )
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
+from nemo_helix_plugin.evals.types import RetrieveEvalJob as ClientRetrieveEvalJob
 from nemo_helix_plugin.job_context import JobContext, StoragePaths
 from nemo_helix_plugin.job_results import LocalJobResults
 from nemo_helix_plugin.jobs.api_factory import CPUExecutionProviderSpec
@@ -56,6 +57,31 @@ def _spec() -> RetrieveEvalSpec:
         target=Retrieval(embeddings=Model(url="https://igw.example.test/v1/chat/completions", name="embed")),
         k=[1, 10],
     )
+
+
+def test_typed_retrieve_eval_job_matches_canonical_server_payload() -> None:
+    retrieval = Retrieval(
+        embeddings=Model(
+            url="https://igw.example.test/v1",
+            name="embedder",
+            served_model_name="provider/embedder",
+        ),
+        reranker=Model(
+            url="https://igw.example.test/v1",
+            name="reranker",
+            served_model_name="provider/reranker",
+            inference=RankingInference(contract="hosted-rerank-v1", path="rerank"),
+        ),
+        embedding_in_flight=3,
+        query_prefix="",
+        passage_prefix="document: ",
+    )
+    spec = RetrieveEvalSpec(dataset=FilesetRef("default/beir"), target=retrieval, baseline=retrieval)
+    payload = spec.model_dump(mode="json")
+
+    job = ClientRetrieveEvalJob.model_validate({"name": "retrieval", "spec": payload})
+
+    assert job.spec.model_dump(mode="json") == payload
 
 
 def _async_platform() -> AsyncNemoClient:
@@ -236,7 +262,7 @@ def test_run_validates_fileset_and_persists_nemotron_keys(tmp_path: Path, mocker
     load = mocker.patch("nemo_evals.jobs.retrieve_eval.load_beir_dataset", return_value=dataset)
     evaluator = mocker.Mock()
     evaluator.run = mocker.AsyncMock(return_value=_result())
-    mocker.patch("nemo_evals.jobs.utils.Evaluator", return_value=evaluator)
+    mocker.patch("nemo_evals.jobs.job_evaluator.Evaluator", return_value=evaluator)
     sdk = mocker.Mock(spec=NemoClient)
 
     output = RetrieveEvalJob().run(_spec().model_dump(mode="json"), ctx=ctx, client=sdk)
@@ -274,7 +300,7 @@ def test_run_reports_relative_baseline_scores(tmp_path: Path, mocker: MockerFixt
             _result(ndcg=0.5, recall=0.75),
         ]
     )
-    mocker.patch("nemo_evals.jobs.utils.Evaluator", return_value=evaluator)
+    mocker.patch("nemo_evals.jobs.job_evaluator.Evaluator", return_value=evaluator)
     spec = _spec().model_copy(
         update={"baseline": Retrieval(embeddings=Model(url="https://igw.example.test/v1", name="baseline"))}
     )
@@ -316,7 +342,7 @@ def test_run_scores_baseline_concurrently(tmp_path: Path, mocker: MockerFixture)
 
     evaluator = mocker.Mock()
     evaluator.run = _run
-    mocker.patch("nemo_evals.jobs.utils.Evaluator", return_value=evaluator)
+    mocker.patch("nemo_evals.jobs.job_evaluator.Evaluator", return_value=evaluator)
     spec = _spec().model_copy(
         update={"baseline": Retrieval(embeddings=Model(url="https://igw.example.test/v1", name="baseline"))}
     )
@@ -343,7 +369,7 @@ def test_run_includes_cutoff_10_when_baseline_omits_it(tmp_path: Path, mocker: M
             _result(ndcg=0.5, recall=0.75),
         ]
     )
-    mocker.patch("nemo_evals.jobs.utils.Evaluator", return_value=evaluator)
+    mocker.patch("nemo_evals.jobs.job_evaluator.Evaluator", return_value=evaluator)
     spec = _spec().model_copy(
         update={
             "k": [1],
@@ -379,7 +405,7 @@ def test_run_records_started_at_before_evaluation(tmp_path: Path, mocker: Mocker
     mocker.patch("nemo_evals.jobs.retrieve_eval.datetime", wraps=datetime).now.return_value = started
     evaluator = mocker.Mock()
     evaluator.run = mocker.AsyncMock(return_value=_result())
-    mocker.patch("nemo_evals.jobs.utils.Evaluator", return_value=evaluator)
+    mocker.patch("nemo_evals.jobs.job_evaluator.Evaluator", return_value=evaluator)
 
     RetrieveEvalJob().run(_spec().model_dump(mode="json"), ctx=ctx, client=mocker.Mock(spec=NemoClient))
 
@@ -397,7 +423,7 @@ def test_run_passes_the_declared_typed_client_for_fileset_refs(tmp_path: Path, m
     mocker.patch("nemo_evals.jobs.retrieve_eval.load_beir_dataset", return_value=_beir_dataset(mocker))
     evaluator = mocker.Mock()
     evaluator.run = mocker.AsyncMock(return_value=_result())
-    mocker.patch("nemo_evals.jobs.utils.Evaluator", return_value=evaluator)
+    mocker.patch("nemo_evals.jobs.job_evaluator.Evaluator", return_value=evaluator)
     client = NemoClient(base_url="http://platform.test", workspace="dev", http_client=httpx.Client())
     ctx = _context(tmp_path)
 
@@ -424,7 +450,7 @@ def test_run_includes_dropped_qrel_rows_in_eval_results(tmp_path: Path, mocker: 
     )
     evaluator = mocker.Mock()
     evaluator.run = mocker.AsyncMock(return_value=_result())
-    mocker.patch("nemo_evals.jobs.utils.Evaluator", return_value=evaluator)
+    mocker.patch("nemo_evals.jobs.job_evaluator.Evaluator", return_value=evaluator)
 
     output = RetrieveEvalJob().run(_spec().model_dump(mode="json"), ctx=ctx, client=mocker.Mock(spec=NemoClient))
 

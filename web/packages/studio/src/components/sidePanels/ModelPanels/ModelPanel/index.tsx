@@ -24,6 +24,12 @@ import {
   type ModelDetailOverviewProps,
   ModelParametersAccordion,
 } from '@studio/components/sidePanels/ModelPanels/ModelPanel/components';
+import {
+  MODEL_PANEL_DEFAULT_TAB,
+  type ModelPanelTab,
+} from '@studio/components/sidePanels/ModelPanels/ModelPanel/constants';
+import { DELETE_MODEL_DESCRIPTION } from '@studio/constants/models';
+import { ModelDetailTab } from '@studio/routes/ModelDetailRoute/constants';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   type ComponentProps,
@@ -34,8 +40,6 @@ import {
   useMemo,
   useState,
 } from 'react';
-
-export type ModelPanelTab = 'model-details' | 'chat-playground';
 
 export interface ModelPanelProps {
   /** Model entity from the platform API */
@@ -107,11 +111,13 @@ export const ModelPanel: FC<ModelPanelProps> = ({
   const { mutateAsync: deleteModel } = useModelsDeleteModel();
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
 
-  const [selectedTab, setSelectedTab] = useState<ModelPanelTab>(defaultTab ?? 'model-details');
+  const [selectedTab, setSelectedTab] = useState<ModelPanelTab>(
+    defaultTab ?? MODEL_PANEL_DEFAULT_TAB
+  );
   const tabItems = useMemo(
     () => [
-      { value: 'model-details', children: 'Model Details' },
-      { value: 'chat-playground', children: 'Chat Playground' },
+      { value: ModelDetailTab.Details, children: 'Model Details' },
+      { value: ModelDetailTab.Chat, children: 'Chat Playground' },
     ],
     []
   );
@@ -133,7 +139,9 @@ export const ModelPanel: FC<ModelPanelProps> = ({
   };
 
   const handleDeleteModel = useCallback(async () => {
-    if (!model?.name || !model.workspace) return false;
+    if (!model?.name || !model.workspace) {
+      return false;
+    }
     try {
       await deleteModel({ workspace: model.workspace, name: model.name });
       await queryClient.invalidateQueries({
@@ -169,7 +177,7 @@ export const ModelPanel: FC<ModelPanelProps> = ({
         </Block>
       </Stack>
     );
-  } else if (selectedTab === 'model-details') {
+  } else if (selectedTab === ModelDetailTab.Details) {
     content = (
       <Stack className="overflow-auto">
         <Block padding="4">
@@ -212,12 +220,9 @@ export const ModelPanel: FC<ModelPanelProps> = ({
             </Flex>
             <DeleteConfirmationModal
               open={deleteModalOpen}
-              title={`Delete model: ${model.name}`}
-              description="This permanently removes the model entity from the workspace. Related deployments and resources may be affected."
-              confirmationText={model.name}
-              simpleConfirm
-              successText={`Successfully deleted model ${model.name}`}
-              errorText="Failed to delete the model. Try again or check your permissions."
+              entity="model"
+              ids={[model.name]}
+              description={DELETE_MODEL_DESCRIPTION}
               onClose={() => setDeleteModalOpen(false)}
               onDelete={handleDeleteModel}
             />

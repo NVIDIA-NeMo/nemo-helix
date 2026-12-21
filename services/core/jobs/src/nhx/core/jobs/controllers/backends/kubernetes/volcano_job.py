@@ -4,7 +4,7 @@
 import datetime
 import logging
 from collections.abc import Callable
-from typing import Any, Literal
+from typing import Any
 
 from kubernetes import client
 from kubernetes.client import BatchV1Api, CoreV1Api, CustomObjectsApi
@@ -25,6 +25,7 @@ from nhx.core.jobs.app.constants import (
     JOB_STEP_NAME_LABEL,
     JOB_TYPE_JOB,
     JOB_TYPE_LABEL,
+    JOB_UID_LABEL,
     JOB_USES_PERSISTENT_STORAGE_LABEL,
     JOB_WORKSPACE_ID_LABEL,
     KUBE_JOB_SELECTOR_LABELS,
@@ -36,7 +37,6 @@ from nhx.core.jobs.app.lifecycle import (
     pause_deadline_exceeded,
 )
 from nhx.core.jobs.app.providers import DistributedGPUExecutionProvider
-from nhx.core.jobs.app.schemas import BaseExecutionProfile
 from nhx.core.jobs.controllers.backends.base import (
     JobBackend,
     JobUpdate,
@@ -46,13 +46,13 @@ from nhx.core.jobs.controllers.backends.base import (
 )
 from nhx.core.jobs.controllers.backends.exceptions import SchedulingDeferred
 from nhx.core.jobs.controllers.backends.kubernetes.common import (
+    OWNER_ID_LABEL,
     UNSTARTED_PAUSE_MESSAGE,
-    BaseKubernetesExecutionProfileConfig,
     adopt_step_network_policy,
     build_event_field_selector,
     build_metadata,
     classify_task_containers,
-    cleanup_job_persistent_storage,
+    cleanup_workload_persistent_storage,
     common_labels_for_step,
     create_configmap,
     create_pod_template_spec,
@@ -72,53 +72,17 @@ from nhx.core.jobs.controllers.backends.kubernetes.common import (
     update_tasks_with_pause_outcome,
 )
 from nhx.core.jobs.controllers.backends.kubernetes.configmaps import StepConfigMapSweeper, adopt_step_configmap
+from nhx.core.jobs.controllers.backends.kubernetes.profiles import VolcanoJobExecutionProfileConfig
 from nhx.core.jobs.controllers.backends.kubernetes.workload_delegations import (
     KubernetesPodBoundWorkloadDelegationManager,
     KubernetesPodBoundWorkloadDelegationTarget,
 )
 from nhx.core.jobs.controllers.backends.workload_tokens import create_authenticated_workload_delegation_store
-from pydantic import Field
 
 logger = logging.getLogger(__name__)
 
-
-class VolcanoJobExecutionProfileConfig(BaseKubernetesExecutionProfileConfig):
-    """Configuration for Volcano Job Execution Profile"""
-
-    queue: str = Field(
-        default="default",
-        description="The Volcano queue to submit the job to.",
-    )
-    scheduler_name: str = Field(
-        default="volcano",
-        description="The scheduler name to use for the Volcano job.",
-    )
-
-    max_retry: int = Field(default=0, description="maxRetry indicates the maximum number of retries allowed by the job")
-
-    plugins: dict[str, Any] = Field(
-        default_factory=dict,
-        description="plugins indicates the plugins used by Volcano when the job is scheduled. We always add the pytorch plugin if more than one node.",
-    )
-
-    enable_multi_node_networking: bool = Field(
-        default=True,
-        description="Enable multi-node networking injection. Sets annotations to trigger Kyverno policy mutations.",
-    )
-
-
-class VolcanoJobExecutionProfile(BaseExecutionProfile):
-    """Volcano Job Execution Profile"""
-
-    backend: Literal["volcano_job"] = "volcano_job"
-    config: VolcanoJobExecutionProfileConfig = Field(
-        description="Additional configuration for the kubernetes executor",
-    )
-
-    @property
-    def supports_persistent_storage(self) -> bool:
-        """Indicates if the execution profile supports persistent storage."""
-        return self.config.storage is not None and self.config.storage.pvc_name is not None
+# Phases after which Volcano has stopped the Job, so a TTL timeout would only replace its real outcome.
+VOLCANO_FINISHED_PHASES = ("Completed", "Failed", "Terminated")
 
 
 class VolcanoJobBackend(
@@ -263,6 +227,9 @@ class VolcanoJobBackend(
         common_labels = common_labels_for_step(step)
         common_labels[JOB_EXECUTION_BACKEND_LABEL] = self.BACKEND_NAME
         common_labels[JOB_EXECUTION_PROFILE_LABEL] = self._profile_name
+        # Peers are admitted by this, not the job name (see build_step_network_policy).
+        if step.job_id:
+            common_labels[JOB_UID_LABEL] = step.job_id
 
         if executor_config.resources is not None and executor_config.resources.num_gpus is not None:
             num_gpus = executor_config.resources.num_gpus
@@ -301,6 +268,9 @@ class VolcanoJobBackend(
             metadata=self._execution_profile_config.job_metadata,
         )
         job_metadata.name = job_name
+        job_metadata.labels.pop(OWNER_ID_LABEL, None)
+        if step.job_id is not None:
+            job_metadata.labels[OWNER_ID_LABEL] = step.job_id
 
         # Volcano job policies. Unless the profile sets max_retry, a failed or deleted pod ends the
         # job, as a Kubernetes Job with no retries does: TerminateJob stops the other pods and keeps
@@ -486,7 +456,11 @@ class VolcanoJobBackend(
                 )
             ):
                 return result
-            if volcano_job is not None and self.check_step_is_stale(step):
+            if (
+                volcano_job is not None
+                and _volcano_job_phase(volcano_job) not in VOLCANO_FINISHED_PHASES
+                and self.check_step_is_stale(step)
+            ):
                 message = staleness_error_message(require_staleness_timeout_seconds(step))
                 return self.sync_remove_job_with_status(
                     step,
@@ -535,11 +509,11 @@ class VolcanoJobBackend(
             return JobUpdate(status=HelixJobStatus.PAUSED, status_details={"message": "Job is paused"})
 
         job_status = volcano_job.get("status") or {}
-        phase = job_status.get("state", {}).get("phase")
+        phase = _volcano_job_phase(volcano_job)
         pods = list_pods_by_labels(self._core_v1, self.namespace, common_labels_for_step(step))
         digest_details = image_digest_updates(step.status_details, first_task_image_id(pods))
         running, exit_code = classify_task_containers(pods)
-        if not running and exit_code is None and phase in ("Completed", "Failed", "Terminated"):
+        if not running and exit_code is None and phase in VOLCANO_FINISHED_PHASES:
             exit_code = 0 if phase == "Completed" else 1
         live_pods = phase == "Running" or bool(job_status.get("running"))
         if exit_code is None and task_never_started(pods, workload_has_live_pods=live_pods):
@@ -580,7 +554,7 @@ class VolcanoJobBackend(
             status_details={"message": "Job is being paused", **digest_details},
         )
 
-    def reclaim_persistent_storage(self, workspace: str, job: str) -> bool:
+    def reclaim_persistent_storage(self, workspace: str, job: str, *, job_id: str) -> bool:
         storage = self._execution_profile_config.storage
         if storage is None:
             return True
@@ -589,7 +563,8 @@ class VolcanoJobBackend(
             batch_v1=self._batch_v1,
             pvc_name=storage.pvc_name,
             workspace=workspace,
-            job_id=job,
+            storage_key=job,
+            job_id=job_id,
             permissions_image=storage.volume_permissions_image,
             execution_backend=self.BACKEND_NAME,
             execution_profile=self._profile_name,
@@ -663,12 +638,13 @@ class VolcanoJobBackend(
                             "Cleaning up persistent storage for successful job",
                             extra={"workspace_id": workspace_id, "job_id": job_id},
                         )
-                        cleanup_job_persistent_storage(
+                        cleanup_workload_persistent_storage(
                             namespace=self.namespace,
                             batch_v1=self._batch_v1,
                             pvc_name=self._execution_profile_config.storage.pvc_name,
                             workspace=workspace_id,
-                            job_id=job_id,
+                            storage_key=job_id,
+                            workload_labels=job["metadata"]["labels"],
                             step_name=step_name,
                             permissions_image=self._execution_profile_config.storage.volume_permissions_image,
                             execution_backend=self.BACKEND_NAME,
@@ -715,12 +691,13 @@ class VolcanoJobBackend(
                                     "Cleaning up persistent storage for successful volcano job",
                                     extra={"workspace_id": workspace_id, "job_id": job_id},
                                 )
-                                cleanup_job_persistent_storage(
+                                cleanup_workload_persistent_storage(
                                     namespace=self.namespace,
                                     batch_v1=self._batch_v1,
                                     pvc_name=self._execution_profile_config.storage.pvc_name,
                                     workspace=workspace_id,
-                                    job_id=job_id,
+                                    storage_key=job_id,
+                                    workload_labels=job["metadata"]["labels"],
                                     step_name=step_name,
                                     permissions_image=self._execution_profile_config.storage.volume_permissions_image,
                                     execution_backend=self.BACKEND_NAME,
@@ -827,9 +804,8 @@ class VolcanoJobBackend(
                     self._workload_delegations.revoke_for_target(target)
                 else:
                     self._workload_delegations.ensure_for_target(step, target)
-        phase = (job.get("status") or {}).get("state", {}).get("phase")
         # A failed job ends Terminated: a pod failure or eviction terminates it rather than failing it.
-        if status in HelixJobStatus.terminals() and phase in ("Completed", "Failed", "Terminated"):
+        if status in HelixJobStatus.terminals() and _volcano_job_phase(job) in VOLCANO_FINISHED_PHASES:
             self._delete_step_network_policy(job.get("metadata", {}).get("name"))
         error_details = {"message": status_details["message"]} if status == HelixJobStatus.ERROR else {}
         return JobUpdate(status=status, status_details=status_details, error_details=error_details)
@@ -874,6 +850,16 @@ class VolcanoJobBackend(
             else self.check_step_ttl(step, ttl_seconds)
         )
         if not ttl_exceeded:
+            return None
+        phase = _volcano_job_phase(volcano_job)
+        if phase in VOLCANO_FINISHED_PHASES:
+            # The reconciler can reach a step long after Volcano finished its Job. Timing it out now
+            # would delete the Job and replace its real outcome with a false timeout, so let the normal
+            # sync record whether it completed or failed.
+            logger.info(
+                "Skipping TTL timeout for a Volcano Job that already finished",
+                extra={"job_name": name_for_step(step), "namespace": self.namespace, "phase": phase},
+            )
             return None
         return self.sync_remove_job_with_status(
             step,
@@ -981,6 +967,10 @@ class VolcanoJobBackend(
         if not name or not self._execution_profile_config.step_network_policies_enabled:
             return
         delete_step_network_policy(self._networking_v1, self.namespace, name)
+
+
+def _volcano_job_phase(job: dict) -> str | None:
+    return (job.get("status") or {}).get("state", {}).get("phase")
 
 
 def map_volcano_job_status_to_platform_status(status: dict) -> tuple[HelixJobStatus, dict]:

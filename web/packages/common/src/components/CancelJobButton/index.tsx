@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { CancelJobModal } from '@nemo/common/src/components/CancelJobModal';
+import { CancelConfirmationModal } from '@nemo/common/src/components/CancelConfirmationModal';
+import { CANCEL_JOB_DESCRIPTION } from '@nemo/common/src/components/CancelConfirmationModal/constants';
 import { CJobCancellableStatuses } from '@nemo/common/src/constants/query';
 import { useAnnounceCancellation } from '@nemo/common/src/hooks/useAnnounceCancellation';
 import { Close } from '@nemo/icons/icons';
@@ -10,7 +11,7 @@ import {
   getJobsListJobsQueryKey,
   useJobsCancelJob,
 } from '@nemo/sdk/generated/platform/jobs';
-import { HelixJobStatus } from '@nemo/sdk/generated/platform/schema';
+import { HelixJobStatus } from '@nemo/sdk/generated/platform/schema/HelixJobStatus';
 import { Button } from '@nvidia/foundations-react-core';
 import { useQueryClient } from '@tanstack/react-query';
 import { type FC, type MouseEvent, useState } from 'react';
@@ -24,6 +25,9 @@ interface CancelJobButtonProps {
    *  jobs query keys, so a list backed by a different endpoint (e.g. the
    *  evaluator's) keeps showing the cancelled row as active without it. */
   onCancelled?: () => void;
+  /** Control the confirmation from outside, e.g. so the command palette can open it. */
+  confirmOpen?: boolean;
+  onConfirmOpenChange?: (open: boolean) => void;
 }
 
 export const CancelJobButton: FC<CancelJobButtonProps> = ({
@@ -32,8 +36,12 @@ export const CancelJobButton: FC<CancelJobButtonProps> = ({
   jobStatus,
   compact,
   onCancelled,
+  confirmOpen,
+  onConfirmOpenChange,
 }) => {
-  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isModalOpenState, setIsModalOpenState] = useState(false);
+  const isModalOpen = confirmOpen ?? isModalOpenState;
+  const setIsModalOpen = onConfirmOpenChange ?? setIsModalOpenState;
   const announceCancellation = useAnnounceCancellation();
   const queryClient = useQueryClient();
 
@@ -82,11 +90,13 @@ export const CancelJobButton: FC<CancelJobButtonProps> = ({
           {isPending || isCancelling ? 'Cancelling...' : 'Cancel Job'}
         </Button>
       )}
-      <CancelJobModal
+      <CancelConfirmationModal
         open={isModalOpen}
-        jobName={jobName}
+        entity="job"
+        id={jobName}
+        description={CANCEL_JOB_DESCRIPTION}
         onClose={() => setIsModalOpen(false)}
-        onConfirm={async () => {
+        onCancel={async () => {
           await mutateAsync({ workspace, name: jobName });
         }}
       />

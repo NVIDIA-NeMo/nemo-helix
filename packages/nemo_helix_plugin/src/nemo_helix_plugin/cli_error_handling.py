@@ -20,6 +20,7 @@ import typing
 import click
 import httpx
 import typer
+from nemo_helix_plugin.dependency_help import dependency_install_hint, missing_module_name
 from pydantic import ValidationError
 from rich.markup import escape
 
@@ -331,13 +332,20 @@ def handle_exception(error: Exception, ctx: click.Context | None = None) -> None
         _print_api_request_context(console, error)
         raise typer.Exit(code=REMOTE_ERROR_EXIT_CODE)
     elif isinstance(error, plugin_errors.NemoResponseValidationError):
-        console.print(f"[bold red]API response error:[/] {escape(_format_api_error(error))}")
+        # The body is a successful payload, so its ``detail``/``message`` fields are data, not an error message.
+        console.print(f"[bold red]API response error:[/] {escape(str(error))}")
         _print_api_request_context(console, error)
         raise typer.Exit(code=REMOTE_ERROR_EXIT_CODE)
     elif isinstance(error, plugin_errors.NemoClientError):
         console.print(f"[bold red]API error:[/] {escape(_format_api_error(error))}")
         _print_api_request_context(console, error)
         raise typer.Exit(code=REMOTE_ERROR_EXIT_CODE)
+    elif isinstance(error, ModuleNotFoundError):
+        module = missing_module_name(error)
+        label = module or str(error)
+        console.print(f"[bold red]Missing dependency:[/] {escape(label)}")
+        console.print(f"[yellow]Hint:[/] {escape(dependency_install_hint(module))}")
+        raise typer.Exit(code=1)
     elif isinstance(error, ValidationError):
         console.print("[bold red]Invalid input:[/]")
         for detail in error.errors():

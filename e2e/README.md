@@ -111,8 +111,10 @@ feature markers plus a suite marker:
 - **`smoke`** (`test_smoke.py`): checks functionality, not quality. Each backend trains a few
   steps on a small dataset (the first 64 rows of each shared JSONL file, or a dedicated small
   asset), and the job auto-deploys its output: the test passes an unbound vLLM deployment config
-  as the job's `deployment_config`, waits for the deployment, sends one chat completion (or one
-  embeddings request), and deletes it. A LoRA adapter is served from its base model's deployment.
+  as the job's `deployment_config`, waits for the deployment, asks `What is 2 + 2?` and checks the
+  answer contains 4 (or sends one embeddings request), and deletes it. The Base-checkpoint test asks
+  it as plain text (`Question: What is 2 + 2?\nAnswer:`): a few steps cannot teach a Base model the
+  chat format, so through the chat template it answers with noise even before training. A LoRA adapter is served from its base model's deployment.
   Automodel SFT outputs are then also served on the model-free NIM (NIM 2.x) without training
   again: the LoRA adapter from its base model, which also carries a custom chat template
   (checked through `usage.prompt_tokens`), and the full-weight output with tool calling.
@@ -131,19 +133,23 @@ feature markers plus a suite marker:
 | `test_smoke.py` | Automodel and Unsloth SFT (LoRA, all-weights), NeMo RL DPO (Kubernetes only); Automodel outputs also served on the model-free NIM | `Qwen/Qwen3-0.6B` | `gpu`, backend, `smoke` |
 | `test_smoke.py` | NeMo RL GRPO, `wheels-v1` `math_with_judge` environment (Kubernetes only) | `Qwen/Qwen3-0.6B` | `gpu`, `rl`, `grpo`, `smoke` |
 | `test_smoke.py` | Automodel `bi_encoder`, all-weights, served for embeddings | `nvidia/Nemotron-3-Embed-1B-BF16` | `gpu`, `automodel`, `smoke` |
-| `test_automodel.py` | Automodel SFT, LoRA and all-weights | `Qwen/Qwen3-0.6B` | `gpu`, `automodel`, `uplift` |
+| `test_smoke.py` | Automodel SFT, merged LoRA with sequence packing on a Base checkpoint. The pack size the job logs must match the token lengths of the data, measured with the model's tokenizer, and the merged export's `generation_config.json` must stop at `<\|im_end\|>` | `Qwen/Qwen3-0.6B-Base` | `gpu`, `automodel`, `smoke` |
+| `test_automodel.py` | Automodel SFT on SQuAD: LoRA, all-weights, and packed all-weights on the instruct checkpoint; packed LoRA and all-weights on the Base checkpoint. Each tuned model must beat its base by `E2E_MIN_UPLIFT` (F1) and end >= 95% of completions on a stop token | `Qwen/Qwen3-0.6B`, `Qwen/Qwen3-0.6B-Base` | `gpu`, `automodel`, `uplift` |
+| `test_automodel.py` | Automodel SFT on GSM8K: packed all-weights on the Base checkpoint, scored on the final answer (`number_check`; an answer with no number counts as wrong) with up to 512 tokens. The tuned model must beat its base by `E2E_GSM8K_MIN_UPLIFT` and stop generating | `Qwen/Qwen3-0.6B-Base` | `gpu`, `automodel`, `uplift` |
 | `test_unsloth.py` | Unsloth SFT, LoRA and all-weights | `Qwen/Qwen3-0.6B` | `gpu`, `unsloth`, `uplift` |
 | `test_rl_dpo.py` | NeMo RL DPO (Kubernetes only); held-out preference accuracy and reward margin | `Qwen/Qwen3-0.6B` | `gpu`, `rl`, `uplift` |
 | `test_rl_grpo.py` | NeMo RL GRPO, `wheels-v1` `math_with_judge` environment (Kubernetes only); `val_accuracy` and `train_reward` must increase | `Qwen/Qwen3-0.6B` | `gpu`, `rl`, `grpo`, `uplift` |
 | `test_automodel_embedding.py` | Automodel `bi_encoder`, all-weights on 4 GPUs, scored with `retrieve-eval`; requires nDCG@10 uplift >= 0.05 | `nvidia/Nemotron-3-Embed-1B-BF16` | `gpu`, `automodel`, `embedding`, `uplift` |
 | `test_automodel_nemotron.py` | Automodel LoRA on 4 GPUs (expert parallel 4), served on 4 GPUs | `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16` | `gpu`, `automodel`, `h100`, `uplift` |
 
-A test runs only when all of its features are selected:
+A test runs only when all of its features are selected. The Automodel smoke tests count tokens with the
+model's chat template in the test process, so run them with `--group automodel-tests` (it adds
+`transformers`):
 
 ```bash
 # Against a Kubernetes cluster (review cluster in CI, or local minikube). Add
 # --config e2e/quickstart/auth.yaml when the cluster runs with auth (as CI smoke does).
-uv run pytest e2e/customizer/tests/ --kubernetes --feature gpu --feature automodel --feature unsloth --feature rl --feature smoke -v
+uv run --group automodel-tests pytest e2e/customizer/tests/ --kubernetes --feature gpu --feature automodel --feature unsloth --feature rl --feature smoke -v
 uv run pytest e2e/customizer/tests/ --kubernetes --feature gpu --feature automodel --feature unsloth --feature rl --feature uplift -v
 uv run pytest e2e/customizer/tests/ --kubernetes --feature gpu --feature rl --feature grpo --feature smoke -v
 # The embedding module alone: its features also select the automodel SFT uplift tests.
@@ -151,13 +157,37 @@ uv run pytest e2e/customizer/tests/test_automodel_embedding.py --kubernetes --fe
 uv run pytest e2e/customizer/tests/ --kubernetes --feature gpu --feature automodel --feature h100 --feature uplift -v
 ```
 
+**Running tests in parallel.** Each test trains on one GPU, so CI runs 4 at once with
+`pytest -n 4 --dist load` on its 8-GPU runner. Each worker is its own pytest session with its
+own workspace, datasets and model entities, so parallel tests share nothing on the platform.
+Workers share the local S3 asset cache: one syncs a directory while the others wait. Each worker
+writes its own `--log-file`, named `<stem>-gw<N><suffix>` (for example `pytest-debug-gw0.log`).
+
+- **Kubernetes:** all workers use the one installed platform, which schedules the GPUs.
+- **Docker:** all workers also share one platform, because Helix runs one platform per Docker
+  daemon. The first worker to need it starts it while the others wait, and that worker stops it
+  once every other worker is done. The platform schedules the GPUs.
+
+```bash
+uv run --group automodel-tests pytest e2e/customizer/tests/ --docker --feature gpu --feature automodel \
+    --feature unsloth --feature smoke -n 4 --dist load -v
+```
+
 **CI schedule** (Platform-Deploy `.github/workflows/docker.yaml`, `Run Kubernetes/Docker Customizer GPU E2E tests`):
 
 | Trigger | Suite | Failure handling |
 |---|---|---|
 | Nightly (`0 9 * * *`), Platform-Deploy PRs, `workflow_dispatch` with `run-e2e` (default) | `smoke` | Fails the run |
-| Weekly (`0 11 * * 6`), `workflow_dispatch` with `run-e2e` and `customizer-suite: uplift` | `uplift`, with `E2E_REQUIRE_UPLIFT=1` | Reported in the E2E summary; does not fail the run |
-| Weekly (`0 11 * * 6`) in its own Docker job (`Run Docker Customizer embedding uplift E2E tests`), `workflow_dispatch` with `run-e2e` and `customizer-embedding` | `test_automodel_embedding.py` (three epochs over the full mined set, ~10 h on 4 GPUs) | Reported in the E2E summary; does not fail the run |
+| Weekly (`0 11 * * 6`), `workflow_dispatch` with `run-e2e` and `customizer-suite: uplift` | `uplift` | Fails the run |
+| Weekly (`0 11 * * 6`) in its own Docker job (`Run Docker Customizer embedding uplift E2E tests`), `workflow_dispatch` with `run-e2e` and `customizer-embedding` | `test_automodel_embedding.py` (three epochs over the full mined set, ~10 h on 4 GPUs) | Fails the run |
+
+Every selected test runs even after one fails, and the E2E summary lists each failed test. The
+smoke and uplift jobs run 4 tests at once (`-n 4 --dist load`); the embedding job runs its one
+test alone.
+
+A release also runs `test_smoke.py::test_automodel_sft_smoke[lora]` on a GPU runner in the CI
+repository (`release-smoke-gpu.yaml`), against a platform started from the published wheel with no
+image overrides (see [RELEASING.md](../RELEASING.md)).
 
 On Kubernetes, smoke runs install the platform with auth enabled
 (`e2e/k8s/values/auth-overlay.yaml`), so job pods authenticate as their service principals, and
@@ -186,8 +216,8 @@ a Helm upgrade with `platformConfig.rl.sandbox_allow_internet=true` and the `nat
 The `h100` test (`test_automodel_nemotron.py`) is disabled in code with `pytest.mark.skip`;
 remove the marker to enable it.
 
-**Test assets.** SQuAD, HelpSteer3, the mined NVDocs data, the GRPO math datasets, and the
-Qwen3-0.6B, Nemotron 3 Embed 1B, and Nemotron 3.5 Lightning snapshots are staged from
+**Test assets.** SQuAD, GSM8K, HelpSteer3, the mined NVDocs data, the GRPO math datasets, and the
+Qwen3-0.6B, Qwen3-0.6B-Base, Nemotron 3 Embed 1B, and Nemotron 3.5 Lightning snapshots are staged from
 ``s3://aire-e2e-assets/`` into platform filesets before tests run (see
 ``e2e/customizer/stage_assets.py`` and ``assets_manifest.json``). The Lightning snapshot is
 ~66 GB and is synced only by the `h100` test.
@@ -214,6 +244,15 @@ NHX_BASE_URL=http://localhost:8080 PYTHONPATH=. uv run --frozen \
 PYTHONPATH=. uv run --frozen python e2e/customizer/generate_grpo_assets.py
 ```
 
+`publish_assets_to_s3.sh` publishes every dataset and model in the manifest, except the outputs of
+datasets marked `"s3_published": false`, which stay local. To publish only new assets, name their
+manifest dataset keys and model `s3_folder`s; the manifest itself is then not uploaded. An unknown
+name, a local-only dataset, or a value with no names fails before anything is written:
+
+```bash
+PUBLISH_ONLY=gsm8k,qwen3-0.6b-base ./e2e/customizer/publish_assets_to_s3.sh
+```
+
 The embedding uplift recipe was validated on the full mined set; `--max-train-rows` and
 `--max-eval-queries` subsample for quicker local runs, but then the uplift floor and
 `warmup_steps` no longer apply.
@@ -228,7 +267,8 @@ does not require GPUs or OpenSandbox.
 
 | Variable | Description | Default |
 |---|---|---|
-| `E2E_REQUIRE_UPLIFT` | SFT uplift tests: set to `1` to require tuned > base instead of tuned >= base - 0.02. The DPO, GRPO, and embedding tests always require their own uplift (embedding: nDCG@10 >= +0.05). CI sets `1` | unset |
+| `E2E_MIN_UPLIFT` | Minimum SFT uplift (F1 on SQuAD) that the Automodel and Unsloth SFT tests require; tuned must also beat base. Qwen3-0.6B gains 0.40-0.48, so 0.3 fails a model that did not learn without flaking on run-to-run noise (~0.01). The DPO, GRPO, and embedding tests always require their own uplift (embedding: nDCG@10 >= +0.05) | `0.3` |
+| `E2E_GSM8K_MIN_UPLIFT` | Minimum GSM8K answer-accuracy uplift the GSM8K SFT test requires; tuned must also beat base. No baseline run yet | `0.0` |
 | `E2E_MODEL_FREE_NIM_IMAGE` / `E2E_MODEL_FREE_NIM_TAG` | Model-free NIM that the Automodel smoke test serves its outputs on | `nvcr.io/nim/nvidia/vllm-model-free-nim` / `latest` |
 | `E2E_GPU_TEST_TIMEOUT` | Per-test timeout in seconds (the embedding test sets its own 12-hour timeout) | `5400` |
 | `E2E_ASSETS_CACHE_DIR` | Local cache for assets synced from S3 | `e2e/customizer/.asset-cache` |
@@ -236,6 +276,183 @@ does not require GPUs or OpenSandbox.
 | `E2E_ASSETS_SYNC_TIMEOUT` | Timeout in seconds for each `aws s3 sync` | `1800` |
 | `S3_BUCKET` / `S3_ENDPOINT_URL` | Override the asset bucket or S3 endpoint | manifest bucket |
 | `HF_TOKEN` | Hugging Face token for models pulled at runtime | (optional for public repos) |
+
+### Sandboxed Gym evaluation
+
+The `gym_sandbox_e2e` tests in `e2e/test_evaluator_plugin.py` run a FileSet-backed `wheels-v1` Gym
+environment in an OpenSandbox Gym host, the path described in
+[Configure Sandboxed Gym for Evaluator](../docs/evals/agent-eval/gym-sandbox-configuration.mdx).
+They check that:
+
+- `stage-environment` and `agent-evaluate` both succeed, and the downloaded bundle has one completed
+  trial per task, a reward of 1.0 for each, and a `summary.json` that agrees.
+- From inside the Gym host, the staged package is mounted read-only, the workspace is writable, the
+  allowed model endpoint is reachable, and three unlisted destinations are blocked: the Kubernetes
+  API's in-cluster address, a public address (`1.1.1.1`), and a public name (`example.com`). The
+  environment's own verifier makes each check and scores it as a task of its own, on that check
+  alone; one more task, `greeting`, is scored on the agent's reply. So a task below 1.0 names what
+  failed. A blocked destination must fail as a denied connection does (its name does not resolve,
+  or the connection times out or is refused, reset, unreachable, or not permitted); a probe that
+  fails any other way, or cannot run, scores 0.
+- The Gym host pod mounts the environment and workspace from one PVC, as two directories, neither
+  inside the other.
+- The Gym host is removed after a run that completes, and after a run that fails once the host is
+  up. In that run the verifier never answers, so collection overruns `collection_timeout_s`, and
+  the step's log must say so: collection starts only when the host is ready.
+- The Gym host gets its model key from a platform secret through `env_secrets`, as a real credential
+  would reach it. Unless `NHX_E2E_GYM_POLICY_API_KEY_SECRET` names one, the tests create a secret in
+  their own workspace holding the placeholder `not-used`.
+
+The environment the tests upload is in `e2e/data/gym_greeting_env/`, and its verifier,
+`resources_servers/greeting_verifier/app.py`, makes the checks above from inside the Gym host. The
+tests add the verifier's one extra dependency as a wheel they build. Their `kubectl` reads of the
+cluster are in `e2e/sandbox_cluster.py`.
+
+The tests skip unless `NHX_E2E_SANDBOXED_GYM=1`. With that set and a deployment to run against
+(`--kubernetes --cluster-url`, as in the command below; without one every e2e test is skipped), they
+fail rather than skip when something they need is missing: `NHX_E2E_KUBE_CONTEXT`, read access to
+the cluster, a platform API pod in `NHX_E2E_KUBE_NAMESPACE`, or a model to call. They check the
+cluster before they submit anything. They watch it for the Gym host with `kubectl`, which is the
+only place its removal shows. The host is gone by the time the cluster's logs are collected, so a
+failure message carries its last state as seen there: pod phase, conditions, and container states.
+
+**What the deployment needs:**
+
+- OpenSandbox, and the platform installed with `sandboxClusterCapable: true` and the Evaluator sandbox
+  settings from the page above. `e2e/k8s/values/gym-sandbox.yaml` is the set CI uses.
+- `sandbox_policy_base_urls` listing the URL the tests reach the model by (`NHX_E2E_INTERNAL_BASE_URL`,
+  or `NHX_E2E_GYM_POLICY_ROUTE`), and nothing in `sandbox_egress_allow` that covers the Kubernetes
+  API, `1.1.1.1`, or `example.com`.
+- The `nhx-gym-host` image for the platform's image tag, pullable by sandbox pods, and best already
+  on the nodes. The tests give a job 15 minutes of run time, and a cold pull of that image counts
+  against it.
+- A mock inference provider (`platformConfig.inference_gateway.mock_provider_prefix`, as in
+  `e2e/k8s/values/kind.yaml`), or a real model through `NHX_E2E_GYM_POLICY_ROUTE` and
+  `NHX_E2E_GYM_POLICY_MODEL`. Without either, the tests fail.
+- A key the model endpoint accepts. As it starts, the Gym host calls the endpoint with its key and
+  refuses to start on a `401`. The placeholder the tests store by default is enough for the mock
+  model on a platform with auth off, as in CI, and for an endpoint that checks no key. Otherwise put
+  the key in a secret and name it in `NHX_E2E_GYM_POLICY_API_KEY_SECRET`:
+  - For the mock model on a platform with auth on: a Helix access key scoped to `inference`, created
+    by the user the tests run as, because the mock model is in the workspace the tests create. The
+    Inference Gateway accepts such a key only when the platform has
+    [Scoped Access Keys](../docs/auth/deployment/configuration.mdx#scoped-access-keys) enabled
+    (`auth.access_keys.enabled`). With OIDC on (`auth.oidc.enabled`), a token from the identity
+    provider also works. A platform with neither, such as one installed with
+    `e2e/k8s/values/auth-overlay.yaml`, answers every key with `401`, so there only a real model
+    works.
+  - For a real model (`NHX_E2E_GYM_POLICY_ROUTE`): that provider's key.
+
+  Code in the Gym host can read the key, so keep it scoped and short-lived:
+
+  ```bash
+  nemo auth access-keys create --name gym-e2e-key --scope inference --expires-in 86400 \
+    | nemo secrets create gym-e2e-key --workspace my-workspace --from-file -
+  export NHX_E2E_GYM_POLICY_API_KEY_SECRET=my-workspace/gym-e2e-key
+  ```
+
+- For whoever runs the tests: `kubectl` access to list pods and BatchSandboxes in the release
+  namespace, to `exec` into the platform API pod, and to read the `kubernetes` Service in
+  `default`. The tests recognise the release's
+  namespace by its API pods' `app.kubernetes.io/component` label, which must be the chart default
+  `nhx-api` or the legacy `nmp-api`; a release with any other `api.componentLabel` fails that check.
+- Outbound internet access from the cluster. Before the sandbox is checked against `1.1.1.1:443` and
+  `example.com:443`, the API pod must reach both; otherwise the test fails, since a sandbox that
+  cannot reach them would prove nothing.
+
+| Variable | Description | Default |
+|---|---|---|
+| `NHX_E2E_SANDBOXED_GYM` | Set to `1` to run the tests | unset (skipped) |
+| `NHX_E2E_KUBE_CONTEXT` | kubectl context of the cluster the platform runs on. Required: the tests never use the current context | (none) |
+| `NHX_E2E_KUBE_NAMESPACE` | Release namespace, which is also where OpenSandbox runs sandboxes. The tests fail unless a platform API pod runs there | `nemo-helix` (the kind scripts default to `default`) |
+| `NHX_E2E_INTERNAL_BASE_URL` | Platform API URL as the Gym host reaches it. Use the name `sandbox_policy_base_urls` allows, which is the Service's full DNS name in the example values | `http://nemo-helix-api:8080` |
+| `NHX_E2E_GYM_POLICY_ROUTE` / `NHX_E2E_GYM_POLICY_MODEL` | A real model's base URL (`http://` or `https://`) and name, used instead of the mock. Set both or neither; one alone fails the tests | unset (mock model) |
+| `NHX_E2E_GYM_POLICY_API_KEY_SECRET` | Platform secret holding the model endpoint's key, as `workspace/secret-name`, readable by the user the tests run as. A bare name fails the tests: they submit from a temporary `e2e-eval-*` workspace of their own, where it would be looked up | unset (the tests create a secret holding the placeholder `not-used`) |
+| `NHX_E2E_GYM_DOCKER` | Set to `1`, with `NHX_E2E_SANDBOXED_GYM`, to run the `gym_docker_e2e` test as well. See below | unset (skipped) |
+
+```bash
+# Against a deployed cluster. With auth on, the test client needs a principal too: add
+# --config e2e/quickstart/auth.yaml where the API accepts principal headers (a release installed
+# with e2e/k8s/values/auth-overlay.yaml), and otherwise pass --access-token or set
+# NHX_E2E_ACCESS_TOKEN. The Gym host's key is NHX_E2E_GYM_POLICY_API_KEY_SECRET, as above.
+NHX_E2E_SANDBOXED_GYM=1 \
+NHX_E2E_KUBE_CONTEXT=my-cluster-context \
+NHX_E2E_KUBE_NAMESPACE=nemo-helix \
+NHX_E2E_INTERNAL_BASE_URL=http://nemo-helix-api.nemo-helix.svc.cluster.local:8080 \
+uv run --frozen pytest e2e/test_evaluator_plugin.py \
+    --kubernetes --cluster-url=https://my-cluster.example.com \
+    -m gym_sandbox_e2e -v -rs --no-cov
+```
+
+On a cluster with no route to the internet the tests fail before they submit anything: the API pod
+cannot reach `1.1.1.1:443` or `example.com:443`, so a sandbox failing to reach them would prove
+nothing.
+
+**Docker in the Gym host.** `test_gym_servers_run_docker_compose_in_the_sandbox`, marked
+`gym_docker_e2e`, checks that Gym servers run `docker compose` unprivileged and inside the sandbox's
+egress. Its job sets `docker: true`, so it needs a deployment on Kata OpenSandbox sandboxes whose
+`sandbox_docker_profile` names the Docker-enabled image (`nhx-gym-host-podman`) and allows Docker Hub
+(`registry-1.docker.io`, `auth.docker.io`, `production.cloudflare.docker.com`), and whose egress does
+not reach `example.com` or `1.1.1.1`; see "Run Docker in Gym servers" in the docs page above. It skips unless `NHX_E2E_GYM_DOCKER=1`, and no CI lane runs it: the
+kind lane deselects it, having neither Kata nor that image. It does not read the cluster, so the
+`NHX_E2E_KUBE_*` settings are not needed for it alone (`-m gym_docker_e2e`).
+
+**On a local kind cluster.** The scripts CI uses also run locally, from the repository root. Every
+step must use one namespace: the cluster setup puts the platform Secrets and the Gateway there,
+OpenSandbox runs sandboxes there, and the tests look for the Gym host there. The scripts default to
+`default` and the tests to `nemo-helix`, so set it once:
+
+```bash
+export KIND_CLUSTER_NAME=nhx-e2e KUBE_NAMESPACE=nemo-helix   # and NGC_API_KEY, GITHUB_TOKEN
+./e2e/k8s/scripts/setup_local_kind_cpu.sh
+KUBE_CONTEXT="kind-${KIND_CLUSTER_NAME}" \
+  BATCHSANDBOX_TEMPLATE=e2e/k8s/values/batchsandbox-kind-gym-template.yaml \
+  SANDBOX_PULL_SECRET=ghcr-pull \
+  ./e2e/k8s/scripts/install_opensandbox_minikube.sh
+NAMESPACE="${KUBE_NAMESPACE}" NHX_E2E_REGISTRY=<registry> NHX_E2E_TAG=<tag> \
+  HELM_VALUES=e2e/k8s/values/kind.yaml HELM_EXTRA_ARGS="-f e2e/k8s/values/gym-sandbox.yaml" \
+  ./e2e/k8s/scripts/install_helm_e2e.sh
+# Optional, as CI does: keeps the Gym host image pull out of the tests' 15 minutes. Needs bash 4.4
+# or later, and KIND_IMAGE_PULL_USER and KIND_IMAGE_PULL_TOKEN for a private registry.
+./e2e/k8s/scripts/prepull_kind_images.sh <registry>/nhx-gym-host:<tag>
+NHX_E2E_SANDBOXED_GYM=1 \
+NHX_E2E_KUBE_CONTEXT="kind-${KIND_CLUSTER_NAME}" \
+NHX_E2E_KUBE_NAMESPACE="${KUBE_NAMESPACE}" \
+NHX_E2E_INTERNAL_BASE_URL="http://nemo-helix-api.${KUBE_NAMESPACE}.svc.cluster.local:8080" \
+uv run --frozen pytest e2e/test_evaluator_plugin.py \
+    --kubernetes --cluster-url=<gateway-url> \
+    -m gym_sandbox_e2e -v -rs --no-cov
+```
+
+`<gateway-url>` is the URL `install_helm_e2e.sh` logs as `Resolved Gateway URL`. The OpenSandbox
+install is the one the taskset-runs nightly uses, pointed at the Gym lane's template.
+`setup_local_kind_cpu.sh` creates `ghcr-pull` only when `GITHUB_TOKEN` is set, and the install stops
+without it.
+
+**CI.** The `kind-gym-sandbox-e2e` job in `.github/workflows/e2e.yaml` runs these tests on a kind
+cluster of its own, including `test_gym_agent_scores_rollout_without_resources_server`, which uploads
+`e2e/data/gym_self_scoring_env/` and checks the reward returned by the agent itself. The job
+fails if any test skips or if its report does not hold exactly three tests
+(`.github/scripts/check_junit_no_skips.py`). Its `setup-kind-cluster` step creates the cluster
+(`setup_local_kind_cpu.sh`), pulls OpenSandbox's images onto the node, installs
+OpenSandbox (`install_opensandbox_minikube.sh` with `batchsandbox-kind-gym-template.yaml`, which ends
+by creating and deleting a sandbox), and installs the platform with `kind.yaml` and
+`gym-sandbox.yaml`.
+The job then pulls `nhx-gym-host` onto the node. `build-cpu-smoke-images` publishes that image with
+the other CI images, from the `docker-cpu-ci` bake group.
+The colocated Gym tests stay in `kind-gym-e2e`: turning on `sandboxed_gym_default` sandboxes every
+Gym target on a cluster.
+
+### Feature: Taskset runs (Kubernetes)
+
+`e2e/test_taskset_runs.py` submits the 2-task Harbor dataset in `e2e/data/taskset_runs_dataset/` with `nemo evals runs submit --harbor-dir`, waits for the run, and checks its task Jobs through the Jobs API, its rewards (1 and 0), and the downloaded merged bundle. It then resubmits by `--taskset` and checks that no image was rebuilt. The cluster needs the taskset run controller, Builder with `system/`-qualified registry and signing secrets, and OpenSandbox. With auth on, pass a token that can create workspaces with `--access-token` or `NHX_E2E_ACCESS_TOKEN`; without one the test stops at once and prints the `nemo auth login` to run. The test writes the run and task Job IDs to `taskset-runs-e2e-<uuid>.json` under `$E2E_SERVICES_LOG_DIR` (default `.pytest_cache/taskset-runs-e2e/`) after every step, and cancels its runs on teardown. Set `NHX_E2E_WORKSPACE` to reuse a workspace and its images, and `NHX_E2E_KUBE_CONTEXT` to add the leftover-sandbox check and sandbox diagnostics on failure (it needs cluster-wide read on `batchsandboxes`).
+
+```bash
+uv run pytest e2e/test_taskset_runs.py --cluster-url http://127.0.0.1:18080 --feature taskset-runs -v
+# Auth on:
+uv run pytest e2e/test_taskset_runs.py --cluster-url https://nemo-helix.example.com --feature taskset-runs \
+  --access-token "$(nemo --context <context> auth token)" -v
+```
 
 ### Custom Registry and Tag (Docker)
 
@@ -428,7 +645,7 @@ By default, images are tagged as `my-registry/<name>:local` (configured in `dock
 make test-e2e-minikube-gpu
 
 # Backend customization tests (see "Feature: Customizer" above for the embedding and h100 tests)
-uv run pytest e2e/customizer/tests/ --kubernetes --feature gpu --feature automodel -v
+uv run --group automodel-tests pytest e2e/customizer/tests/ --kubernetes --feature gpu --feature automodel -v
 uv run pytest e2e/customizer/tests/ --kubernetes --feature gpu --feature unsloth -v
 uv run pytest e2e/customizer/tests/test_rl_dpo.py --kubernetes --feature gpu --feature rl -v
 ```

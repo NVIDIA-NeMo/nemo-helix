@@ -24,11 +24,13 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import ipaddress
 import logging
 import posixpath
 import shlex
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import Any, Literal, Protocol, cast
 from urllib.parse import urlsplit
 
@@ -60,10 +62,12 @@ from nemo_deployments_plugin.backends.openshell.policy import (
     normalize_loaded_policy,
 )
 from nemo_deployments_plugin.backends.workload_identity import (
+    workload_delegation_scope,
     workload_identity_activation_error,
     workload_identity_requested,
 )
 from nemo_deployments_plugin.constants import MANAGED_BY_LABEL
+from nemo_deployments_plugin.deployment_auth import resolve_deployment_auth_config
 from nemo_deployments_plugin.entities import (
     ConfigFile,
     Container,
@@ -72,12 +76,31 @@ from nemo_deployments_plugin.entities import (
     OpenShellDeploymentConfig,
 )
 from nemo_deployments_plugin.secrets import SecretResolutionError, resolve_deployment_config_secrets
-from nemo_deployments_plugin.types import DeploymentStatus, Endpoint
+from nemo_deployments_plugin.types import NON_TERMINAL_DEPLOYMENT_STATUSES, DeploymentStatus, Endpoint
 from nemo_helix_plugin.auth import AuthContext, platform_auth_enabled
+from nemo_helix_plugin.auth.workload_delegations import (
+    WorkloadDelegationConflictError,
+    WorkloadDelegationEntity,
+    WorkloadDelegationStore,
+    as_aware_utc,
+)
+from nemo_helix_plugin.auth.workload_identity import (
+    WorkloadIdentityConfigError,
+    build_docker_opaque_workload_delegation,
+    get_workload_delegation_audience,
+    is_workload_identity_token_exchange_enabled,
+    workload_delegation_expires_at,
+)
 from nemo_helix_plugin.client_provider import get_async_nemo_client
+from nemo_helix_plugin.config import get_platform_config
 from nemo_helix_plugin.entities.client import AsyncEntitiesClient
 from nemo_helix_plugin.entity_client import NemoEntitiesClient, NemoEntityNotFoundError
-from nemo_helix_plugin.openshell.types import GatewayProviderBinding, GatewayWorkload
+from nemo_helix_plugin.openshell.types import (
+    PLATFORM_ACCESS_TOKEN_ENV,
+    GatewayProviderBinding,
+    GatewayWorkload,
+    ProviderAccessRevoked,
+)
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 
 _OPENSHELL_IMPORT_ERROR: ImportError | None = None
@@ -87,7 +110,11 @@ try:
     from grpc import insecure_channel, secure_channel, ssl_channel_credentials
     from grpc.aio import insecure_channel as aio_insecure_channel
     from grpc.aio import secure_channel as aio_secure_channel
-    from nemo_helix_plugin.openshell.isolation import restricted_platform_policy, validate_provider_environment
+    from nemo_helix_plugin.openshell.isolation import (
+        bind_platform_access,
+        restricted_platform_policy,
+        validate_provider_environment,
+    )
     from openshell._proto import datamodel_pb2 as dm
     from openshell._proto import openshell_pb2 as pb
     from openshell._proto import openshell_pb2_grpc as pb_grpc
@@ -100,8 +127,17 @@ logger = logging.getLogger(__name__)
 
 _OPENSHELL_INSTALL_HINT = (
     "The 'openshell' package is required for OpenShellDeploymentBackend. "
-    'Install it with: uv pip install "openshell>=0.1.6" "grpcio>=1.78.0" "protobuf>=6.31.1"'
+    'Install it with: uv pip install "openshell>=0.1.12" "grpcio>=1.78.0" "protobuf>=6.31.1"'
 )
+
+# Sandbox label naming the deployment's workload delegation. A lookup hint only: the
+# delegation record and the gateway's sandbox ID decide ownership.
+WORKLOAD_DELEGATION_ID_LABEL = "nemo-helix/workload-delegation-id"
+# One sandbox per deployment, so one grant per deployment.
+_PLATFORM_ACCESS_GENERATION = "sandbox"
+# The proof stays with the credential driver, so this only bounds how long a grant
+# outlives a controller that stopped renewing it.
+_DEFAULT_DELEGATION_TTL_SECONDS = 3600
 
 _SERVE_LOG = "/tmp/nemo-serve.log"
 # Marker the serve launcher writes so read_status (stateless across reconcile polls)
@@ -242,6 +278,7 @@ class OpenShellDeploymentBackend(DeploymentBackend):
         _ensure_openshell()
         self._executor_config = OpenShellExecutorConfig.model_validate(self._config)
         self._entities = NemoEntitiesClient(AsyncEntitiesClient.from_client(self._nemo_client))
+        self._workload_delegations = WorkloadDelegationStore(self._entities)
         # Build the policy once (fail fast on a bad path/shape). The gateway default
         # policy would not permit the agent's own exec paths, so we always apply one.
         self._policy = self._build_executor_policy()
@@ -344,7 +381,8 @@ class OpenShellDeploymentBackend(DeploymentBackend):
             channel.close()
 
     async def _load_deployment_config(self, workspace: str, config_name: str) -> DeploymentConfig:
-        return await self._entities.get(DeploymentConfig, config_name, workspace=workspace)
+        config = await self._entities.get(DeploymentConfig, config_name, workspace=workspace)
+        return resolve_deployment_auth_config(config)
 
     async def create_deployment(
         self,
@@ -385,6 +423,14 @@ class OpenShellDeploymentBackend(DeploymentBackend):
 
         try:
             config = await self._load_deployment_config(workspace, config_name)
+            if platform_auth_enabled():
+                creator_id = (
+                    (auth_context.principal_on_behalf_of or auth_context.principal_id) if auth_context else None
+                )
+                if not creator_id:
+                    raise ValueError("Authenticated deployments require captured creator auth context.")
+                if config.auth_proxy_sidecar_on_behalf_of and config.auth_proxy_sidecar_on_behalf_of != creator_id:
+                    raise ValueError("Proxy delegation must match the captured creator auth context.")
             if any(var.secret_ref is not None for container in config.containers for var in container.env):
                 raise ValueError(
                     "OpenShell secrets require gateway provider bindings; process-env injection is not supported."
@@ -393,8 +439,6 @@ class OpenShellDeploymentBackend(DeploymentBackend):
             if provider_bindings:
                 if self._executor_config.gateway_credentials is None:
                     raise ValueError("This OpenShell executor has no gateway_credentials configuration.")
-                if platform_auth_enabled() and config.auth_proxy_sidecar and not config.auth_proxy_sidecar_on_behalf_of:
-                    raise ValueError("Provider deployments require a delegated creator identity for platform access.")
                 validate_provider_environment(
                     provider_bindings,
                     workspace=workspace,
@@ -421,12 +465,17 @@ class OpenShellDeploymentBackend(DeploymentBackend):
                 status_message=f"Failed to load deployment config: {exc}",
             )
 
-        if workload_identity_requested(config):
-            identity_error = workload_identity_activation_error(config=config, auth_context=auth_context)
-            return BackendStatusUpdate(
-                status="FAILED",
-                status_message=identity_error or "workload_identity is not supported by the openshell backend",
-            )
+        try:
+            platform_access = self._platform_access_required()
+        except WorkloadIdentityConfigError as exc:
+            return BackendStatusUpdate(status="FAILED", status_message=str(exc))
+        identity_error = workload_identity_activation_error(config=config, auth_context=auth_context)
+        if identity_error is None and workload_identity_requested(config) and not platform_access:
+            identity_error = "workload_identity on the openshell backend requires platform auth."
+        if identity_error is None and platform_access:
+            identity_error = self._platform_access_problem(auth_context)
+        if identity_error is not None:
+            return BackendStatusUpdate(status="FAILED", status_message=identity_error)
 
         if not config.containers:
             return BackendStatusUpdate(status="FAILED", status_message="DeploymentConfig has no containers")
@@ -444,7 +493,7 @@ class OpenShellDeploymentBackend(DeploymentBackend):
                 ),
             )
 
-        if provider_bindings and config.auth_proxy_sidecar:
+        if platform_auth_enabled():
             try:
                 self._platform_proxy_upstream(config)
             except ValueError as exc:
@@ -523,6 +572,27 @@ class OpenShellDeploymentBackend(DeploymentBackend):
             except Exception:
                 logger.warning("Provider provisioning failed for deployment %s/%s", workspace, name)
                 return BackendStatusUpdate(status="FAILED", status_message="Gateway provider provisioning failed.")
+        delegation_id: str | None = None
+        if platform_access:
+            egress = self._executor_config.platform_egress
+            assert egress is not None and auth_context is not None
+            try:
+                delegation_id, provider = await self._register_platform_access(
+                    workspace=workspace, name=name, sandbox_name=sandbox_name, config=config, auth_context=auth_context
+                )
+                policy = bind_platform_access(policy, host=egress.host, port=egress.port, provider=provider)
+                provider_names.append(provider)
+            except Exception:
+                # RPC errors can carry the registration ticket, which holds the proof.
+                logger.warning("Platform access provisioning failed for deployment %s/%s", workspace, name)
+                await self._revoke_workload_delegations(workspace, name)
+                return await self._cleanup_provisioning_failure(
+                    sandbox_name,
+                    workspace,
+                    config,
+                    BackendStatusUpdate(status="FAILED", status_message="Platform access provisioning failed."),
+                )
+            all_labels[WORKLOAD_DELEGATION_ID_LABEL] = delegation_id
         # Identity labels go on the sandbox record only. The driver copies template labels
         # onto the workload container/pod, where the docker and k8s backends' orphan sweeps
         # would claim them as their own deployments and delete them.
@@ -533,14 +603,33 @@ class OpenShellDeploymentBackend(DeploymentBackend):
         )
 
         try:
-            await self._unary(self._stub.CreateSandbox, request)
+            created: pb.SandboxResponse = await self._unary(self._stub.CreateSandbox, request)
         except grpc.RpcError as exc:
+            if delegation_id is not None:
+                # A sandbox this request did create must not keep Helix access.
+                await self._revoke_workload_delegations(workspace, name)
             # The request may have succeeded remotely; preserve cleanup intent.
             return BackendStatusUpdate(
                 status="DELETING" if provider_names else "FAILED",
                 status_message=f"CreateSandbox failed: {_rpc_detail(exc)}",
                 error_details={"reason": "provider_cleanup_pending"} if provider_names else None,
             )
+
+        if delegation_id is not None:
+            try:
+                # Bound once to the ID the gateway minted; names and labels only locate the grant.
+                await self._workload_delegations.bind_docker_container(delegation_id, created.sandbox.metadata.id)
+            except Exception:
+                logger.warning("Could not bind the workload delegation of deployment %s/%s", workspace, name)
+                await self._revoke_workload_delegations(workspace, name)
+                return await self._cleanup_provisioning_failure(
+                    sandbox_name,
+                    workspace,
+                    config,
+                    BackendStatusUpdate(
+                        status="FAILED", status_message="Could not bind the workload delegation to its sandbox."
+                    ),
+                )
 
         # Return as soon as the sandbox is created. Provisioning (wait for READY, launch
         # the serve command, expose ports) is driven by read_status across the reconciler's
@@ -582,6 +671,11 @@ class OpenShellDeploymentBackend(DeploymentBackend):
                 )
 
     async def read_status(self, *, workspace: str, name: str) -> BackendStatusUpdate:
+        update = await self._read_sandbox_status(workspace=workspace, name=name)
+        await self._sync_platform_access(workspace, name, update)
+        return update
+
+    async def _read_sandbox_status(self, *, workspace: str, name: str) -> BackendStatusUpdate:
         sandbox_name = _sandbox_name(workspace, name)
         try:
             response: pb.SandboxResponse = await self._unary(
@@ -622,7 +716,7 @@ class OpenShellDeploymentBackend(DeploymentBackend):
     async def delete_deployment(self, workspace: str, name: str) -> BackendStatusUpdate:
         sandbox_name = _sandbox_name(workspace, name)
         needs_provider_cleanup = self._executor_config.gateway_credentials is not None
-        if needs_provider_cleanup:
+        if needs_provider_cleanup and not self._platform_access_configured():
             try:
                 deployment = await self._entities.get(Deployment, name, workspace=workspace)
                 config = await self._load_deployment_config(workspace, deployment.deployment_config)
@@ -630,6 +724,9 @@ class OpenShellDeploymentBackend(DeploymentBackend):
                 pass
             else:
                 needs_provider_cleanup = bool(config.gateway_providers)
+        if self._platform_access_configured():
+            # Delete the grant first: from here the proof exchanges for nothing.
+            await self._revoke_workload_delegations(workspace, name)
         try:
             await self._unary(
                 self._stub.DeleteSandbox,
@@ -655,6 +752,150 @@ class OpenShellDeploymentBackend(DeploymentBackend):
                     error_details={"reason": "provider_cleanup_pending"},
                 )
         return BackendStatusUpdate(status="SUCCEEDED", status_message=f"Sandbox {sandbox_name} deleted")
+
+    # --- workload delegation ---
+
+    @staticmethod
+    def _platform_access_required() -> bool:
+        """Whether sandboxes must reach Helix with a gateway-injected delegated token.
+
+        With workload token exchange enabled Helix refuses trusted identity
+        headers, so the loopback proxy cannot stamp the creator onto requests.
+        """
+        return platform_auth_enabled() and is_workload_identity_token_exchange_enabled()
+
+    def _platform_access_configured(self) -> bool:
+        credentials = self._executor_config.gateway_credentials
+        return credentials is not None and credentials.platform_profile is not None
+
+    def _platform_access_problem(self, auth_context: AuthContext | None) -> str | None:
+        """Why this deployment cannot get delegated Helix access, checked before anything is created."""
+        egress = self._executor_config.platform_egress
+        if auth_context is None:
+            return "Workload token exchange requires the deployment creator's auth context."
+        if not self._platform_access_configured() or egress is None:
+            return (
+                "Workload token exchange on OpenShell deployments requires "
+                "gateway_credentials.platform_profile and platform egress."
+            )
+        credentials = self._executor_config.gateway_credentials
+        if credentials is None or not credentials.credential_refresh_verified:
+            # The delegated token lives for minutes. A gateway that does not refresh it cuts the agent off.
+            return (
+                "Workload token exchange on OpenShell deployments requires "
+                "gateway_credentials.credential_refresh_verified: verify that the selected renewal_mode "
+                "refreshes expiring credentials on this gateway."
+            )
+        if egress.tls == "skip":
+            return "Workload token exchange requires TLS inspection on the platform egress endpoint."
+        return None
+
+    @staticmethod
+    def _delegation_ttl_seconds(config: DeploymentConfig) -> int:
+        spec = config.workload_identity
+        return spec.token_expiration_seconds if spec is not None and spec.enabled else _DEFAULT_DELEGATION_TTL_SECONDS
+
+    async def _register_platform_access(
+        self, *, workspace: str, name: str, sandbox_name: str, config: DeploymentConfig, auth_context: AuthContext
+    ) -> tuple[str, str]:
+        """Register the deployment's grant and its gateway provider; return the grant ID and provider name.
+
+        Called only when no sandbox exists for the deployment, so a grant found
+        here belongs to a sandbox that is gone and is deleted before a new proof
+        is minted. The proof goes to the credential driver and nowhere else.
+        """
+        deployment = await self._entities.get(Deployment, name, workspace=workspace)
+        await self._workload_delegations.revoke_by_workload(
+            workload_delegation_scope(workspace=workspace, deployment_name=name, config=None)
+        )
+        delegation, proof = build_docker_opaque_workload_delegation(
+            scope=workload_delegation_scope(workspace=workspace, deployment_name=name, config=config),
+            workload_audience=get_workload_delegation_audience(),
+            workload_generation=_PLATFORM_ACCESS_GENERATION,
+            auth_context=auth_context,
+            ttl_seconds_active=self._delegation_ttl_seconds(config),
+        )
+        saved = await self._workload_delegations.register(delegation, require_opaque_subject_token_hash=True)
+        async with self._provider_provisioner() as provisioner:
+            provider = await provisioner.prepare_platform_access(
+                workload_workspace=workspace,
+                workload_id=sandbox_name,
+                workload=GatewayWorkload(kind="deployment", workspace=workspace, name=name, id=deployment.id),
+                auth_context=auth_context,
+                proof=proof,
+            )
+        return saved.id, provider
+
+    async def _revoke_workload_delegations(self, workspace: str, name: str) -> None:
+        try:
+            await self._workload_delegations.revoke_by_workload(
+                workload_delegation_scope(workspace=workspace, deployment_name=name, config=None)
+            )
+        except Exception:
+            # An unrenewed grant expires on its own.
+            logger.warning("Failed to revoke workload delegations for deployment %s/%s", workspace, name)
+
+    async def _sync_platform_access(self, workspace: str, name: str, update: BackendStatusUpdate) -> None:
+        """Keep a live deployment's grant from expiring and drop a finished one's.
+
+        Renewal extends the grant's expiry and, with ``renewal_mode: helix``,
+        advances the provider so the gateway resolves a fresh access token. The
+        proof is never rotated: the driver keeps the one it was given.
+        """
+        if not self._platform_access_configured():
+            return
+        try:
+            if not self._platform_access_required():
+                return
+            if update.status not in NON_TERMINAL_DEPLOYMENT_STATUSES:
+                await self._revoke_workload_delegations(workspace, name)
+                return
+            if update.status not in ("STARTING", "READY"):
+                return
+            deployment = await self._entities.get(Deployment, name, workspace=workspace)
+            config = await self._load_deployment_config(workspace, deployment.deployment_config)
+            grants = await self._workload_delegations.list_by_workload(
+                workload_delegation_scope(workspace=workspace, deployment_name=name, config=config)
+            )
+            grant = next(
+                (
+                    grant
+                    for grant in grants
+                    if grant.workload_generation == _PLATFORM_ACCESS_GENERATION
+                    and grant.revoked_at is None
+                    and grant.opaque_subject_token_hash
+                ),
+                None,
+            )
+            if grant is None:
+                return
+            await self._renew_workload_delegation(grant, self._delegation_ttl_seconds(config))
+            async with self._provider_provisioner() as provisioner:
+                await provisioner.renew_platform_access(
+                    workload_workspace=workspace,
+                    workload_id=_sandbox_name(workspace, name),
+                    workload=GatewayWorkload(kind="deployment", workspace=workspace, name=name, id=deployment.id),
+                    auth_context=grant.auth_context,
+                )
+        except ProviderAccessRevoked:
+            update.status_message = "Platform access was removed. Start a new workload to restore access."
+        except Exception:
+            # Do not expose RPC errors containing registration tickets. Retry on the next poll.
+            logger.warning("Platform access renewal failed for deployment %s/%s; retrying.", workspace, name)
+            update.status_message = "Platform access renewal failed; retrying. Helix access may lapse."
+
+    async def _renew_workload_delegation(self, grant: WorkloadDelegationEntity, ttl_seconds: int) -> None:
+        remaining = (as_aware_utc(grant.expires_at) - datetime.now(UTC)).total_seconds()
+        if remaining > ttl_seconds / 2:
+            return
+        try:
+            await self._workload_delegations.renew(
+                grant.id,
+                expected_db_version=grant.db_version,
+                expires_at=workload_delegation_expires_at(ttl_seconds_active=ttl_seconds),
+            )
+        except WorkloadDelegationConflictError:
+            logger.debug("Skipping stale workload delegation renewal", extra={"delegation_name": grant.name})
 
     @asynccontextmanager
     async def _provider_provisioner(self) -> AsyncGenerator[DeploymentProviderProvisioner]:
@@ -817,27 +1058,67 @@ class OpenShellDeploymentBackend(DeploymentBackend):
             if failure is not None:
                 return await self._cleanup_provisioning_failure(sandbox_name, workspace, config, failure)
             command = list(container.command) + list(container.args)
-            if config.gateway_providers and config.auth_proxy_sidecar:
+            try:
+                platform_access = self._platform_access_required()
+            except WorkloadIdentityConfigError as exc:
+                return BackendStatusUpdate(status="UNKNOWN", status_message=str(exc))
+            virtual_env = next(
+                (var.value for var in container.env if var.name == "VIRTUAL_ENV"),
+                self._executor_config.serve_virtual_env,
+            )
+            launcher = [
+                posixpath.join(virtual_env, "bin/python") if virtual_env else "python",
+                "-m",
+                "nemo_helix_plugin.openshell.launch",
+            ]
+            if platform_access:
+                # The proxy sends the gateway placeholder as its bearer and no identity
+                # headers; the gateway swaps in the creator's delegated access token.
                 try:
                     upstream = self._platform_proxy_upstream(config)
+                    if WORKLOAD_DELEGATION_ID_LABEL not in sandbox.metadata.labels:
+                        raise ValueError("Sandbox has no delegated Helix access. Recreate the deployment.")
                 except ValueError as exc:
                     return await self._cleanup_provisioning_failure(
                         sandbox_name, workspace, config, BackendStatusUpdate(status="FAILED", status_message=str(exc))
                     )
-                virtual_env = next(
-                    (var.value for var in container.env if var.name == "VIRTUAL_ENV"),
-                    self._executor_config.serve_virtual_env,
-                )
                 command = [
-                    posixpath.join(virtual_env, "bin/python") if virtual_env else "python",
-                    "-m",
-                    "nemo_helix_plugin.openshell.launch",
+                    *launcher,
+                    "--upstream",
+                    upstream,
+                    "--bearer-env",
+                    PLATFORM_ACCESS_TOKEN_ENV,
+                    "--port",
+                    str(auth_proxy_port()),
+                    "--",
+                    *command,
+                ]
+            elif platform_auth_enabled():
+                try:
+                    upstream = self._platform_proxy_upstream(config)
+                    deployment_name = sandbox.metadata.labels.get(DEPLOYMENT_NAME_LABEL)
+                    if not deployment_name:
+                        raise ValueError("Sandbox is missing its deployment-name label for proxy delegation.")
+                    deployment = await self._entities.get(Deployment, deployment_name, workspace=workspace)
+                    if deployment.auth_context is None:
+                        raise ValueError("Authenticated deployments require captured creator auth context.")
+                    creator = AuthContext.from_principal(deployment.auth_context.to_principal().effective_principal)
+                    if not creator.principal_id:
+                        raise ValueError("Authenticated deployments require a captured creator identity.")
+                except (ValueError, NemoEntityNotFoundError) as exc:
+                    return await self._cleanup_provisioning_failure(
+                        sandbox_name, workspace, config, BackendStatusUpdate(status="FAILED", status_message=str(exc))
+                    )
+                command = [
+                    *launcher,
                     "--upstream",
                     upstream,
                     "--principal",
-                    config.auth_proxy_sidecar_identity or "",
+                    config.auth_proxy_sidecar_identity or "deployments",
                     "--on-behalf-of",
-                    config.auth_proxy_sidecar_on_behalf_of or "",
+                    creator.principal_id,
+                    "--creator-context",
+                    creator.model_dump_json(),
                     "--port",
                     str(auth_proxy_port()),
                     "--",
@@ -968,8 +1249,17 @@ class OpenShellDeploymentBackend(DeploymentBackend):
 
     def _platform_proxy_upstream(self, config: DeploymentConfig) -> str:
         upstream = next((var.value for var in config.containers[0].env if var.name == "NHX_BASE_URL"), None)
+        upstream = upstream or get_platform_config().base_url
         egress = self._executor_config.platform_egress
-        if not upstream or egress is None or urlsplit(upstream).hostname != egress.host:
+        host = urlsplit(upstream).hostname if upstream else None
+        expected = egress.host if egress else None
+        if host and expected and ":" in host and ":" in expected:
+            # URL parsers remove brackets, but the executor accepts either spelling.
+            if expected.startswith("[") and expected.endswith("]"):
+                expected = expected[1:-1]
+            host = str(ipaddress.IPv6Address(host))
+            expected = str(ipaddress.IPv6Address(expected))
+        if not upstream or not host or host != expected:
             raise ValueError("Platform proxy upstream must match the executor egress host.")
         return upstream
 
@@ -977,6 +1267,7 @@ class OpenShellDeploymentBackend(DeploymentBackend):
         self, sandbox_name: str, workspace: str, config: DeploymentConfig, failure: BackendStatusUpdate
     ) -> BackendStatusUpdate:
         """Delete failed resources, retaining cleanup intent when provider cleanup is incomplete."""
+        has_providers = bool(config.gateway_providers) or self._platform_access_configured()
         try:
             try:
                 await self._unary(
@@ -986,12 +1277,12 @@ class OpenShellDeploymentBackend(DeploymentBackend):
             except grpc.RpcError as exc:
                 if _rpc_code(exc) != grpc.StatusCode.NOT_FOUND:
                     raise
-            if config.gateway_providers:
+            if has_providers:
                 async with self._provider_provisioner() as provisioner:
                     await provisioner.cleanup(workload_workspace=workspace, workload_id=sandbox_name)
         except Exception:
             logger.warning("Failed to clean up sandbox %s after provisioning failure", sandbox_name, exc_info=True)
-            if config.gateway_providers:
+            if has_providers:
                 return BackendStatusUpdate(
                     status="DELETING",
                     status_message=f"{failure.status_message} Retrying sandbox and provider cleanup.",

@@ -10,15 +10,17 @@ import json
 import logging
 import tarfile
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
+from inspect import isawaitable, iscoroutine
 from io import BytesIO
 from pathlib import Path
 from time import monotonic
-from typing import TypeAlias
+from typing import TypeAlias, TypeVar
 
-from nemo_evals.jobs.agent_spec import AgentEvalSpec
+from nemo_evals.jobs.agent_spec import AgentEvalOutputSpec
 from nemo_evals.jobs.evaluate import EvaluateSpec
 from nemo_evals.sdk.utils import filter_aggregate_scores
+from nemo_helix_plugin.client.types import RetryPolicy
 from nemo_helix_plugin.evals.client import AsyncEvaluatorClient, EvaluatorClient
 from nemo_helix_plugin.jobs.api_factory import BaseJob
 from nemo_helix_plugin.jobs.archive import safe_extract_tar
@@ -31,7 +33,7 @@ EvaluatorJob: TypeAlias = BaseJob[EvaluateSpec]
 #: The agent counterpart. Separate because the two jobs' specs genuinely differ — an agent job
 #: carries tasks and a runner target where a row job carries metrics and a dataset — so reusing
 #: `EvaluatorJob` here would fail validation on every field of the spec that came back.
-AgentEvaluatorJob: TypeAlias = BaseJob[AgentEvalSpec]
+AgentEvaluatorJob: TypeAlias = BaseJob[AgentEvalOutputSpec]
 
 _TERMINAL_FAILURE_STATUSES = frozenset({"error", "cancelled", "failed"})
 _TERMINAL_SUCCESS_STATUS = "completed"
@@ -46,6 +48,17 @@ _RowScorePayload: TypeAlias = RowScore | BaseModel | Mapping[str, object]
 _AggregateScoresPayload: TypeAlias = AggregatedMetricResult | BaseModel | Mapping[str, object]
 
 log = logging.getLogger(__name__)
+
+#: Applied when the caller's client has no retry policy. A resource only reads (status and results), so a
+#: retried request is safe; one transient failure must not end a wait on a healthy job. 4xx other than 429
+#: still raise at once.
+_READ_RETRY = RetryPolicy(max_retries=3, retryable_status_codes=(429,), retry_all_server_errors=True)
+
+_ClientT = TypeVar("_ClientT", EvaluatorClient, AsyncEvaluatorClient)
+
+
+def _with_read_retry(client: _ClientT) -> _ClientT:
+    return client if client.retry is not None else client.with_retry(_READ_RETRY)
 
 
 def _pause(seconds: float) -> None:
@@ -131,9 +144,9 @@ def _raise_for_terminal_status(status: HelixJobStatusResponse) -> None:
     if status_value in _TERMINAL_FAILURE_STATUSES:
         error_details = status.error_details or "Unknown error"
         raise RuntimeError(
-            f"NeMo Helix metric job {status.name!r} finished with status {status_value!r}: {error_details}"
+            f"NeMo Helix evaluation job {status.name!r} finished with status {status_value!r}: {error_details}"
         )
-    raise RuntimeError(f"NeMo Helix metric job {status.name!r} reached unexpected terminal status {status_value!r}")
+    raise RuntimeError(f"NeMo Helix evaluation job {status.name!r} reached unexpected terminal status {status_value!r}")
 
 
 def _status_is_complete(status: HelixJobStatusResponse, raise_if_not_complete: bool) -> bool:
@@ -142,16 +155,16 @@ def _status_is_complete(status: HelixJobStatusResponse, raise_if_not_complete: b
     if status_value == _TERMINAL_SUCCESS_STATUS:
         return True
     if status_value in _TERMINAL_FAILURE_STATUSES:
-        msg = f"NeMo Helix metric job {status.name!r} stopped with status {status_value!r}"
+        msg = f"NeMo Helix evaluation job {status.name!r} stopped with status {status_value!r}"
         if raise_if_not_complete:
             error_details = status.error_details or "Unknown error"
             raise RuntimeError(f"{msg}: {error_details}")
         return False
     if status_value in _QUEUED_STATUSES | _RUNNING_STATUSES:
         if raise_if_not_complete:
-            raise RuntimeError(f"NeMo Helix metric job {status.name!r} is not complete; status is {status_value!r}")
+            raise RuntimeError(f"NeMo Helix evaluation job {status.name!r} is not complete; status is {status_value!r}")
         return False
-    msg = f"NeMo Helix metric job {status.name!r} is in an unknown state: {status_value!r}"
+    msg = f"NeMo Helix evaluation job {status.name!r} is in an unknown state: {status_value!r}"
     if raise_if_not_complete:
         raise RuntimeError(msg)
     log.error(msg)
@@ -165,6 +178,7 @@ def _poll_until_terminal(
     timeout: float,
     pending_timeout: float,
     poll_interval: float,
+    on_progress: Callable[[HelixJobStatusResponse], None] | None = None,
 ) -> HelixJobStatusResponse:
     """Synchronously poll an evaluator job until it reaches a terminal status."""
     elapsed = 0.0
@@ -186,6 +200,13 @@ def _poll_until_terminal(
         if details:
             log_payload["status_details"] = dict(details)
         log.info(json.dumps(log_payload, separators=(",", ":")))
+        if on_progress is not None:
+            # The callback must not be able to change the terminal result or its error details.
+            result = on_progress(status_response.model_copy(deep=True))
+            if isawaitable(result):
+                if iscoroutine(result):
+                    result.close()
+                raise TypeError("on_progress must be synchronous for this job. Use AsyncEvaluator for async callbacks.")
 
         if status in _TERMINAL_STATUSES:
             return status_response
@@ -244,7 +265,7 @@ class AgentEvaluatorJobResource:
     ) -> None:
         """Store the job identity and typed client used for status calls."""
         self._job = job
-        self._client = client
+        self._client = _with_read_retry(client)
         self._workspace = workspace
 
     @property
@@ -259,7 +280,12 @@ class AgentEvaluatorJobResource:
 
     def get_job_status(self) -> HelixJobStatusResponse:
         """Fetch the current job status from the evals plugin API."""
-        return self._client.get_agent_eval_job_status(workspace=self._workspace, name=self.name).data()
+        status = self._client.get_agent_eval_job_status(
+            workspace=self._workspace, name=self._job.id or self.name
+        ).data()
+        if self._job.id is None:
+            self._job.id = status.id
+        return status
 
     def check_if_complete(self, *, raise_if_not_complete: bool = False) -> bool:
         """Return whether the job has completed.
@@ -279,8 +305,12 @@ class AgentEvaluatorJobResource:
         poll_interval_seconds: float = _DEFAULT_POLL_INTERVAL_SECONDS,
         job_timeout_seconds: float = _DEFAULT_JOB_TIMEOUT_SECONDS,
         pending_timeout_seconds: float = _DEFAULT_PENDING_TIMEOUT_SECONDS,
+        on_progress: Callable[[HelixJobStatusResponse], None] | None = None,
     ) -> None:
         """Block until the job reaches a terminal platform status.
+
+        ``on_progress`` receives each status response, including the terminal one.
+        Callback errors stop the wait and propagate to the caller.
 
         Raises:
             RuntimeError: If the job reaches a terminal failure status.
@@ -292,6 +322,7 @@ class AgentEvaluatorJobResource:
             timeout=job_timeout_seconds,
             pending_timeout=pending_timeout_seconds,
             poll_interval=poll_interval_seconds,
+            on_progress=on_progress,
         )
         _raise_for_terminal_status(status)
 
@@ -308,7 +339,7 @@ class EvaluatorJobResource:
     ) -> None:
         """Store the job identity and typed client used for status and result calls."""
         self._job = job
-        self._client = client
+        self._client = _with_read_retry(client)
         self._workspace = workspace
 
     @property
@@ -323,7 +354,10 @@ class EvaluatorJobResource:
 
     def get_job_status(self) -> HelixJobStatusResponse:
         """Fetch the current evaluator job status from the evals plugin API."""
-        return self._client.get_evaluate_job_status(workspace=self._workspace, name=self.name).data()
+        status = self._client.get_evaluate_job_status(workspace=self._workspace, name=self._job.id or self.name).data()
+        if self._job.id is None:
+            self._job.id = status.id
+        return status
 
     def check_if_complete(self, *, raise_if_not_complete: bool = False) -> bool:
         """Return whether the evaluator job has completed.
@@ -343,8 +377,12 @@ class EvaluatorJobResource:
         poll_interval_seconds: float = _DEFAULT_POLL_INTERVAL_SECONDS,
         job_timeout_seconds: float = _DEFAULT_JOB_TIMEOUT_SECONDS,
         pending_timeout_seconds: float = _DEFAULT_PENDING_TIMEOUT_SECONDS,
+        on_progress: Callable[[HelixJobStatusResponse], None] | None = None,
     ) -> None:
         """Block until the evaluator job reaches a terminal platform status.
+
+        ``on_progress`` receives each status response, including the terminal one.
+        Callback errors stop the wait and propagate to the caller.
 
         Raises:
             RuntimeError: If the job reaches a terminal failure status.
@@ -356,18 +394,21 @@ class EvaluatorJobResource:
             timeout=job_timeout_seconds,
             pending_timeout=pending_timeout_seconds,
             poll_interval=poll_interval_seconds,
+            on_progress=on_progress,
         )
         _raise_for_terminal_status(status)
 
     def get_result(self, aggregate_fields: tuple[AggregateFieldName, ...] | None = None) -> EvaluationResult:
         """Get aggregate and row-score artifacts as an ``EvaluationResult``."""
+        if self._job.id is None:
+            self.get_job_status()
         aggregate_payload = self._client.download_evaluate_job_aggregate_scores(
             workspace=self._workspace,
-            name=self.name,
+            name=self._job.id or self.name,
         ).read()
         row_scores_payload = self._client.download_evaluate_job_row_scores(
             workspace=self._workspace,
-            name=self.name,
+            name=self._job.id or self.name,
         ).read()
         aggregate_scores = filter_aggregate_scores(
             _parse_aggregate_scores_json(aggregate_payload),
@@ -387,7 +428,11 @@ class EvaluatorJobResource:
         Returns:
             The job-specific directory that contains the extracted artifacts.
         """
-        payload = self._client.download_evaluate_job_artifacts(workspace=self._workspace, name=self.name).read()
+        if self._job.id is None:
+            self.get_job_status()
+        payload = self._client.download_evaluate_job_artifacts(
+            workspace=self._workspace, name=self._job.id or self.name
+        ).read()
         return _extract_artifacts_tarball(
             payload,
             _artifact_output_path(path, self.name),
@@ -415,7 +460,7 @@ class AsyncAgentEvaluatorJobResource:
     ) -> None:
         """Store the job identity and typed async client used for status calls."""
         self._job = job
-        self._client = client
+        self._client = _with_read_retry(client)
         self._workspace = workspace
 
     @property
@@ -430,7 +475,11 @@ class AsyncAgentEvaluatorJobResource:
 
     async def get_job_status(self) -> HelixJobStatusResponse:
         """Fetch the current job status from the evals plugin API."""
-        response = await self._client.get_agent_eval_job_status(workspace=self._workspace, name=self.name)
+        response = await self._client.get_agent_eval_job_status(
+            workspace=self._workspace, name=self._job.id or self.name
+        )
+        if self._job.id is None:
+            self._job.id = response.data().id
         return response.data()
 
     async def check_if_complete(self, *, raise_if_not_complete: bool = False) -> bool:
@@ -451,8 +500,12 @@ class AsyncAgentEvaluatorJobResource:
         poll_interval_seconds: float = _DEFAULT_POLL_INTERVAL_SECONDS,
         job_timeout_seconds: float = _DEFAULT_JOB_TIMEOUT_SECONDS,
         pending_timeout_seconds: float = _DEFAULT_PENDING_TIMEOUT_SECONDS,
+        on_progress: Callable[[HelixJobStatusResponse], Awaitable[None] | None] | None = None,
     ) -> None:
         """Wait until the job reaches a terminal platform status.
+
+        ``on_progress`` receives each status response, including the terminal one.
+        Awaitable results are awaited. Callback errors stop the wait and propagate to the caller.
 
         Raises:
             RuntimeError: If the job reaches a terminal failure status.
@@ -467,6 +520,7 @@ class AsyncAgentEvaluatorJobResource:
             timeout=job_timeout_seconds,
             pending_timeout=pending_timeout_seconds,
             poll_interval=poll_interval_seconds,
+            on_progress=on_progress,
         )
         _raise_for_terminal_status(status)
 
@@ -483,7 +537,7 @@ class AsyncEvaluatorJobResource:
     ) -> None:
         """Store the job identity and typed client used for async status and result calls."""
         self._job = job
-        self._client = client
+        self._client = _with_read_retry(client)
         self._workspace = workspace
 
     @property
@@ -498,7 +552,9 @@ class AsyncEvaluatorJobResource:
 
     async def get_job_status(self) -> HelixJobStatusResponse:
         """Fetch the current evaluator job status from the evals plugin API."""
-        response = await self._client.get_evaluate_job_status(workspace=self._workspace, name=self.name)
+        response = await self._client.get_evaluate_job_status(workspace=self._workspace, name=self._job.id or self.name)
+        if self._job.id is None:
+            self._job.id = response.data().id
         return response.data()
 
     async def check_if_complete(self, *, raise_if_not_complete: bool = False) -> bool:
@@ -519,8 +575,12 @@ class AsyncEvaluatorJobResource:
         poll_interval_seconds: float = _DEFAULT_POLL_INTERVAL_SECONDS,
         job_timeout_seconds: float = _DEFAULT_JOB_TIMEOUT_SECONDS,
         pending_timeout_seconds: float = _DEFAULT_PENDING_TIMEOUT_SECONDS,
+        on_progress: Callable[[HelixJobStatusResponse], Awaitable[None] | None] | None = None,
     ) -> None:
         """Wait until the evaluator job reaches a terminal platform status.
+
+        ``on_progress`` receives each status response, including the terminal one.
+        Awaitable results are awaited. Callback errors stop the wait and propagate to the caller.
 
         Raises:
             RuntimeError: If the job reaches a terminal failure status.
@@ -535,6 +595,7 @@ class AsyncEvaluatorJobResource:
             timeout=job_timeout_seconds,
             pending_timeout=pending_timeout_seconds,
             poll_interval=poll_interval_seconds,
+            on_progress=on_progress,
         )
         _raise_for_terminal_status(status)
 
@@ -578,21 +639,29 @@ class AsyncEvaluatorJobResource:
 
     async def _read_aggregate_scores(self) -> bytes:
         """Read aggregate scores through the async typed client."""
+        if self._job.id is None:
+            await self.get_job_status()
         response = await self._client.download_evaluate_job_aggregate_scores(
             workspace=self._workspace,
-            name=self.name,
+            name=self._job.id or self.name,
         )
         return await response.read()
 
     async def _read_row_scores(self) -> bytes:
         """Read row scores through the async typed client."""
+        if self._job.id is None:
+            await self.get_job_status()
         response = await self._client.download_evaluate_job_row_scores(
             workspace=self._workspace,
-            name=self.name,
+            name=self._job.id or self.name,
         )
         return await response.read()
 
     async def _read_artifacts(self) -> bytes:
         """Read job artifacts through the async typed client."""
-        response = await self._client.download_evaluate_job_artifacts(workspace=self._workspace, name=self.name)
+        if self._job.id is None:
+            await self.get_job_status()
+        response = await self._client.download_evaluate_job_artifacts(
+            workspace=self._workspace, name=self._job.id or self.name
+        )
         return await response.read()

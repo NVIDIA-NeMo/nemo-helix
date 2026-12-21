@@ -6,26 +6,22 @@ import { dateTimeFilter } from '@nemo/common/src/components/DataView/dateTimeFil
 import type * as DataView from '@nemo/common/src/components/DataView/internal';
 import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import { JOB_POLLING_INTERVAL_LONG } from '@nemo/common/src/constants';
 import { useRowNavigation } from '@nemo/common/src/hooks/useRowNavigation';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import { getSortParamWithWhitelist } from '@nemo/common/src/utils/query';
-import {
-  SpanKind,
-  type ListSpansMode,
-  type SpanFilter,
-  type SpanSortField,
-} from '@nemo/sdk/generated/platform/schema';
+import type { ListSpansMode, SpanFilter, SpanSortField } from '@nemo/sdk/generated/platform/schema';
+import { SpanKind } from '@nemo/sdk/generated/platform/schema/SpanKind';
 import { useListSpans } from '@nemo/sdk/generated/platform/spans';
 import { Anchor, Text } from '@nvidia/foundations-react-core';
 import { IntakeTelemetryStatusBadge } from '@studio/components/IntakeDetail/IntakeComponents/IntakeTelemetryStatusBadge';
 import {
   isDefaultStartedAtFilter,
   makeDefaultStartedAtFilter,
-  type StartedAtFilterEntry,
-  useSeededStartedAtFilter,
 } from '@studio/components/IntakeLists/defaultStartedAtFilter';
+import { IntakeColumnsMenu } from '@studio/components/IntakeLists/IntakeColumnsMenu';
 import { IntakePayloadPreviewCell } from '@studio/components/IntakeLists/IntakePayloadPreviewCell';
 import { IntakeTelemetryDataView } from '@studio/components/IntakeLists/IntakeTelemetryDataView';
 import { useWorkspaceFromPathIfExists } from '@studio/hooks/useWorkspaceFromPath';
@@ -42,7 +38,6 @@ import {
 } from '@studio/util/intakeTelemetry';
 import { keepPreviousData } from '@tanstack/react-query';
 import { type ComponentProps, type FC, useMemo, useState } from 'react';
-import { Link } from 'react-router';
 
 const SPAN_STATUS_FILTER_OPTIONS = [
   { value: 'success', label: 'Completed' },
@@ -114,27 +109,13 @@ export interface IntakeSpansTableProps {
   defaultPageSize?: number;
   showTraceColumn?: boolean;
   showHierarchy?: boolean;
+  /** Pins every request to this agent. */
+  agentName?: string;
   /** Override span row click. `null` disables interaction entirely (no cursor-pointer). */
   onRowClick?: ((span: SpanTableRow) => void) | null;
 }
 
-export const IntakeSpansTable: FC<IntakeSpansTableProps> = (props) => {
-  // Seed the default started_at filter into the URL before the table mounts,
-  // so the dataview state initializes from it directly — one render, one
-  // request, no unfiltered first fetch. Scoped embeds (fixedFilter) are
-  // already bounded and skip the seed.
-  const [defaultStartedAtFilter] = useState(() =>
-    props.fixedFilter ? null : makeDefaultStartedAtFilter()
-  );
-  const filtersSeeded = useSeededStartedAtFilter(defaultStartedAtFilter);
-
-  if (!filtersSeeded) return null;
-  return <SeededIntakeSpansTable {...props} defaultStartedAtFilter={defaultStartedAtFilter} />;
-};
-
-const SeededIntakeSpansTable: FC<
-  IntakeSpansTableProps & { defaultStartedAtFilter: StartedAtFilterEntry | null }
-> = ({
+export const IntakeSpansTable: FC<IntakeSpansTableProps> = ({
   workspace: workspaceProp,
   slotEndPortalTargetId,
   fixedFilter,
@@ -143,37 +124,44 @@ const SeededIntakeSpansTable: FC<
   defaultPageSize,
   showTraceColumn = true,
   showHierarchy = false,
+  agentName,
   onRowClick,
-  defaultStartedAtFilter,
 }) => {
+  // Scoped embeds (fixedFilter) are already bounded, so they get no default window.
+  const [defaultStartedAtFilter] = useState(() =>
+    fixedFilter ? null : makeDefaultStartedAtFilter()
+  );
   const openRow = useRowNavigation();
   const routeWorkspace = useWorkspaceFromPathIfExists();
   const workspace = workspaceProp ?? routeWorkspace;
   const hasWorkspace = Boolean(workspace);
   const requestWorkspace = workspace ?? '';
+  const spanHref = (span: SpanTableRow) =>
+    span.trace_id
+      ? getIntakeSessionTraceRoute(requestWorkspace, span.session_id, span.trace_id, {
+          spanId: span.span_id,
+        })
+      : undefined;
   const handleRowClick =
     onRowClick === null
       ? undefined
       : (onRowClick ??
         ((span: SpanTableRow, _index: number, event: React.MouseEvent) => {
-          if (span.trace_id) {
-            openRow(
-              event,
-              getIntakeSessionTraceRoute(requestWorkspace, span.session_id, span.trace_id, {
-                spanId: span.span_id,
-              })
-            );
+          const href = spanHref(span);
+          if (href) {
+            openRow(event, href);
           }
         }));
 
   const dataViewState = useStudioDataViewState({
     defaultSort,
     defaultPageSize,
+    defaultColumnFilters: defaultStartedAtFilter ? [defaultStartedAtFilter] : undefined,
   });
 
-  // The seeded started_at default doesn't count as user filtering: an empty
+  // The started_at default doesn't count as user filtering: an empty
   // workspace should still get the first-run empty state.
-  const hasActiveFilters = dataViewState.debouncedColumnFilters.some(
+  const hasActiveFilters = dataViewState.columnFiltering.state.some(
     (filter) =>
       defaultStartedAtFilter === null || !isDefaultStartedAtFilter(filter, defaultStartedAtFilter)
   );
@@ -189,6 +177,7 @@ const SeededIntakeSpansTable: FC<
       filter: {
         ...((dataViewState.apiFilter.filter ?? {}) as SpanFilter),
         ...(fixedFilter ?? {}),
+        ...(agentName ? { agent_name: agentName } : {}),
       },
       mode,
       page: dataViewState.pagination.state.pageIndex + 1,
@@ -369,7 +358,9 @@ const SeededIntakeSpansTable: FC<
       dataViewState={dataViewState}
       makeColumns={makeColumns}
       slotEndPortalTargetId={slotEndPortalTargetId}
+      toolbarSlotEnd={<IntakeColumnsMenu />}
       onRowClick={handleRowClick}
+      getRowHref={onRowClick === undefined ? spanHref : undefined}
       attributes={{
         DataViewRoot: {
           data: tableData,
@@ -385,7 +376,18 @@ const SeededIntakeSpansTable: FC<
                 onClearFilters={dataViewState.resetFilters}
               />
             ) : (
-              <EntityEmptyState entity="telemetrySpans" variant="first-use" />
+              <>
+                <EntityEmptyState
+                  entity="telemetrySpans"
+                  variant="first-use"
+                  workspace={workspace}
+                />
+                {agentName && (
+                  <Text kind="body/regular/sm" className="mt-4 text-center text-secondary">
+                    {`Spans match on agent name ${agentName}.`}
+                  </Text>
+                )}
+              </>
             ),
         },
       }}

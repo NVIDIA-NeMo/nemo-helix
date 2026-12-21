@@ -3,9 +3,11 @@
 
 import logging
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from typing import Any, Dict, Optional, Protocol, runtime_checkable
+from copy import deepcopy
+from typing import Any, Dict, Literal, Optional, Protocol, runtime_checkable
 from urllib.parse import parse_qsl, urlparse, urlunparse
 
 import openai
@@ -23,9 +25,19 @@ from nhx_evals_sdk.resilience.scheduler import ResilienceCancelledError
 from nhx_evals_sdk.values import Model, ReasoningParams
 from nhx_evals_sdk.values.models import filter_auth_headers
 from nhx_evals_sdk.values.params import InferenceParams
+from nhx_evals_sdk.values.protocol import REASON_DETAIL, MetricDiagnostic
 
 # We use a context variable to store the requests log for the current request.
 requests_log_var = ContextVar("requests_log")
+
+#: Carries why a logged call failed. A failed call's entry has no response.
+REQUEST_ERROR_KEY = "error"
+
+
+def failed_request_log(request: object, error: BaseException) -> dict[str, Any]:
+    """The request-log entry for a call that failed: what was asked, and why it got no response."""
+    return {"request": request, "response": None, REQUEST_ERROR_KEY: f"{type(error).__name__}: {error}"}
+
 
 # We use a context variable for the name of the logger to use
 logger_var = ContextVar("logger_name")
@@ -60,6 +72,16 @@ def redact_request_for_logging(request_body: dict[str, Any]) -> dict[str, Any]:
 
 class StreamingNotSupportedError(ValueError):
     """The inference server returned a stream, which ``make_inference_request`` can't log or return."""
+
+
+class TokenBudgetExhaustedError(Exception):
+    """The model spent its completion budget without returning a final answer."""
+
+    reason = "token_budget_exhausted"
+
+    def diagnostic(self) -> MetricDiagnostic:
+        """Keep the guidance with a NaN result when the judge itself tolerates failures."""
+        return MetricDiagnostic(message=str(self), details={REASON_DETAIL: self.reason})
 
 
 class ClientInferenceError(RuntimeError):
@@ -141,13 +163,107 @@ class PostprocessResponse(ABC):
         pass
 
 
-class LogHook(PreprocessRequest, PostprocessResponse):
-    """
-    Log the inference request and response
-    """
+def reasoning_content_fallback(response: Any) -> str | None:
+    """Return the first nonblank `reasoning_content` across all choices."""
+    choices = response.get("choices") if isinstance(response, dict) else None
+    if not isinstance(choices, list):
+        return None
+    for choice in choices:
+        message = choice.get("message") if isinstance(choice, dict) else None
+        if not isinstance(message, dict):
+            continue
+        reasoning = message.get("reasoning_content")
+        if isinstance(reasoning, str) and reasoning.strip():
+            return reasoning
+    return None
 
-    def __init__(self, logger: logging.Logger | None = None):
+
+def _has_reasoning(message: dict) -> bool:
+    return any(
+        isinstance(value, str) and value.strip()
+        for value in (message.get("reasoning"), message.get("reasoning_content"))
+    )
+
+
+def _has_non_text_output(message: dict) -> bool:
+    return any(message.get(key) for key in ("tool_calls", "function_call", "refusal", "audio"))
+
+
+def _has_reasoning_usage(response: dict) -> bool:
+    usage = response.get("usage")
+    details = usage.get("completion_tokens_details") if isinstance(usage, dict) else None
+    count = details.get("reasoning_tokens") if isinstance(details, dict) else None
+    return type(count) is int and count > 0
+
+
+def _split_inline_reasoning(content: str, end_token: str, *, include_unclosed: bool) -> tuple[str, str]:
+    """Return the reasoning prefix and remaining answer, including any complete delimiters in the prefix."""
+    prefix, marker, answer = content.rpartition(end_token)
+    # A missing delimiter by itself says nothing about whether thinking started.
+    # Only a leading, matching opening tag identifies an unfinished block.
+    if include_unclosed and end_token.startswith("</") and end_token.endswith(">"):
+        opening_tag = "<" + end_token[2:]
+        if answer.lstrip().startswith(opening_tag):
+            return content, ""
+    return prefix + marker, answer
+
+
+class RejectReasoningOnly(PostprocessResponse):
+    """Check the chat choice used for scoring after all response transformations."""
+
+    def __init__(self, role: Literal["target", "judge"], *, allow_reasoning_fallback: bool = False):
+        self.role = role
+        # Set only by callers that score `reasoning_content` when final text is missing.
+        self.allow_reasoning_fallback = allow_reasoning_fallback
+
+    def postprocess(self, response: dict, id: str | None = None) -> dict:
+        choices = response.get("choices")
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            return response
+        message = choices[0].get("message")
+        if not isinstance(message, dict):
+            return response
+        content = message.get("content", choices[0].get("text"))
+        if content is not None and (not isinstance(content, str) or content.strip()):
+            return response
+        if _has_non_text_output(message):
+            return response
+        # The provider withheld the answer. A larger token budget would not help.
+        if choices[0].get("finish_reason") == "content_filter":
+            return response
+        # Match the caller's fallback, which accepts reasoning text from any choice.
+        if self.allow_reasoning_fallback and reasoning_content_fallback(response) is not None:
+            return response
+        if _has_reasoning(message) or _has_reasoning_usage(response):
+            problem = (
+                "returned reasoning output but no final text content. "
+                "Reasoning may have exhausted the completion token budget."
+            )
+        elif choices[0].get("finish_reason") == "length":
+            problem = "reached the token budget limit without returning final text content."
+        else:
+            return response
+
+        if self.role == "target":
+            model = "The target model"
+            setting = "target generation `config.inference.max_tokens` (`params.inference.max_tokens` in jobs)"
+        else:
+            model = "The LLM judge"
+            setting = "the judge metric's `inference.max_tokens`"
+        raise TokenBudgetExhaustedError(
+            f"{model} {problem} "
+            f"Increase {setting} or the corresponding `max_completion_tokens` limit, whichever your model uses. "
+            "For NIM endpoints, set `inference.extra_body.nvext.max_thinking_tokens` below the completion limit "
+            "to reserve tokens for the final answer."
+        )
+
+
+class LogHook(PreprocessRequest, PostprocessResponse):
+    """Log the inference request and a copy of the response with reasoning redacted."""
+
+    def __init__(self, logger: logging.Logger | None = None, *, end_token: str | None = None):
         self.logger = logger or logging.getLogger(__name__)
+        self.end_token = end_token
 
     def preprocess(self, request: Dict, id: Optional[str] = None) -> Dict:
         if id:
@@ -157,10 +273,35 @@ class LogHook(PreprocessRequest, PostprocessResponse):
         return request
 
     def postprocess(self, response: Dict, id: Optional[str] = None) -> Dict:
-        if id:
-            self.logger.debug("Response %s: %s", id, response)
-        else:
-            self.logger.debug("Response: %s", response)
+        if not self.logger.isEnabledFor(logging.DEBUG):
+            return response
+        # Logging runs before the inline reasoning transform. Never mutate the
+        # response consumed by later hooks or stored in the row request log.
+        body = deepcopy(response)
+        for choice in body.get("choices") or ():
+            if not isinstance(choice, dict):
+                continue
+            redacted = False
+            for part, key in ((choice, "text"), (choice.get("message"), "content")):
+                if not isinstance(part, dict):
+                    continue
+                content = part.get(key)
+                if isinstance(content, str):
+                    # Also protect standard think tags when inline parsing is disabled.
+                    reasoning, answer = _split_inline_reasoning(
+                        content, self.end_token or "</think>", include_unclosed=True
+                    )
+                    if reasoning:
+                        part[key] = "[REDACTED]" + answer
+                        redacted = True
+                for field in ("reasoning", "reasoning_content"):
+                    if part.get(field) is not None:
+                        part[field] = "[REDACTED]"
+                        redacted = True
+            # Token probabilities repeat the generated tokens, reasoning included.
+            if redacted and choice.get("logprobs") is not None:
+                choice["logprobs"] = "[REDACTED]"
+        self.logger.debug("Response (id=%r): %s", id, body)
         return response
 
 
@@ -220,19 +361,26 @@ class TransformReasoningOutput(PostprocessResponse):
         """
         Move reasoning tokens from output to a new field
         """
-        for i, choice in enumerate(response.get("choices", [])):
+        if not self.end_reasoning_token:
+            return response
+        for choice in response.get("choices", []):
             msg = choice.get("message")
-            if msg and msg.get("role") == "assistant":
+            if msg and msg.get("role", "assistant") == "assistant":
                 content = msg.get("content")
                 if not isinstance(content, str):
                     # Content can be None with function calling
                     continue
 
-                split_content = content.rsplit(self.end_reasoning_token, 1)
-                if len(split_content) == 2:
-                    # Add last token back after split
-                    response["choices"][i]["message"]["reasoning_content"] = split_content[0] + self.end_reasoning_token
-                    response["choices"][i]["message"]["content"] = split_content[1]
+                reasoning, answer = _split_inline_reasoning(
+                    content,
+                    self.end_reasoning_token,
+                    include_unclosed=choice.get("finish_reason") == "length"
+                    and not _has_reasoning(msg)
+                    and not _has_non_text_output(msg),
+                )
+                if reasoning:
+                    msg["reasoning_content"] = reasoning
+                    msg["content"] = answer
             elif choice.get("text"):
                 split_content = choice["text"].rsplit(self.end_reasoning_token, 1)
                 if len(split_content) == 2:
@@ -255,7 +403,8 @@ def new_hooks(
 
     _ = model_format  # Deprecated: retained so existing callers keep working.
 
-    log_hook = LogHook(logger)
+    end_token = params.reasoning.end_token if params and params.reasoning else None
+    log_hook = LogHook(logger, end_token=end_token)
     preprocess_hooks: list[PreprocessRequest] = []
     postprocess_hooks: list[PostprocessResponse] = [log_hook]
 
@@ -279,10 +428,27 @@ def new_hooks(
 
     preprocess_hooks.append(log_hook)
 
-    if params and params.reasoning and params.reasoning.end_token:
-        postprocess_hooks.append(TransformReasoningOutput(params.reasoning.end_token))
+    if end_token:
+        postprocess_hooks.append(TransformReasoningOutput(end_token))
 
     return preprocess_hooks, postprocess_hooks
+
+
+@asynccontextmanager
+async def closing_inference_client(close: Callable[[], Awaitable[None]] | None) -> AsyncGenerator[None, None]:
+    """Close the target client without masking a pipeline failure or cancellation."""
+    completed = False
+    try:
+        yield
+        completed = True
+    finally:
+        if close is not None:
+            try:
+                await close()
+            except Exception as exc:
+                if completed:
+                    raise
+                get_logger().warning("Inference client cleanup also failed (%s)", type(exc).__name__)
 
 
 def new_inference_client(model: Model, api_key: str | None = None) -> AsyncOpenAI:
@@ -373,18 +539,22 @@ async def make_inference_request(
         fn = inference_client.chat.completions.create if "messages" in request else inference_client.completions.create
         # ty cannot bind `fn`'s ParamSpec because `fn` is selected at runtime
         # (chat vs text completions), so the spread body cannot be validated here.
-        completion = await run_with_resilience(
-            endpoint_key,
-            fn,  # ty: ignore[invalid-argument-type]
-            max_attempts=max_attempts,
-            **request_body,  # ty: ignore[invalid-argument-type]
-        )
-        if not isinstance(completion, (ChatCompletion, Completion)):
-            # A request with ``stream`` set gets a stream back, which this function can't log or return.
-            await completion.close()
-            raise StreamingNotSupportedError(
-                f"streaming is not supported here; the server returned a {type(completion).__name__}"
+        try:
+            completion = await run_with_resilience(
+                endpoint_key,
+                fn,  # ty: ignore[invalid-argument-type]
+                max_attempts=max_attempts,
+                **request_body,  # ty: ignore[invalid-argument-type]
             )
+            if not isinstance(completion, (ChatCompletion, Completion)):
+                # A request with ``stream`` set gets a stream back, which this function can't log or return.
+                await completion.close()
+                raise StreamingNotSupportedError(
+                    f"streaming is not supported here; the server returned a {type(completion).__name__}"
+                )
+        except Exception as error:
+            requests_log.append(failed_request_log(redact_request_for_logging(request_body), error))
+            raise
         logged_request_body = redact_request_for_logging(request_body)
         requests_log.append({"request": logged_request_body, "response": completion.model_dump()})
         return completion.model_dump()

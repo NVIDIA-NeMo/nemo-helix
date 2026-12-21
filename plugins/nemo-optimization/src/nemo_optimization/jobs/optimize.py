@@ -56,10 +56,6 @@ OPTIMIZE_TASK_MODULE = "nemo_optimization.tasks.optimize"
 OPTIMIZE_ENTRYPOINT = ["python", "-m"]
 OPTIMIZE_COMMAND = [OPTIMIZE_TASK_MODULE]
 
-#: Image for the cpu (docker / kubernetes_job) fallback.  ``nemo-optimization-plugin`` is part of
-#: the ``cpu-tasks`` dependency group so ``python -m nemo_optimization.tasks.optimize`` imports there.
-OPTIMIZE_TASK_IMAGE = "nhx-tasks"
-
 
 class OptimizeJob(NemoJob):
     """Run Fabric-native optimization via the Agents optimize job."""
@@ -136,7 +132,7 @@ class OptimizeJob(NemoJob):
                     executor=await resolve_task_executor(
                         profile=profile or "default",
                         async_sdk=async_sdk,
-                        image=OPTIMIZE_TASK_IMAGE,
+                        image=None,
                         entrypoint=OPTIMIZE_ENTRYPOINT,
                         command=OPTIMIZE_COMMAND,
                         step="optimize",

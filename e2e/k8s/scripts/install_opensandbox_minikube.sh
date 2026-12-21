@@ -15,8 +15,9 @@
 # OpenSandbox does not publish a Helm repo index; tags look like
 # helm/opensandbox-controller/0.2.0. There is no helm/opensandbox-server
 # release, so the server chart is taken from the published opensandbox umbrella
-# tarball. Overlay k8s/helm/examples/opensandbox/*.yaml so images stay on
-# controller v0.2.0 / server v0.2.1 and [secure_runtime] stays unset.
+# tarball. Overlay k8s/helm/examples/opensandbox/*.yaml so the controller and server images stay
+# on release-1.1.1 (charts 0.2.0 and 0.2.2) and [secure_runtime] stays unset. Keep the two images on
+# the same release.
 #
 # Usage:
 #   ./e2e/k8s/scripts/install_opensandbox_minikube.sh
@@ -29,8 +30,12 @@
 #   OPENSANDBOX_UMBRELLA_VERSION    Umbrella tarball that contains the server chart (default: 0.2.2)
 #   KUBE_NAMESPACE               Job / Helm-release namespace (default: default). Alias: NHX_NAMESPACE
 #   MINIKUBE_PROFILE             kubectl/helm --context (default: minikube). Does not change the current kubeconfig context.
+#   KUBE_CONTEXT                 kubectl/helm --context for another cluster, such as kind-<name> (default: MINIKUBE_PROFILE)
+#   BATCHSANDBOX_TEMPLATE        BatchSandbox template ConfigMap (default: e2e/k8s/values/batchsandbox-minikube-template.yaml)
+#   SANDBOX_PULL_SECRET          Pull Secret the template names, required in KUBE_NAMESPACE (default: nvcrimagepullsecret)
 #   SKIP_VERIFY=1                Skip k8s/helm/examples/opensandbox/verify/shared-kernel.sh
 #   HELM_TIMEOUT                 Helm --wait timeout (default: 10m)
+#   OPENSANDBOX_SERVER_HOST      Optional listener override: 0.0.0.0 or :: (IPv6)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -46,9 +51,16 @@ MINIKUBE_PROFILE="${MINIKUBE_PROFILE:-minikube}"
 export KUBE_CONTEXT="${KUBE_CONTEXT:-${MINIKUBE_PROFILE}}"
 HELM_TIMEOUT="${HELM_TIMEOUT:-10m}"
 API_SECRET="opensandbox-server-api-key"
+BATCHSANDBOX_TEMPLATE="${BATCHSANDBOX_TEMPLATE:-${REPO_ROOT}/e2e/k8s/values/batchsandbox-minikube-template.yaml}"
+SANDBOX_PULL_SECRET="${SANDBOX_PULL_SECRET:-nvcrimagepullsecret}"
 OPENSANDBOX_CONTROLLER_VERSION="${OPENSANDBOX_CONTROLLER_VERSION:-0.2.0}"
 OPENSANDBOX_UMBRELLA_VERSION="${OPENSANDBOX_UMBRELLA_VERSION:-0.2.2}"
 OPENSANDBOX_RELEASES="${OPENSANDBOX_RELEASES:-https://github.com/opensandbox-group/OpenSandbox/releases/download}"
+OPENSANDBOX_SERVER_HOST="${OPENSANDBOX_SERVER_HOST:-0.0.0.0}"
+case "${OPENSANDBOX_SERVER_HOST}" in
+    0.0.0.0|::) ;;
+    *) log_error "OPENSANDBOX_SERVER_HOST must be 0.0.0.0 or ::"; exit 1 ;;
+esac
 
 CHART_CACHE=""
 SERVER_VALUES=""
@@ -76,7 +88,7 @@ for tool in kubectl helm openssl python3 curl tar; do
 done
 
 if ! kubectl get node >/dev/null 2>&1; then
-    log_error "kubectl cannot reach a cluster. Start minikube first:"
+    log_error "kubectl cannot reach a cluster on context ${KUBE_CONTEXT}. For minikube, start it first:"
     log_error "  ./e2e/k8s/scripts/setup_local_minikube_gpu.sh"
     exit 1
 fi
@@ -85,7 +97,9 @@ download_tarball() {
     local url="$1"
     local dest="$2"
     log_info "Downloading ${url}"
-    curl -fsSL -L -o "${dest}" "${url}"
+    # The kind CI lane downloads both charts on every run; a transient GitHub failure should not fail it.
+    curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors --connect-timeout 15 --max-time 300 \
+      -o "${dest}" "${url}"
 }
 
 resolve_charts() {
@@ -141,12 +155,13 @@ kubectl create namespace "${CONTROL_PLANE_NS}" --dry-run=client -o yaml | kubect
 kubectl create namespace "${KUBE_NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f -
 
 log_info "Applying BatchSandbox template ConfigMap..."
-kubectl apply -f "${REPO_ROOT}/e2e/k8s/values/batchsandbox-minikube-template.yaml"
+kubectl apply -f "${BATCHSANDBOX_TEMPLATE}"
 
-if ! kubectl get secret nvcrimagepullsecret -n "${KUBE_NAMESPACE}" >/dev/null 2>&1; then
-    log_error "Secret nvcrimagepullsecret is missing in ${KUBE_NAMESPACE}."
-    log_error "The BatchSandbox template hard-codes that name. Run setup_local_minikube_gpu.sh first,"
-    log_error "or create the pull Secret, or edit imagePullSecrets in ${REPO_ROOT}/e2e/k8s/values/batchsandbox-minikube-template.yaml."
+if ! kubectl get secret "${SANDBOX_PULL_SECRET}" -n "${KUBE_NAMESPACE}" >/dev/null 2>&1; then
+    log_error "Secret ${SANDBOX_PULL_SECRET} is missing in ${KUBE_NAMESPACE}."
+    log_error "The BatchSandbox template hard-codes that name. Run the cluster setup first (setup_local_minikube_gpu.sh,"
+    log_error "or setup_local_kind_cpu.sh with GITHUB_TOKEN set),"
+    log_error "or create the pull Secret, or edit imagePullSecrets in ${BATCHSANDBOX_TEMPLATE}."
     exit 1
 fi
 
@@ -169,7 +184,8 @@ json.dump(secret, sys.stdout)
 ' | kubectl apply -n "${KUBE_NAMESPACE}" -f -
 
 SERVER_VALUES="$(mktemp)"
-sed "s/REPLACE_WITH_RELEASE_NAMESPACE/${KUBE_NAMESPACE}/g" \
+sed -e "s/REPLACE_WITH_RELEASE_NAMESPACE/${KUBE_NAMESPACE}/g" \
+  -e "s/host = \"0.0.0.0\"/host = \"${OPENSANDBOX_SERVER_HOST}\"/" \
   "${EXAMPLES}/opensandbox-server.yaml" > "${SERVER_VALUES}"
 
 log_info "Helm upgrade opensandbox-controller..."

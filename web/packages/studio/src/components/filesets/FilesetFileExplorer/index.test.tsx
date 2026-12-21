@@ -69,6 +69,45 @@ describe('FilesetFileExplorer', () => {
     expect(screen.queryByText('1 Result')).not.toBeInTheDocument();
   });
 
+  it('sorts by KUI sortable headers that announce their sort direction', async () => {
+    const user = userEvent.setup();
+    renderComponent({
+      filesList: [
+        { path: 'b.txt', size: 300, file_ref: 'oid-b' },
+        { path: 'a.txt', size: 200, file_ref: 'oid-a' },
+        { path: 'c.txt', size: 100, file_ref: 'oid-c' },
+      ],
+    });
+
+    const fileNames = () =>
+      screen.getAllByText(/^[abc]\.txt$/).map((element) => element.textContent);
+    const nameHeader = screen.getByRole('columnheader', { name: 'Name' });
+    const sizeHeader = screen.getByRole('columnheader', { name: 'Size' });
+
+    expect(nameHeader).toHaveAttribute('aria-sort', 'ascending');
+    expect(sizeHeader).not.toHaveAttribute('aria-sort');
+    expect(fileNames()).toEqual(['a.txt', 'b.txt', 'c.txt']);
+
+    await user.click(screen.getByRole('button', { name: 'Name' }));
+    expect(nameHeader).toHaveAttribute('aria-sort', 'descending');
+    expect(fileNames()).toEqual(['c.txt', 'b.txt', 'a.txt']);
+
+    await user.click(screen.getByRole('button', { name: 'Size' }));
+    expect(nameHeader).not.toHaveAttribute('aria-sort');
+    expect(sizeHeader).toHaveAttribute('aria-sort', 'ascending');
+    expect(fileNames()).toEqual(['c.txt', 'a.txt', 'b.txt']);
+
+    await user.click(screen.getByRole('button', { name: 'Size' }));
+    expect(sizeHeader).toHaveAttribute('aria-sort', 'descending');
+    expect(fileNames()).toEqual(['b.txt', 'a.txt', 'c.txt']);
+
+    // A third click clears the sort; files fall back to name order.
+    await user.click(screen.getByRole('button', { name: 'Size' }));
+    expect(sizeHeader).not.toHaveAttribute('aria-sort');
+    expect(nameHeader).not.toHaveAttribute('aria-sort');
+    expect(fileNames()).toEqual(['a.txt', 'b.txt', 'c.txt']);
+  });
+
   const filesetUrl = (path: string) =>
     `/apis/files/v2/workspaces/default/filesets/test-dataset/-/${path}`;
 

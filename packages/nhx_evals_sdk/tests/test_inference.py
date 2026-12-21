@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import logging
 from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Any
@@ -13,7 +14,9 @@ from nhx_evals_sdk.inference import (
     ClientInferenceError,
     InjectSystemMessage,
     LogHook,
+    RejectReasoningOnly,
     StreamingNotSupportedError,
+    TokenBudgetExhaustedError,
     TransformReasoningOutput,
     deep_merge,
     make_inference_request,
@@ -23,7 +26,7 @@ from nhx_evals_sdk.inference import (
     redact_request_for_logging,
     requests_log_var,
 )
-from nhx_evals_sdk.values.models import Model
+from nhx_evals_sdk.values.models import Model, ReasoningParams
 from nhx_evals_sdk.values.params import RunConfigOnlineModel
 from openai import AsyncOpenAI, AsyncStream
 from openai.types.chat import ChatCompletion, ChatCompletionMessage
@@ -189,6 +192,30 @@ class TestMakeInferenceRequest:
             "Authorization": "Bearer secret-token",
         }
         assert request_log[0]["request"]["extra_headers"] == {"X-Trace-Id": "trace-123"}
+
+    @pytest.mark.asyncio
+    async def test_a_failed_call_logs_its_redacted_request_and_error(self, mocker: MockerFixture):
+        model = self._make_model(default_headers={"X-Trace-Id": "trace-123"})
+
+        mock_chat = _stub_chat(mocker)
+        mock_chat.completions.create = AsyncMock(side_effect=ValueError("boom"))
+
+        request_log: list[dict] = []
+        requests_log_var.set(request_log)
+
+        with pytest.raises(RuntimeError):
+            await make_inference_request(
+                model,
+                {"messages": [{"role": "user", "content": "hi"}]},
+                max_retries=0,
+                default_headers={"Authorization": "Bearer secret-token"},
+            )
+
+        (entry,) = request_log
+        assert entry["request"]["messages"] == [{"role": "user", "content": "hi"}]
+        assert entry["request"]["extra_headers"] == {"X-Trace-Id": "trace-123"}
+        assert entry["response"] is None
+        assert entry["error"] == "ValueError: boom"
 
     @pytest.mark.asyncio
     async def test_filters_cookie_headers_from_persisted_request_log(self, mocker: MockerFixture):
@@ -394,6 +421,180 @@ def test_transform_reasoning_output_only_end_token():
     response = hook.postprocess(response)
     assert response["choices"][0]["text"] == ""
     assert response["choices"][0]["reasoning_content"] == "</think>"
+
+
+class TestRejectReasoningOnly:
+    def test_debug_body_keeps_answers_and_redacts_every_choice_without_mutation(self, caplog):
+        caplog.set_level(logging.DEBUG, logger="nhx_evals_sdk.inference")
+        message = {"content": "visible answer", "reasoning": "PRIVATE", "reasoning_content": "PRIVATE"}
+        response = {"choices": [{"message": message}, {"text": "other answer", "reasoning_content": "PRIVATE"}]}
+        assert LogHook().postprocess(response, id="sample-5") is response
+        assert "sample-5" in caplog.text
+        assert "visible answer" in caplog.text
+        assert "other answer" in caplog.text
+        assert "PRIVATE" not in caplog.text
+        assert message["reasoning"] == message["reasoning_content"] == "PRIVATE"
+        assert response["choices"][1]["reasoning_content"] == "PRIVATE"
+
+    @pytest.mark.parametrize(
+        "content", ["<analysis>PRIVATE", "  <analysis>PRIVATE", "step</analysis><analysis>PRIVATE"]
+    )
+    def test_truncated_inline_reasoning_is_not_an_answer(self, content, caplog):
+        caplog.set_level(logging.DEBUG, logger="nhx_evals_sdk.inference")
+        _, hooks = new_hooks(RunConfigOnlineModel(reasoning=ReasoningParams(end_token="</analysis>")))
+        response = {"choices": [{"message": {"role": "assistant", "content": content}, "finish_reason": "length"}]}
+        with pytest.raises(TokenBudgetExhaustedError, match="max_tokens") as error:
+            process_output(response, hooks=[*hooks, RejectReasoningOnly("target")])
+        assert "PRIVATE" not in str(error.value)
+        assert "PRIVATE" not in caplog.text
+
+    @pytest.mark.parametrize(
+        "message, finish",
+        [
+            ({"content": "PRIVATE</analysis>visible answer"}, "length"),
+            ({"content": "visible answer", "reasoning": "PRIVATE"}, "length"),
+            ({"content": "visible answer"}, "length"),
+            ({"content": "visible answer"}, "stop"),
+        ],
+    )
+    def test_final_text_survives_inline_processing(self, message, finish, caplog):
+        caplog.set_level(logging.DEBUG, logger="nhx_evals_sdk.inference")
+        _, hooks = new_hooks(RunConfigOnlineModel(reasoning=ReasoningParams(end_token="</analysis>")))
+        response = {"choices": [{"message": {"role": "assistant", **message}, "finish_reason": finish}]}
+        assert process_output(response, hooks=[*hooks, RejectReasoningOnly("judge")]) == "visible answer"
+        assert "visible answer" in caplog.text
+        assert "PRIVATE" not in caplog.text
+
+    @pytest.mark.parametrize("end_token", ["</think>", "<|end_of_thought|>"])
+    def test_usage_does_not_turn_partial_final_text_into_reasoning(self, end_token):
+        message = {"role": "assistant", "content": "An example of <think> in text"}
+        response = {
+            "choices": [{"message": message, "finish_reason": "length"}],
+            "usage": {"completion_tokens_details": {"reasoning_tokens": 10}},
+        }
+        assert (
+            process_output(response, hooks=[TransformReasoningOutput(end_token), RejectReasoningOnly("target")])
+            == "An example of <think> in text"
+        )
+        assert "reasoning_content" not in message
+
+    @pytest.mark.parametrize(
+        "message", [{"content": None}, {"content": ""}, {"content": "  "}, {"content": None, "reasoning": 42}]
+    )
+    def test_length_without_text_does_not_claim_reasoning_was_observed(self, message):
+        response = {"choices": [{"message": message, "finish_reason": "length"}]}
+        with pytest.raises(TokenBudgetExhaustedError, match="max_thinking_tokens") as error:
+            process_output(response, hooks=[RejectReasoningOnly("target")])
+        assert "returned reasoning output" not in str(error.value)
+        assert "token budget" in str(error.value)
+
+    @pytest.mark.parametrize("details", [None, {}, {"reasoning_tokens": 0}, {"reasoning_tokens": "2"}])
+    def test_no_reasoning_evidence_keeps_empty_output(self, details):
+        response = {"choices": [{"message": {"content": None}}], "usage": {"completion_tokens_details": details}}
+        assert process_output(response, hooks=[RejectReasoningOnly("judge")]) is None
+
+    def test_debug_log_omits_inline_reasoning_before_transform(self, caplog):
+        caplog.set_level(logging.DEBUG, logger="nhx_evals_sdk.inference")
+        response = {"choices": [{"message": {"role": "assistant", "content": "PRIVATE</think>"}}]}
+        with pytest.raises(TokenBudgetExhaustedError):
+            process_output(
+                response, hooks=[LogHook(), TransformReasoningOutput("</think>"), RejectReasoningOnly("target")]
+            )
+        assert "PRIVATE" not in caplog.text
+        assert response["choices"][0]["message"]["reasoning_content"] == "PRIVATE</think>"
+
+    @pytest.mark.parametrize("field", ["reasoning", "reasoning_content"])
+    @pytest.mark.parametrize("message", [{}, {"content": None}, {"content": ""}, {"content": " \t\n"}])
+    def test_raises_before_text_extraction(self, field: str, message: dict):
+        response = {"choices": [{"message": {**message, field: "PRIVATE", "tool_calls": []}}]}
+        with pytest.raises(TokenBudgetExhaustedError, match="reasoning output but no final text content") as exc_info:
+            process_output(response, hooks=[RejectReasoningOnly("target")])
+        assert "PRIVATE" not in str(exc_info.value)
+
+    @pytest.mark.parametrize(
+        "choice",
+        [
+            {"message": {"content": "final", "reasoning": "thought"}},
+            {"message": {"content": None, "reasoning": "  ", "reasoning_content": None}},
+            {"message": {"content": "partial answer"}, "finish_reason": "length"},
+            {"message": {"content": "", "reasoning": "thought", "tool_calls": [{"type": "function"}]}},
+            {"message": {"content": None, "reasoning": "thought", "function_call": {"name": "lookup"}}},
+            {"message": {"content": None, "reasoning": "thought", "refusal": "declined"}},
+            {"message": {"content": None, "reasoning": "thought", "audio": {"id": "audio-id"}}},
+            {"message": {"content": [{"type": "text", "text": "final"}], "reasoning": "thought"}},
+            {"text": "", "reasoning_content": "thought"},
+        ],
+    )
+    def test_preserves_other_outputs(self, choice: dict):
+        response = {"choices": [choice, {"message": {"content": None, "reasoning": "unused"}}]}
+        assert RejectReasoningOnly("judge").postprocess(response) is response
+
+    @pytest.mark.parametrize(
+        "choice",
+        [
+            {"message": {"content": None, "tool_calls": [{"type": "function"}]}},
+            {"message": {"content": "", "function_call": {"name": "lookup"}}},
+            {"message": {"content": None, "refusal": "declined"}},
+            {"message": {"content": None, "audio": {"id": "clip"}}},
+            {"text": "partial completion"},
+        ],
+    )
+    def test_length_keeps_non_answer_outputs(self, choice):
+        response = {
+            "choices": [{**choice, "finish_reason": "length"}],
+            "usage": {"completion_tokens_details": {"reasoning_tokens": 12}},
+        }
+        expected = choice.get("text", choice.get("message", {}).get("content"))
+        assert (
+            process_output(response, hooks=[TransformReasoningOutput("</think>"), RejectReasoningOnly("judge")])
+            == expected
+        )
+
+    @pytest.mark.parametrize("message", [{"content": None}, {"content": None, "reasoning": "thought"}])
+    def test_content_filter_is_not_a_budget_error(self, message: dict):
+        response = {
+            "choices": [{"message": message, "finish_reason": "content_filter"}],
+            "usage": {"completion_tokens_details": {"reasoning_tokens": 12}},
+        }
+        assert RejectReasoningOnly("target").postprocess(response) is response
+
+    def test_reasoning_fallback_needs_reasoning_content(self):
+        hook = RejectReasoningOnly("target", allow_reasoning_fallback=True)
+        usable = {"choices": [{"message": {"content": None, "reasoning_content": "thought"}}]}
+        assert hook.postprocess(usable) is usable
+        # The fallback text can come from a later choice.
+        later = {
+            "choices": [
+                {"message": {"content": None}, "finish_reason": "length"},
+                {"message": {"content": None, "reasoning_content": "thought"}},
+            ]
+        }
+        assert hook.postprocess(later) is later
+        for choice in (
+            {"message": {"content": None, "reasoning": "thought"}},
+            {"message": {"content": None, "reasoning_content": " "}, "finish_reason": "length"},
+        ):
+            with pytest.raises(TokenBudgetExhaustedError):
+                hook.postprocess({"choices": [choice]})
+
+    def test_debug_log_drops_token_probabilities_for_redacted_choices(self, caplog):
+        caplog.set_level(logging.DEBUG, logger="nhx_evals_sdk.inference")
+        logprobs = {"content": [{"token": "PRIVATE", "bytes": [80]}, {"token": "answer", "bytes": [97]}]}
+        response = {
+            "choices": [
+                {"message": {"content": "<think>PRIVATE</think>answer"}, "logprobs": logprobs},
+                {"message": {"content": "other"}, "logprobs": {"content": [{"token": "KEPT", "bytes": [75]}]}},
+            ]
+        }
+        assert LogHook().postprocess(response) is response
+        assert "PRIVATE" not in caplog.text
+        assert "KEPT" in caplog.text
+        assert response["choices"][0]["logprobs"] is logprobs
+        assert response["choices"][0]["message"]["content"] == "<think>PRIVATE</think>answer"
+
+    def test_malformed_response_keeps_existing_error(self):
+        with pytest.raises(ValueError, match="No choices found"):
+            process_output({"choices": []}, hooks=[RejectReasoningOnly("target")])
 
 
 class TestProcessOutputNoneContent:

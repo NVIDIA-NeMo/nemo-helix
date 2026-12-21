@@ -13,6 +13,7 @@ import pandas as pd
 import pytest
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
 from nemo_helix_plugin.client.errors import NemoTransportError, UnprocessableEntityError
+from nemo_safe_synthesizer.config.evaluation_report_data import EvaluationReportData, Metrics
 from nemo_safe_synthesizer_plugin.sdk.job import SafeSynthesizerJob
 from nemo_safe_synthesizer_plugin.sdk.job_builder import SafeSynthesizerJobBuilder
 from nemo_safe_synthesizer_plugin.sdk.resources import (
@@ -151,13 +152,13 @@ def test_job_builder_uploads_dataframe_and_creates_job() -> None:
     client = _mock_client([])
     files = MagicMock()
     jobs_resource = MagicMock()
-    jobs_resource.create.return_value = SimpleNamespace(name="safe-synth-job")
+    jobs_resource.create.return_value = SimpleNamespace(id="platform-job-original", name="safe-synth-job")
 
     builder = (
         SafeSynthesizerJobBuilder(client, workspace="default")
         .with_data_source(pd.DataFrame({"value": [1]}))
-        .with_classify_model_provider("nvidia-build")
-        .with_replace_pii()
+        .with_pii_model_provider("nvidia-build")
+        .with_replace_pii(llm={"model_id": "nvidia/nemotron"})
         .synthesize()
         .with_generate(num_records=10)
         .with_hf_token_secret("hf-token")
@@ -181,14 +182,15 @@ def test_job_builder_uploads_dataframe_and_creates_job() -> None:
     assert config["enable_synthesis"] is True
     assert config["enable_replace_pii"] is True
     assert config["generation"] == {"num_records": 10}
-    assert config["replace_pii"]["globals"]["classify"]["classify_model_provider"] == "default/nvidia-build"
+    assert config["replace_pii"] == {"llm": {"model_id": "nvidia/nemotron"}}
+    assert create_kwargs["spec"]["pii_model_provider"] == "default/nvidia-build"
 
 
 def test_job_builder_creates_pretrained_model_job_for_adapter_reuse() -> None:
     client = _mock_client([])
     files = MagicMock()
     jobs_resource = MagicMock()
-    jobs_resource.create.return_value = SimpleNamespace(name="adapter-reuse-job")
+    jobs_resource.create.return_value = SimpleNamespace(id="platform-job-original", name="adapter-reuse-job")
 
     builder = (
         SafeSynthesizerJobBuilder(client, workspace="default")
@@ -217,7 +219,7 @@ def _make_job(mock_jobs: MagicMock, name: str = "safe-synth-job", workspace: str
     so we patch that lookup in the job module during construction.
     """
     with patch("nemo_safe_synthesizer_plugin.sdk.job.JobsClient.from_client", return_value=mock_jobs):
-        return SafeSynthesizerJob(name, _mock_client([]), workspace=workspace)
+        return SafeSynthesizerJob(name, _mock_client([]), workspace=workspace, job_id="platform-job-original")
 
 
 @pytest.mark.parametrize("status", ["error", "cancelled"])
@@ -235,7 +237,7 @@ def test_safe_synthesizer_job_wait_for_completion_raises_on_terminal_failure(sta
     with pytest.raises(RuntimeError, match=f"ended with status '{status}'"):
         job.wait_for_completion(poll_interval=0, verbose=False)
 
-    mock_jobs.get_job_status.assert_called_once_with(name="safe-synth-job", workspace="default")
+    mock_jobs.get_job_status.assert_called_once_with(name="platform-job-original", workspace="default")
 
 
 def test_safe_synthesizer_job_wait_ignores_typed_client_log_failures() -> None:
@@ -265,7 +267,7 @@ def test_safe_synthesizer_job_fetch_data_reads_synthetic_csv() -> None:
     result = job.fetch_data()
 
     mock_jobs.download_job_result.assert_called_once_with(
-        name="synthetic-data", job="safe-synth-job", workspace="default"
+        name="synthetic-data", job="platform-job-original", workspace="default"
     )
     assert list(result.columns) == ["name", "value"]
     assert result["value"].tolist() == [1, 2]
@@ -288,10 +290,39 @@ def test_safe_synthesizer_job_fetch_summary_parses_json() -> None:
 
     summary = job.fetch_summary()
 
-    mock_jobs.download_job_result.assert_called_once_with(name="summary", job="safe-synth-job", workspace="default")
+    mock_jobs.download_job_result.assert_called_once_with(
+        name="summary", job="platform-job-original", workspace="default"
+    )
     assert summary.synthetic_data_quality_score == 8.5
     assert summary.data_privacy_score == 9.0
     assert summary.timing.total_time_sec == 12.5
+
+
+def test_safe_synthesizer_job_fetch_report_data_parses_json() -> None:
+    mock_jobs = MagicMock()
+    payload = {
+        **dict.fromkeys(EvaluationReportData.model_fields),
+        "schema_version": 1,
+        "library_version": "test",
+        "scores": {
+            "synthetic_quality": {"raw_score": 7.1, "score": 7.1, "grade": "Very Good", "notes": None},
+            "data_privacy": None,
+        },
+        "metrics": dict.fromkeys(Metrics.model_fields),
+        "columns": [],
+        "any_column_transformed": False,
+        "differential_privacy": {"enabled": False, "epsilon": None, "delta": None},
+    }
+    mock_jobs.download_job_result.return_value = _binary_resp(json.dumps(payload).encode())
+    job = _make_job(mock_jobs)
+
+    report_data = job.fetch_report_data()
+
+    mock_jobs.download_job_result.assert_called_once_with(
+        name="evaluation-report-data", job="platform-job-original", workspace="default"
+    )
+    assert report_data.scores.synthetic_quality is not None
+    assert report_data.scores.synthetic_quality.score == 7.1
 
 
 def test_safe_synthesizer_job_fetch_logs_follows_pagination() -> None:
@@ -320,5 +351,5 @@ def test_safe_synthesizer_job_fetch_logs_follows_pagination() -> None:
 
     assert [log.message for log in logs] == ["first", "second"]
     mock_jobs.with_options.assert_called_once_with(timeout=5.0)
-    options_client.list_job_logs.assert_called_once_with(name="safe-synth-job", workspace="default")
+    options_client.list_job_logs.assert_called_once_with(name="platform-job-original", workspace="default")
     paginated_response.items.assert_called_once_with()

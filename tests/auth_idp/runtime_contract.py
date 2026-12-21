@@ -71,6 +71,9 @@ class AuthIdpRuntime(Protocol):
     def workload_subject_token(self) -> str:
         raise NotImplementedError
 
+    def unmanaged_kubernetes_subject_token(self) -> str:
+        raise NotImplementedError
+
     def exchange_workload_token(self, subject_token: str) -> TokenSet:
         raise NotImplementedError
 
@@ -90,6 +93,9 @@ class AuthIdpRuntime(Protocol):
         raise NotImplementedError
 
     def workload_role_principals(self) -> list[str]:
+        raise NotImplementedError
+
+    def managed_job_actor_principals(self, workspace: str) -> list[str]:
         raise NotImplementedError
 
     def authenticate_device_flow(

@@ -6,6 +6,7 @@ import {
   CANCELLED_STATUS,
   COMPLETE_STATUS,
 } from '@nemo/common/src/components/AssistantChat/constants';
+import { isPlainObject } from '@nemo/common/src/utils/isPlainObject';
 import type {
   AgentDecisionChoice,
   AgentDecisionInputStatus,
@@ -25,6 +26,10 @@ import {
   updateAssistantChatArtifactsFromInputSelection,
   updateAssistantChatArtifactsFromSelections,
 } from '@studio/routes/agents/AssistantChatRoute/artifacts';
+import {
+  ASSISTANT_RUN_INTERRUPTED_ERROR,
+  describeAssistantRunError,
+} from '@studio/routes/agents/AssistantChatRoute/describeAssistantRunError';
 import { getAssistantPartsFromAssistantEvent } from '@studio/routes/agents/AssistantChatRoute/stream';
 import {
   getStudioUiNavigationSuggestion,
@@ -99,28 +104,35 @@ export interface StudioNavigationRequest {
   suggestion: StudioUiNavigationSuggestion;
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null;
-
 const isDefined = <T>(value: T | undefined): value is T => value !== undefined;
 
 const trimString = (value: unknown): string | undefined => {
-  if (typeof value !== 'string') return undefined;
+  if (typeof value !== 'string') {
+    return undefined;
+  }
   const trimmed = value.trim();
   return trimmed || undefined;
 };
 
 const parseAskUserQuestionOption = (value: unknown): AskUserQuestionOption | undefined => {
-  if (!isRecord(value)) return undefined;
+  if (!isPlainObject(value)) {
+    return undefined;
+  }
   const label = trimString(value.label);
-  if (!label) return undefined;
+  if (!label) {
+    return undefined;
+  }
   return { label, description: trimString(value.description) };
 };
 
 const parseAskUserQuestion = (value: unknown): AskUserQuestion | undefined => {
-  if (!isRecord(value)) return undefined;
+  if (!isPlainObject(value)) {
+    return undefined;
+  }
   const question = trimString(value.question);
-  if (!question) return undefined;
+  if (!question) {
+    return undefined;
+  }
   const options = Array.isArray(value.options)
     ? value.options.map(parseAskUserQuestionOption).filter(isDefined)
     : [];
@@ -128,7 +140,9 @@ const parseAskUserQuestion = (value: unknown): AskUserQuestion | undefined => {
 };
 
 const parseAskUserQuestions = (input: Record<string, unknown>): readonly AskUserQuestion[] => {
-  if (!Array.isArray(input.questions)) return [];
+  if (!Array.isArray(input.questions)) {
+    return [];
+  }
   return input.questions.map(parseAskUserQuestion).filter(isDefined);
 };
 
@@ -174,7 +188,9 @@ const formatAskUserQuestionReason = (
   const answerText = questions
     .map((question) => {
       const answer = answers[question.question];
-      if (!answer) return undefined;
+      if (!answer) {
+        return undefined;
+      }
       return `${quoteAnswerValue(question.question)}=${quoteAnswerValue(answer)}`;
     })
     .filter(isDefined)
@@ -192,7 +208,9 @@ const formatAskUserQuestionDisplayText = (
   questions
     .map((question) => {
       const answer = answers[question.question];
-      if (!answer) return undefined;
+      if (!answer) {
+        return undefined;
+      }
       return `${question.question}\n${answer}`;
     })
     .filter(isDefined)
@@ -282,9 +300,13 @@ const withPermissionActivated = (
 
 const withNextDequeued = (state: BlockingState): BlockingState => {
   const [next, ...rest] = state.queue;
-  if (!next) return state;
+  if (!next) {
+    return state;
+  }
   const base = { ...state, queue: rest };
-  if (next.kind === 'permission') return withPermissionActivated(base, next.request);
+  if (next.kind === 'permission') {
+    return withPermissionActivated(base, next.request);
+  }
   return { ...base, activeInput: next.request, inputStatus: 'pending' };
 };
 
@@ -315,7 +337,9 @@ function blockingReducer(state: BlockingState, action: BlockingAction): Blocking
       return { ...state, inputStatus: action.status };
 
     case 'clear_permission': {
-      if (action.requestId && state.activePermission?.requestId !== action.requestId) return state;
+      if (action.requestId && state.activePermission?.requestId !== action.requestId) {
+        return state;
+      }
       const cleared: BlockingState = {
         ...state,
         activePermission: null,
@@ -326,7 +350,9 @@ function blockingReducer(state: BlockingState, action: BlockingAction): Blocking
     }
 
     case 'clear_input': {
-      if (action.requestId && state.activeInput?.requestId !== action.requestId) return state;
+      if (action.requestId && state.activeInput?.requestId !== action.requestId) {
+        return state;
+      }
       const cleared: BlockingState = { ...state, activeInput: null, inputStatus: 'pending' };
       return action.dequeueNext ? withNextDequeued(cleared) : cleared;
     }
@@ -338,7 +364,9 @@ function blockingReducer(state: BlockingState, action: BlockingAction): Blocking
           (q) => !(q.kind === 'permission' && q.request.requestId === action.requestId)
         ),
       };
-      if (state.activePermission?.requestId !== action.requestId) return withoutQueued;
+      if (state.activePermission?.requestId !== action.requestId) {
+        return withoutQueued;
+      }
       const cleared: BlockingState = {
         ...withoutQueued,
         activePermission: null,
@@ -355,7 +383,9 @@ function blockingReducer(state: BlockingState, action: BlockingAction): Blocking
           (q) => !(q.kind === 'input' && q.request.requestId === action.requestId)
         ),
       };
-      if (state.activeInput?.requestId !== action.requestId) return withoutQueued;
+      if (state.activeInput?.requestId !== action.requestId) {
+        return withoutQueued;
+      }
       const cleared: BlockingState = {
         ...withoutQueued,
         activeInput: null,
@@ -418,7 +448,9 @@ export const useAssistantChatRuntime = (options?: UseAssistantChatRuntimeOptions
   }, [initialArtifacts, workspace]);
 
   const decisionRequest = useMemo((): AgentDecisionRequest | null => {
-    if (!activePermission) return null;
+    if (!activePermission) {
+      return null;
+    }
     if (activeDecision?.kind === 'ask-user-question') {
       return createAskUserQuestionRequest(activePermission.requestId, activeDecision);
     }
@@ -437,29 +469,43 @@ export const useAssistantChatRuntime = (options?: UseAssistantChatRuntimeOptions
   }, [activePermission, activeDecision]);
 
   const decisionChoices = useMemo((): readonly AgentDecisionChoice[] => {
-    if (!activePermission) return [];
+    if (!activePermission) {
+      return [];
+    }
     if (activeDecision?.kind === 'ask-user-question') {
       return createAskUserQuestionChoices(activeDecision.questions[activeDecision.questionIndex]);
     }
     return PERMISSION_CHOICES;
   }, [activePermission, activeDecision]);
 
-  const ensureSessionId = useCallback(async (): Promise<string> => {
-    if (sessionId) return sessionId;
-    // Only one run is active at a time (UI prevents concurrent submissions),
-    // so no race between concurrent callers here.
-    const nextSessionId = await createAssistantSession(workspace);
-    sessionIdRef.current = nextSessionId;
-    setSessionId(nextSessionId);
-    onSessionIdChange?.(nextSessionId);
-    return nextSessionId;
-  }, [sessionId, onSessionIdChange, workspace]);
+  // Resolves to null when the run was superseded while the session was being created.
+  const ensureSessionId = useCallback(
+    async (isCurrentRun: () => boolean): Promise<string | null> => {
+      if (sessionId) {
+        return sessionId;
+      }
+      const nextSessionId = await createAssistantSession(workspace);
+      // New chat (or loading another session) while this request was in flight aborts the run but
+      // not the request. Publishing its late response would make the abandoned session the active
+      // one, over whatever chat the user moved on to, and persist it as the one restored on reload.
+      if (!isCurrentRun()) {
+        return null;
+      }
+      sessionIdRef.current = nextSessionId;
+      setSessionId(nextSessionId);
+      onSessionIdChange?.(nextSessionId);
+      return nextSessionId;
+    },
+    [sessionId, onSessionIdChange, workspace]
+  );
 
   // Accepts an optional decision to cancel a pending navigation promise before
   // clearing, avoiding a spurious 'submitting' status on programmatic cancels.
   const clearStudioNavigationRequest = useCallback((cancelDecision?: StudioNavigationDecision) => {
     setNavigationResolver((current: ((decision: StudioNavigationDecision) => void) | null) => {
-      if (cancelDecision) current?.(cancelDecision);
+      if (cancelDecision) {
+        current?.(cancelDecision);
+      }
       return null;
     });
     setStudioNavigationRequest(null);
@@ -468,7 +514,9 @@ export const useAssistantChatRuntime = (options?: UseAssistantChatRuntimeOptions
 
   const resolveStudioNavigationRequest = useCallback(
     (decision: StudioNavigationDecision) => {
-      if (!navigationResolver) return;
+      if (!navigationResolver) {
+        return;
+      }
       setStudioNavigationStatus('submitting');
       navigationResolver(decision);
     },
@@ -500,10 +548,14 @@ export const useAssistantChatRuntime = (options?: UseAssistantChatRuntimeOptions
       prepareForUserInput: () => void;
       isCurrentRun: () => boolean;
     }): Promise<'continue' | 'cancel'> => {
-      if (!workspace) return 'continue';
+      if (!workspace) {
+        return 'continue';
+      }
 
       const suggestion = getStudioUiNavigationSuggestion(prompt, workspace);
-      if (!suggestion) return 'continue';
+      if (!suggestion) {
+        return 'continue';
+      }
 
       activeInputRef.current = null;
       dispatchBlocking({ type: 'reset' });
@@ -522,7 +574,9 @@ export const useAssistantChatRuntime = (options?: UseAssistantChatRuntimeOptions
 
       try {
         const decision = await decisionPromise;
-        if (!isCurrentRun()) return 'cancel';
+        if (!isCurrentRun()) {
+          return 'cancel';
+        }
         return decision === 'continue' ? 'continue' : 'cancel';
       } finally {
         signal.removeEventListener('abort', handleAbort);
@@ -547,7 +601,10 @@ export const useAssistantChatRuntime = (options?: UseAssistantChatRuntimeOptions
       activeInputRef.current = null;
       dispatchBlocking({ type: 'reset' });
       clearStudioNavigationRequest();
-      const activeSessionId = await ensureSessionId();
+      const activeSessionId = await ensureSessionId(isCurrentRun);
+      if (activeSessionId === null) {
+        return { status: CANCELLED_STATUS };
+      }
       let doneReceived = false;
 
       try {
@@ -559,26 +616,36 @@ export const useAssistantChatRuntime = (options?: UseAssistantChatRuntimeOptions
           signal,
           handlers: {
             onAssistantEvent: (event) => {
-              if (signal.aborted || !isCurrentRun()) return;
+              if (signal.aborted || !isCurrentRun()) {
+                return;
+              }
               setArtifacts((current) => updateAssistantChatArtifactsFromEvent(current, event));
               appendAssistantParts(getAssistantPartsFromAssistantEvent(event));
             },
             onPermissionRequest: (request) => {
-              if (signal.aborted || !isCurrentRun()) return;
+              if (signal.aborted || !isCurrentRun()) {
+                return;
+              }
               prepareForUserInput();
               handlePermissionRequest(request);
             },
             onInputRequest: (request) => {
-              if (signal.aborted || !isCurrentRun()) return;
+              if (signal.aborted || !isCurrentRun()) {
+                return;
+              }
               prepareForUserInput();
               handleInputRequest(request);
             },
             onPermissionExpired: (requestId) => {
-              if (signal.aborted || !isCurrentRun()) return;
+              if (signal.aborted || !isCurrentRun()) {
+                return;
+              }
               dispatchBlocking({ type: 'expire_permission', requestId });
             },
             onInputExpired: (requestId) => {
-              if (signal.aborted || !isCurrentRun()) return;
+              if (signal.aborted || !isCurrentRun()) {
+                return;
+              }
               if (activeInputRef.current?.requestId === requestId) {
                 activeInputRef.current = null;
               }
@@ -596,9 +663,7 @@ export const useAssistantChatRuntime = (options?: UseAssistantChatRuntimeOptions
           queryKey: getAssistantHistorySessionsQueryKey(workspace ?? 'default'),
         });
         if (!doneReceived && !signal.aborted) {
-          throw new Error(
-            'Connection to NeMo Assistant was interrupted. Your response may still be processing — check History to see the result.'
-          );
+          throw new Error(ASSISTANT_RUN_INTERRUPTED_ERROR);
         }
       } finally {
         if (isCurrentRun()) {
@@ -623,12 +688,15 @@ export const useAssistantChatRuntime = (options?: UseAssistantChatRuntimeOptions
   const {
     appendUserMessage,
     handleReset: resetThread,
+    hasActiveRun,
     isRunning,
+    messages,
     replaceMessages,
     runtime,
     submitPrompt,
   } = useCustomAssistantChatRuntime({
     initialMessages: options?.initialMessages,
+    describeError: describeAssistantRunError,
     onBeforeRun: requestStudioNavigationDecision,
     onError,
     onRun: handleRun,
@@ -642,7 +710,9 @@ export const useAssistantChatRuntime = (options?: UseAssistantChatRuntimeOptions
       decision: AssistantInputDecision;
       displayText?: string;
     }) => {
-      if (!sessionId || !activeInput) return;
+      if (!sessionId || !activeInput) {
+        return;
+      }
 
       const resolvedSessionId = sessionId;
       const resolvedRequestId = activeInput.requestId;
@@ -667,7 +737,9 @@ export const useAssistantChatRuntime = (options?: UseAssistantChatRuntimeOptions
             updateAssistantChatArtifactsFromInputSelection(current, activeInput, inputValue)
           );
         }
-        if (!decision.skipped && trimmedDisplayText) appendUserMessage(trimmedDisplayText);
+        if (!decision.skipped && trimmedDisplayText) {
+          appendUserMessage(trimmedDisplayText);
+        }
         dispatchBlocking({
           type: 'clear_input',
           requestId: activeInput.requestId,
@@ -693,7 +765,9 @@ export const useAssistantChatRuntime = (options?: UseAssistantChatRuntimeOptions
       displayText?: string;
       reason?: string;
     }): Promise<boolean> => {
-      if (!sessionId || !activePermission) return false;
+      if (!sessionId || !activePermission) {
+        return false;
+      }
 
       const trimmedReason = reason?.trim();
       const trimmedDisplayText = displayText?.trim();
@@ -708,7 +782,9 @@ export const useAssistantChatRuntime = (options?: UseAssistantChatRuntimeOptions
             reason: approved ? undefined : trimmedReason || 'Denied by user',
           },
         });
-        if (!approved && trimmedDisplayText) appendUserMessage(trimmedDisplayText);
+        if (!approved && trimmedDisplayText) {
+          appendUserMessage(trimmedDisplayText);
+        }
         dispatchBlocking({
           type: 'clear_permission',
           requestId: activePermission.requestId,
@@ -728,11 +804,15 @@ export const useAssistantChatRuntime = (options?: UseAssistantChatRuntimeOptions
 
   const resolveAskUserQuestionDecision = useCallback(
     async (choice: AgentDecisionChoice, submission?: AgentDecisionSubmission) => {
-      if (!activePermission || activeDecision?.kind !== 'ask-user-question') return;
+      if (!activePermission || activeDecision?.kind !== 'ask-user-question') {
+        return;
+      }
 
       const activeQuestion = activeDecision.questions[activeDecision.questionIndex];
       const answer = submission?.text?.trim() || choice.label.trim();
-      if (!answer) return;
+      if (!answer) {
+        return;
+      }
 
       const answers = { ...activeDecision.answers, [activeQuestion.question]: answer };
 
@@ -820,10 +900,13 @@ export const useAssistantChatRuntime = (options?: UseAssistantChatRuntimeOptions
     decisionRequest,
     decisionStatus,
     handleReset,
+    hasActiveRun,
     inputRequest: activeInput,
     inputStatus,
     isRunning,
     loadSession,
+    /** The live thread. The launcher reads it to show what kind of work is in flight. */
+    messages,
     resolveDecisionRequest,
     resolveInputRequest,
     resolveStudioNavigationRequest,

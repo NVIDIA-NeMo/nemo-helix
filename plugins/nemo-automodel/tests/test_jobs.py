@@ -23,14 +23,16 @@ from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.jobs.exceptions import HelixJobCompilationError
 
 
-def _make_canonical(**parallelism: Any) -> AutomodelJobOutput:
+def _make_canonical(
+    *, training: dict[str, Any] | None = None, global_batch_size: int = 4, **parallelism: Any
+) -> AutomodelJobOutput:
     return AutomodelJobOutput.model_validate(
         {
             "model": "default/base",
             "dataset": {"training": "default/train"},
-            "training": {"training_type": "sft"},
+            "training": training or {"training_type": "sft"},
             "schedule": {"epochs": 1},
-            "batch": {"global_batch_size": 4, "micro_batch_size": 1},
+            "batch": {"global_batch_size": global_batch_size, "micro_batch_size": 1},
             "optimizer": {},
             "parallelism": {"num_nodes": 2, "num_gpus_per_node": 8, **parallelism},
             "output": {"name": "out", "type": "adapter", "fileset": "out-fs"},
@@ -74,4 +76,31 @@ class TestCompileValidationErrors:
         canonical = _make_canonical(tensor_parallel_size=5)
         with patch("nemo_automodel_plugin.jobs.jobs.require_container_runtime"):
             with pytest.raises(HelixJobCompilationError, match="Total GPUs"):
+                _compile(canonical)
+
+    @pytest.mark.parametrize(
+        ("dispatcher", "num_gpus_per_node", "expert_parallel_size", "rejected"),
+        [
+            ("deepep", 4, 8, True),
+            ("deepep", 8, 16, False),
+            ("deepep", 4, 4, False),
+            ("hybridep", 4, 8, False),
+        ],
+        ids=["deepep-across-partial-nodes", "deepep-across-full-nodes", "deepep-within-node", "hybridep-across-nodes"],
+    )
+    def test_deepep_expert_group_across_partial_nodes(
+        self, dispatcher: str, num_gpus_per_node: int, expert_parallel_size: int, rejected: bool
+    ) -> None:
+        """DeepEP takes every 8 consecutive ranks as one NVLink domain; HybridEP detects the domain size."""
+        canonical = _make_canonical(
+            training={"training_type": "sft", "backend": {"dispatcher": dispatcher}},
+            global_batch_size=16,
+            num_gpus_per_node=num_gpus_per_node,
+            expert_parallel_size=expert_parallel_size,
+        )
+        if not rejected:
+            canonical.validate_for_training()
+            return
+        with patch("nemo_automodel_plugin.jobs.jobs.require_container_runtime"):
+            with pytest.raises(HelixJobCompilationError, match="dispatcher 'deepep' cannot split an expert group"):
                 _compile(canonical)

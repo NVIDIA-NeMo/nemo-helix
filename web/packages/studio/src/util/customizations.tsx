@@ -3,6 +3,7 @@
 
 import type { StatTileDiagnosticProps, StatTileStatus } from '@nemo/common/src/components/StatTile';
 import { formatFileSize } from '@nemo/common/src/components/UploadModal/utils';
+import { asNonEmptyString } from '@nemo/common/src/utils/asString';
 import { formatTimeInSeconds, utcToLocalDate } from '@nemo/common/src/utils/date';
 import { formatFinetuningType } from '@nemo/common/src/utils/formatters';
 import { ShapeCircle, GpuCard } from '@nemo/icons/icons';
@@ -48,6 +49,12 @@ export const getFormattedTrainingType = (type?: string) => {
     }
     case 'distillation': {
       return 'Distillation';
+    }
+    case 'partial_sft': {
+      return 'Partial SFT';
+    }
+    case 'partial_distillation': {
+      return 'Partial Distillation';
     }
     case 'dpo': {
       return 'DPO';
@@ -103,6 +110,18 @@ export const getBaseModel = (customizationJob?: CustomizationJob): string => {
     return customizationJob.spec.model ?? '';
   }
   return '';
+};
+
+/** RL jobs discriminate on `training.type`; the other backends use `training.training_type`. */
+export const getTrainingType = (customizationJob?: CustomizationJob): string | undefined => {
+  if (!customizationJob) {
+    return undefined;
+  }
+  if (isRlJob(customizationJob)) {
+    return customizationJob.spec.training.type;
+  }
+  const { training } = customizationJob.spec;
+  return training && 'training_type' in training ? training.training_type : undefined;
 };
 
 export const getFinetuningType = (customizationJob?: CustomizationJob): string => {
@@ -185,14 +204,13 @@ export const getCustomizationTrainingProgress = (customization: CustomizationJob
 const asFiniteNumber = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 
-const asNonEmptyString = (value: unknown): string | undefined =>
-  typeof value === 'string' && value.length > 0 ? value : undefined;
-
 export const getTrainingTelemetry = (
   job: CustomizationJob | null | undefined
 ): CustomizationTrainingTelemetry => {
   const details = job?.status_details;
-  if (!details) return {};
+  if (!details) {
+    return {};
+  }
   return {
     phase: asNonEmptyString(details.phase),
     step: asFiniteNumber(details.step),
@@ -218,7 +236,9 @@ interface MetricSummary {
 }
 
 const summarizeMetric = (series?: CustomizationMetricValue[]): MetricSummary | undefined => {
-  if (!series?.length) return undefined;
+  if (!series?.length) {
+    return undefined;
+  }
   const final = series[series.length - 1].value;
   const deltaFromStart = series.length > 1 ? final - series[0].value : undefined;
   return { final, deltaFromStart };
@@ -475,7 +495,9 @@ const getStepElapsedSeconds = (
 ): number | undefined => {
   const jobStart = utcToLocalDate(steps[0].created_at);
   const stepStart = utcToLocalDate(step.created_at);
-  if (jobElapsedSeconds === undefined || !jobStart || !stepStart) return undefined;
+  if (jobElapsedSeconds === undefined || !jobStart || !stepStart) {
+    return undefined;
+  }
   return Math.max(0, jobElapsedSeconds - (stepStart.getTime() - jobStart.getTime()) / 1000);
 };
 
@@ -493,16 +515,22 @@ export const getCurrentStage = (
   steps: readonly JobStageStep[] | undefined,
   jobElapsedSeconds?: number
 ): CurrentStage | undefined => {
-  if (!steps?.length) return undefined;
+  if (!steps?.length) {
+    return undefined;
+  }
   const step = steps.find(({ status }) => status !== 'completed');
-  if (!step) return { label: 'Next Stage', detail: 'starting' };
+  if (!step) {
+    return { label: 'Next Stage', detail: 'starting' };
+  }
 
   const label = STAGE_LABELS[step.name] ?? formatTrainingPhase(step.name.replace(/-/g, '_'));
   // A paused step is not running, so a timer counting up would read as progress.
   const elapsedSeconds =
     step.status === 'paused' ? undefined : getStepElapsedSeconds(steps, step, jobElapsedSeconds);
   const statusDetail = STEP_STATUS_DETAILS[step.status];
-  if (statusDetail) return { label, detail: statusDetail, elapsedSeconds };
+  if (statusDetail) {
+    return { label, detail: statusDetail, elapsedSeconds };
+  }
 
   // Inside Training the phases (validation, checkpoint saves, epoch ends) flip too fast to read
   // at a glance — that is what logs are for — and a pod's own `completed` is not the stage's.
@@ -800,7 +828,9 @@ const badge = (key: string, icon: ReactNode, label: string): ReactNode => (
  * `parallelism`; unsloth exposes single-node `hardware` (GPU list + precision).
  */
 export const getTrainingOptionBadges = (job: CustomizationJob | null | undefined): ReactNode[] => {
-  if (!job) return [];
+  if (!job) {
+    return [];
+  }
 
   if (isAutomodelJob(job)) {
     const p = job.spec.parallelism;

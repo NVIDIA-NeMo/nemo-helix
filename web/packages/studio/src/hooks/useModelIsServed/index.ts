@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { toInferenceModelEntityId } from '@nemo/common/src/utils/models';
-import type { Adapter, ModelEntity } from '@nemo/sdk/generated/platform/schema';
+import type { Adapter, ModelEntity, ModelProvider } from '@nemo/sdk/generated/platform/schema';
 import { useServedModel } from '@studio/hooks/useServedModel';
 
 interface UseModelIsServedResult {
@@ -15,6 +15,7 @@ interface UseModelIsServedResult {
    * must exclude this case.
    */
   isError: boolean;
+  provider?: ModelProvider;
 }
 
 /**
@@ -33,7 +34,7 @@ export function useModelIsServed(
   adapter?: Adapter | null
 ): UseModelIsServedResult {
   const modelEntityId = model ? toInferenceModelEntityId(model, adapter) : '';
-  const { servedModel, isLoading, isError } = useServedModel(model, modelEntityId);
+  const { servedModel, provider, isLoading, isError } = useServedModel(model, modelEntityId);
 
-  return { isServed: Boolean(servedModel), isLoading, isError: Boolean(isError) };
+  return { isServed: Boolean(servedModel), provider, isLoading, isError: Boolean(isError) };
 }

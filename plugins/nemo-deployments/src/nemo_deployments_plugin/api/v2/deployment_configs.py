@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from nemo_deployments_plugin.api.v2._perms import DeploymentConfigPerms
 from nemo_deployments_plugin.api.v2.dependencies import get_entity_client
 from nemo_deployments_plugin.authz import scope
+from nemo_deployments_plugin.deployment_auth import resolve_deployment_auth_config
 from nemo_deployments_plugin.entities import Container, DeploymentConfig
 from nemo_deployments_plugin.references import deployment_names_using_config
 from nemo_deployments_plugin.schema import (
@@ -29,6 +30,7 @@ from nemo_helix_plugin.entity_client import (
     NemoEntityValidationError,
 )
 from nemo_helix_plugin.schema import PaginationData
+from pydantic import ValidationError
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +61,10 @@ async def create_deployment_config(
         initContainers=[_container_from_request(item) for item in body.init_containers],
         **payload,
     )
+    try:
+        config = resolve_deployment_auth_config(config)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     try:
         return await entity_client.create(config)
     except NemoEntityConflictError as exc:

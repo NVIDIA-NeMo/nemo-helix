@@ -57,6 +57,7 @@ export const BuildThenDeploy: FC<BuildThenDeployProps> = ({
     isResultPending,
     resultError,
     image,
+    published,
   } = usePackageAgent({ workspace, agentName });
 
   const { mutate: deploy } = useAgentsCreateDeployment({
@@ -77,12 +78,16 @@ export const BuildThenDeploy: FC<BuildThenDeployProps> = ({
 
   // Keyed on the location so StrictMode's second effect run, and Back, do not start another build.
   useEffect(() => {
-    if (handledLocationKey.current === location.key) return;
+    if (handledLocationKey.current === location.key) {
+      return;
+    }
     handledLocationKey.current = location.key;
     const handedOver = getBuildThenDeployRequest(location.state);
-    if (!handedOver) return;
+    if (!handedOver) {
+      return;
+    }
     setRequest(handedOver);
-    packageAgent({});
+    packageAgent(handedOver.registry ? { registry: handedOver.registry } : {});
     toast.info(
       `Building an image for "${agentName}". It deploys with ${deploymentModeLabel(handedOver.mode)} when the build finishes.`
     );
@@ -103,7 +108,9 @@ export const BuildThenDeploy: FC<BuildThenDeployProps> = ({
   useEffect(() => () => onPendingChange?.(null), [onPendingChange]);
 
   useEffect(() => {
-    if (!request) return;
+    if (!request) {
+      return;
+    }
     if (submitError) {
       toast.error(
         `Could not start the image build: ${getErrorMessage(submitError) || 'unknown error'}`
@@ -111,15 +118,18 @@ export const BuildThenDeploy: FC<BuildThenDeployProps> = ({
       setRequest(null);
       return;
     }
-    if (!ownJob) return;
+    if (!ownJob) {
+      return;
+    }
     if (isComplete && image) {
       deploy({
         workspace,
         data: {
           agent: agentName,
           deployment_mode: request.mode,
-          image,
+          image: (request.mode === 'k8s' && published) || image,
           ...(request.deploymentName ? { name: request.deploymentName } : {}),
+          ...(request.environment ? { environment: request.environment } : {}),
         },
       });
       setRequest(null);
@@ -135,6 +145,7 @@ export const BuildThenDeploy: FC<BuildThenDeployProps> = ({
     ownJob,
     isComplete,
     image,
+    published,
     isFailed,
     isUnreachable,
     resultError,

@@ -12,10 +12,10 @@ import { getAgentsListAgentsQueryKey, useAgentsGetAgent } from '@nemo/sdk/genera
 import type { RegisterAgentRequestConfig } from '@nemo/sdk/generated/agents/schema/RegisterAgentRequestConfig';
 import { Banner, CodeSnippet, Flex, Stack, Text } from '@nvidia/foundations-react-core';
 import { AgentSpecFilesetOrphanError } from '@studio/api/agents/agentSpecFileset';
+import type { DeploymentPlan } from '@studio/api/agents/deploymentTarget';
 import { useCreateAgentFromTrial } from '@studio/api/agents/useCreateAgentFromTrial';
 import {
   DEPLOY_ON_CREATE_FORM_DEFAULTS,
-  type DeployOnCreatePlan,
   deployOnCreateFormSchema,
   useDeployOnCreate,
 } from '@studio/api/agents/useDeployOnCreate';
@@ -51,7 +51,9 @@ const resolveAgentRef = (
   agentRef: string | undefined,
   workspace: string
 ): { workspace: string; name: string } | undefined => {
-  if (!agentRef) return undefined;
+  if (!agentRef) {
+    return undefined;
+  }
   const [first, ...rest] = agentRef.split('/');
   return rest.length ? { workspace: first!, name: rest.join('/') } : { workspace, name: first! };
 };
@@ -78,7 +80,7 @@ export const DeployTrialModal: FC<DeployTrialModalProps> = ({ workspace, job, tr
   );
   const [replaceArmedFor, setReplaceArmedFor] = useState<string | null>(null);
   // Set on submit, so the choice made for this agent is the one that runs once it exists.
-  const deployAfterCreate = useRef<DeployOnCreatePlan | null>(null);
+  const deployAfterCreate = useRef<DeploymentPlan | null>(null);
   const deployOnCreate = useDeployOnCreate(workspace, { enabled: open });
 
   const {
@@ -137,7 +139,10 @@ export const DeployTrialModal: FC<DeployTrialModalProps> = ({ workspace, job, tr
     mode: 'onTouched',
   });
   const watchedName = useWatch({ control, name: 'name' });
-  const watchedDeploy = useWatch({ control, name: 'deploy' });
+  const [deploymentMode, imageSource, image, registry] = useWatch({
+    control,
+    name: ['deploymentMode', 'imageSource', 'image', 'registry'],
+  });
   const replaceOrphan = replaceArmedFor !== null && replaceArmedFor === watchedName?.trim();
 
   const sourceName = sourceRef?.name;
@@ -150,7 +155,9 @@ export const DeployTrialModal: FC<DeployTrialModalProps> = ({ workspace, job, tr
   }, [trial, sourceName, resetForm]);
 
   const applied = useMemo((): ApplyResult | undefined => {
-    if (!trial || !sourceAgent || !studyConfig) return undefined;
+    if (!trial || !sourceAgent || !studyConfig) {
+      return undefined;
+    }
     try {
       return {
         ok: true,
@@ -179,7 +186,9 @@ export const DeployTrialModal: FC<DeployTrialModalProps> = ({ workspace, job, tr
 
   const onSubmit: SubmitHandler<DeployTrialFormData> = async (formData) => {
     const { name } = formData;
-    if (!sourceAgent || !sourceRef || !appliedConfig) return;
+    if (!sourceAgent || !sourceRef || !appliedConfig) {
+      return;
+    }
     deployAfterCreate.current = deployOnCreate.plan(formData);
     try {
       await createAgent({
@@ -213,7 +222,12 @@ export const DeployTrialModal: FC<DeployTrialModalProps> = ({ workspace, job, tr
     (applied?.ok === false ? applied.error : undefined) ??
     (createError ? getErrorMessage(createError, 'Failed to create agent') : undefined);
   const isLoading = isLoadingAgent || isLoadingStudyConfig;
-  const awaitingDeployModes = deployOnCreate.blocksSubmit(Boolean(watchedDeploy));
+  const awaitingDeployModes = deployOnCreate.blocksSubmit({
+    deploymentMode,
+    imageSource,
+    image,
+    registry,
+  });
 
   return (
     <FormModal
@@ -296,11 +310,7 @@ export const DeployTrialModal: FC<DeployTrialModalProps> = ({ workspace, job, tr
           optimize config, which the agent ran with during the study.
         </Text>
       )}
-      <DeployOnCreateFields
-        deployOnCreate={deployOnCreate}
-        deployControllerProps={{ control, name: 'deploy' }}
-        modeControllerProps={{ control, name: 'deploymentMode' }}
-      />
+      <DeployOnCreateFields deployOnCreate={deployOnCreate} control={control} />
     </FormModal>
   );
 };

@@ -116,11 +116,20 @@ def settled(row: ContainerImage, digest: str) -> bool:
 
 
 async def complete(
-    rows: _Rows, *, workspace: str, name: str, digest: str, runtime_config: ImageRuntimeConfig | None = None
+    rows: _Rows,
+    *,
+    workspace: str,
+    name: str,
+    digest: str,
+    runtime_config: ImageRuntimeConfig | None = None,
+    copies_unchanged: bool = True,
 ) -> ContainerImage:
     """Write the row ``name`` ``ready`` at ``digest``, conditional on the version it was read at.
 
     ``runtime_config`` is written with it: how the image starts by default, from its config.
+
+    ``copies_unchanged`` holds a copy to the manifest it copies, as the in-cluster backend pushes it. The remote
+    backend builds a copy as ``FROM`` that manifest, which publishes another digest, so it passes False.
 
     Raises :class:`CompletionConflict` if the row settled otherwise, or the store's not-found error.
     """
@@ -129,7 +138,7 @@ async def complete(
         if settled(row, digest):
             return row
         upstream = row.provenance.upstream
-        if upstream is not None and digest != upstream.manifest_digest:
+        if copies_unchanged and upstream is not None and digest != upstream.manifest_digest:
             raise CompletionConflict(f"{name} copies {upstream.manifest_digest}, not {digest}")
         row.digest = digest
         row.runtime_config = runtime_config

@@ -19,16 +19,18 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import importlib.util
 import math
 import os
+import posixpath
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
-from nemo_evals.config import EvaluatorConfig
+from nemo_evals.config import DEFAULT_SANDBOX_JOB_MOUNT_ROOT, EvaluatorConfig, SandboxDockerProfile
 from nemo_evals.jobs.agent_spec import GymRunnerTarget, RegisteredAgentSource
-from nemo_evals.jobs.environment_stage import ENVIRONMENT_STORAGE_DIR
+from nemo_evals.jobs.environment_stage import ENVIRONMENT_STORAGE_DIR, WORKSPACE_STORAGE_DIR
 from nemo_evals.jobs.gym_environment_package import (
     ENVIRONMENT_MANIFEST_FILENAME,
     EnvironmentFormat,
@@ -36,16 +38,26 @@ from nemo_evals.jobs.gym_environment_package import (
     parse_environment_manifest,
 )
 from nemo_evals.jobs.secret_env import GYM_SANDBOX_PLAN_ENVVAR, JobEnvSecretSource
+from nemo_evals.sandbox_quantity import host_disk_request_gib, quantity_bytes
+from nemo_helix_plugin.jobs.constants import NEMO_JOB_UID_ENVVAR
+from nemo_helix_plugin.jobs.exceptions import HelixJobCompilationError
 from nemo_helix_plugin.jobs.execution_profiles import (
     KubernetesJobExecutionProfile,
     VolcanoJobExecutionProfile,
 )
 from nemo_helix_plugin.jobs.image import get_qualified_image
 from nemo_helix_plugin.jobs.spec import BaseExecutionProfile
+from nhx_evals_sdk.agent_eval.progress import tell
+from nhx_evals_sdk.agent_eval.runtimes.gym.progress import RolloutProgress
 from nhx_evals_sdk.agent_eval.runtimes.secrets import env_secret_values
-from pydantic import BaseModel, ConfigDict, Field
-from sandboxed_gym.host.models import DEFAULT_HOST_TTL_S
+from nhx_sandbox.harbor_opensandbox_services import SandboxAgentBundle
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sandboxed_gym.host import models as gym_host_models
 from sandboxed_gym.runtime.gym_host_runtime import UV_OFFLINE_ENV_KEY
+
+#: The host's ``ROUTE_FAILURES_TO_SIDECAR_ENV_KEY``, spelled out rather than imported: the nemo-helix wheel
+#: depends on the published nemo-sandboxed-gym 0.2.0, which predates it. A test keeps the two equal.
+ROUTE_FAILURES_TO_SIDECAR_ENV_KEY = "NHX_GYM_ROUTE_FAILURES_TO_SIDECAR"
 
 #: Env-var names that look like a credential. Used to refuse a sandboxed run that would hand one to
 #: user-supplied environment code through `env_vars`; `env_secrets` is the supported route.
@@ -53,6 +65,18 @@ _CREDENTIAL_PATTERN = re.compile(r"(API_?KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDEN
 #: Removed by the Gym host before handing the config to NeMo Gym.
 ENVIRONMENT_COMPONENT_SELECTION_CONFIG_KEY = "_nhx_environment_component_selection"
 GYM_HOST_IMAGE = "nhx-gym-host"
+#: The Gym host providers, by the names `sandboxed_gym` registers them under. Spelled out rather than imported
+#: for the same reason as ROUTE_FAILURES_TO_SIDECAR_ENV_KEY; a test keeps sandbox-backend's equal.
+OPENSANDBOX_PROVIDER = "opensandbox"
+#: A local container, for development only.
+DOCKER_PROVIDER = "docker"
+#: Any registered `nhx_sandbox` backend. It has no volumes: the job's staged files are copied into the sandbox
+#: from the job's own storage.
+SANDBOX_BACKEND_PROVIDER = "sandbox-backend"
+#: Providers that read the job's files from the job's own storage, so they need no job-storage PVC claim.
+_PROVIDERS_WITHOUT_PVC = frozenset({DOCKER_PROVIDER, SANDBOX_BACKEND_PROVIDER})
+#: The staged environment's directory under the sandbox's job mount root.
+ENVIRONMENT_MOUNT_NAME = "environment"
 _MAX_ROLLOUT_POSTS_IN_FLIGHT = 8
 _HOST_DEADLINE_GRACE_S = 30.0
 
@@ -61,7 +85,7 @@ class CollectionTimeoutError(TimeoutError):
     """Rollout collection outran the target's ``collection_timeout_s``."""
 
 
-class SandboxUnavailableError(RuntimeError):
+class SandboxUnavailableError(HelixJobCompilationError, RuntimeError):
     """The deployment cannot run this evaluation sandboxed, and will not fall back silently."""
 
 
@@ -94,14 +118,21 @@ def gym_global_config(target: GymRunnerTarget) -> dict[str, Any]:
     fewer conversions, and no quoting grammar to get wrong.
     """
     model_config = _asset_config_path("responses_api_models", target.model_type)
-    resources_server_config = _asset_config_path("resources_servers", target.resources_server)
-    config_paths = [model_config, resources_server_config]
+    config_paths = [model_config]
+    resource_selection = {}
+    if target.resources_server is not None:
+        resources_server_config = _asset_config_path("resources_servers", target.resources_server)
+        config_paths.append(resources_server_config)
+        resource_selection = {
+            "resources_server_instance": target.resources_server,
+            "resources_server_config": resources_server_config,
+        }
     if target.agent_config is not None:
         config_paths.insert(0, target.agent_config)
     config: dict[str, Any] = {"config_paths": config_paths}
 
-    if target.bind_resources_server:
-        # The CLI's `+{agent}.responses_api_agents.{agent}.resources_server.name={server}`, as data.
+    if target.resources_server is not None and target.bind_resources_server:
+        # Some templates (Codex, ReWOO) start with a null reference, so supply both fields.
         # Keyed on the *instance*, with or without an environment FileSet: `SessionBackedGymRunner`
         # stamps rows with `agent_ref_name or agent` either way, so keying this on `agent` instead
         # would bind a resources server onto an instance no row routes to, and leave the one they do
@@ -110,24 +141,21 @@ def gym_global_config(target: GymRunnerTarget) -> dict[str, Any]:
         agent_instance = target.agent_ref_name or target.agent
         config[agent_instance] = {
             "responses_api_agents": {
-                target.agent: {"resources_server": {"name": target.resources_server}},
+                target.agent: {"resources_server": {"type": "resources_servers", "name": target.resources_server}},
             }
         }
 
+    from nhx_evals_sdk.inference import deep_merge
+
     # Merged last so an explicit override wins over the derived binding, matching the CLI ordering.
-    for key, value in target.hydra_params.items():
-        if isinstance(value, dict) and isinstance(config.get(key), dict):
-            config[key] = {**config[key], **value}
-        else:
-            config[key] = value
+    config = deep_merge(config, target.hydra_params)
 
     if has_staged_environment(target):
         # Gym does not read this key. The host uses it to rebuild config_paths.
         config[ENVIRONMENT_COMPONENT_SELECTION_CONFIG_KEY] = {
             "agent_instance": target.agent_ref_name or target.agent,
             "agent_config": target.agent_config,
-            "resources_server_instance": target.resources_server,
-            "resources_server_config": resources_server_config,
+            **resource_selection,
             "model_config": model_config,
         }
     return config
@@ -142,26 +170,33 @@ def credential_shaped_env_vars(target: GymRunnerTarget) -> list[str]:
     return sorted(name for name in target.env_vars if _CREDENTIAL_PATTERN.search(name))
 
 
-def require_sandbox_available(config: EvaluatorConfig) -> None:
+def require_sandbox_available(config: EvaluatorConfig, target: GymRunnerTarget | None = None) -> None:
     """Raise unless this deployment can actually provision a sandboxed Gym host.
 
     Checked before anything is provisioned, so a misconfigured deployment fails at compile time with
-    a message naming the setting rather than after the cost of a partial run.
+    a message naming the setting rather than after the cost of a partial run. With ``target``, the
+    egress check counts what that job's host gets, including a Docker profile's ``egress_allow``.
     """
     if not config.sandbox_cluster_capable:
         raise SandboxUnavailableError(
-            "sandboxed Gym execution is enabled but this cluster is not marked sandbox-capable. "
-            "Set `sandbox_cluster_capable` once OpenSandbox is available, or disable "
-            "`sandboxed_gym_default` to run Gym in the job container."
+            "sandboxed Gym execution is enabled but this cluster is not marked sandbox-capable for evaluations. "
+            "Set `evals.sandbox_cluster_capable` (Helm: `platformConfig.evals.sandbox_cluster_capable`) once the "
+            "selected host provider is available. The platform's own flag of that name (Helm: "
+            "`sandboxClusterCapable`) doesn't satisfy this check. Or disable sandboxing for the selected "
+            "execution profile to run Gym in the job container."
         )
-    missing = [
-        name for name, value in (("sandbox_job_storage_pvc_claim", config.sandbox_job_storage_pvc_claim),) if not value
-    ]
-    if missing:
+    if config.sandbox_host_provider not in _PROVIDERS_WITHOUT_PVC and not config.sandbox_job_storage_pvc_claim:
+        raise SandboxUnavailableError("sandboxed Gym execution needs sandbox_job_storage_pvc_claim configured")
+    if config.sandbox_host_provider == SANDBOX_BACKEND_PROVIDER and not _sandbox_backend_provider_installed():
         raise SandboxUnavailableError(
-            f"sandboxed Gym execution needs {', '.join(missing)} configured; a host cannot be provisioned without them."
+            "`sandbox_host_provider: sandbox-backend` needs a nemo-sandboxed-gym release that includes that "
+            "provider, and the installed one doesn't; upgrade nemo-sandboxed-gym"
         )
-    if not config.sandbox_policy_base_urls and not config.sandbox_egress_allow:
+    if _uses_platform_egress(config):
+        # The sandbox service's own network rules decide what the host reaches, and the allowlist isn't applied,
+        # so requiring one would only demand a setting with no effect.
+        return
+    if not config.sandbox_policy_base_urls and not _job_egress_allow(config, target):
         # A sandboxed host denies all egress except the broker. With no model endpoint allowed it
         # comes up healthy and fails at the first rollout, far from the setting that caused it --
         # so refuse here, where the message can name it.
@@ -170,6 +205,29 @@ def require_sandbox_available(config: EvaluatorConfig) -> None:
             "`sandbox_egress_allow`; a sandboxed host denies all egress except the episode broker, "
             "so an environment would have no route to a model."
         )
+
+
+def _sandbox_backend_provider_installed() -> bool:
+    """Whether the installed nemo-sandboxed-gym has the sandbox-backend host provider.
+
+    The Helix wheel installs nemo-sandboxed-gym from PyPI on its own release line, and releases before the
+    provider don't have it. A subprocess job on such an install would only fail once it started, naming an
+    unknown provider; the job image installs the package from source, so it always has it.
+    """
+    return importlib.util.find_spec("sandboxed_gym.host.sandbox_backend") is not None
+
+
+def _uses_platform_egress(config: EvaluatorConfig) -> bool:
+    """Whether the Gym host gets the sandbox service's network rules instead of the deployment's allowlist."""
+    return config.sandbox_host_provider == SANDBOX_BACKEND_PROVIDER and bool(
+        config.sandbox_host_provider_options.get("platform_egress")
+    )
+
+
+def _job_egress_allow(config: EvaluatorConfig, target: GymRunnerTarget | None) -> tuple[str, ...]:
+    """The deployment's egress allowances for this job, with the Docker profile's when it sets ``docker: true``."""
+    profile = config.sandbox_docker_profile if target is not None and target.docker else None
+    return tuple(dict.fromkeys((*config.sandbox_egress_allow, *(profile.egress_allow if profile else ()))))
 
 
 def require_no_plaintext_credentials(target: GymRunnerTarget) -> None:
@@ -200,7 +258,7 @@ class SandboxPlan(BaseModel):
 
     host_provider: str
     runtime_image: str
-    job_storage_pvc_claim: str
+    job_storage_pvc_claim: str | None
     environment_sub_path: str
     workspace_sub_path: str
     resources: dict[str, str] | None = None
@@ -210,6 +268,32 @@ class SandboxPlan(BaseModel):
     episode_backend: str
     allow_insecure_memory_backend: bool = False
     approved_images: tuple[str, ...] = ()
+    # Left out of the serialized plan while at their defaults (see `serialized`), so a worker from before they
+    # existed still accepts a plan that does not use them.
+    container_storage_bytes: int | None = Field(default=None, gt=0)
+    container_storage_discard: bool = False
+    job_mount_root: str = Field(default=DEFAULT_SANDBOX_JOB_MOUNT_ROOT, pattern=r"^/")
+    rollout_protocol: Literal["sync", "async"] = "sync"
+
+    def serialized(self) -> str:
+        """The plan as JSON for the job step, without the newer settings that are at their defaults."""
+        at_default = {
+            name
+            for name, is_default in (
+                ("container_storage_bytes", self.container_storage_bytes is None),
+                ("container_storage_discard", not self.container_storage_discard),
+                ("job_mount_root", self.job_mount_root == DEFAULT_SANDBOX_JOB_MOUNT_ROOT),
+                ("rollout_protocol", self.rollout_protocol == "sync"),
+            )
+            if is_default
+        }
+        return self.model_dump_json(exclude=at_default)
+
+    @model_validator(mode="after")
+    def require_provider_storage(self) -> SandboxPlan:
+        if self.host_provider not in _PROVIDERS_WITHOUT_PVC and not self.job_storage_pvc_claim:
+            raise ValueError(f"the {self.host_provider} Gym host provider requires job_storage_pvc_claim")
+        return self
 
 
 def resolve_sandbox_plan(
@@ -217,6 +301,7 @@ def resolve_sandbox_plan(
     target: GymRunnerTarget,
     *,
     sandbox_server_protocol: str | None = None,
+    profile: str | None = None,
 ) -> SandboxPlan | None:
     """The sandbox settings for this target, or ``None`` when the deployment runs Gym colocated.
 
@@ -225,52 +310,112 @@ def resolve_sandbox_plan(
     cannot run colocated at all -- ``GymAgentTaskRunner`` would ignore the staged package.
     """
     if has_staged_environment(target):
-        require_fileset_environment_sandboxed(target, config)
-    if not config.sandboxed_gym_default:
+        require_fileset_environment_sandboxed(target, config, profile=profile)
+    if not config.sandboxed_gym_for_profile(profile):
+        if target.docker:
+            raise SandboxUnavailableError(
+                "`docker: true` needs sandboxed Gym execution, but this deployment runs Gym in the job container "
+                "(`sandboxed_gym_default` or its profile override is off)"
+            )
         return None
-    require_sandbox_available(config)
+    require_sandbox_available(config, target)
     require_no_plaintext_credentials(target)
-    runtime_image = config.sandbox_runtime_image or get_qualified_image(GYM_HOST_IMAGE)
-    # `require_sandbox_available` has just established that this is not empty.
-    assert config.sandbox_job_storage_pvc_claim is not None
-    host_provider_options = dict(config.sandbox_host_provider_options)
+    docker = _docker_profile(config) if target.docker else None
+    if docker is None:
+        runtime_image = config.sandbox_runtime_image or get_qualified_image(GYM_HOST_IMAGE)
+        host_provider_options = dict(config.sandbox_host_provider_options)
+        resources = config.sandbox_resources
+        egress_allow = tuple(config.sandbox_egress_allow)
+        container_storage_bytes = None
+    else:
+        runtime_image = docker.runtime_image
+        host_provider_options = _merged(config.sandbox_host_provider_options, docker.host_provider_options)
+        resources = {**(config.sandbox_resources or {}), **(docker.resources or {})} or None
+        egress_allow = _job_egress_allow(config, target)
+        container_storage_bytes = (
+            quantity_bytes(docker.container_storage_size) if docker.container_storage_size is not None else None
+        )
     # In-cluster OpenSandbox speaks http. If we leave this unset, the host probes the
     # sandbox over https and the readiness wait times out.
-    if config.sandbox_host_provider == "opensandbox" and sandbox_server_protocol:
+    if config.sandbox_host_provider == OPENSANDBOX_PROVIDER and sandbox_server_protocol:
         connection = dict(host_provider_options.get("connection") or {})
         connection["protocol"] = sandbox_server_protocol
         host_provider_options["connection"] = connection
+    if host_provider_options.get("agent_bundle") is not None:
+        # Only the OpenSandbox server runs the agent-bundle init container.
+        if config.sandbox_host_provider != OPENSANDBOX_PROVIDER:
+            raise SandboxUnavailableError(
+                "`sandbox_host_provider_options.agent_bundle` requires `sandbox_host_provider: opensandbox`."
+            )
+        bundle = SandboxAgentBundle.model_validate(host_provider_options["agent_bundle"])
+        host_provider_options["agent_bundle"] = bundle.model_dump(mode="json")
+    if config.sandbox_host_provider == OPENSANDBOX_PROVIDER:
+        try:
+            host_disk_request_gib(resources, host_provider_options.get("create") or {})
+        except ValueError as exc:
+            setting = "`sandbox_docker_profile.resources`" if docker else "`sandbox_resources`"
+            raise SandboxUnavailableError(f"{setting}: {exc}") from None
     return SandboxPlan(
         host_provider=config.sandbox_host_provider,
         runtime_image=runtime_image,
         job_storage_pvc_claim=config.sandbox_job_storage_pvc_claim,
         environment_sub_path=config.sandbox_environment_sub_path,
         workspace_sub_path=config.sandbox_workspace_sub_path,
-        resources=config.sandbox_resources,
+        resources=resources,
         host_provider_options=host_provider_options,
-        egress_allow=tuple(config.sandbox_egress_allow),
+        egress_allow=egress_allow,
         policy_base_urls=tuple(config.sandbox_policy_base_urls),
         episode_backend=config.sandbox_episode_backend,
         allow_insecure_memory_backend=config.sandbox_allow_insecure_memory_backend,
         approved_images=tuple(config.sandbox_approved_images),
+        container_storage_bytes=container_storage_bytes,
+        container_storage_discard=docker is not None and docker.container_storage_discard,
+        job_mount_root=config.sandbox_job_mount_root,
+        rollout_protocol=config.sandbox_rollout_protocol,
     )
 
 
-def require_fileset_environment_sandboxed(target: GymRunnerTarget, config: EvaluatorConfig) -> None:
+def _docker_profile(config: EvaluatorConfig) -> SandboxDockerProfile:
+    """The deployment's Docker profile for a job that sets ``docker: true``, refused where it can't apply."""
+    if config.sandbox_docker_profile is None:
+        raise SandboxUnavailableError(
+            "`docker: true` needs the deployment's `sandbox_docker_profile`, which this deployment does not set"
+        )
+    if config.sandbox_host_provider != OPENSANDBOX_PROVIDER:
+        raise SandboxUnavailableError(
+            f"`docker: true` needs the `opensandbox` host provider with a Kata runtime class; the "
+            f"`{config.sandbox_host_provider}` host provider can't run the Docker-enabled Gym host"
+        )
+    return config.sandbox_docker_profile
+
+
+def _merged(base: Mapping[str, Any], override: Mapping[str, Any]) -> dict[str, Any]:
+    """``override`` over ``base``: nested mappings merge key by key, and any other value replaces."""
+    merged = dict(base)
+    for key, value in override.items():
+        current = merged.get(key)
+        merged[key] = _merged(current, value) if isinstance(current, Mapping) and isinstance(value, Mapping) else value
+    return merged
+
+
+def require_fileset_environment_sandboxed(
+    target: GymRunnerTarget, config: EvaluatorConfig, *, profile: str | None = None
+) -> None:
     """Refuse a custom environment that colocated execution would silently ignore."""
     if not has_staged_environment(target):
         return
-    if not config.sandboxed_gym_default:
+    if not config.sandboxed_gym_for_profile(profile):
         what = (
             "A registered agent's Gym package"
             if isinstance(target.source, RegisteredAgentSource)
             else "Gym environment FileSets"
         )
         raise SandboxUnavailableError(
-            f"{what} require sandboxed execution. Enable `sandboxed_gym_default`, or select a Gym agent by "
+            f"{what} require sandboxed execution. Enable sandboxing for the selected profile via "
+            "`sandboxed_gym_profiles` or `sandboxed_gym_default`, or select a Gym agent by "
             "`component` without `target.environment`, so colocated GymAgentTaskRunner cannot ignore the staged package."
         )
-    require_sandbox_available(config)
+    require_sandbox_available(config, target)
     require_no_plaintext_credentials(target)
 
 
@@ -289,7 +434,7 @@ def require_fileset_sandbox_storage_identity(
     execution_profile: BaseExecutionProfile | None,
 ) -> None:
     """Fail when staging would write PVC A and OpenSandbox would mount PVC B."""
-    if not has_staged_environment(target) or config.sandbox_host_provider == "docker":
+    if not has_staged_environment(target) or config.sandbox_host_provider in _PROVIDERS_WITHOUT_PVC:
         return
     job_claim = job_storage_pvc_name(execution_profile) if execution_profile is not None else None
     sandbox_claim = config.sandbox_job_storage_pvc_claim
@@ -339,12 +484,28 @@ def staged_environment_format(persistent_storage_path: Path | None) -> Environme
         return None
 
 
+def job_mount_path(plan: SandboxPlan, name: str) -> str:
+    """Where the job's ``name`` directory (environment, dataset or work) is in the Gym host's sandbox."""
+    return posixpath.join(plan.job_mount_root, name)
+
+
+def staged_environment_mount_path(plan: SandboxPlan | None) -> str | None:
+    """Where the host finds the staged environment, for files written into it that name their own location.
+
+    ``None`` while it is the default, so the stage step's spec stays one that a worker from before this setting
+    accepts.
+    """
+    if plan is None or plan.job_mount_root == DEFAULT_SANDBOX_JOB_MOUNT_ROOT:
+        return None
+    return job_mount_path(plan, ENVIRONMENT_MOUNT_NAME)
+
+
 def environment_offline(plan: SandboxPlan, environment_format: EnvironmentFormat | None) -> bool:
     """Derived, never submitted: ``wheels-v1`` promises no index, an empty allowlist promises no other fetch.
 
     The Docker provider records the allowlist without enforcing it, so emptiness means nothing there.
     """
-    if plan.host_provider == "docker":
+    if plan.host_provider == DOCKER_PROVIDER:
         return False
     return environment_format == EnvironmentFormat.WHEELS_V1 and not plan.egress_allow
 
@@ -380,6 +541,7 @@ def serve_config(
     plan: SandboxPlan,
     *,
     job_id: str,
+    sandbox_id: str,
     workspace: str = "default",
     persistent_storage_path: Path | None = None,
 ) -> dict[str, Any]:
@@ -388,9 +550,28 @@ def serve_config(
     Job-derived and deployment-derived settings meet here and nowhere else: the target supplies the
     environment selection and its own environment variables, the resolved plan supplies the cluster
     facts, and the broker token and rollout URL are minted by the session itself.
+
+    ``job_id`` is the job's name, which names its storage. ``sandbox_id`` is what its sandboxes are
+    labelled, owned and swept by, so it must be unique across workspaces: the job's entity UUID on the
+    platform. A name would let a job in one workspace sweep another workspace's job of the same name.
     """
     environment_pvc_claim = plan.job_storage_pvc_claim
+    if plan.host_provider in _PROVIDERS_WITHOUT_PVC and not environment_pvc_claim:
+        # A Docker host resolves this directory under its configured root_dir; a sandbox-backend host with
+        # nothing staged has no root_dir and ignores it, but the serve config still needs a name. The job's unique
+        # id, because platform job names can repeat across workspaces.
+        environment_pvc_claim = sandbox_id
     host_provider_options = dict(plan.host_provider_options)
+    if plan.host_provider == OPENSANDBOX_PROVIDER:
+        # The service can compile with an older wheel. The worker owns the Gym revision
+        # the host must report, even if the serialized plan supplies a different value.
+        revision = getattr(gym_host_models, "PINNED_GYM_REVISION", None)
+        if not revision:
+            raise SandboxUnavailableError(
+                "OpenSandbox requires Gym revision checks. Upgrade the Gym task image or install "
+                "a nemo-sandboxed-gym release that supports required_gym_revision."
+            )
+        host_provider_options["required_gym_revision"] = revision
     fileset_environment = has_staged_environment(target)
 
     if fileset_environment:
@@ -405,23 +586,25 @@ def serve_config(
         # each other's state in one directory.
         workspace_sub_path = f"{plan.workspace_sub_path.rstrip('/')}/{job_id}"
 
-    # The subprocess backend gives both evaluator steps one real host directory. A FileSet-backed
-    # Docker host must bind that directory rather than reconstructing a Kubernetes PVC layout under
-    # its configured root. Keep this trusted runtime path out of the submitted target.
-    if plan.host_provider == "docker" and fileset_environment:
+    # Without a PVC, a staged environment is read from the job's own storage directory: a Docker host binds it,
+    # and a sandbox-backend host copies from it into the sandbox. Point the provider's root_dir there instead of
+    # reconstructing a Kubernetes PVC layout under its configured root, and name the directories the stage step
+    # wrote rather than the deployment's PVC sub-paths. Keep this trusted runtime path out of the submitted target.
+    if fileset_environment and plan.host_provider in _PROVIDERS_WITHOUT_PVC:
         if persistent_storage_path is None:
             raise SandboxUnavailableError(
-                "FileSet-backed Docker Gym execution requires the job's persistent storage path"
+                f"the {plan.host_provider} Gym host provider reads the staged environment from the job's storage, "
+                "but this job has no persistent storage path"
             )
         persistent_storage_path = persistent_storage_path.resolve()
         host_provider_options["root_dir"] = str(persistent_storage_path.parent)
         environment_pvc_claim = persistent_storage_path.name
-        environment_sub_path = plan.environment_sub_path
-        workspace_sub_path = plan.workspace_sub_path
+        environment_sub_path = ENVIRONMENT_STORAGE_DIR
+        workspace_sub_path = WORKSPACE_STORAGE_DIR
 
     chunk_size, max_in_flight = rollout_parallelism(target.concurrency)
     if target.collection_timeout_s is None:
-        chunk_deadline_s = float(DEFAULT_HOST_TTL_S)
+        chunk_deadline_s = float(gym_host_models.DEFAULT_HOST_TTL_S)
     else:
         chunk_deadline_s = target.collection_timeout_s + _HOST_DEADLINE_GRACE_S
 
@@ -433,16 +616,29 @@ def serve_config(
             f"`env_vars` sets {UV_OFFLINE_ENV_KEY}, but the deployment runs this wheels-v1 environment offline "
             "and owns that setting; remove it from the target"
         )
+    if ROUTE_FAILURES_TO_SIDECAR_ENV_KEY in env:
+        raise SandboxUnavailableError(
+            f"`env_vars` sets {ROUTE_FAILURES_TO_SIDECAR_ENV_KEY}, but Evals owns that setting: every evaluation "
+            "reports a failed rollout as a failed trial; remove it from the target"
+        )
+    # A failed rollout comes back as Gym's failure row, which the runner turns into a FAILED trial carrying
+    # its cause, and the rest of the batch is still scored. Without it Gym raises on the first failed `/run`
+    # and the job loses every rollout. Evals' hosts only: GRPO provisions its own, which keep Gym's default.
+    env[ROUTE_FAILURES_TO_SIDECAR_ENV_KEY] = "1"
 
+    environment_mount_path = job_mount_path(plan, ENVIRONMENT_MOUNT_NAME)
     return {
-        "job_id": job_id,
+        "job_id": sandbox_id,
         "host_provider": plan.host_provider,
-        "environment_path": "/job/environment" if fileset_environment else None,
+        "environment_path": environment_mount_path if fileset_environment else None,
         "environment_offline": offline,
         # GRPO leaves this off: its documented wheels-v1 contract vendors Gym's own closure.
         "reuse_image_gym_install": True,
         "sandbox": {
             "image": plan.runtime_image,
+            "env_mount_path": environment_mount_path,
+            "dataset_mount_path": job_mount_path(plan, "dataset"),
+            "work_mount_path": job_mount_path(plan, "work"),
             # One claim, two sub-paths. The environment mount is read-only and the workspace is not,
             # so they must not resolve to the same directory.
             "environment_pvc_claim": environment_pvc_claim,
@@ -456,9 +652,12 @@ def serve_config(
             "rollout_timeout_s": chunk_deadline_s,
             "host_provider_options": host_provider_options,
             "network_policy": {"egress_allow": _egress_rules(plan)},
+            "container_storage_bytes": plan.container_storage_bytes,
+            "container_storage_discard": plan.container_storage_discard,
+            "rollout_protocol": plan.rollout_protocol,
         },
         "episode_broker": {
-            "job_id": job_id,
+            "job_id": sandbox_id,
             "backend": plan.episode_backend,
             "allow_insecure_memory_backend": plan.allow_insecure_memory_backend,
             "approved_images": plan.approved_images,
@@ -490,19 +689,37 @@ class SessionBackedGymRunner:
         target: GymRunnerTarget,
         plan: SandboxPlan,
         job_id: str | None,
+        job_uid: str | None = None,
         workspace: str = "default",
         persistent_storage_path: Path | None = None,
+        progress: RolloutProgress | None = None,
     ) -> None:
         """Keep the resolved plan and the job's storage identity for ``run_tasks``.
 
         ``workspace`` and ``persistent_storage_path`` exist so a FileSet-backed host mounts the
         tree the stage step wrote, rather than a shared deployment-wide environment cache.
+
+        A platform job's sandboxes are labelled with ``job_uid``, its entity UUID, not ``job_id``, its
+        name: names are unique only within a workspace, and the job's sandbox sweeps match the label.
+
+        ``progress`` receives each chunk of rollouts as the host returns it.
         """
+        if job_id and not job_uid:
+            raise SandboxUnavailableError(
+                f"{NEMO_JOB_UID_ENVVAR} is not set for job {job_id!r}. Sandboxed Gym labels a job's sandboxes "
+                "with the job's unique id; the job name is not unique across workspaces. Upgrade the jobs "
+                "controller, which sets it."
+            )
         self._target = target
         self._plan = plan
         self._job_id = job_id or self.LOCAL_JOB_ID
+        self._sandbox_id = job_uid if job_id and job_uid else self.LOCAL_JOB_ID
+        # A platform job sweeps by its unique id, which no other job shares. LOCAL_JOB_ID is shared by every
+        # local run, so a local run doesn't sweep: it could destroy the host of another local run in progress.
+        self._should_sweep_before_start = self._sandbox_id != self.LOCAL_JOB_ID
         self._workspace = workspace
         self._persistent_storage_path = persistent_storage_path
+        self._progress = progress
         self._delegate: Any | None = None
         self._rollout_settings: dict[str, Any] = {}
 
@@ -534,17 +751,34 @@ class SessionBackedGymRunner:
             return []
         return self._delegate.run_aggregate_scores()
 
+    def scoring_metrics(self, task: Any, trials: Any) -> Any:
+        """The task's metrics, with its Gym reward metric extended to the reward components its trials report.
+
+        ``SandboxedGymAgentTaskRunner``'s ``TrialAwareMetricsProvider`` hook, which ``AgentEvaluator`` calls
+        on the runner it was handed: this one, not the delegate. Without it a multi-reward server's
+        components stay in trial metadata unscored.
+        """
+        from nhx_evals_sdk.agent_eval.runtimes.gym.results import gym_scoring_metrics
+
+        return gym_scoring_metrics(task, trials, scoring=self._target.scoring)
+
     async def run_tasks(self, tasks: Any, config: Any = None) -> Any:
+        import sandboxed_gym.orchestrator as gym_orchestrator
+        from nhx_evals_sdk.agent_eval.runtimes.gym.results import reject_reward_views
         from nhx_evals_sdk.agent_eval.runtimes.gym.sandboxed import (
             SandboxedGymAgentTaskRunner,
             SandboxedGymRuntimeConfig,
         )
         from sandboxed_gym import SandboxedGymOrchestrator, SandboxedGymServeConfig
+        from sandboxed_gym.job_reaper import reap_job_sandboxes
+
+        reject_reward_views(tasks, self._target.scoring)
 
         payload = serve_config(
             self._target,
             self._plan,
             job_id=self._job_id,
+            sandbox_id=self._sandbox_id,
             workspace=self._workspace,
             persistent_storage_path=self._persistent_storage_path,
         )
@@ -556,7 +790,29 @@ class SessionBackedGymRunner:
             "startup_timeout_s": serve.sandbox.bootstrap_timeout_s,
             "collection_timeout_s": self._target.collection_timeout_s,
             "environment_offline": serve.environment_offline,
+            "rollout_protocol": serve.sandbox.rollout_protocol,
         }
+        # Sandboxes an earlier attempt of this job left behind, when its pod was killed before its own
+        # sweep ran: a rerun reuses the job's storage, and they would keep writing to it. This run starts
+        # the job's only Gym session, so nothing of its own exists yet. Never raises: a sweep that fails
+        # leaves things as they were. A platform job only; see ``__init__``.
+        if self._should_sweep_before_start:
+            await asyncio.to_thread(
+                reap_job_sandboxes,
+                serve.job_id,
+                host_provider=serve.host_provider,
+                host_provider_options=serve.sandbox.host_provider_options,
+            )
+        # Armed here, on the event loop's thread, because only the main thread can install a signal
+        # handler: `start` arms the same reaper, but in a worker thread it gets only `atexit`. A cancel
+        # (SIGTERM) then can't unwind past `start` blocked on the host's readiness, or past a blocked
+        # rollout, before the kubelet's SIGKILL, so `atexit` never runs and the host outlives the job.
+        # With the handler, SIGTERM destroys every sandbox labelled with this job, then exits by the signal.
+        gym_orchestrator.install_job_sandbox_reaper(
+            serve.job_id,
+            host_provider=serve.host_provider,
+            host_provider_options=serve.sandbox.host_provider_options,
+        )
         orchestrator = SandboxedGymOrchestrator()
         # `start` provisions a host and blocks on its readiness probe, so it runs off the event loop.
         session = await asyncio.to_thread(orchestrator.start, serve)
@@ -570,9 +826,14 @@ class SessionBackedGymRunner:
                     agent_ref_name=self._target.agent_ref_name or self._target.agent,
                     num_repeats=self._target.num_repeats,
                     reward_key=self._target.reward_key,
+                    scoring=self._target.scoring,
                 ),
                 collect=functools.partial(
-                    collect_within, session.arun_rollouts, timeout_s=self._target.collection_timeout_s
+                    collect_reporting,
+                    functools.partial(
+                        collect_within, session.arun_rollouts, timeout_s=self._target.collection_timeout_s
+                    ),
+                    progress=self._progress,
                 ),
             )
             return await self._delegate.run_tasks(tasks, config)
@@ -580,16 +841,35 @@ class SessionBackedGymRunner:
             await asyncio.to_thread(session.shutdown)
 
 
+async def collect_reporting(
+    collect: Callable[..., Awaitable[list[Any]]],
+    examples: list[dict[str, Any]],
+    *,
+    progress: RolloutProgress | None,
+) -> list[Any]:
+    """Run ``collect``, telling ``progress`` how many rollouts it plans and each chunk of results as it returns."""
+    if progress is None:
+        return await collect(examples)
+    await tell(progress.planned(len(examples)))
+    try:
+        return await collect(examples, on_results=progress.finished)
+    finally:
+        await tell(progress.stopped())
+
+
 async def collect_within(
-    collect: Callable[[list[dict[str, Any]]], Awaitable[list[Any]]],
+    collect: Callable[..., Awaitable[list[Any]]],
     examples: list[dict[str, Any]],
     *,
     timeout_s: float | None,
+    on_results: Callable[[list[Any]], Awaitable[None]] | None = None,
 ) -> list[Any]:
     """Run ``collect`` under one absolute deadline, or none when ``timeout_s`` is ``None``."""
     try:
         async with asyncio.timeout(timeout_s) as deadline:
-            return await collect(examples)
+            if on_results is None:
+                return await collect(examples)
+            return await collect(examples, on_results=on_results)
     except TimeoutError as exc:
         if not deadline.expired():
             raise

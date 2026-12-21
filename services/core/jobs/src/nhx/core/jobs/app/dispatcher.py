@@ -2,15 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import asyncio
-import datetime
+import copy
 import json
 import logging
 import re
 import weakref
 from typing import Any, Dict, List, Optional, Tuple, TypeVar
 
+from nemo_helix_plugin.client.errors import BadRequestError, UnprocessableEntityError
 from nemo_helix_plugin.client.errors import NotFoundError as ClientNotFoundError
 from nemo_helix_plugin.client.errors import PermissionDeniedError as ClientPermissionDeniedError
+from nemo_helix_plugin.client.types import RetryPolicy
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.files.types import CreateFilesetRequest
 from nemo_helix_plugin.jobs.types import JobControl, derive_job_fileset_name
@@ -48,20 +50,23 @@ from nhx.core.jobs.app.constants import (
     IMAGE_DIGEST_AT_SAVE,
     IMAGE_DIGEST_STEP,
     JOB_TASK_CLEANUP_PENDING_KEY,
+    PAUSE_REASON,
+    PREEMPTION_COUNT,
     STORAGE_RECLAIMED_AT,
+    USER_PAUSED,
 )
 from nhx.core.jobs.app.lifecycle import (
     attempt_can_transition,
     clear_image_comparison,
     rerun_status_details,
     saved_image_digest_for_step,
-    storage_targets,
     with_lifecycle_timestamps,
 )
 from nhx.core.jobs.app.schemas import (
     HelixJobSpec,
 )
 from nhx.core.jobs.config import config as jobs_config
+from nhx.core.jobs.controllers.backends.base import validate_step_environment
 from nhx.core.jobs.entities import (
     STEP_SPEC_NAME_CONFIG_KEY,
     HelixJob,
@@ -72,7 +77,12 @@ from nhx.core.jobs.entities import (
     HelixJobTask,
     get_step_spec_name,
 )
-from nhx.core.jobs.telemetry import build_job_run_telemetry, emit_job_run_event
+from nhx.core.jobs.metrics import record_job_run_metrics
+from nhx.core.jobs.telemetry import (
+    build_job_run_observation,
+    build_job_run_telemetry_from_observation,
+    emit_job_run_event,
+)
 from opentelemetry import metrics, trace
 from pydantic import ValidationError
 
@@ -121,8 +131,107 @@ class JobSecretValidationError(ValueError):
     """Exception raised when a job's secret references cannot be validated."""
 
 
+class InlineJobSecretError(JobSecretValidationError):
+    """Raised when a job spec contains inline secret material."""
+
+
+def reject_inline_job_secrets(job_spec: HelixJobSpec) -> None:
+    if any(secret.value is not None for secret in job_spec.secrets or []):
+        raise InlineJobSecretError(
+            "Inline secrets in secrets[].value are not accepted. "
+            "Create a secret in the Secrets service and reference it by name with from_secret."
+        )
+
+
+class JobEnvironmentValidationError(JobSecretValidationError):
+    """Exception raised when a job step's environment names are reserved or malformed."""
+
+
+async def authorize_job_secrets(
+    job_spec: HelixJobSpec, job_workspace: str, *, secrets: AsyncSecretsClient, files: AsyncFilesClient
+) -> None:
+    """Check, as the caller, every Secret and gateway credential the steps declare, and record each Secret's ID."""
+    validate_job_environment(job_spec, job_workspace)
+    # Ensure that any referenced secrets in steps exist and the user has access (user-scoped client).
+    for step in job_spec.steps:
+        if step.gateway_providers:
+            try:
+                await authorize_provider_references(
+                    step.gateway_providers, workspace=job_workspace, secrets_client=secrets
+                )
+                for ref in step.gateway_read_filesets:
+                    parsed = parse_entity_ref(ref, default_workspace=job_workspace)
+                    await files.get_fileset(workspace=parsed.workspace, name=parsed.name)
+            except (
+                BadRequestError,
+                ClientNotFoundError,
+                ClientPermissionDeniedError,
+                UnprocessableEntityError,
+            ) as exc:
+                raise JobSecretValidationError(
+                    "A gateway credential or input fileset is not accessible to the caller."
+                ) from exc
+        secret_ids: dict[str, str | None] = {}
+        for ref in step.declared_secrets(job_workspace):
+            workspace, secret_name = ref.split("/", 1)
+            try:
+                secret_ids[ref] = (await secrets.get_secret(name=secret_name, workspace=workspace)).id
+            except ClientNotFoundError as exc:
+                raise JobSecretValidationError(f"Secret '{workspace}/{secret_name}' not found.") from exc
+            except ClientPermissionDeniedError as exc:
+                raise JobSecretValidationError(
+                    f"User does not have access to secret '{workspace}/{secret_name}'."
+                ) from exc
+            except (BadRequestError, UnprocessableEntityError) as exc:
+                raise JobSecretValidationError(f"Invalid Secret reference '{workspace}/{secret_name}'.") from exc
+        step.secret_ids = secret_ids
+
+
+def refuse_replaced_secrets(job_spec: HelixJobSpec, recorded: list[dict[str, str | None]]) -> None:
+    """Refuse a Secret whose ID differs from the one recorded when the user submitted the job group.
+
+    ``recorded`` holds each step's ``secret_ids`` from before the latest check. A ref with no recorded ID keeps the
+    one just found: it was stored before IDs were recorded.
+    """
+    for step, ids in zip(job_spec.steps, recorded, strict=True):
+        replaced = sorted(ref for ref, secret_id in step.secret_ids.items() if ids.get(ref, secret_id) != secret_id)
+        if replaced:
+            raise JobSecretValidationError(
+                f"Secret '{replaced[0]}' was replaced after the job group was submitted: it no longer has the ID the "
+                "group was authorized with. Resubmit the job group to use the new Secret."
+            )
+
+
+def validate_job_environment(job_spec: HelixJobSpec, workspace: str) -> None:
+    for step in job_spec.steps:
+        try:
+            validate_step_environment(step.environment or [], source="Job step environment keys")
+            for env_var in step.environment or []:
+                if env_var.from_secret:
+                    parse_entity_ref(env_var.from_secret.name, default_workspace=workspace)
+            if step.gateway_providers:
+                for ref in step.gateway_read_filesets:
+                    parse_entity_ref(ref, default_workspace=workspace)
+        except ValueError as exc:
+            raise JobEnvironmentValidationError(str(exc)) from exc
+
+
 class JobOutputLocationError(ValueError):
     """Exception raised when a job's output_location references a fileset that does not exist."""
+
+
+class JobSetupFailedError(Exception):
+    """Raised when creation fails after the Job was stored as ``creation_pending``.
+
+    The stored Job stays for the controller to clean up. Sending the create again would store another
+    Job under a new generated name, or fail on the taken name, so callers must not retry it. The
+    original failure is the ``__cause__``.
+    """
+
+    def __init__(self, job_name: str, workspace: str):
+        super().__init__(f"Job '{job_name}' in workspace '{workspace}' was stored, but its setup failed.")
+        self.job_name = job_name
+        self.workspace = workspace
 
 
 _AUTO_NAME_SOURCE_MAX_LENGTH = 20
@@ -152,7 +261,7 @@ _DELETE_PAGE_SIZE = 1000
 # query string of a GET, so the batch stays small enough for proxies and ingress URL limits.
 _ENRICHMENT_BATCH_SIZE = 100
 _JOB_MUTATION_LOCKS: weakref.WeakValueDictionary[tuple[str, str], asyncio.Lock] = weakref.WeakValueDictionary()
-_JOB_RUN_TELEMETRY_TERMINAL_STATUSES = frozenset(
+_JOB_RUN_OBSERVED_STATUSES = frozenset(
     {
         HelixJobStatus.COMPLETED,
         HelixJobStatus.ERROR,
@@ -167,10 +276,7 @@ def _should_emit_job_run_telemetry(
     previous_status: HelixJobStatus,
     new_status: HelixJobStatus,
 ) -> bool:
-    return (
-        previous_status not in _JOB_RUN_TELEMETRY_TERMINAL_STATUSES
-        and new_status in _JOB_RUN_TELEMETRY_TERMINAL_STATUSES
-    )
+    return previous_status not in _JOB_RUN_OBSERVED_STATUSES and new_status in _JOB_RUN_OBSERVED_STATUSES
 
 
 def _get_job_mutation_lock(job_name: str, workspace: str) -> asyncio.Lock:
@@ -198,6 +304,11 @@ def _reject_pause_ttl_over_maximum(pause_ttl_seconds: int | None) -> None:
         raise PauseTTLLimitError(f"pause_ttl_seconds cannot exceed the platform maximum of {maximum} seconds.")
 
 
+def _task_state(task: HelixJobTask) -> tuple[Any, ...]:
+    """The fields a task update can change, copied so later in-place merges do not alter them."""
+    return (task.status, copy.deepcopy(task.status_details), copy.deepcopy(task.error_details), task.error_stack)
+
+
 def _keep_reported_cause(reported: dict[str, Any] | None, update: dict[str, Any]) -> dict[str, Any]:
     """Return the error details after ``update`` arrives for an error already ``reported``.
 
@@ -210,14 +321,15 @@ def _keep_reported_cause(reported: dict[str, Any] | None, update: dict[str, Any]
     return update
 
 
-def create_platform_job_response(job: HelixJob, attempt: HelixJobAttempt) -> HelixJobResponse:
+def create_platform_job_response(job: HelixJob, attempt: HelixJobAttempt | None) -> HelixJobResponse:
     """Helper to create HelixJobResponse from job and attempt entities."""
     ownership = job.ownership
     if hasattr(ownership, "model_dump"):
         ownership = ownership.model_dump()  # type: ignore
     return HelixJobResponse(
+        created_by=job.created_by,
         id=job.id,
-        attempt_id=attempt.id,
+        attempt_id=attempt.id if attempt is not None else None,
         name=job.name,
         description=job.description,
         workspace=job.workspace,
@@ -230,9 +342,11 @@ def create_platform_job_response(job: HelixJob, attempt: HelixJobAttempt) -> Hel
         control=job.control,
         fileset=job.fileset,
         output_location=job.output_location,
-        status=attempt.status,
-        status_details=attempt.status_details,
-        error_details=attempt.error_details,
+        status=(job.status or HelixJobStatus.CREATED)
+        if job.status in HelixJobStatus.lifecycle_pending() or attempt is None
+        else attempt.status,
+        status_details=attempt.status_details if attempt is not None else {},
+        error_details=attempt.error_details if attempt is not None else None,
         ownership=ownership,
         custom_fields=job.custom_fields,
     )
@@ -287,41 +401,7 @@ class JobDispatcher:
     # =========================================================================
 
     async def validate_job_secrets(self, job_spec: HelixJobSpec, job_workspace: str) -> None:
-        # Ensure that any referenced secrets in steps exist and the user has access (user-scoped client).
-        for step in job_spec.steps:
-            if step.gateway_providers:
-                try:
-                    await authorize_provider_references(
-                        step.gateway_providers, workspace=job_workspace, secrets_client=self.secrets
-                    )
-                    for ref in step.gateway_read_filesets:
-                        parsed = parse_entity_ref(ref, default_workspace=job_workspace)
-                        await self.files.get_fileset(workspace=parsed.workspace, name=parsed.name)
-                except (ClientNotFoundError, ClientPermissionDeniedError) as exc:
-                    raise JobSecretValidationError(
-                        "A gateway credential or input fileset is not accessible to the caller."
-                    ) from exc
-            if not step.environment:
-                continue
-            for env_var in step.environment:
-                if env_var.from_secret:
-                    secret_ref = parse_entity_ref(env_var.from_secret.name, default_workspace=job_workspace)
-                    workspace, secret_name = secret_ref.workspace, secret_ref.name
-                    try:
-                        await self.secrets.get_secret(name=secret_name, workspace=workspace)
-                    except ClientNotFoundError as exc:
-                        raise JobSecretValidationError(f"Secret '{workspace}/{secret_name}' not found.") from exc
-                    except ClientPermissionDeniedError as exc:
-                        raise JobSecretValidationError(
-                            f"User does not have access to secret '{workspace}/{secret_name}'."
-                        ) from exc
-                    except Exception as exc:
-                        logger.exception(
-                            "Error validating secret", extra={"secret_name": secret_name, "workspace": workspace}
-                        )
-                        raise JobSecretValidationError(
-                            f"Unknown error when validating secret '{workspace}/{secret_name}'."
-                        ) from exc
+        await authorize_job_secrets(job_spec, job_workspace, secrets=self.secrets, files=self.files)
 
     async def create_job(
         self,
@@ -330,21 +410,36 @@ class JobDispatcher:
         auth_context: Optional[AuthContext] = None,
     ) -> HelixJobResponse:
         """Create a new job and its first step."""
-        if job_req.name is None:
-            return await self._create_job(job_req, workspace, auth_context=auth_context)
+        return await self._create_job(job_req, workspace, auth_context=auth_context)
 
-        async with _get_job_mutation_lock(job_req.name, workspace):
-            return await self._create_job(job_req, workspace, auth_context=auth_context)
+    async def create_group_member(
+        self,
+        job_req: CreateHelixJobRequest,
+        workspace: str,
+        *,
+        group_id: str,
+        auth_context: AuthContext,
+    ) -> HelixJobResponse:
+        try:
+            return await self._create_job(job_req, workspace, auth_context, group_id=group_id)
+        except JobSetupFailedError as exc:
+            # The group controller finds the stored Job by its derived name and decides
+            # from the original failure whether the member failed or should be retried.
+            if exc.__cause__ is None:
+                raise
+            raise exc.__cause__ from None
 
     async def _create_job(
         self,
         job_req: CreateHelixJobRequest,
         workspace: str,
         auth_context: Optional[AuthContext] = None,
+        *,
+        group_id: str | None = None,
     ) -> HelixJobResponse:
-        """Create a new job after the caller has acquired any needed name lock."""
+        """Reserve the Job name through store uniqueness, then publish setup through its version fence."""
         job_name = job_req.name
-        if job_name is not None:
+        if job_name is not None and group_id is None:
             # Check if a job with the same name already exists
             try:
                 existing_job = await self.store.get(HelixJob, job_name, workspace=workspace)
@@ -355,85 +450,113 @@ class JobDispatcher:
             except EntityNotFoundError:
                 pass  # Job does not exist, proceed to create
 
-        try:
-            platform_spec = job_req.platform_spec
-            control = job_req.control or JobControl()
-            _reject_pause_ttl_over_maximum(control.pause_ttl_seconds)
+        platform_spec = job_req.platform_spec
+        control = job_req.control or JobControl()
+        _reject_pause_ttl_over_maximum(control.pause_ttl_seconds)
 
-            await self.validate_job_secrets(platform_spec, workspace)
+        reject_inline_job_secrets(platform_spec)
+        # A member keeps the Secret IDs recorded when its group was submitted.
+        recorded = [dict(step.secret_ids) for step in platform_spec.steps]
+        await self.validate_job_secrets(platform_spec, workspace)
+        if group_id is not None:
+            refuse_replaced_secrets(platform_spec, recorded)
 
-            if not job_name:
-                job_name = generate_job_name(job_req.source, get_model_id("job")[-8:])
+        if not job_name:
+            job_name = generate_job_name(job_req.source, get_model_id("job")[-8:])
+        if group_id is None:
             await self._reject_pending_storage_reclaim(job_name, workspace)
 
-            # Resolve the fileset for job artifacts (caller-supplied output_location or auto-created).
-            if job_req.output_location is not None:
-                try:
-                    await self.files.get_fileset(name=job_req.output_location, workspace=workspace)
-                except (ClientNotFoundError, ClientPermissionDeniedError) as exc:
-                    raise JobOutputLocationError(
-                        f"fileset '{job_req.output_location}' not found or not accessible in workspace '{workspace}'"
-                    ) from exc
-                fileset_name = job_req.output_location
-            else:
-                try:
-                    fileset_request = CreateFilesetRequest(name=derive_job_fileset_name(job_name, workspace))
-                except ValidationError as exc:
-                    raise RuntimeError(f"job name '{job_name}' cannot name its artifact fileset") from exc
-                fileset_resp = await self.files.create_fileset(body=fileset_request, workspace=workspace)
-                fileset_name = fileset_resp.data().name
+        # Validate the destination before persistence; allocate only after the owner exists.
+        if job_req.output_location is not None:
+            try:
+                await self.files.get_fileset(name=job_req.output_location, workspace=workspace)
+            except (ClientNotFoundError, ClientPermissionDeniedError) as exc:
+                raise JobOutputLocationError(
+                    f"fileset '{job_req.output_location}' not found or not accessible in workspace '{workspace}'"
+                ) from exc
+            fileset_name = job_req.output_location
+            fileset_request = None
+        else:
+            try:
+                fileset_owner = get_model_id("group-member") if group_id is not None else job_name
+                fileset_request = CreateFilesetRequest(name=derive_job_fileset_name(fileset_owner, workspace))
+            except ValidationError as exc:
+                raise RuntimeError(f"job name '{job_name}' cannot name its artifact fileset") from exc
+            fileset_name = fileset_request.name
 
-            # Create job (ID is assigned by entity store)
-            job = await self.store.create(
-                HelixJob(
-                    name=job_name,
-                    workspace=workspace,
-                    project=job_req.project,
-                    description=job_req.description,
-                    source=job_req.source,
-                    spec=job_req.spec,
-                    platform_spec=platform_spec,
-                    control=control,
-                    fileset=fileset_name,
-                    output_location=job_req.output_location,
-                    status=HelixJobStatus.CREATED,
-                    ownership=job_req.ownership,
-                    custom_fields=job_req.custom_fields,
+        # Persist the Job before allocating its storage.
+        job = HelixJob(
+            name=job_name,
+            workspace=workspace,
+            project=job_req.project,
+            description=job_req.description,
+            source=job_req.source,
+            spec=job_req.spec,
+            platform_spec=platform_spec,
+            control=control,
+            fileset=fileset_name,
+            output_location=job_req.output_location,
+            status=HelixJobStatus.CREATION_PENDING,
+            ownership=job_req.ownership,
+            custom_fields=job_req.custom_fields,
+        )
+        if group_id is not None:
+            job.with_group_parent(group_id)
+        job = await self.store.create(job.with_auth_context(auth_context))
+
+        try:
+            return await self._finish_job_setup(job, fileset_request, workspace, auth_context=auth_context)
+        except Exception as exc:
+            raise JobSetupFailedError(job.name, workspace) from exc
+
+    async def _finish_job_setup(
+        self,
+        job: HelixJob,
+        fileset_request: CreateFilesetRequest | None,
+        workspace: str,
+        auth_context: Optional[AuthContext] = None,
+    ) -> HelixJobResponse:
+        """Allocate the stored ``creation_pending`` Job's artifacts and publish it as ``created``."""
+        if fileset_request is not None:
+            allocated = (
+                await self.files.with_retry(RetryPolicy(max_retries=0)).create_fileset(
+                    body=fileset_request, workspace=workspace
                 )
-                # Add auth_context separately, it's a PrivateAttr, so it's not set in the constructor
-                .with_auth_context(auth_context)
-            )
+            ).data()
+            job.fileset = allocated.name
+            job.fileset_id = allocated.id
+            job.with_auth_context(auth_context)
+            job = await self.store.update(job)
 
-            # Create first attempt
-            # Use short ID prefix to stay within 32 char name limit
-            attempt_ref_id = get_model_id("att")
+        if job.parent is not None:
+            return create_platform_job_response(job, None)
+        return await self._publish_initial_job(job, auth_context)
+
+    async def _publish_initial_job(self, job: HelixJob, auth_context: AuthContext | None) -> HelixJobResponse:
+        attempt = None
+        if job.platform_spec.steps:
             attempt = await self.store.create(
                 HelixJobAttempt(
-                    name=attempt_ref_id,
-                    workspace=workspace,
+                    name=get_model_id("att"),
+                    workspace=job.workspace,
                     job=job.id,
                     seq=0,
                     status=HelixJobStatus.CREATED,
                     spec=job.spec,
                     platform_spec=job.platform_spec,
-                )
+                ).with_auth_context(auth_context)
             )
-
-            # Update job with attempt ID.
-            # Restore auth_context: the create response may have sanitized it for
-            # non-service principals, but we need the original value persisted.
-            job.current_attempt_id = attempt.id
-            job.with_auth_context(auth_context)
-            job = await self.store.update(job)
-            result = create_platform_job_response(job, attempt)
-            logger.info("Created new job", extra={"job": job.name, "workspace": job.workspace})
             await self._start_attempt(job, attempt)
+            job.current_attempt_id = attempt.id
+        # This is the final setup write. Never refetch a version to resume setup.
+        job.status = HelixJobStatus.CREATED
+        job.with_auth_context(auth_context)
+        job = await self.store.update(job)
+        result = create_platform_job_response(job, attempt)
+        logger.info("Created new job", extra={"job": job.name, "workspace": job.workspace})
 
-            operations_counter.add(1, attributes={"operation": "create_job"})
-            return result
-
-        except Exception as e:
-            raise e
+        operations_counter.add(1, attributes={"operation": "create_job"})
+        return result
 
     async def get_job(self, identifier: str, workspace: str) -> HelixJobResponse | None:
         """Get a platform job by name or ID, with its current attempt.
@@ -444,16 +567,43 @@ class JobDispatcher:
         is workspace-agnostic, so its result is accepted only when it lives in
         the requested workspace.
         """
-        job_entity = await self._resolve_job(identifier, workspace)
-        if job_entity is None or job_entity.current_attempt_id is None:
+        job_entity = await self.resolve_job(identifier, workspace)
+        if job_entity is None:
             return None
-        try:
-            attempt = await self.store.get_by_id(HelixJobAttempt, job_entity.current_attempt_id)
-        except EntityNotFoundError:
-            return None
+        attempt = await self._current_attempt_for_job(job_entity)
         return create_platform_job_response(job_entity, attempt)
 
-    async def _resolve_job(self, identifier: str, workspace: str) -> Optional[HelixJob]:
+    async def _current_attempt_for_job(
+        self, job: HelixJob, *, reader: EntityClient | None = None
+    ) -> HelixJobAttempt | None:
+        if job.current_attempt_id is None:
+            return None
+        attempt = await self.get_attempt(job.current_attempt_id, reader=reader)
+        if attempt is None:
+            reason = "missing"
+        elif attempt.workspace != job.workspace:
+            reason = "workspace_mismatch"
+        elif attempt.job != job.id:
+            reason = "job_mismatch"
+        else:
+            return attempt
+        logger.error(
+            "Invalid current Attempt reference",
+            extra={"job": job.id, "workspace": job.workspace, "attempt": job.current_attempt_id, "reason": reason},
+        )
+        raise JobHasNoAttemptError(f"Current attempt for job '{job.name}' does not exist.")
+
+    async def _preserve_attempt_identity(self, job: HelixJob, attempt: HelixJobAttempt) -> None:
+        """Save a legacy attempt's identity before changing the Job. Both reads must include protected fields."""
+        if attempt.auth_context is None and job.auth_context is not None:
+            await self.store.update(attempt.with_auth_context(job.auth_context))
+
+    @staticmethod
+    def _require_published(job: HelixJob) -> None:
+        if job.status in HelixJobStatus.lifecycle_pending():
+            raise JobOperationConflictError(f"Job '{job.name}' has creation or deletion pending.")
+
+    async def resolve_job(self, identifier: str, workspace: str) -> Optional[HelixJob]:
         """Resolve a job by ID, falling back to its name within the workspace."""
         job_entity = await self._get_job_by_id_optional(identifier)
         if job_entity is not None and job_entity.workspace == workspace:
@@ -471,41 +621,42 @@ class JobDispatcher:
         auth_context: AuthContext | None = None,
     ) -> HelixJobResponse | None:
         """Apply a validated partial update to a job definition or metadata."""
-        resolved = await self._resolve_job(identifier, workspace)
+        resolved = await self.resolve_job(identifier, workspace)
         if resolved is None:
             return None
+        fields = update.model_fields_set
         async with _get_job_mutation_lock(resolved.name, workspace):
+            # Caller-scoped reads hide both protected identities. Persist changes as the caller.
+            reader = self.store.as_service("jobs", internal=True)
             try:
-                job = await self.store.get(HelixJob, resolved.name, workspace=workspace)
+                job = await reader.get_by_id(HelixJob, resolved.id)
             except EntityNotFoundError:
                 return None
-            if job.id != resolved.id:
+            if job.id != resolved.id or job.workspace != workspace:
                 return None
 
-            fields = update.model_fields_set
+            if job.parent is not None:
+                raise JobOperationConflictError("Group member definitions and metadata are managed by the JobGroup.")
+            self._require_published(job)
             if "spec" in fields:
                 assert update.platform_spec is not None
+                reject_inline_job_secrets(update.platform_spec)
                 await self.validate_job_secrets(update.platform_spec, workspace)
 
-            if job.current_attempt_id is None:
-                raise JobHasNoAttemptError(f"Job '{job.name}' has not run yet.")
-            attempt = await self.get_attempt(job.current_attempt_id)
-            if attempt is None or attempt.job != job.id or attempt.workspace != workspace:
-                raise JobHasNoAttemptError(f"Current attempt for job '{job.name}' does not exist.")
+            attempt = await self._current_attempt_for_job(job, reader=reader)
 
             if "description" in fields:
                 job.description = update.description
             if "spec" in fields:
                 assert update.spec is not None
                 assert update.platform_spec is not None
+                if attempt is not None:
+                    await self._preserve_attempt_identity(job, attempt)
                 job.spec = update.spec
                 job.platform_spec = update.platform_spec
-
-            if auth_context is not None:
+                # A replacement definition runs as its author, without the original service's grants.
                 job.with_auth_context(auth_context)
             job = await self.store.update(job)
-            if auth_context is not None:
-                job.with_auth_context(auth_context)
             operations_counter.add(1, attributes={"operation": "update_job"})
             return create_platform_job_response(job, attempt)
 
@@ -538,179 +689,50 @@ class JobDispatcher:
         attempts_by_id = await self._list_current_attempts(response.data, workspace)
         job_outputs: list[HelixJobResponse] = []
         for job in response.data:
-            if not job.current_attempt_id:
-                continue
-
-            attempt = attempts_by_id.get(job.current_attempt_id)
-            if attempt is None:
+            attempt = attempts_by_id.get(job.current_attempt_id) if job.current_attempt_id is not None else None
+            if job.current_attempt_id is not None and attempt is None:
                 logger.warning(f"Attempt {job.current_attempt_id} not found for job {job.id}")
-                continue
-
-            platform_job = create_platform_job_response(job, attempt)
-            job_outputs.append(platform_job)
+                if job.status not in HelixJobStatus.lifecycle_pending():
+                    continue
+            job_outputs.append(create_platform_job_response(job, attempt))
 
         return job_outputs, response.pagination.total_results
 
-    async def delete_job(self, identifier: str, workspace: str) -> bool:
-        """Delete a job (by name or ID) and all of its associated data (steps, tasks, results, logs).
-
-        Returns:
-            True if job was deleted, False if job was not found.
-        """
-        job_entity = await self._resolve_job(identifier, workspace)
-        if job_entity is None:
+    async def delete_job(self, identifier: str, workspace: str, *, group_id: str | None = None) -> bool:
+        """Durably request deletion; the sole controller removes the Job after cleanup."""
+        if group_id is None:
+            job = await self.resolve_job(identifier, workspace)
+        else:
+            job = await self._get_job_by_id_optional(identifier)
+            if job is not None and job.parent != group_id:
+                raise JobDeletionConflictError("The requested Job has different group ownership.")
+        if job is None or job.workspace != workspace:
             return False
-        async with _get_job_mutation_lock(job_entity.name, workspace):
-            return await self._delete_job_locked(job_entity.name, workspace, expected_id=job_entity.id)
-
-    async def _delete_job_locked(self, job_name: str, workspace: str, expected_id: str | None = None) -> bool:
-        """Delete a terminal job while holding the per-job mutation lock.
-
-        ``expected_id`` guards against a same-name replacement: the identifier was
-        resolved before the lock was taken, so re-verify the re-fetched job is
-        still the one we resolved before deleting anything.
-        """
-        try:
-            job_entity = await self.store.get(HelixJob, job_name, workspace=workspace)
-        except EntityNotFoundError:
-            return False
-        if expected_id is not None and job_entity.id != expected_id:
-            # A same-name job was recreated between resolve and lock acquisition;
-            # the originally-resolved job is gone. Do not touch the replacement.
-            return False
-
-        extras = {"job": job_entity.name, "workspace": job_entity.workspace}
-
-        try:
-            # Get all attempts
-            attempts = await self._list_all_entities(
-                HelixJobAttempt,
-                filter_obj={"job": job_entity.id},
-                workspace=workspace,
-            )
-            steps_by_attempt: dict[str, list[HelixJobStep]] = {}
+        if job.status == HelixJobStatus.DELETION_PENDING:
+            return True
+        if job.status != HelixJobStatus.CREATION_PENDING:
+            attempts = await self._list_all_entities(HelixJobAttempt, filter_obj={"job": job.id}, workspace=workspace)
             for attempt in attempts:
                 if not attempt.status.is_terminal():
                     raise JobDeletionConflictError(
-                        f"Cannot delete job '{job_entity.name}' while it is "
-                        f"'{_format_status_for_message(attempt.status)}'. Cancel the job and wait for it to reach a "
-                        "terminal state before deleting."
+                        f"Cannot delete job '{job.name}' while it is '{attempt.status.value}'. Cancel the job and wait for it to reach a terminal state before deleting."
                     )
-
                 steps = await self._list_all_entities(
-                    HelixJobStep,
-                    filter_obj={"attempt_id": attempt.id},
-                    workspace=workspace,
+                    HelixJobStep, filter_obj={"attempt_id": attempt.id}, workspace=workspace
                 )
-                steps_by_attempt[attempt.id] = steps
-
                 for step in steps:
                     if not step.status.is_terminal():
                         raise JobDeletionConflictError(
-                            f"Cannot delete job '{job_entity.name}' while step '{step.name}' is "
-                            f"'{_format_status_for_message(step.status)}'. Cancel the job and wait for it to reach a "
-                            "terminal state before deleting."
+                            f"Cannot delete job '{job.name}' while step '{step.name}' is '{step.status.value}'. "
+                            "Cancel the job and wait for it to reach a terminal state before deleting."
                         )
-
-            await self._queue_storage_reclaim(job_entity, attempts)
-
-            # Get all results
-            results = await self._list_all_entities(
-                HelixJobResult,
-                filter_obj={"job": job_entity.id},
-                workspace=workspace,
-            )
-
-            for result in results:
-                await self.store.delete_by_id(HelixJobResult, result.id)
-
-            # Delete steps and tasks for each attempt
-            for attempt in attempts:
-                for step in steps_by_attempt[attempt.id]:
-                    # Delete tasks
-                    tasks = await self._list_all_entities(
-                        HelixJobTask,
-                        filter_obj={"step_id": step.id},
-                        workspace=workspace,
-                    )
-                    for task in tasks:
-                        await self.store.delete_by_id(HelixJobTask, task.id)
-
-                    # Delete step
-                    await self.store.delete_by_id(HelixJobStep, step.id)
-
-                # Delete attempt
-                await self.store.delete_by_id(HelixJobAttempt, attempt.id)
-
-            # Delete job
-            await self.store.delete_by_id(HelixJob, job_entity.id)
-
-            # Delete only the fileset the job owns (auto-created); a caller-supplied output_location
-            # fileset is left for the caller to manage. Ownership is recorded at create time, so a
-            # caller cannot fool this by naming their fileset like an auto-created one. Tolerate the
-            # owned fileset already being gone.
-            if job_entity.output_location is None:
-                try:
-                    await self.files.delete_fileset(name=job_entity.fileset, workspace=workspace)
-                except ClientNotFoundError:
-                    logger.warning(
-                        "Job fileset not found during deletion, may have been cleaned up already", extra=extras
-                    )
-
-            logger.info(
-                "Deleted job and all associated data for job",
-                extra=extras,
-            )
-            operations_counter.add(1, attributes={"operation": "delete_job"})
-            return True
-
-        except JobDeletionConflictError:
-            logger.info("Refusing to delete non-terminal job", extra=extras)
-            raise
-        except Exception as e:
-            logger.exception("Error deleting job", extra=extras)
-            raise e
-
-    async def _queue_storage_reclaim(self, job: HelixJob, attempts: list[HelixJobAttempt]) -> None:
-        """Record the job's storage for the controller to reclaim once the job is gone.
-
-        Skipped when the job never mounted storage. Written before any entity is deleted,
-        and a failure to write it fails the delete: without the record, a new job with the
-        same name would mount this job's storage. A job the storage sweep already reclaimed
-        is recorded too, since the sweep may have stopped before queueing it.
-
-        The current attempt is marked reclaimed first. A delete that fails after queueing
-        leaves the job in place while the controller deletes its storage, and the mark makes
-        resume, rerun and control updates refuse it.
-        """
-        targets = storage_targets(job.platform_spec)
-        if not targets:
-            return
-        extras = {"job": job.name, "workspace": job.workspace}
-        current = next((attempt for attempt in attempts if attempt.id == job.current_attempt_id), None)
-        if current is not None and not (current.status_details or {}).get(STORAGE_RECLAIMED_AT):
-            current.status_details = self._update_status_details_object(
-                current.status_details, {STORAGE_RECLAIMED_AT: datetime.datetime.now(datetime.timezone.utc).isoformat()}
-            )
-            await self.store.update(current)
-        try:
-            await self.system_store.create(
-                HelixJobStorageReclaim(
-                    name=HelixJobStorageReclaim.name_for_job(job.id),
-                    workspace=SYSTEM_WORKSPACE,
-                    job_id=job.id,
-                    job_workspace=job.workspace,
-                    job_name=job.name,
-                    targets=targets,
-                )
-            )
-        except EntityConflictError:
-            # A previous delete of this job failed after queueing the reclaim.
-            pass
-        except Exception:
-            logger.exception("Could not queue storage reclaim for deleted job", extra=extras)
-            raise
-        logger.info("Queued storage reclaim for deleted job", extra=extras)
+        job.status = HelixJobStatus.DELETION_PENDING
+        # Preserve protected creator metadata while retaining the caller's mutation authority.
+        stored = await self.store.as_service("jobs", internal=True).get_by_id(HelixJob, job.id)
+        job.with_auth_context(stored.auth_context)
+        await self.store.update(job)
+        operations_counter.add(1, attributes={"operation": "delete_job"})
+        return True
 
     async def _reject_pending_storage_reclaim(self, job_name: str, workspace: str) -> None:
         """Refuse a job name whose deleted predecessor's storage is not reclaimed yet.
@@ -768,33 +790,40 @@ class JobDispatcher:
     # Attempt Operations
     # =========================================================================
 
-    async def _start_attempt(self, job: HelixJob, attempt: HelixJobAttempt) -> None:
+    async def _start_attempt(self, job: HelixJob, attempt: HelixJobAttempt, *, resume: bool = False) -> None:
         """Create the first step of the new attempt."""
         first_step = attempt.get_first_step()
         # With parent-scoped uniqueness, step names are unique per attempt (parent)
         # Store original spec name in config for reference
         step_config = dict(first_step.config) if first_step.config else {}
         step_config[STEP_SPEC_NAME_CONFIG_KEY] = first_step.name
-        await self.store.create(
-            HelixJobStep(
-                name=first_step.name,  # Simple name, unique per attempt via parent-scoped uniqueness
-                workspace=job.workspace,
-                attempt_id=attempt.id,
-                config=step_config,
-                status=HelixJobStatus.CREATED,
-                status_details=saved_image_digest_for_step(attempt.status_details, first_step.name),
+        try:
+            await self.store.create(
+                HelixJobStep(
+                    name=first_step.name,  # Simple name, unique per attempt via parent-scoped uniqueness
+                    workspace=job.workspace,
+                    attempt_id=attempt.id,
+                    config=step_config,
+                    status=HelixJobStatus.CREATED,
+                    status_details=saved_image_digest_for_step(attempt.status_details, first_step.name),
+                )
             )
-        )
+        except EntityConflictError:
+            if not resume:
+                raise
+            step = await self.store.get(HelixJobStep, first_step.name, workspace=job.workspace, parent=attempt.id)
+            if step.attempt_id != attempt.id or step.status.is_terminal():
+                raise
 
         operations_counter.add(1, attributes={"operation": "start_attempt"})
         logger.info(
             "Created first step for job", extra={"job": job.name, "workspace": job.workspace, "step": first_step.name}
         )
 
-    async def get_attempt(self, attempt_id: str) -> Optional[HelixJobAttempt]:
+    async def get_attempt(self, attempt_id: str, *, reader: EntityClient | None = None) -> Optional[HelixJobAttempt]:
         """Get an attempt by ID."""
         try:
-            return await self.store.get_by_id(HelixJobAttempt, attempt_id)
+            return await (reader or self.store).get_by_id(HelixJobAttempt, attempt_id)
         except EntityNotFoundError:
             return None
 
@@ -805,10 +834,25 @@ class JobDispatcher:
         workspace: str,
     ) -> tuple[HelixJob, HelixJobAttempt] | None:
         """Resolve an attempt by ID or the reserved current selector."""
-        job = await self._resolve_job(job_identifier, workspace)
+        job = await self.resolve_job(job_identifier, workspace)
         if job is None:
             return None
 
+        return await self._attempt_for_job(job, attempt_identifier, workspace)
+
+    async def resolve_attempt_by_id(
+        self, job_id: str, attempt_identifier: str, workspace: str
+    ) -> tuple[HelixJob, HelixJobAttempt] | None:
+        """Resolve an Attempt under an exact Job ID in the requested workspace."""
+        job = await self._get_job_by_id_optional(job_id)
+        if job is None or job.workspace != workspace:
+            return None
+        return await self._attempt_for_job(job, attempt_identifier, workspace)
+
+    async def _attempt_for_job(
+        self, job: HelixJob, attempt_identifier: str, workspace: str
+    ) -> tuple[HelixJob, HelixJobAttempt] | None:
+        self._require_published(job)
         if attempt_identifier == "current":
             if job.current_attempt_id is None:
                 raise JobHasNoAttemptError(f"Job '{job.name}' has not run yet.")
@@ -831,7 +875,7 @@ class JobDispatcher:
         sort: HelixJobAttemptSortField,
     ) -> tuple[list[HelixJobAttemptResponse], int] | None:
         """List attempts belonging to a job with store-backed pagination."""
-        job = await self._resolve_job(job_identifier, workspace)
+        job = await self.resolve_job(job_identifier, workspace)
         if job is None:
             return None
         parsed.and_with(ComparisonOperation(operator=FilterOperator.EQ, field="data.job", value=job.id))
@@ -890,13 +934,11 @@ class JobDispatcher:
 
     async def get_current_attempt(self, job_name: str, workspace: str) -> Optional[HelixJobAttempt]:
         """Get the current attempt for a job."""
-        job_entity = await self._resolve_job(job_name, workspace)
-        if job_entity is None or job_entity.current_attempt_id is None:
+        job_entity = await self.resolve_job(job_name, workspace)
+        if job_entity is None:
             return None
-        attempt = await self.get_attempt(job_entity.current_attempt_id)
-        if attempt is None or attempt.job != job_entity.id or attempt.workspace != workspace:
-            return None
-        return attempt
+        self._require_published(job_entity)
+        return await self._current_attempt_for_job(job_entity)
 
     # =========================================================================
     # Step Operations
@@ -943,12 +985,19 @@ class JobDispatcher:
         resolved = await self.resolve_attempt(job_identifier, attempt_identifier, workspace)
         if resolved is None:
             return None
-        _, attempt = resolved
+        job, attempt = resolved
+        return await self.get_step_for_attempt(job, attempt, step_name)
+
+    async def get_step_for_attempt(
+        self, job: HelixJob, attempt: HelixJobAttempt, step_name: str
+    ) -> HelixJobStep | None:
+        if attempt.job != job.id or attempt.workspace != job.workspace:
+            return None
         try:
-            step = await self.store.get(HelixJobStep, step_name, workspace=workspace, parent=attempt.id)
+            step = await self.store.get(HelixJobStep, step_name, workspace=job.workspace, parent=attempt.id)
         except EntityNotFoundError:
             return None
-        return step if step.attempt_id == attempt.id else None
+        return step if step.attempt_id == attempt.id and step.workspace == job.workspace else None
 
     async def list_attempt_steps(
         self,
@@ -982,7 +1031,8 @@ class JobDispatcher:
             steps.append(
                 HelixJobStepWithContext(
                     id=step.id,
-                    job=job.name,
+                    job=job.id if job.parent is not None else job.name,
+                    job_id=job.id,
                     attempt_id=attempt.id,
                     workspace=step.workspace,
                     fileset=job.fileset,
@@ -992,7 +1042,7 @@ class JobDispatcher:
                     status=step.status,
                     status_details=step.status_details,
                     error_details=step.error_details,
-                    auth_context=job.auth_context,
+                    auth_context=attempt.execution_auth_context(job),
                     created_at=step.created_at,
                     updated_at=step.updated_at,
                 )
@@ -1082,16 +1132,32 @@ class JobDispatcher:
         attempt_by_id = await self._list_by_ids(HelixJobAttempt, {s.attempt_id for s in all_steps}, workspace)
         job_by_id = await self._list_by_ids(HelixJob, {a.job for a in attempt_by_id.values()}, workspace)
 
+        # An edit or rerun can save a legacy attempt's identity between the two reads above.
+        # Read those attempts after their Jobs, as list_attempt_steps does. Drop any that disappeared.
+        legacy_ids = {
+            attempt.id
+            for attempt in attempt_by_id.values()
+            if attempt.auth_context is None
+            and (job := job_by_id.get(attempt.job)) is not None
+            and job.parent is None
+            and job.auth_context is not None
+        }
+        if legacy_ids:
+            for attempt_id in legacy_ids:
+                del attempt_by_id[attempt_id]
+            attempt_by_id.update(await self._list_by_ids(HelixJobAttempt, legacy_ids, workspace))
+
         result = []
         for step in all_steps:
             attempt = attempt_by_id.get(step.attempt_id)
             if not attempt:
                 continue
             job = job_by_id.get(attempt.job)
-            if not job:
+            if not job or job.status in HelixJobStatus.lifecycle_pending():
                 continue
+            job_identifier = job.id if job.parent is not None else job.name
             if not use_store_pagination:
-                if filter.job and filter.job != "-" and job.name != filter.job:
+                if filter.job and filter.job != "-" and filter.job != job_identifier:
                     continue
                 if filter.status and step.status not in filter.status:
                     continue
@@ -1099,7 +1165,7 @@ class JobDispatcher:
                     continue
             enriched_step = HelixJobStepWithContext(
                 id=step.id,
-                job=job.name,
+                job=job_identifier,
                 job_id=job.id,
                 attempt_id=step.attempt_id,
                 workspace=step.workspace,
@@ -1110,7 +1176,7 @@ class JobDispatcher:
                 status=step.status,
                 status_details=step.status_details,
                 error_details=step.error_details,
-                auth_context=job.auth_context,
+                auth_context=attempt.execution_auth_context(job),
                 created_at=step.created_at,
                 updated_at=step.updated_at,
             )
@@ -1138,17 +1204,23 @@ class JobDispatcher:
         if job is None:
             return None
 
-        # Get steps for current attempt, sorted by creation order to match platform_spec
-        steps_response = await self.store.list(
-            HelixJobStep,
-            workspace=workspace,
-            filter_obj={"attempt_id": job.attempt_id},
-            sort="created_at",
-            page_size=1000,
-        )
+        steps = []
+        if job.attempt_id is not None:
+            # Get steps for current attempt, sorted by creation order to match platform_spec
+            steps_response = await self.store.list(
+                HelixJobStep,
+                workspace=workspace,
+                filter_obj={"attempt_id": job.attempt_id},
+                sort="created_at",
+                page_size=1000,
+            )
+
+            steps = list(steps_response.data)
 
         step_statuses = []
-        for step in steps_response.data:
+        for step in steps:
+            if step.created_at is None or step.updated_at is None:
+                raise ValueError(f"Step '{step.id}' is missing persistence timestamps")
             tasks = await self.list_tasks(step.id, workspace)
 
             task_statuses = [
@@ -1218,11 +1290,15 @@ class JobDispatcher:
         status_details: Optional[Dict[str, Any]] = None,
         error_details: Optional[Dict[str, Any]] = None,
         expected_step_id: str | None = None,
+        expected_status: HelixJobStatus | None = None,
     ) -> tuple[HelixJobStep, HelixJobAttempt]:
         """Update a job's status based on the step's status.
 
         On EntityConflictError (e.g. reconciler updated the step concurrently), refetches
         the step and retries once if the requested transition is still valid.
+        With ``expected_status``, the write lands only while the stored step has that status;
+        otherwise it raises ``StateTransitionConflictError``. The store's version check makes
+        the comparison and the write one atomic step.
         """
         if expected_step_id is not None and expected_step_id != step.id:
             raise StateTransitionConflictError("Job step was replaced by a new attempt")
@@ -1242,7 +1318,9 @@ class JobDispatcher:
                     raise JobOperationConflictError(
                         f"Cannot resume job '{job.name}': storage has been reclaimed. Create a new job."
                     )
-            return await self._update_job_status_from_step_locked(step, status, status_details, error_details)
+            return await self._update_job_status_from_step_locked(
+                step, status, status_details, error_details, expected_status=expected_status
+            )
 
     async def _update_job_status_from_step_locked(
         self,
@@ -1250,8 +1328,12 @@ class JobDispatcher:
         status: HelixJobStatus,
         status_details: Optional[Dict[str, Any]] = None,
         error_details: Optional[Dict[str, Any]] = None,
+        expected_status: HelixJobStatus | None = None,
     ) -> tuple[HelixJobStep, HelixJobAttempt]:
         """Update a job from a step while holding the per-job mutation lock."""
+        parent_attempt = await self.store.get_by_id(HelixJobAttempt, step.attempt_id)
+        parent_job = await self.store.get_by_id(HelixJob, parent_attempt.job)
+        self._require_published(parent_job)
         step_to_save = await self.store.get_by_id(HelixJobStep, step.id)
         if status == HelixJobStatus.ERROR:
             error_details = await self._with_task_cause(step_to_save, error_details)
@@ -1259,6 +1341,10 @@ class JobDispatcher:
         requested_details = status_details
         for attempt in range(2):
             previous_step_status = step_to_save.status
+            if expected_status is not None and step_to_save.status != expected_status:
+                raise StateTransitionConflictError(
+                    f"Step {step_to_save.id} is {step_to_save.status}, expected {expected_status}"
+                )
             if not step_to_save.status.can_transition_to(status):
                 raise StateTransitionConflictError(
                     f"Invalid status transition from {step_to_save.status} to {status} for step {step_to_save.id}"
@@ -1266,7 +1352,16 @@ class JobDispatcher:
 
             # Stamp against the step as it is now, so a retry after a refetch does not carry
             # a clock stamped for a transition that another writer already made.
-            status_details = with_lifecycle_timestamps(step_to_save, status, requested_details)
+            details = requested_details
+            if (
+                status == HelixJobStatus.PAUSING
+                and previous_step_status not in (HelixJobStatus.PENDING, HelixJobStatus.ACTIVE)
+                and details
+            ):
+                # Only a step preempted while pending or active may carry the preemption. A pause the user already
+                # requested must not be resumed automatically by a stale report.
+                details = {k: v for k, v in details.items() if k not in (PAUSE_REASON, PREEMPTION_COUNT)}
+            status_details = with_lifecycle_timestamps(step_to_save, status, details)
             if status in (HelixJobStatus.CANCELLED, HelixJobStatus.ERROR):
                 await self._finalize_step_tasks(
                     step_to_save.model_copy(
@@ -1287,6 +1382,8 @@ class JobDispatcher:
                 step_to_save.error_details = error_details
             if status == HelixJobStatus.RESUMING:
                 clear_image_comparison(step_to_save.status_details)
+                step_to_save.status_details.pop(PAUSE_REASON, None)
+                step_to_save.status_details.pop(USER_PAUSED, None)
             if status_details:
                 step_to_save.status_details = self._update_status_details_object(
                     step_to_save.status_details, status_details
@@ -1430,12 +1527,12 @@ class JobDispatcher:
         if new_attempt_status != attempt.status:
             attempt, changed = await self._save_attempt_status(attempt, new_attempt_status, saved_step, step_spec_name)
             if changed:
-                if _should_emit_job_run_telemetry(previous_attempt_status, attempt.status):
+                if attempt.status in _JOB_RUN_OBSERVED_STATUSES:
                     try:
                         job = await self.store.get_by_id(HelixJob, attempt.job)
                         status_details = dict(attempt.status_details or {})
                         status_details.update(saved_step.status_details or {})
-                        telemetry_event = build_job_run_telemetry(
+                        observation = build_job_run_observation(
                             source=job.source,
                             status=attempt.status.value,
                             status_details=status_details,
@@ -1443,10 +1540,20 @@ class JobDispatcher:
                             created_at=attempt.created_at,
                             updated_at=attempt.updated_at,
                         )
-                        if telemetry_event is not None:
-                            emit_job_run_event(telemetry_event)
+                        # Internal operational metrics cover all jobs, before the
+                        # anonymous telemetry/session gate and never on delivery retries.
+                        # Keep the sinks independent: metric failures cannot block
+                        # the lifecycle transition or optional outbound telemetry.
+                        try:
+                            record_job_run_metrics(observation)
+                        except Exception:
+                            logger.debug("Failed to record job-run metrics", exc_info=True)
+                        if _should_emit_job_run_telemetry(previous_attempt_status, attempt.status):
+                            telemetry_event = build_job_run_telemetry_from_observation(observation, job.custom_fields)
+                            if telemetry_event is not None:
+                                emit_job_run_event(telemetry_event)
                     except Exception:
-                        logger.debug("Failed to queue job_run telemetry", exc_info=True)
+                        logger.debug("Failed to observe job run or queue telemetry", exc_info=True)
                 logger.info(
                     "Updated job attempt status",
                     extra={
@@ -1538,7 +1645,11 @@ class JobDispatcher:
         store = self.store.as_service("jobs", internal=True)
         for try_number in range(2):
             job = await store.get_by_id(HelixJob, attempt.job)
-            if job.current_attempt_id != attempt.id or job.status == attempt.status:
+            if (
+                job.status in HelixJobStatus.lifecycle_pending()
+                or job.current_attempt_id != attempt.id
+                or job.status == attempt.status
+            ):
                 return
             job.status = attempt.status
             try:
@@ -1617,7 +1728,11 @@ class JobDispatcher:
         attempt = await self.store.get_by_id(HelixJobAttempt, attempt.id)
         if attempt.job != job.id or attempt.workspace != workspace:
             return None
-        attempt.status_details = self._update_status_details_object(dict(attempt.status_details), status_details)
+        merged = self._update_status_details_object(dict(attempt.status_details), status_details)
+        if merged == attempt.status_details:
+            # Already reflected, so a repeated report does not rewrite the attempt.
+            return attempt
+        attempt.status_details = merged
         return await self.store.update(attempt)
 
     @staticmethod
@@ -1633,11 +1748,19 @@ class JobDispatcher:
     # Job Control Operations
     # =========================================================================
 
-    async def cancel_job(self, identifier: str, workspace: str) -> HelixJobResponse | None:
+    async def cancel_job(
+        self, identifier: str, workspace: str, *, expected_attempt_id: str | None = None
+    ) -> HelixJobResponse | None:
         """Cancel a job (by name or ID)."""
-        job_entity = await self._resolve_job(identifier, workspace)
-        if job_entity is None:
+        if expected_attempt_id is None:
+            job_entity = await self.resolve_job(identifier, workspace)
+        else:
+            job_entity = await self._get_job_by_id_optional(identifier)
+        if job_entity is None or job_entity.workspace != workspace:
             return None
+        self._require_published(job_entity)
+        if expected_attempt_id is not None and job_entity.current_attempt_id != expected_attempt_id:
+            raise JobOperationConflictError("The group Attempt is no longer current.")
 
         # Check if the job has any created steps, and if so, check if all of them are in created state.
         # If so, cancel the job immediately without going through the normal cancellation process.
@@ -1648,10 +1771,17 @@ class JobDispatcher:
                 workspace=workspace,
             )
             if steps and all(s.status == HelixJobStatus.CREATED for s in steps):
-                for step in steps:
-                    _, attempt = await self.update_job_status_from_step(step, HelixJobStatus.CANCELLED)
-                operations_counter.add(1, attributes={"operation": "cancel_job"})
-                return create_platform_job_response(job_entity, attempt)
+                try:
+                    for step in steps:
+                        _, attempt = await self.update_job_status_from_step(
+                            step, HelixJobStatus.CANCELLED, expected_status=HelixJobStatus.CREATED
+                        )
+                    operations_counter.add(1, attributes={"operation": "cancel_job"})
+                    return create_platform_job_response(job_entity, attempt)
+                except StateTransitionConflictError:
+                    # The scheduler moved a step past created since the read above. A workload
+                    # may exist now, so cancel through cancelling, which stops it.
+                    pass
 
         non_terminal_step = await self._get_step_by_status(job_entity, workspace, HelixJobStatus.non_terminals())
         if non_terminal_step:
@@ -1660,7 +1790,7 @@ class JobDispatcher:
                 HelixJobStatus.CANCELLING,
             )
         else:
-            attempt = await self.get_current_attempt(job_entity.name, workspace=job_entity.workspace)
+            attempt = await self._current_attempt_for_job(job_entity)
             if attempt is None:
                 raise JobOperationConflictError(f"Cannot cancel job '{job_entity.name}': it has no current attempt.")
             steps = await self._list_all_entities(
@@ -1679,37 +1809,41 @@ class JobDispatcher:
         self, identifier: str, workspace: str, auth_context: AuthContext | None = None
     ) -> HelixJobResponse | None:
         """Re-run a job (by name or ID)."""
-        job_entity = await self._resolve_job(identifier, workspace)
+        job_entity = await self.resolve_job(identifier, workspace)
         if job_entity is None:
             return None
         async with _get_job_mutation_lock(job_entity.name, workspace):
-            return await self._rerun_job_locked(
-                job_entity.name, workspace, expected_id=job_entity.id, auth_context=auth_context
-            )
+            return await self._rerun_job_locked(job_entity.id, workspace, auth_context=auth_context)
 
     async def _rerun_job_locked(
         self,
-        job_name: str,
+        job_id: str,
         workspace: str,
-        expected_id: str | None = None,
         auth_context: AuthContext | None = None,
     ) -> HelixJobResponse | None:
         """Re-run a terminal job while holding the per-job mutation lock.
 
-        ``expected_id`` guards against a same-name replacement created between the
-        pre-lock resolve and lock acquisition (see ``_delete_job_locked``).
+        Re-read the selected Job by ID after acquiring the mutation lock. The new
+        Attempt, Job pointer, and first Step are separate writes, so failure can
+        leave a stepless CREATED Attempt. Compensation below is best effort;
+        _recover_unstarted_reruns durably retires one left behind after the
+        creation deadline. Do not blindly delete the prepared Attempt: a failed
+        Job update response does not prove that its publication did not commit.
         """
+        reader = self.store.as_service("jobs", internal=True)
         try:
-            job_entity = await self.store.get(HelixJob, job_name, workspace=workspace)
+            job_entity = await reader.get_by_id(HelixJob, job_id)
         except EntityNotFoundError:
             return None
-        if expected_id is not None and job_entity.id != expected_id:
-            # The originally-resolved job was replaced by a same-name job; don't rerun it.
+        if job_entity.workspace != workspace:
             return None
+        self._require_published(job_entity)
+        if job_entity.parent is not None:
+            raise JobOperationConflictError(f"Cannot rerun job '{job_entity.name}' directly. Retry its JobGroup.")
 
-        attempt = await self.get_current_attempt(job_entity.name, workspace=job_entity.workspace)
+        attempt = await self._current_attempt_for_job(job_entity, reader=reader)
         if attempt is None:
-            return None
+            raise JobHasNoAttemptError(f"Job '{job_entity.name}' has not run yet.")
 
         # Rerun continues a failed attempt from surviving storage. Other statuses
         # are a different operation: paused jobs resume, and successful or cancelled
@@ -1724,21 +1858,41 @@ class JobDispatcher:
                 )
             raise JobOperationConflictError(detail)
 
+        # A spec edit can clear the Job's grant. The failed attempt still identifies the evaluation.
+        attempt_auth = attempt.execution_auth_context(job_entity)
+        if attempt_auth is not None and "result_publish" in attempt_auth.service_attributes.get("evals", {}):
+            raise JobOperationConflictError(
+                f"Cannot rerun job '{job_entity.name}' because only the original attempt can publish its result. "
+                "Submit a new evaluation through Evals."
+            )
+
         previous_details = dict(attempt.status_details or {})
         if previous_details.get(STORAGE_RECLAIMED_AT):
             raise JobOperationConflictError(
                 f"Cannot rerun job '{job_entity.name}': storage has been reclaimed. Create a new job."
             )
 
+        await self.validate_job_secrets(job_entity.platform_spec, job_entity.workspace)
+
         for step in await self._list_all_entities(
             HelixJobStep, filter_obj={"attempt_id": attempt.id}, workspace=workspace
         ):
             if step.status_details.get(JOB_TASK_CLEANUP_PENDING_KEY):
                 await self._update_job_status_from_step_locked(step, step.status)
+
+        await self._preserve_attempt_identity(job_entity, attempt)
         seq = attempt.seq + 1
         # Use short ID prefix to stay within 32 char name limit
         attempt_ref_id = get_model_id("att")
         next_details = rerun_status_details(previous_details)
+        secrets = job_entity.platform_spec.secrets
+        if secrets:
+            job_entity.platform_spec = job_entity.platform_spec.model_copy(
+                update={"secrets": [secret.model_copy(update={"value": None}) for secret in secrets]}
+            )
+        if auth_context is None and job_entity.auth_context is not None:
+            # Internal reruns without a caller keep the owner's identity, but grants belong to the original attempt.
+            auth_context = job_entity.auth_context.model_copy(update={"service_attributes": {}})
         next_attempt = await self.store.create(
             HelixJobAttempt(
                 name=attempt_ref_id,
@@ -1749,31 +1903,146 @@ class JobDispatcher:
                 spec=job_entity.spec,
                 platform_spec=job_entity.platform_spec,
                 status_details=next_details,
-            )
+            ).with_auth_context(auth_context)
         )
-        # Update job with new attempt ID. Re-apply the caller's auth context the
-        # same way create does, so the rerun runs as the person who requested it.
-        job_entity.current_attempt_id = next_attempt.id
-        job_entity.status = next_attempt.status
-        if auth_context is None:
-            # The caller's reads strip the stored auth context, and an update replaces the
-            # job's data, so without a caller's context, write back the job's own.
-            stored = await self.store.as_service("jobs", internal=True).get_by_id(HelixJob, job_entity.id)
-            auth_context = stored.auth_context
-        job_entity.with_auth_context(auth_context)
-        job_entity = await self.store.update(job_entity)
+        try:
+            # Update job with new attempt ID. Re-apply the caller's auth context the
+            # same way create does, so the rerun runs as the person who requested it.
+            job_entity.current_attempt_id = next_attempt.id
+            job_entity.status = next_attempt.status
+            job_entity.with_auth_context(auth_context)
+            job_entity = await self.store.update(job_entity)
+        except Exception:
+            # No Step exists yet. Terminalize the prepared Attempt even if the
+            # Job write committed but its response was lost; never delete it blindly.
+            next_attempt.status = HelixJobStatus.ERROR
+            next_attempt.error_details = {"message": "Rerun publication failed before its first Step"}
+            try:
+                next_attempt = await self.store.update(next_attempt)
+                await self._save_job_status(next_attempt)
+            except EntityNotFoundError:
+                pass
+            except Exception:
+                logger.exception("Could not terminalize interrupted rerun", extra={"attempt": next_attempt.id})
+            raise
         job_entity.with_auth_context(auth_context)
         await self._start_attempt(job_entity, next_attempt)
         operations_counter.add(1, attributes={"operation": "rerun_job"})
         return create_platform_job_response(job_entity, next_attempt)
 
-    async def pause_job(self, identifier: str, workspace: str) -> HelixJobResponse | None:
-        """Pause a job (by name or ID)."""
-        job_entity = await self._resolve_job(identifier, workspace)
-        if job_entity is None:
+    async def find_prepared_group_attempt(self, job: HelixJob, attempt_name: str) -> HelixJobAttempt | None:
+        if job.parent is None:
+            raise JobOperationConflictError("Preparation requires an owned Job.")
+        try:
+            return await self.store.get(HelixJobAttempt, attempt_name, workspace=job.workspace, parent=job.id)
+        except EntityNotFoundError:
             return None
 
-        attempt = await self.get_current_attempt(job_entity.name, workspace=job_entity.workspace)
+    async def has_first_attempt_step(self, attempt: HelixJobAttempt) -> bool:
+        try:
+            step = await self.store.get(
+                HelixJobStep, attempt.get_first_step().name, workspace=attempt.workspace, parent=attempt.id
+            )
+        except EntityNotFoundError:
+            return False
+        return step.attempt_id == attempt.id
+
+    async def prepare_group_attempt(
+        self, job: HelixJob, request: CreateHelixJobRequest, attempt_name: str
+    ) -> HelixJobAttempt:
+        if job.parent is None:
+            raise JobOperationConflictError("Preparation requires an owned Job.")
+        prior = await self._group_retry_predecessor(job) if job.current_attempt_id else None
+        if job.current_attempt_id is not None and prior is None:
+            raise JobOperationConflictError("The Job's current Attempt is no longer eligible for group Retry.")
+        if prior is not None and prior.status_details.get(STORAGE_RECLAIMED_AT):
+            raise JobOperationConflictError("The previous Attempt's storage was reclaimed.")
+        # A controller retry keeps the member's Secrets; only an explicit rerun or spec update rebinds them.
+        recorded = [dict(step.secret_ids) for step in request.platform_spec.steps]
+        await self.validate_job_secrets(request.platform_spec, job.workspace)
+        refuse_replaced_secrets(request.platform_spec, recorded)
+        if prior is not None:
+            for step in await self._list_all_entities(
+                HelixJobStep, filter_obj={"attempt_id": prior.id}, workspace=job.workspace
+            ):
+                if step.status_details.get(JOB_TASK_CLEANUP_PENDING_KEY):
+                    await self._update_job_status_from_step_locked(step, step.status)
+        return await self.store.create(
+            HelixJobAttempt(
+                name=attempt_name,
+                workspace=job.workspace,
+                job=job.id,
+                seq=prior.seq + 1 if prior is not None else 0,
+                spec=request.spec,
+                platform_spec=request.platform_spec,
+                status_details=rerun_status_details(prior.status_details) if prior is not None else {},
+            )
+        )
+
+    async def _group_retry_predecessor(self, job: HelixJob) -> HelixJobAttempt | None:
+        prior = await self._current_attempt_for_job(job)
+        if prior is not None and prior.status in {HelixJobStatus.ERROR, HelixJobStatus.CANCELLED}:
+            return prior
+        return None
+
+    async def publish_group_attempt(self, job: HelixJob, attempt: HelixJobAttempt, auth_context: AuthContext) -> None:
+        if job.current_attempt_id != attempt.id:
+            prior = await self._group_retry_predecessor(job)
+            if (job.current_attempt_id is not None and prior is None) or (
+                attempt.seq != (prior.seq + 1 if prior is not None else 0)
+            ):
+                if attempt.status.is_terminal():
+                    return
+                raise JobOperationConflictError("Another operation replaced the group Attempt.")
+            if prior is not None and prior.status_details.get(STORAGE_RECLAIMED_AT):
+                if attempt.status.is_terminal():
+                    return
+                raise JobOperationConflictError("The previous Attempt's storage was reclaimed.")
+            job.current_attempt_id = attempt.id
+            job.status = attempt.status
+            job.with_auth_context(auth_context)
+            job = await self.store.update(job)
+        if attempt.status == HelixJobStatus.CREATED and not await self.has_first_attempt_step(attempt):
+            await self._start_attempt(job, attempt, resume=True)
+
+    async def cancel_prepared_group_attempt(self, job: HelixJob, attempt: HelixJobAttempt) -> None:
+        if not attempt.status.is_terminal() and job.current_attempt_id == attempt.id:
+            if await self.has_first_attempt_step(attempt):
+                await self.cancel_job(job.id, job.workspace, expected_attempt_id=attempt.id)
+                return
+        if attempt.status == HelixJobStatus.CREATED:
+            await self._cancel_prepared_group_attempt(job, attempt)
+
+    async def _cancel_prepared_group_attempt(self, job: HelixJob, attempt: HelixJobAttempt) -> None:
+        first_step = attempt.get_first_step()
+        try:
+            step = await self.store.get(HelixJobStep, first_step.name, workspace=job.workspace, parent=attempt.id)
+        except EntityNotFoundError:
+            # Fence a delayed first-Step write by occupying the same unique name.
+            step = await self.store.create(
+                HelixJobStep(
+                    name=first_step.name,
+                    workspace=job.workspace,
+                    attempt_id=attempt.id,
+                    config={**(first_step.config or {}), STEP_SPEC_NAME_CONFIG_KEY: first_step.name},
+                    status=HelixJobStatus.CANCELLED,
+                )
+            )
+        if step.status == HelixJobStatus.CANCELLED:
+            if job.status == HelixJobStatus.CREATION_PENDING and job.current_attempt_id is None:
+                # This Step is a tombstone for the prepared Attempt. There is no published Job to update.
+                await self._save_attempt_status(attempt, HelixJobStatus.CANCELLED, step, first_step.name)
+                return
+            await self.update_job_status_from_step(step, HelixJobStatus.CANCELLED)
+
+    async def pause_job(self, identifier: str, workspace: str) -> HelixJobResponse | None:
+        """Pause a job (by name or ID)."""
+        job_entity = await self.resolve_job(identifier, workspace)
+        if job_entity is None:
+            return None
+        self._require_published(job_entity)
+
+        attempt = await self._current_attempt_for_job(job_entity)
         if attempt is None:
             raise JobOperationConflictError(f"Cannot pause job '{job_entity.name}': it has no current attempt.")
 
@@ -1787,6 +2056,7 @@ class JobDispatcher:
                 job_entity, workspace, [HelixJobStatus.PAUSING, HelixJobStatus.PAUSED]
             )
             if already_pausing is not None:
+                await self._keep_user_pause(job_entity, already_pausing)
                 operations_counter.add(1, attributes={"operation": "pause_job"})
                 return create_platform_job_response(job_entity, attempt)
             raise JobOperationConflictError(f"Cannot pause job '{job_entity.name}': the job is {attempt.status.value}.")
@@ -1801,16 +2071,26 @@ class JobDispatcher:
 
         # The lifecycle stamp writes pause_requested_at, which starts the pause deadline.
         _, updated_attempt = await self.update_job_status_from_step(active_or_pending_step, HelixJobStatus.PAUSING)
+        await self._keep_user_pause(job_entity, active_or_pending_step)  # a preemption report may have landed first
         operations_counter.add(1, attributes={"operation": "pause_job"})
         return create_platform_job_response(job_entity, updated_attempt)
 
+    async def _keep_user_pause(self, job: HelixJob, step: HelixJobStep) -> None:
+        """Mark a user's pause of a preempted step. The reason stays, since it explains a SIGKILL exit."""
+        async with _get_job_mutation_lock(job.name, job.workspace):
+            current = await self.store.get_by_id(HelixJobStep, step.id)
+            if PAUSE_REASON in current.status_details and not current.status_details.get(USER_PAUSED):
+                current.status_details[USER_PAUSED] = True
+                await self.store.update(current)
+
     async def resume_job(self, identifier: str, workspace: str) -> HelixJobResponse | None:
         """Resume a paused job (by name or ID)."""
-        job = await self._resolve_job(identifier, workspace)
+        job = await self.resolve_job(identifier, workspace)
         if job is None:
             return None
+        self._require_published(job)
 
-        attempt = await self.get_current_attempt(job.name, workspace=job.workspace)
+        attempt = await self._current_attempt_for_job(job)
         if attempt is None:
             raise JobOperationConflictError(f"Cannot resume job '{job.name}': it has no current attempt.")
 
@@ -1828,7 +2108,7 @@ class JobDispatcher:
                 raise JobOperationConflictError(f"Cannot resume job '{job.name}': no paused step was found.")
             await self.update_job_status_from_step(paused_step, HelixJobStatus.RESUMING)
             operations_counter.add(1, attributes={"operation": "resume_job"})
-            return create_platform_job_response(job, await self.get_current_attempt(job.name, workspace))  # type: ignore
+            return create_platform_job_response(job, await self._current_attempt_for_job(job))  # type: ignore
 
         raise JobOperationConflictError(self._resume_conflict_detail(job.name, attempt.status))
 
@@ -1862,11 +2142,12 @@ class JobDispatcher:
         changes = update.model_dump(exclude_none=True)
         _reject_pause_ttl_over_maximum(changes.get("pause_ttl_seconds"))
 
-        job = await self._resolve_job(identifier, workspace)
+        job = await self.resolve_job(identifier, workspace)
         if job is None:
             return None
+        self._require_published(job)
 
-        attempt = await self.get_current_attempt(job.name, workspace=job.workspace)
+        attempt = await self._current_attempt_for_job(job)
         if attempt is None:
             raise JobOperationConflictError(f"Cannot update control for job '{job.name}': it has no current attempt.")
         if (attempt.status_details or {}).get(STORAGE_RECLAIMED_AT):
@@ -1942,15 +2223,23 @@ class JobDispatcher:
         self, job_name: str, task_name: str, workspace: str, task_update: HelixJobTaskUpdate, step: HelixJobStep
     ) -> HelixJobTask:
         """Create or update a task for a job step."""
-        async with _get_job_mutation_lock(job_name, workspace):
-            return await self._create_or_update_task_locked(job_name, task_name, workspace, task_update, step)
+        attempt = await self.store.get_by_id(HelixJobAttempt, step.attempt_id)
+        job = await self.store.get_by_id(HelixJob, attempt.job)
+        if job.workspace != workspace or attempt.workspace != workspace or job_name not in (job.id, job.name):
+            raise EntityNotFoundError("Task parent chain does not belong to this Job/workspace")
+        async with _get_job_mutation_lock(job.name, workspace):
+            return await self._create_or_update_task_locked(job.name, task_name, workspace, task_update, step)
 
     async def _create_or_update_task_locked(
         self, job_name: str, task_name: str, workspace: str, task_update: HelixJobTaskUpdate, step: HelixJobStep
     ) -> HelixJobTask:
         """Create or update a task while holding the per-job mutation lock."""
-        job = await self.store.get(HelixJob, job_name, workspace=workspace)
         step = await self.store.get_by_id(HelixJobStep, step.id)
+        attempt = await self.store.get_by_id(HelixJobAttempt, step.attempt_id)
+        job = await self.store.get_by_id(HelixJob, attempt.job)
+        if job.workspace != workspace or attempt.workspace != workspace or step.workspace != workspace:
+            raise EntityNotFoundError("Task parent chain does not belong to this workspace")
+        self._require_published(job)
 
         task = await self.get_task(step.id, task_name, workspace=workspace)
 
@@ -1985,6 +2274,7 @@ class JobDispatcher:
                 extra={"task": task.id, "job": job_name, "step": step.name, "workspace": step.workspace},
             )
         else:
+            before = _task_state(task)
             current_status = HelixJobStatus(task.status)
             new_status = HelixJobStatus(task_update.status)
             if not current_status.can_transition_to(new_status):
@@ -2022,17 +2312,21 @@ class JobDispatcher:
             if task_update.error_stack:
                 task.error_stack = task_update.error_stack
 
-            task = await self.store.update(task)
-            logger.info(
-                "Updating job task",
-                extra={
-                    "task": task.id,
-                    "job": job_name,
-                    "step": step.name,
-                    "workspace": step.workspace,
-                    "status": task.status,
-                },
-            )
+            # A write that changes nothing is not progress, so it leaves updated_at alone. The
+            # Kubernetes controller re-sends each pod's details on every pass, and counting those
+            # writes would keep a stalled task, such as a hung upload, from ever looking stale.
+            if _task_state(task) != before:
+                task = await self.store.update(task)
+                logger.info(
+                    "Updating job task",
+                    extra={
+                        "task": task.id,
+                        "job": job_name,
+                        "step": step.name,
+                        "workspace": step.workspace,
+                        "status": task.status,
+                    },
+                )
 
         current_step = await self.store.get_by_id(HelixJobStep, step.id)
         if current_step.status in (HelixJobStatus.CANCELLED, HelixJobStatus.ERROR):
@@ -2044,6 +2338,9 @@ class JobDispatcher:
         # Training callbacks report progress (percentage_done, epoch, step, loss) at the task level,
         # but users query job status via the jobs API. Without this propagation,
         # job.status_details would be empty and users couldn't see training progress.
+        # Propagated even when the task did not change: a report that repeats the task's details
+        # still repairs an attempt whose earlier propagation failed. The attempt skips the write when
+        # it already holds them.
         if task_update.status_details:
             try:
                 attempt = await self.get_attempt(step.attempt_id)
@@ -2093,8 +2390,9 @@ class JobDispatcher:
             workspace: Workspace for the result
         """
         async with _get_job_mutation_lock(job_name, workspace):
-            job = await self.store.get(HelixJob, job_name, workspace=workspace)
-            if job.id != job_id:
+            job = await self.store.get_by_id(HelixJob, job_id)
+            self._require_published(job)
+            if job.workspace != workspace:
                 raise EntityNotFoundError(f"Job ID mismatch for {workspace}/{job_name}")
             attempt = await self.get_attempt(attempt_id)
             if attempt is None or attempt.job != job.id or attempt.workspace != workspace:
@@ -2111,10 +2409,11 @@ class JobDispatcher:
 
     async def get_result(self, job_name: str, result_name: str, workspace: str) -> Optional[HelixJobResult]:
         """Get a job result by its job-wide unique name."""
-        job_entity = await self._resolve_job(job_name, workspace)
+        job_entity = await self.resolve_job(job_name, workspace)
         if job_entity is None:
             logger.warning(f"Job '{job_name}' not found in workspace '{workspace}'")
             return None
+        self._require_published(job_entity)
         try:
             return await self.store.get(HelixJobResult, result_name, workspace=workspace, parent=job_entity.id)
         except EntityNotFoundError:
@@ -2129,6 +2428,10 @@ class JobDispatcher:
         attempt_id: str | None = None,
     ) -> tuple[list[HelixJobResult], int]:
         """List job-owned results, optionally filtered by producing attempt."""
+        job = await self.store.get_by_id(HelixJob, job_id)
+        if job.workspace != workspace:
+            raise EntityNotFoundError(f"Job '{job_id}' does not belong to workspace '{workspace}'")
+        self._require_published(job)
         filter_obj = {"job": job_id}
         if attempt_id is not None:
             filter_obj["attempt_id"] = attempt_id

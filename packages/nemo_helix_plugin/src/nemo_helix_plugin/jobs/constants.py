@@ -23,13 +23,20 @@ NEMO_JOB_STEP_ENVVAR = "NEMO_JOB_STEP"
 NEMO_JOB_TASK_ENVVAR = "NEMO_JOB_TASK"
 NEMO_JOB_WORKSPACE_ENVVAR = "NEMO_JOB_WORKSPACE"
 NEMO_JOB_FILESET_ENVVAR = "NEMO_JOB_FILESET"
+# Folder inside the job's fileset that its artifacts nest under. Unset when the job owns the whole fileset.
+NEMO_JOB_ARTIFACT_BASE_PATH_ENVVAR = "NEMO_JOB_ARTIFACT_BASE_PATH"
 
 NEMO_JOB_SECRETS_ENVVAR = "NEMO_JOB_SECRETS"
+NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR = "NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT"
 
 TERMINAL_EXIT_CODES = (0, 137)
 
 # sysexits EX_TEMPFAIL. A pausable step exits with this after it writes its pause checkpoint.
 PAUSE_EXIT_CODE = 75
+
+# Hold SIGTERM for a pause when a scheduler can preempt the pod.
+SIGTERM_MODE_ENVVAR = "NHX_SIGTERM_MODE"
+SIGTERM_MODE_PAUSE = "pause"
 
 # Default OpenShell job task image, and where every OpenShell job image carries the launcher.
 OPENSHELL_JOB_TASK_IMAGE = "nhx-tasks-openshell"

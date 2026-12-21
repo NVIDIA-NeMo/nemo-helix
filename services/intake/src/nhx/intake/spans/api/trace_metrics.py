@@ -9,8 +9,9 @@ from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from nhx.common.api.parsed_filter import ParsedFilter, make_filter_dep
+from nhx.common.api.parsed_filter import ParsedFilter
 from nhx.common.api.utils import generate_openapi_extra_params
+from nhx.intake.spans.api.attribute_filters import make_attribute_filter_dep
 from nhx.intake.spans.api.dependencies import SpansServiceDep, require_workspace_access
 from nhx.intake.spans.api.trace_metrics_schemas import (
     TraceMetricBucketParam,
@@ -68,7 +69,7 @@ async def get_trace_metrics(
         default="UTC",
         description="IANA timezone the buckets are aligned to, e.g. America/Los_Angeles.",
     ),
-    parsed: ParsedFilter = Depends(make_filter_dep(TraceFilter)),
+    parsed: ParsedFilter = Depends(make_attribute_filter_dep(TraceFilter)),
 ) -> TraceMetrics:
     _validate_query_params(request)
     _validate_timezone(timezone)

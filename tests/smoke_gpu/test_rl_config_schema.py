@@ -145,6 +145,7 @@ def _compile(root: Path, *, lora: bool, moe: bool = False) -> dict:
     ctx = NHXJobContext(
         workspace="default",
         job_id="smoke-job",
+        job_uid="00000000-0000-0000-0000-000000000001",
         attempt_id="attempt-1",
         step="grpo-training",
         task="training",

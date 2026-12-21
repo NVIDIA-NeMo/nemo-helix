@@ -17,7 +17,7 @@ labeled data.
 
 - NeMo Helix running locally (see [SETUP.md](../../../../../SETUP.md)); `export NHX_BASE_URL=http://localhost:8080`.
 - `export NVIDIA_API_KEY=<your key>`.
-- Dependencies synced from the repo root: `uv sync --all-packages`.
+- The DeepAgents harness installed in the platform/service Python environment that runs subprocess deployments. See [Sample workspace](/docs/get-started/setup.mdx#sample-workspace) for install commands.
 
 ## Step 1: Deploy the agent
 

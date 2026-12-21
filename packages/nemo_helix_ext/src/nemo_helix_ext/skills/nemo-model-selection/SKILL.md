@@ -3,22 +3,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 name: nemo-model-selection
-description: Recommends an LLM for a NeMo Helix agent
-triggers:
-  - which model should I use
-  - what model is best for this
-  - help me pick a model
-  - recommend a model
-  - I don't know what model to use
-  - model selection
-  - which LLM
-not-for:
-  - nemo-build-agent (use to scaffold the YAML once requirements are confirmed)
+description: Help choose a language model for a NeMo Helix agent. Compare LLM tradeoffs for the workload, provider and GPU budget, check model compatibility with the harness and its API, and recommend an agent default or a harness-specific override. Use for model choice rather than editing or deploying the config.
 compatibility: nemo-helix >= 0.1.0; read-only; loads references/benchmark_cache.json if present; works offline; safe under any sandbox.
 maturity: active
 license: Apache-2.0
 user-invocable: true
-allowed-tools: Read, Bash
+allowed-tools: Read Bash
 metadata:
   author: NeMo Helix Team <nemo-helix@nvidia.com>
 ---
@@ -34,15 +24,9 @@ Platform-managed `agent.yaml`.
 
 ### 1. Load the benchmark cache
 
-```bash
-test -f packages/nemo_helix_ext/src/nemo_helix_ext/skills/nemo-model-selection/references/benchmark_cache.json && echo "cache_present" || echo "cache_missing"
-```
-
-If `cache_missing`, proceed with the static table in this file. Tell the user once that benchmark data is stale and they can refresh it with:
-
-```bash
-python scripts/refresh-benchmark-cache.py
-```
+Read `references/benchmark_cache.json` relative to this `SKILL.md`, not the
+user's working directory. If it is missing, use the static table below and
+say that cached scores are unavailable; do not invent benchmark results.
 
 The cache (schema v6+) carries four things the rest of this skill reads:
 - `models[]` — editorial entries for a curated set of NIMs with `strong_at`, `watch_out_for`, `intent_hints`, `derived_from` lineage, and direct/inferred scores.
@@ -154,18 +138,20 @@ against the selected harness's actual model contract:
 | Harness | Required model contract | Compatibility check |
 |---|---|---|
 | `codex` | OpenAI Responses API | Valid `v1/responses` inference request |
-| `hermes` | OpenAI-compatible chat completions | Valid `v1/chat/completions` inference request |
-| `deepagents` | Provider-specific; `nvidia`, `openai`, and `openai-compatible` use chat completions | Valid request for the selected provider path; use `v1/chat/completions` for an OpenAI-compatible route |
+| `hermes` | OpenAI-compatible chat completions | Tool round trip over `v1/chat/completions` |
+| `deepagents` | Provider-specific; `nvidia`, `openai`, and `openai-compatible` use chat completions | Tool round trip on the selected provider path; use `v1/chat/completions` for an OpenAI-compatible route |
 | `claude` | Native Anthropic provider | Require `provider: anthropic` and validate the configured credentials/model with native Anthropic tooling; do not route it through Platform IGW |
 
 Before making any inference requests, show the user the candidate names and
-explain that the checks make real, potentially billable model calls. Ask for
+explain that the checks make real, potentially billable model calls: two per
+candidate for a tool round trip, more when the CLI resends a request that
+timed out or was rate limited. Ask for
 explicit confirmation and wait. The original request to select a model or
 write a config is not confirmation for these calls. For native-provider
 harnesses, use the provider's native validation path instead of forcing the
 request through Platform IGW.
 
-For a Platform-routed candidate, use the context-aware CLI (`nemo inference gateway model post v1/responses` for Codex, `v1/chat/completions` for Hermes or an OpenAI-compatible DeepAgents setup) with the `id` returned by `nemo inference models list`, split into workspace and name as shown in `references/harness-compat-check.md` (copy-paste commands).
+For a Platform-routed candidate, run the commands in `references/harness-compat-check.md` with the `id` returned by `nemo inference models list`: a `v1/responses` request for Codex, a tool round trip for Hermes or an OpenAI-compatible DeepAgents setup. In the round trip the model must call a tool, accept its result, and answer from it. A model that answers a plain chat request can still fail it.
 
 A successful model list lookup, schema validation, Fabric planning, deployment
 readiness, empty request, or `GET` does not establish compatibility for a
@@ -232,11 +218,12 @@ Lead with the *capability that matters most for this agent*, then name the model
 | Many tools, parallel or chained calls | `qwen/qwen3-235b-a22b` |
 | Many tools, cost or speed is a constraint | `qwen/qwen3-30b-a3b` |
 | Code-focused: reading repos, writing patches | `qwen/qwen3-coder-30b-a3b-instruct` |
-| Reasoning over long documents or many chunks | `nvidia/llama-3.1-nemotron-ultra-253b` |
+| Reasoning over long documents or many chunks (no tool support) | `nvidia/llama-3.1-nemotron-ultra-253b` |
 | General-purpose, balanced default (platform-curated) | `nvidia/llama-3.3-nemotron-super-49b-v1` |
 | General-purpose, widely-deployed alternative | `meta/llama-3.3-70b-instruct` |
 | Fast and cheap, simple tool loops | `microsoft/phi-4-mini-instruct` |
 | Self-hosted, single consumer GPU (<24 GB) | `qwen/qwen3-8b` |
+| The agent must read images | Nemotron 3.5 Super VL when a vision-language deployment is available. It is the servable choice for image input. A 1-GPU experiment uses `Qwen/Qwen3-VL-8B-Instruct` and is not a Super VL result |
 
 ### What each model is strong at
 
@@ -248,7 +235,7 @@ After explaining the recommendation, briefly note *how we know* — framed as "t
 
 Right and wrong examples: `references/evidence-framing.md`.
 
-If the user asks what benchmark was used or wants the raw number, tell them. Do not lead with it.
+If asked for a number, distinguish a leaderboard result for the exact variant from an estimate. For `inferred_from_ancestor`, attribute the measured number to the ancestor; it is only a proxy for the candidate. Name-only hints are not scores.
 
 ## Step 4 — Output
 
@@ -296,7 +283,7 @@ If they are explicitly maintaining a legacy NAT workflow YAML, emit the NAT comp
 
 ## Step 5 — Staleness notice
 
-End with a staleness notice: say the recommendations reflect the last cache refresh, give `python scripts/refresh-benchmark-cache.py` to refresh, and link the raw leaderboards. Exact text: `references/staleness-notice.md`.
+For cached scores, give the refresh date and link the raw leaderboards. See `references/staleness-notice.md` for the source-checkout refresh procedure.
 
 ## Verification
 

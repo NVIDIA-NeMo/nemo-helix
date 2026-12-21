@@ -3,11 +3,8 @@
 
 """Project one NeMo-Gym rollout record onto OTLP spans.
 
-Gym records a rollout as an OpenAI Responses API request/response pair, not as a trace: there is no
-span tree and no timing anywhere in the record. What can be said honestly is that the agent ran
-(one AGENT span), that a model was called (one LLM span carrying the usage the response reports),
-and that any tool the model invoked was executed (one TOOL span per call). That is what this
-builds; it does not synthesise structure the record does not evidence.
+The response supplies model output and tool call IDs. Model captures and Gym tool observations
+supply measured intervals when the rollout records them.
 
 The result is the generated protobuf message rather than its JSON rendering, so a mistyped field or
 a wrong-width id fails here rather than somewhere downstream, and ids stay bytes instead of picking
@@ -19,9 +16,10 @@ spans are ever sent over a wire is the caller's business, not this projection's.
 from __future__ import annotations
 
 import json
+from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
+from decimal import Decimal
 from hashlib import sha256
-from math import isfinite
 from typing import Any
 
 from opentelemetry.proto.common.v1.common_pb2 import AnyValue, KeyValue
@@ -44,49 +42,63 @@ _COMPLETION_TOKEN_KEYS = ("output_tokens", "completion_tokens")
 def rollout_to_resource_spans(
     record: Mapping[str, Any],
     *,
+    run_id: str,
     rollout_id: str,
     task_id: str | None = None,
     model_calls: Sequence[Mapping[str, Any]] = (),
 ) -> list[ResourceSpans]:
     """Return the OTLP spans for one rollout, under a single resource.
 
-    Ids are derived from ``rollout_id`` rather than generated, so converting the same record twice
-    yields the same ids and a re-publish replaces its spans instead of duplicating them. That makes
-    ``rollout_id`` load-bearing: two rollouts sharing one collide, and a consumer keyed on span
-    identity would store only the last. A task id is not enough — one task can be attempted
+    Ids are derived from the structural ``[run_id, rollout_id]`` pair rather than generated.
+    Converting the same pair twice yields the same ids, so a re-publish replaces its spans
+    instead of duplicating them. Reusing a pair for different evidence would collide, and a
+    consumer keyed on span identity would store only the last. A task id is not enough — one task can be attempted
     repeatedly, and Gym does not always record which attempt a record is.
 
     Args:
         record: One Gym rollout record.
+            A nonempty ``ng_model_call_capture.calls`` list of mappings takes precedence over
+            ``model_calls`` when the record includes embedded capture evidence.
+        run_id: Identifies the evaluation run; independent executions must use distinct IDs.
         rollout_id: Identifies this attempt uniquely among all rollouts in the run.
         task_id: The task this rollout answers, used to name the root span.
         model_calls: This rollout's captured model exchanges, when Gym recorded them. Each becomes
             its own timed LLM span; without them the rollout record supports only one untimed span
             carrying the turn's summed usage.
+            Captures with ``tokens_in`` or ``tokens_out`` use Gym's normalized usage counters,
+            including explicit unknown values, instead of reinterpreting raw provider usage.
 
     Returns:
         The rollout's resource spans, ready to hand to ``ExportTraceServiceRequest`` or to store:
         one AGENT root span with its LLM and TOOL children.
     """
-    trace_id = _id_bytes(rollout_id, "trace", width=_TRACE_ID_BYTES)
-    root_id = _id_bytes(rollout_id, "root", width=_SPAN_ID_BYTES)
+    if not run_id:
+        raise ValueError("run_id must be nonempty when rendering Gym evidence")
+    identity = json.dumps([run_id, rollout_id], ensure_ascii=False, separators=(",", ":"))
+    trace_id = _id_bytes(identity, "trace", width=_TRACE_ID_BYTES)
+    root_id = _id_bytes(identity, "root", width=_SPAN_ID_BYTES)
     raw_response = record.get("response")
     # Gym records `response` as the Responses API payload, but some adapters write the answer as a
     # bare string. Both are answers; only the mapping carries usage and tool calls.
     answer = raw_response if isinstance(raw_response, str) and raw_response else None
     response = raw_response if isinstance(raw_response, Mapping) else {}
 
+    capture = record.get("ng_model_call_capture")
+    calls = capture.get("calls") if isinstance(capture, Mapping) else None
+    if isinstance(calls, list) and calls and all(isinstance(call, Mapping) for call in calls):
+        model_calls = calls
+
     llm_spans = [
-        _captured_llm_span(call, trace_id=trace_id, parent_id=root_id, seed=rollout_id, ordinal=ordinal)
+        _captured_llm_span(call, trace_id=trace_id, parent_id=root_id, seed=identity, ordinal=ordinal)
         for ordinal, call in enumerate(model_calls)
-    ] or [_llm_span(record, response, trace_id=trace_id, parent_id=root_id, seed=rollout_id, answer=answer)]
+    ] or [_llm_span(record, response, trace_id=trace_id, parent_id=root_id, seed=identity, answer=answer)]
     root = _root_span(record, response, trace_id=trace_id, span_id=root_id, task_id=task_id, answer=answer)
-    _span_root_over_children(root, llm_spans)
     spans = [
         root,
         *llm_spans,
-        *_tool_spans(response, trace_id=trace_id, parent_id=root_id, seed=rollout_id),
+        *_tool_spans(record, trace_id=trace_id, parent_id=root_id, seed=identity),
     ]
+    _span_root_over_children(root, spans[1:])
     return [
         ResourceSpans(
             resource=Resource(attributes=_attributes({"service.name": _SCOPE_NAME})),
@@ -178,14 +190,33 @@ def _captured_llm_span(call: Mapping[str, Any], *, trace_id: bytes, parent_id: b
         attributes["gen_ai.request.model"] = model
     response = call.get("response")
     usage = response.get("usage") if isinstance(response, Mapping) else None
-    if isinstance(usage, Mapping):
+    if "tokens_in" in call or "tokens_out" in call:
+        # Gym normalizes provider dialects, including Anthropic's exclusive input/cache counts.
+        for field, attribute in (
+            ("tokens_in", "gen_ai.usage.input_tokens"),
+            ("tokens_out", "gen_ai.usage.output_tokens"),
+            ("tokens_total", "gen_ai.usage.total_tokens"),
+            ("cached_tokens", "llm.token_count.prompt_details.cache_read"),
+            ("cache_creation_tokens", "llm.token_count.prompt_details.cache_write"),
+            ("tokens_reasoning", "llm.token_count.completion_details.reasoning"),
+        ):
+            if (count := _token_count(call, (field,))) is not None:
+                attributes[attribute] = count
+    elif isinstance(usage, Mapping):
         if (prompt := _token_count(usage, _PROMPT_TOKEN_KEYS)) is not None:
             attributes["gen_ai.usage.input_tokens"] = prompt
         if (completion := _token_count(usage, _COMPLETION_TOKEN_KEYS)) is not None:
             attributes["gen_ai.usage.output_tokens"] = completion
-        details = usage.get("input_tokens_details")
-        if isinstance(details, Mapping) and (cached := _token_count(details, ("cached_tokens",))) is not None:
-            attributes["gen_ai.usage.cache_read.input_tokens"] = cached
+        if (total := _token_count(usage, ("total_tokens",))) is not None:
+            attributes["gen_ai.usage.total_tokens"] = total
+        for details_key, count_key, attribute in (
+            ("input_tokens_details", "cached_tokens", "llm.token_count.prompt_details.cache_read"),
+            ("input_tokens_details", "cache_write_tokens", "llm.token_count.prompt_details.cache_write"),
+            ("output_tokens_details", "reasoning_tokens", "llm.token_count.completion_details.reasoning"),
+        ):
+            details = usage.get(details_key)
+            if isinstance(details, Mapping) and (count := _token_count(details, (count_key,))) is not None:
+                attributes[attribute] = count
     if isinstance(ttft := call.get("latency_ttft_ms"), (int, float)) and not isinstance(ttft, bool):
         # No OTLP semantic convention names time-to-first-token on a span, so this stays namespaced
         # rather than borrowing a metric's name and implying a meaning it does not have.
@@ -210,24 +241,27 @@ def _captured_llm_span(call: Mapping[str, Any], *, trace_id: bytes, parent_id: b
 
 
 def _nanos(value: Any) -> int | None:
-    """Convert a capture's epoch-seconds timestamp to the unix nanos OTLP spans carry.
-
-    Scales the whole and fractional parts separately. Multiplying an epoch float by a billion in
-    one step spends the mantissa on the seconds and rounds the nanoseconds: 1788534870.75 comes
-    back as ...750000128.
-    """
-    if not isinstance(value, (int, float)) or isinstance(value, bool) or not isfinite(value) or value <= 0:
-        # ``json.loads`` accepts ``Infinity`` and ``NaN``, and ``int(inf)`` raises OverflowError --
-        # which is neither a TypeError nor a ValueError, so it would escape the caller's guard and
-        # take the whole rollout with it rather than costing this one timestamp.
+    """Preserve the recorded decimal epoch seconds at OTLP nanosecond precision."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < 2**64 / 1_000_000_000:
         return None
-    seconds = int(value)
-    return seconds * 1_000_000_000 + round((value - seconds) * 1_000_000_000)
+    return round(Decimal(str(value)) * 1_000_000_000)
 
 
-def _tool_spans(response: Mapping[str, Any], *, trace_id: bytes, parent_id: bytes, seed: str) -> Iterator[Span]:
+def _tool_times(row: Mapping[str, Any]) -> tuple[int, int]:
+    # Gym v1 has flat endpoints. Only a single v2 measurement has an unambiguous boundary.
+    timings = row.get("timings", [row])
+    if not isinstance(timings, list) or len(timings) != 1 or not isinstance(timings[0], Mapping):
+        return 0, 0
+    start = _nanos(timings[0].get("started_at")) or 0
+    end = _nanos(timings[0].get("completed_at")) or 0
+    # Intake supplies the trial start when OTLP omits it. An end alone would turn into an invented duration.
+    return start, end if start and end >= start else 0
+
+
+def _tool_spans(record: Mapping[str, Any], *, trace_id: bytes, parent_id: bytes, seed: str) -> Iterator[Span]:
     """One TOOL span per function call the model made, paired with its result where recorded."""
-    items = response.get("output")
+    response = record.get("response")
+    items = response.get("output") if isinstance(response, Mapping) else None
     if not isinstance(items, list):
         return
     # Keyed on the call id, so an output without a usable one is dropped rather than filed under
@@ -240,10 +274,19 @@ def _tool_spans(response: Mapping[str, Any], *, trace_id: bytes, parent_id: byte
         and item.get("type") == "function_call_output"
         and isinstance(item.get("call_id"), str)
     }
+    # Call IDs can recur across nested agents and retries. Require a unique match on both sides.
+    by_id: dict[str, Mapping[str, Any] | None] = {}
+    trajectory = record.get("ng_trajectory")
+    observations = trajectory.get("tool_calls") if isinstance(trajectory, Mapping) else None
+    for row in observations if isinstance(observations, list) else ():
+        if isinstance(row, Mapping):
+            key = row.get("native_tool_call_id") or row.get("tool_call_id")
+            if isinstance(key, str) and key:
+                by_id[key] = row if key not in by_id else None
+    calls = [item for item in items if isinstance(item, Mapping) and item.get("type") == "function_call"]
+    call_counts = Counter(item["call_id"] for item in calls if isinstance(item.get("call_id"), str))
     ordinal = 0
-    for item in items:
-        if not isinstance(item, Mapping) or item.get("type") != "function_call":
-            continue
+    for item in calls:
         name = item.get("name")
         if not isinstance(name, str) or not name:
             # A call with no usable name cannot be attributed to a tool, and inventing one would
@@ -254,9 +297,13 @@ def _tool_spans(response: Mapping[str, Any], *, trace_id: bytes, parent_id: byte
             attributes["tool_call.id"] = call_id
         if isinstance(arguments := item.get("arguments"), str):
             attributes["input.value"] = arguments
-        if isinstance(result := results.get(item.get("call_id")), str):
+        if isinstance(call_id, str) and isinstance(result := results.get(call_id), str):
             attributes["output.value"] = result
+        row = by_id.get(call_id) if isinstance(call_id, str) and call_counts[call_id] == 1 else None
+        start, end = _tool_times(row) if row and row.get("tool_name") in (None, name) else (0, 0)
         yield Span(
+            start_time_unix_nano=start,
+            end_time_unix_nano=end,
             trace_id=trace_id,
             span_id=_id_bytes(seed, f"tool:{ordinal}", width=_SPAN_ID_BYTES),
             parent_span_id=parent_id,

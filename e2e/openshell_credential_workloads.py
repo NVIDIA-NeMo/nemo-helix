@@ -52,10 +52,10 @@ class CredentialProbe:
     interval_seconds: float = 1
 
     def environment(self) -> dict[str, str]:
+        # No NHX_BASE_URL: Jobs reserves it and injects the platform's own. A Deployment sets it (see below).
         return {
             "SERVICE_URL": self.service_url,
             "PROBE_ID": self.probe_id,
-            "NHX_BASE_URL": self.platform_url,
             "FORBIDDEN_HELIX_PATH": self.forbidden_helix_path,
             "PROBE_INTERVAL_SECONDS": str(self.interval_seconds),
             "HTTP_PROXY": "http://127.0.0.1:3128",
@@ -105,6 +105,8 @@ def launch_credential_job(
         )
         .data()
     )
+    if job.attempt_id is None:
+        raise RuntimeError("Credential probe Job was published without its required Attempt")
     return CredentialWorkload(
         kind="job",
         workspace=workspace,
@@ -124,7 +126,8 @@ def launch_credential_deployment(
 ) -> CredentialWorkload:
     name = f"credential-probe-{uuid4().hex[:12]}"
     entities_client = SyncEntityClient(entity_store_client)
-    environment = {**probe.environment(), "PROBE_HEALTH_SERVER": "1"}
+    # The Deployments OpenShell backend takes the platform URL from the container env.
+    environment = {**probe.environment(), "NHX_BASE_URL": probe.platform_url, "PROBE_HEALTH_SERVER": "1"}
     entities_client.create(
         DeploymentConfig(
             name=name,

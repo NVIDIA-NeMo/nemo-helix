@@ -8,9 +8,19 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
-from nemo_helix_plugin.intake.span_attributes import USAGE_SUPERSEDED_ATTRIBUTE
+from nemo_helix_plugin.intake.span_attributes import EVAL_SESSION_ATTRIBUTE, USAGE_SUPERSEDED_ATTRIBUTE
 from nhx.intake.spans.api.spans_schemas import Span
-from nhx.intake.spans.domain import NEMO_STEP_ID_ATTRIBUTE, SpanKind, SpanStatus
+from nhx.intake.spans.domain import (
+    NEMO_INPUT_SOURCE_AGENT_NAME_ATTRIBUTE,
+    NEMO_INPUT_SOURCE_SPAN_ID_ATTRIBUTE,
+    NEMO_OUTPUT_SOURCE_AGENT_NAME_ATTRIBUTE,
+    NEMO_OUTPUT_SOURCE_SPAN_ID_ATTRIBUTE,
+    NEMO_STEP_ID_ATTRIBUTE,
+    IntakeSpan,
+    SpanKind,
+    SpanStatus,
+)
+from nhx.intake.spans.ingest import atif_mapping
 from nhx.intake.spans.ingest.atif import AtifIngestRequest
 from nhx.intake.spans.ingest.atif_domain import (
     AtifAgent,
@@ -340,6 +350,163 @@ def test_atif_v17_timestamp_free_subagent_starts_at_delegating_step() -> None:
     assert worker_step.start_time == delegation.start_time
 
 
+INGESTED_AT = datetime(2026, 5, 18, tzinfo=timezone.utc)
+
+
+def _trajectory(trajectory_id: str, steps: list[dict[str, Any]], subagents: list[dict[str, Any]] | None = None) -> dict:
+    trajectory = {
+        "schema_version": "ATIF-v1.7",
+        "trajectory_id": trajectory_id,
+        "agent": {"name": trajectory_id, "version": "1.0"},
+        "steps": [{"step_id": step_id, **step} for step_id, step in enumerate(steps, start=1)],
+    }
+    return trajectory | ({"subagent_trajectories": subagents} if subagents else {})
+
+
+def _delegation(*trajectory_ids: str, message: str = "") -> dict[str, Any]:
+    distinct_ids = list(dict.fromkeys(trajectory_ids))
+    return {
+        "source": "agent",
+        "message": message,
+        "tool_calls": [
+            {"tool_call_id": f"call-{trajectory_id}", "function_name": "task", "arguments": {}}
+            for trajectory_id in distinct_ids
+        ],
+        "observation": {
+            "results": [
+                {
+                    "source_call_id": f"call-{trajectory_id}",
+                    "subagent_trajectory_ref": [{"trajectory_id": trajectory_id}] * trajectory_ids.count(trajectory_id),
+                }
+                for trajectory_id in distinct_ids
+            ]
+        },
+    }
+
+
+def _worker(trajectory_id: str, prompt: str, reply: str) -> dict[str, Any]:
+    return _trajectory(trajectory_id, [{"source": "user", "message": prompt}, {"source": "agent", "message": reply}])
+
+
+def _spans(trajectory: dict[str, Any]) -> list[IntakeSpan]:
+    return trajectory_to_spans(
+        workspace="default",
+        trajectory=AtifTrajectory.model_validate({"session_id": "orchestrated-run", **trajectory}),
+        ingested_at=INGESTED_AT,
+    )
+
+
+def _root_span(trajectory: dict[str, Any]) -> IntakeSpan:
+    return next(span for span in _spans(trajectory) if not span.external_parent_span_id)
+
+
+def _io_sources(trajectory: dict[str, Any]) -> dict[str, tuple[str, str | None]]:
+    spans = _spans(trajectory)
+    root = next(span for span in spans if not span.external_parent_span_id)
+    spans_by_id = {span.external_span_id: span for span in spans}
+    sources = {
+        "input": (NEMO_INPUT_SOURCE_SPAN_ID_ATTRIBUTE, NEMO_INPUT_SOURCE_AGENT_NAME_ATTRIBUTE),
+        "output": (NEMO_OUTPUT_SOURCE_SPAN_ID_ATTRIBUTE, NEMO_OUTPUT_SOURCE_AGENT_NAME_ATTRIBUTE),
+    }
+    return {
+        io: (spans_by_id[root.attributes_string[span_id_key]].name, root.attributes_string.get(agent_name_key))
+        for io, (span_id_key, agent_name_key) in sources.items()
+        if span_id_key in root.attributes_string
+    }
+
+
+WORKER = _worker("worker", "dry run please", "Preview only, not posted.")
+
+
+def test_atif_mapping_root_io_falls_back_to_delegated_subagent() -> None:
+    trajectory = _trajectory("orchestrator", [_delegation("worker")], [WORKER])
+    root = _root_span(trajectory)
+
+    assert root.input == "dry run please"
+    assert root.output == "Preview only, not posted."
+    assert root.attributes_string[NEMO_OUTPUT_SOURCE_SPAN_ID_ATTRIBUTE] == atif_mapping._trajectory_span_id(
+        workspace="default", trace_id=root.trace_id, trajectory_identity=("subagent", "worker")
+    )
+    assert _io_sources(trajectory) == {"input": ("worker", "worker"), "output": ("worker", "worker")}
+
+
+def test_atif_mapping_root_output_prefers_its_own_final_message() -> None:
+    trajectory = _trajectory("orchestrator", [_delegation("worker", message="Done.")], [WORKER])
+
+    assert _root_span(trajectory).output == "Done."
+    assert _io_sources(trajectory) == {"input": ("worker", "worker")}
+
+
+def test_atif_mapping_root_io_has_no_source_when_the_root_produced_it() -> None:
+    trajectory = _trajectory(
+        "orchestrator", [{"source": "user", "message": "go"}, _delegation("worker", message="Done.")], [WORKER]
+    )
+
+    assert _io_sources(trajectory) == {}
+
+
+def test_atif_mapping_root_io_follows_nested_delegations() -> None:
+    middle = _trajectory("middle", [_delegation("worker")], [WORKER])
+    trajectory = _trajectory("orchestrator", [_delegation("middle")], [middle])
+    root = _root_span(trajectory)
+
+    assert root.input == "dry run please"
+    assert root.output == "Preview only, not posted."
+    assert root.attributes_string[NEMO_INPUT_SOURCE_SPAN_ID_ATTRIBUTE] == atif_mapping._trajectory_span_id(
+        workspace="default", trace_id=root.trace_id, trajectory_identity=("subagent", "middle", "subagent", "worker")
+    )
+    assert _io_sources(trajectory) == {"input": ("worker", "worker"), "output": ("worker", "worker")}
+
+
+def test_atif_mapping_root_output_does_not_pick_one_of_parallel_subagents() -> None:
+    workers = [_worker("worker-a", "research A", "A found."), _worker("worker-b", "research B", "B found.")]
+    trajectory = _trajectory("orchestrator", [_delegation("worker-a", "worker-b")], workers)
+    root = _root_span(trajectory)
+
+    assert root.input == "research A"
+    assert _io_sources(trajectory) == {"input": ("worker-a", "worker-a")}
+    assert [call["tool_call_id"] for call in json.loads(root.output or "")["tool_calls"]] == [
+        "call-worker-a",
+        "call-worker-b",
+    ]
+
+
+def test_atif_mapping_root_output_ignores_subagent_without_final_message() -> None:
+    worker = _trajectory("worker", [{"source": "user", "message": "dry run please"}, _delegation()])
+    trajectory = _trajectory("orchestrator", [_delegation("worker")], [worker])
+    root = _root_span(trajectory)
+
+    assert [call["tool_call_id"] for call in json.loads(root.output or "")["tool_calls"]] == ["call-worker"]
+    assert _io_sources(trajectory) == {"input": ("worker", "worker")}
+
+
+def test_atif_mapping_root_io_visits_repeated_subagent_references_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    depth = 20
+    trajectory = _trajectory(f"level-{depth}", [{"source": "agent", "message": ""}])
+    for level in reversed(range(depth)):
+        trajectory = _trajectory(f"level-{level}", [_delegation(*[f"level-{level + 1}"] * 4)], [trajectory])
+    calls = {"_trajectory_input": 0, "_trajectory_final_message": 0}
+
+    def counted(name: str) -> Any:
+        original = getattr(atif_mapping, name)
+
+        def wrapper(trajectory: AtifTrajectory) -> str | None:
+            calls[name] += 1
+            if calls[name] > depth * depth:
+                raise AssertionError(f"{name} traversal is not linear in the trajectory tree")
+            return original(trajectory)
+
+        return wrapper
+
+    for name in calls:
+        monkeypatch.setattr(atif_mapping, name, counted(name))
+
+    root = _root_span(trajectory)
+
+    assert root.input == ""
+    assert all(count > 0 for count in calls.values())
+
+
 def test_atif_v17_sibling_subagents_can_share_a_session_without_span_id_collisions() -> None:
     trajectory = AtifTrajectory.model_validate(
         {
@@ -540,6 +707,46 @@ def test_atif_mapping_writes_evaluation_context_only_on_root_span() -> None:
     assert "evaluation.id" not in child.attributes_string
     assert "nemo.evaluation.name" not in child.attributes_string
     assert "nemo.test_case.name" not in child.attributes_string
+
+
+def _single_agent_step_trajectory(agent: dict[str, Any]) -> AtifTrajectory:
+    timestamp = datetime(2026, 8, 21, 13, 32, 49, 843000, tzinfo=timezone.utc)
+    return AtifTrajectory.model_validate(
+        {
+            "schema_version": "ATIF-v1.7",
+            "session_id": "trace-session-id",
+            "agent": agent,
+            "steps": [{"step_id": 1, "timestamp": timestamp.isoformat(), "source": "agent", "message": "4"}],
+        }
+    )
+
+
+def test_atif_mapping_labels_model_only_trajectory_spans_with_the_model() -> None:
+    """A model evaluation has no agent: a blank agent name must not leave the spans unnamed."""
+    trajectory = _single_agent_step_trajectory({"name": "", "version": "unknown", "model_name": "gpt-4o"})
+
+    spans = trajectory_to_spans(workspace="default", trajectory=trajectory, ingested_at=datetime.now(timezone.utc))
+
+    labelled = {kind: {span.name for span in spans if span.kind == kind} for kind in (SpanKind.AGENT, SpanKind.LLM)}
+    assert labelled == {SpanKind.AGENT: {"gpt-4o"}, SpanKind.LLM: {"gpt-4o"}}
+
+
+def test_atif_mapping_labels_spans_with_a_fallback_when_neither_agent_nor_model_is_named() -> None:
+    trajectory = _single_agent_step_trajectory({"name": "", "version": "unknown"})
+
+    spans = trajectory_to_spans(workspace="default", trajectory=trajectory, ingested_at=datetime.now(timezone.utc))
+
+    assert all(span.name for span in spans)
+
+
+def test_atif_mapping_keeps_the_agent_name_as_the_span_label() -> None:
+    trajectory = _single_agent_step_trajectory({"name": "sample-agent", "version": "1.0", "model_name": "gpt-4o"})
+
+    spans = trajectory_to_spans(workspace="default", trajectory=trajectory, ingested_at=datetime.now(timezone.utc))
+
+    agent_spans = [span for span in spans if span.kind == SpanKind.AGENT]
+    assert agent_spans
+    assert {span.name for span in agent_spans} == {"sample-agent"}
 
 
 def test_atif_mapping_persists_step_order_when_timestamps_match() -> None:
@@ -1602,3 +1809,196 @@ def test_ingest_request_rejects_non_object_extra_evaluation_context() -> None:
                 "extra": {"evaluation_context": "not-an-object"},
             }
         )
+
+
+def _delegating_trajectory(*, subagents: int = 1, root_user_step: bool = False) -> AtifTrajectory:
+    """A root shaped like DeepAgents through Relay: one empty agent step handing the turn to a subagent."""
+    root_steps: list[dict[str, Any]] = (
+        [{"step_id": 1, "source": "user", "message": "root request"}] if root_user_step else []
+    )
+    root_steps.append(
+        {
+            "step_id": len(root_steps) + 1,
+            "source": "agent",
+            "message": "",
+            "tool_calls": [
+                {"tool_call_id": "subagent:sub-0", "function_name": "DeepAgent", "arguments": {"name": "DeepAgent"}}
+            ],
+            "observation": {
+                "results": [
+                    {"source_call_id": "subagent:sub-0", "subagent_trajectory_ref": [{"trajectory_id": "sub-0"}]}
+                ]
+            },
+        }
+    )
+    return AtifTrajectory.model_validate(
+        {
+            "schema_version": "ATIF-v1.7",
+            "session_id": "relay-session",
+            "agent": {"name": "deep-agent", "version": "1.0"},
+            "steps": root_steps,
+            "subagent_trajectories": [
+                {
+                    "schema_version": "ATIF-v1.7",
+                    "session_id": "relay-session",
+                    "trajectory_id": f"sub-{index}",
+                    "agent": {"name": "DeepAgent", "version": "1.0"},
+                    "steps": [
+                        {"step_id": 1, "source": "user", "message": f"question {index}"},
+                        {"step_id": 2, "source": "agent", "message": f"answer {index}"},
+                    ],
+                }
+                for index in range(subagents)
+            ],
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("context", "stamped"),
+    [
+        (EVALUATION_CONTEXT, True),
+        ({"evaluation_name": EVALUATION_CONTEXT["evaluation_name"]}, False),
+        (None, False),
+    ],
+    ids=["test-case", "no-test-case", "no-evaluation"],
+)
+def test_the_eval_session_id_in_agent_extra_lands_on_a_tagged_root_span_only(
+    context: dict[str, Any] | None, stamped: bool
+) -> None:
+    trajectory = _delegating_trajectory()
+    if context is not None:
+        trajectory.evaluation_context = EvaluationContext.model_validate(context)
+    trajectory.agent.extra = {EVAL_SESSION_ATTRIBUTE: "job-1:case-1#2"}
+    assert trajectory.subagent_trajectories is not None
+    trajectory.subagent_trajectories[0].agent.extra = {EVAL_SESSION_ATTRIBUTE: "not-a-root"}
+
+    spans = trajectory_to_spans(
+        workspace="default", trajectory=trajectory, ingested_at=datetime(2026, 5, 18, tzinfo=timezone.utc)
+    )
+
+    tagged = [span for span in spans if EVAL_SESSION_ATTRIBUTE in span.attributes_string]
+    assert [(span.external_parent_span_id, span.attributes_string[EVAL_SESSION_ATTRIBUTE]) for span in tagged] == (
+        [("", "job-1:case-1#2")] if stamped else []
+    )
+
+
+def _ingest_body(**overrides: Any) -> dict[str, Any]:
+    return {
+        "schema_version": "ATIF-v1.7",
+        "session_id": "relay-session",
+        "agent": {"name": "deep-agent", "version": "1.0"},
+        "steps": [],
+        **overrides,
+    }
+
+
+def test_agent_extra_evaluation_context_is_promoted() -> None:
+    request = AtifIngestRequest.model_validate(
+        _ingest_body(
+            agent={"name": "deep-agent", "version": "1.0", "extra": {"evaluation_context": EVALUATION_CONTEXT}}
+        )
+    )
+
+    assert request.evaluation_context is not None
+    assert request.evaluation_context.evaluation_name == EVALUATION_CONTEXT["evaluation_name"]
+    assert request.evaluation_context.test_case_name == EVALUATION_CONTEXT["test_case_name"]
+
+
+@pytest.mark.parametrize(
+    ("agent_context", "stated", "tagged"),
+    [
+        (EVALUATION_CONTEXT, None, True),
+        (EVALUATION_CONTEXT, EVALUATION_CONTEXT, True),
+        ({**EVALUATION_CONTEXT, "test_case_name": "another-case"}, EVALUATION_CONTEXT, False),
+        ("not-an-object", EVALUATION_CONTEXT, False),
+    ],
+    ids=["promoted", "matching", "disagreeing", "malformed"],
+)
+def test_the_agents_eval_session_id_is_kept_only_with_the_agent_context_it_came_with(
+    agent_context: Any, stated: dict[str, Any] | None, tagged: bool
+) -> None:
+    body = _ingest_body(
+        agent={
+            "name": "deep-agent",
+            "version": "1.0",
+            "extra": {"evaluation_context": agent_context, EVAL_SESSION_ATTRIBUTE: "run-1:case-1"},
+        }
+    )
+    if stated is not None:
+        body["extra"] = {"evaluation_context": stated}
+
+    spans = trajectory_to_spans(
+        workspace="default",
+        trajectory=AtifIngestRequest.model_validate(body).to_trajectory(),
+        ingested_at=datetime(2026, 5, 18, tzinfo=timezone.utc),
+    )
+
+    tags = [
+        span.attributes_string[EVAL_SESSION_ATTRIBUTE]
+        for span in spans
+        if EVAL_SESSION_ATTRIBUTE in span.attributes_string
+    ]
+    assert tags == (["run-1:case-1"] if tagged else [])
+
+
+@pytest.mark.parametrize("malformed", ["not-an-object", ["a-list"], {"evaluation_name": 123}], ids=str)
+@pytest.mark.parametrize("stated", [EVALUATION_CONTEXT, None], ids=["request-states-one", "request-states-none"])
+def test_an_agent_evaluation_context_that_is_not_valid_is_dropped(
+    malformed: Any, stated: dict[str, Any] | None, caplog: pytest.LogCaptureFixture
+) -> None:
+    body = _ingest_body(agent={"name": "deep-agent", "version": "1.0", "extra": {"evaluation_context": malformed}})
+    if stated is not None:
+        body["extra"] = {"evaluation_context": stated}
+
+    request = AtifIngestRequest.model_validate(body)
+
+    if stated is None:
+        assert request.evaluation_context is None
+    else:
+        assert request.evaluation_context is not None
+        assert request.evaluation_context.model_dump() == EvaluationContext.model_validate(stated).model_dump()
+    assert not request.evaluation_context_from_agent
+    assert "Ignoring agent.extra.evaluation_context" in caplog.text
+
+
+@pytest.mark.parametrize("stated_in", ["extra", "evaluation_context"])
+def test_an_agent_evaluation_context_that_disagrees_with_the_requests_is_dropped(
+    stated_in: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    other = {**EVALUATION_CONTEXT, "test_case_name": "another-case"}
+    body = _ingest_body(
+        **(
+            {"extra": {"evaluation_context": EVALUATION_CONTEXT}}
+            if stated_in == "extra"
+            else {stated_in: EVALUATION_CONTEXT}
+        ),
+        agent={"name": "deep-agent", "version": "1.0", "extra": {"evaluation_context": other}},
+    )
+
+    request = AtifIngestRequest.model_validate(body)
+
+    assert request.evaluation_context is not None
+    assert request.evaluation_context.model_dump() == EvaluationContext.model_validate(EVALUATION_CONTEXT).model_dump()
+    assert not request.evaluation_context_from_agent
+    assert "Ignoring agent.extra.evaluation_context" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("body", "from_agent"),
+    [
+        (_ingest_body(agent={"name": "a", "version": "1", "extra": {"evaluation_context": EVALUATION_CONTEXT}}), True),
+        (
+            _ingest_body(
+                agent={"name": "a", "version": "1", "extra": {"evaluation_context": EVALUATION_CONTEXT}},
+                extra={"evaluation_context": EVALUATION_CONTEXT},
+            ),
+            False,
+        ),
+        (_ingest_body(extra={"evaluation_context": EVALUATION_CONTEXT}), False),
+        (_ingest_body(evaluation_context=EVALUATION_CONTEXT), False),
+    ],
+    ids=["agent-only", "agent-and-extra", "extra", "top-level"],
+)
+def test_only_an_identity_the_agent_alone_supplied_counts_as_the_agents(body: dict[str, Any], from_agent: bool) -> None:
+    assert AtifIngestRequest.model_validate(body).evaluation_context_from_agent is from_agent

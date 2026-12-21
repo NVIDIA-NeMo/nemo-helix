@@ -6,7 +6,7 @@ import { withOperators } from '@nemo/common/src/api/filterOperators';
 import { EditColumnsMenu } from '@nemo/common/src/components/DataView/internal';
 import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
 import { ErrorPanel } from '@nemo/common/src/components/ErrorPanel';
-import { useRowNavigation } from '@nemo/common/src/hooks/useRowNavigation';
+import { useRowLinks } from '@nemo/common/src/hooks/useRowNavigation';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import { LayoutColumns, Warning } from '@nemo/icons/icons';
 import type { Trace, TraceFilter } from '@nemo/sdk/generated/platform/schema';
@@ -33,7 +33,9 @@ export interface InsightTracesTableProps {
  * traces by id and preserves `traceIds` order (no server sort/filter).
  */
 export const InsightTracesTable: FC<InsightTracesTableProps> = ({ workspace, traceIds }) => {
-  const openRow = useRowNavigation();
+  const rowLinks = useRowLinks((row: Trace) =>
+    getIntakeSessionTraceRoute(workspace, row.session_id, row.id)
+  );
   const dataViewState = useStudioDataViewState();
   const { pageIndex, pageSize } = dataViewState.pagination.state;
   const firstVisibleIndex = pageIndex * pageSize;
@@ -73,9 +75,7 @@ export const InsightTracesTable: FC<InsightTracesTableProps> = ({ workspace, tra
       <IntakeTelemetryDataView<Trace>
         dataViewState={dataViewState}
         makeColumns={makeTraceColumns}
-        onRowClick={(trace, _index, event) =>
-          openRow(event, getIntakeSessionTraceRoute(workspace, trace.session_id, trace.id))
-        }
+        {...rowLinks}
         toolbarSlotEnd={
           <EditColumnsMenu
             kind="secondary"
@@ -95,7 +95,9 @@ export const InsightTracesTable: FC<InsightTracesTableProps> = ({ workspace, tra
             requestStatus: error ? 'error' : isFetching ? 'loading' : undefined,
           },
           DataViewTableContent: {
-            renderEmptyState: () => <EntityEmptyState entity="insightTraces" variant="first-use" />,
+            renderEmptyState: () => (
+              <EntityEmptyState entity="insightTraces" variant="first-use" workspace={workspace} />
+            ),
             renderErrorState: () => (
               <ErrorPanel
                 errorMessage={getErrorMessage(error ?? new Error('Failed to load traces'))}

@@ -46,10 +46,13 @@ from nemo_helix_ext.cli.core.stdin_utils import (
     validate_required_fields,
 )
 from nemo_helix_ext.cli.core.types import (
+    AllPagesOption,
     EntityOutputFormatOption,
     ListOutputFormatOption,
     NoTruncateOption,
     OutputColumnsOption,
+    PageOption,
+    PageSizeOption,
     StreamOutputOption,
 )
 
@@ -494,8 +497,8 @@ def list_filesets(
     filter_storage_type: Annotated[
         str | None, typer.Option("--filter.storage-type", rich_help_panel="Filter Options")
     ] = None,
-    page: Annotated[int | None, typer.Option("--page", help="Page number.")] = None,
-    page_size: Annotated[int | None, typer.Option("--page-size", help="Page size.")] = None,
+    page: PageOption = None,
+    page_size: PageSizeOption = None,
     sort: Annotated[
         Literal[
             "-created_at", "created_at", "-updated_at", "updated_at", "-name", "name", "-storage_type", "storage_type"
@@ -509,7 +512,7 @@ def list_filesets(
     no_truncate: NoTruncateOption = None,
     columns: OutputColumnsOption = None,
     stream: StreamOutputOption = False,
-    all_pages: Annotated[bool, typer.Option("--all-pages", help="Fetch all pages")] = False,
+    all_pages: AllPagesOption = False,
 ) -> None:
     """List Filesets endpoint with filtering and pagination.
 

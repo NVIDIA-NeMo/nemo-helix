@@ -34,6 +34,8 @@ from nemo_deployments_plugin.quantity import quantity_bytes
 from nemo_helix_plugin.schema import NemoFilter, NemoListResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+_RESERVED_LABEL_PREFIXES: tuple[str, ...] = ("nemo.agents/",)
+
 
 def _default_request_access_modes() -> list[AccessMode]:
     return ["ReadWriteOnce"]
@@ -126,6 +128,30 @@ class CreateDeploymentConfigRequest(BaseModel):
     workload_identity: WorkloadIdentitySpec | None = Field(default=None, alias="workloadIdentity")
 
     model_config = ConfigDict(populate_by_name=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_auth_proxy_identity(cls, data: Any) -> Any:
+        if isinstance(data, dict) and any(
+            key in data
+            for key in (
+                "authProxySidecarIdentity",
+                "auth_proxy_sidecar_identity",
+                "authProxySidecarOnBehalfOf",
+                "auth_proxy_sidecar_on_behalf_of",
+            )
+        ):
+            raise ValueError("auth-proxy identity and delegation are managed by the server")
+        return data
+
+    @field_validator("labels")
+    @classmethod
+    def reject_reserved_labels(cls, value: dict[str, str]) -> dict[str, str]:
+        reserved = sorted(key for key in value if any(key.startswith(prefix) for prefix in _RESERVED_LABEL_PREFIXES))
+        if reserved:
+            joined = ", ".join(reserved)
+            raise ValueError(f"label(s) {joined} use a reserved platform prefix and cannot be set via the public API")
+        return value
 
     @field_validator("shm_size")
     @classmethod

@@ -14,6 +14,7 @@ class ListInsightsQueryParams(TypedDict, total=False):
     sort: NotRequired[str]
     agent: NotRequired[str]
     status: NotRequired[str]
+    include_experiment_count: NotRequired[bool]
 
 
 class ListAnalysisConfigsQueryParams(TypedDict, total=False):
@@ -21,13 +22,6 @@ class ListAnalysisConfigsQueryParams(TypedDict, total=False):
     page_size: NotRequired[int]
     sort: NotRequired[str]
     enabled: NotRequired[bool]
-
-
-class ListAnalysisRunsQueryParams(TypedDict, total=False):
-    page: NotRequired[int]
-    page_size: NotRequired[int]
-    sort: NotRequired[str]
-    agent: NotRequired[str]
 
 
 class ListAnalysisRunStatusesQueryParams(TypedDict, total=False):

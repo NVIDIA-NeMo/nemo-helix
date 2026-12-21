@@ -163,11 +163,14 @@ class FakeDockerClient:
     def __init__(self, containers: dict[str, FakeContainer] | None = None) -> None:
         self.containers = FakeContainers(containers)
         self.images = SimpleNamespace(get=MagicMock(), pull=MagicMock())
+        self.api = SimpleNamespace(timeout=None)
         self.pinged = False
+        self.ping_timeout: float | None = None
         self.closed = False
 
     def ping(self) -> bool:
         self.pinged = True
+        self.ping_timeout = self.api.timeout
         return True
 
     def close(self) -> None:
@@ -432,6 +435,37 @@ def test_reconcile_reports_docker_daemon_unavailable(
     assert "rerun `nemo setup` or restart `nemo services run`" in str(error.value)
     assert "NHX_INTAKE_CLICKHOUSE_URL" in str(error.value)
     docker_factory.assert_called_once_with(timeout=10)
+
+
+def test_reconcile_probes_docker_fast_then_gives_container_calls_longer(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    settings: ClickHouseSettings,
+) -> None:
+    """A cold pull leaves the daemon slow to create the container; 10 s timed out in CI."""
+    client = FakeDockerClient()
+    _patch_reconciliation(monkeypatch, client, tmp_path)
+    docker_factory = MagicMock(side_effect=lambda **kwargs: _set_api_timeout(client, kwargs["timeout"]))
+    monkeypatch.setattr("nhx.intake.local_clickhouse.docker_from_env", docker_factory)
+    run_timeouts: list[float | None] = []
+    run = client.containers.run
+
+    def run_recording_timeout(**kwargs: object) -> FakeContainer:
+        run_timeouts.append(client.api.timeout)
+        return run(**kwargs)
+
+    monkeypatch.setattr(client.containers, "run", run_recording_timeout)
+
+    _reconcile_local_clickhouse(settings)
+
+    docker_factory.assert_called_once_with(timeout=10)
+    assert client.ping_timeout == 10
+    assert run_timeouts == [120]
+
+
+def _set_api_timeout(client: FakeDockerClient, timeout: float) -> FakeDockerClient:
+    client.api.timeout = timeout
+    return client
 
 
 def test_reconcile_closes_client_when_docker_ping_fails(

@@ -3,7 +3,7 @@
 
 # Hugging Face dataset conversion
 
-Run from **nemo-helix** git root: `uv run python …` (the workspace environment has `datasets` and `huggingface_hub`).
+Run the Python below with an interpreter that has `datasets` and `huggingface_hub`, for example `uv run --no-project --with datasets --with huggingface_hub python <script>`. No repository checkout is needed.
 
 ## Chat-template check
 
@@ -64,12 +64,12 @@ if len(rows) < 2:
 random.Random(42).shuffle(rows)
 n_test = min(500, max(1, len(rows) // 10))
 splits = {
-    Path("/tmp/train-data/train.jsonl"): [train_format(row) for row in rows[n_test:]],
+    Path(f"/tmp/{DATASET_NAME}/train.jsonl"): [train_format(row) for row in rows[n_test:]],
     # CHAT rows whatever the training shape: the eval reads item.messages. Own directory and fileset.
-    Path("/tmp/test-data/test.jsonl"): rows[:n_test],
+    Path(f"/tmp/{DATASET_NAME}-test/test.jsonl"): rows[:n_test],
 }
 if "validation" in ds:
-    splits[Path("/tmp/train-data/validation.jsonl")] = [train_format(to_chat(ex)) for ex in ds["validation"]]
+    splits[Path(f"/tmp/{DATASET_NAME}/validation.jsonl")] = [train_format(to_chat(ex)) for ex in ds["validation"]]
 for path, rows in splits.items():
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w") as f:
@@ -77,7 +77,7 @@ for path, rows in splits.items():
             f.write(json.dumps(row) + "\n")
 ```
 
-Then upload `/tmp/train-data/` to the dataset fileset and `/tmp/test-data/test.jsonl` to `<DATASET_NAME>-test` (`SKILL.md` § **Workflow** step 2). Validate with `nemo files list <DATASET_NAME> --workspace default`.
+The fileset name comes from the directory name, so the directories are `/tmp/<DATASET_NAME>/` (train, validation) and `/tmp/<DATASET_NAME>-test/` (test). Upload the test split with `nemo customization --upload-dataset /tmp/<DATASET_NAME>-test`; the training directory goes up at submit with `--upload-dataset /tmp/<DATASET_NAME>` (`SKILL.md` § **Workflow**). To upload by hand instead, see `references/in-depth-workflow.md` step 2.
 
 ## Image rows
 
@@ -86,12 +86,15 @@ When a source row has an image, write the image next to the JSONL and emit a par
 Automodel does not convert the Hugging Face dataset. Upload one directory that is already this shape. For CORD-v2, run the helper and upload the directory it writes. That fileset holds `train/` and `validation/`:
 
 ```bash
+# Run from this skill's directory, or give the script's full path.
 uv run --no-project --with datasets --with pillow \
-  plugins/nemo-customizer/src/nemo_customizer/skills/nemo-customizer/scripts/import_cord.py \
+  scripts/import_cord.py \
   --output /tmp/cord-v2
 nemo files filesets create cord-v2 --workspace default --purpose dataset
-nemo files upload /tmp/cord-v2 cord-v2 --workspace default
+nemo files upload /tmp/cord-v2/ cord-v2 --workspace default
 ```
+
+Keep the trailing slash on the upload source, here and for the finance directories below. Without it, `nemo files upload` puts the files under `cord-v2/` in the fileset, and the fileset-relative image urls no longer resolve.
 
 `cord-v2` contains `train/train.jsonl` and `validation/validation.jsonl`, each with `images/` beside the JSONL. Image urls are fileset-relative (`train/images/00000.png`, `validation/images/00000.png`). Automodel selects training files from `train/` and validation files from `validation/`. Job JSON names this one fileset. The Evaluator scores `validation/validation.jsonl` in it: that official validation file is CORD's frozen split, and the script does not write `test.jsonl`. That is an exception to the own-fileset test-split rule (`post-training-eval.md`): the scored file lives in the training fileset because CORD has no separate test split.
 
@@ -139,8 +142,8 @@ random.Random(42).shuffle(train_examples)
 n_test = min(500, max(1, len(train_examples) // 10))
 held_out, train_examples = train_examples[:n_test], train_examples[n_test:]
 
-train_images = Path("/tmp/train-data/images")
-test_images = Path("/tmp/test-data/images")
+train_images = Path(f"/tmp/{DATASET_NAME}/images")
+test_images = Path(f"/tmp/{DATASET_NAME}-test/images")
 train_images.mkdir(parents=True, exist_ok=True)
 test_images.mkdir(parents=True, exist_ok=True)
 
@@ -149,13 +152,13 @@ def write_jsonl(path, examples, split, images_dir):
         for index, ex in enumerate(examples):
             f.write(json.dumps(image_row(ex, split, index, images_dir)) + "\n")
 
-write_jsonl(Path("/tmp/train-data/train.jsonl"), train_examples, "train", train_images)
-write_jsonl(Path("/tmp/test-data/test.jsonl"), held_out, "test", test_images)
+write_jsonl(Path(f"/tmp/{DATASET_NAME}/train.jsonl"), train_examples, "train", train_images)
+write_jsonl(Path(f"/tmp/{DATASET_NAME}-test/test.jsonl"), held_out, "test", test_images)
 if "validation" in ds:
-    write_jsonl(Path("/tmp/train-data/validation.jsonl"), ds["validation"], "validation", train_images)
+    write_jsonl(Path(f"/tmp/{DATASET_NAME}/validation.jsonl"), ds["validation"], "validation", train_images)
 ```
 
-Each `image_url.url` is that relative path, or a base64 `data:` URL when the bytes stay inline (PNG, JPEG, GIF or WebP, at most 25 MiB; `dataset-formats.md` § **Image rows**). A row with several images gets one `image_url` part per image, then the text part. Upload `/tmp/train-data/` to the dataset fileset and `/tmp/test-data/` to `<DATASET_NAME>-test`. Each directory holds its JSONL and `images/`. Validate with `nemo files list <DATASET_NAME> --workspace default`.
+Each `image_url.url` is that relative path, or a base64 `data:` URL when the bytes stay inline (PNG, JPEG, GIF or WebP, at most 25 MiB; `dataset-formats.md` § **Image rows**). A row with several images gets one `image_url` part per image, then the text part. Upload `/tmp/<DATASET_NAME>/` to the dataset fileset and `/tmp/<DATASET_NAME>-test/` to `<DATASET_NAME>-test`, with the trailing slash (`nemo files upload /tmp/<DATASET_NAME>/ <DATASET_NAME>`). Each directory holds its JSONL and `images/`. `DATASET_NAME` is the one the text script above sets. Validate with `nemo files list <DATASET_NAME> --workspace default`.
 
 A Gym row that needs an image uses Responses API parts on `responses_create_params.input[].content`: `{type: input_image, image_url: "<string>"}` followed by `{type: input_text, text}`. A string `content` stays one text part. The automodel fileset stays `{type: image_url, image_url: {url}}`. See the **nemo-gym-environments** skill, `references/rollout-rows.md`.
 

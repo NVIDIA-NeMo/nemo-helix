@@ -38,6 +38,87 @@ const basePlugins = {
   'react-hooks': hooksPlugin,
 };
 
+const baseRestrictedSyntax = [
+  {
+    selector:
+      "JSXAttribute[value.type='JSXExpressionContainer'][value.expression.type='Literal'][value.expression.value=true]",
+    message: "Omit the explicit '={true}'; use shorthand boolean JSX attribute instead.",
+  },
+  {
+    selector: "JSXAttribute[name.name='style']",
+    message: "Avoid inline 'style'; use Tailwind utility classes or KUI component props.",
+  },
+  // import.meta.env in any form, not just VITE_* reads. Named members such as import.meta.url and
+  // import.meta.glob stay allowed.
+  ...[
+    // import.meta.env
+    "MemberExpression[object.type='MetaProperty'][property.name='env']",
+    // import.meta['env'], import.meta[key]
+    "MemberExpression[object.type='MetaProperty'][computed=true]",
+    // import.meta on its own: const { env } = import.meta, const meta = import.meta
+    "MetaProperty[meta.name='import']:not(MemberExpression > MetaProperty)",
+  ].map((selector) => ({
+    selector,
+    message:
+      "Don't use import.meta.env; read settings through '@nemo/runtime-config' (readEnv, readBaseUrl), adding an explicit helper there for any other value. import.meta.env only sees the build env, not the deployment's settings.",
+  })),
+];
+
+const dangerMenuItemMessage =
+  'Red menu items are reserved for cancel, delete and remove. Pass the action as `cancelAction` or `deleteAction` on ActionsMenu or QuickActionsMenuRoot instead of setting `danger`.';
+
+const deleteActionRestrictedSyntax = [
+  {
+    selector: "ObjectExpression:has(> Property[key.name='onSelect']) > Property[key.name='danger']",
+    message: dangerMenuItemMessage,
+  },
+  {
+    selector: "JSXOpeningElement[name.name=/^(Dropdown|Menu)/] > JSXAttribute[name.name='danger']",
+    message: dangerMenuItemMessage,
+  },
+  {
+    selector:
+      "ArrayExpression > ObjectExpression:has(> Property[key.name='onSelect']) > Property[key.name=/^(label|children)$/]:matches([value.value=/^(Delete|Remove)\\b/], [value.quasis.0.value.raw=/^(Delete|Remove)\\b/])",
+    message:
+      'Delete and Remove menu items go in the `deleteAction` prop of ActionsMenu or QuickActionsMenuRoot, which renders them last, in red, below a divider. For DataView rows, render QuickActionsMenuRoot from the rowActionsColumn `cell` (see SafeSynthesizerJobsDataView) and confirm with DeleteConfirmationModal.',
+  },
+  {
+    selector:
+      "ArrayExpression > ObjectExpression:has(> Property[key.name='onSelect']) > Property[key.name=/^(label|children)$/]:matches([value.value=/^Cancel\\b/], [value.quasis.0.value.raw=/^Cancel\\b/])",
+    message:
+      'Cancel menu items go in the `cancelAction` prop of ActionsMenu or QuickActionsMenuRoot, which renders them in red, below a divider and above Delete. Confirm with CancelConfirmationModal.',
+  },
+];
+
+// A row that opens a page should name the page, so hovering the row can prefetch its code. Tables
+// that also pass a `get…Href` prop (getRowHref, getModelHref) already name it.
+const rowLinkRestrictedSyntax = [
+  {
+    selector:
+      "JSXOpeningElement:not(:has(> JSXAttribute[name.name=/^get\\w*Href$/])) > JSXAttribute[name.name='onRowClick'] CallExpression[callee.name=/^(navigate|openRow)$/]",
+    message:
+      'A row that opens a page should use `useRowLinks((row) => href)` from @nemo/common/src/hooks/useRowNavigation and spread the result onto the data view, so hovering the row prefetches the page and Cmd-click opens a new tab. If the click does more than open the page, keep onRowClick and also pass `getRowHref`.',
+  },
+];
+
+const deleteModalRestrictedSyntax = [
+  {
+    selector:
+      "JSXOpeningElement[name.name=/Modal$/]:not([name.name='DeleteConfirmationModal']) > JSXAttribute[name.name=/^(title|slotHeading|submitButtonText)$/]:matches([value.value=/^(Delete|Remove)\\b/], [value.expression.value=/^(Delete|Remove)\\b/], [value.expression.quasis.0.value.raw=/^(Delete|Remove)\\b/])",
+    message:
+      'Confirm a delete or remove with DeleteConfirmationModal, passing `entity`, `ids` and a one-sentence `description`. It generates the heading, button and toasts.',
+  },
+];
+
+const cancelModalRestrictedSyntax = [
+  {
+    selector:
+      "JSXOpeningElement[name.name=/Modal$/]:not([name.name='CancelConfirmationModal']) > JSXAttribute[name.name=/^(title|slotHeading|submitButtonText)$/]:matches([value.value=/^Cancel\\b/], [value.expression.value=/^Cancel\\b/], [value.expression.quasis.0.value.raw=/^Cancel\\b/])",
+    message:
+      'Confirm a cancel with CancelConfirmationModal, passing `entity`, `id` and a one-sentence `description`. It generates the heading and button.',
+  },
+];
+
 const baseRules = {
   ...hooksPlugin.configs.recommended.rules,
   '@stylistic/padding-line-between-statements': [
@@ -72,7 +153,7 @@ const baseRules = {
   'import/order': [
     'error',
     {
-      'newlines-between': 'always', // or "never" or "always-and-inside-groups"
+      'newlines-between': 'always',
       groups: [['builtin', 'external'], 'internal', ['parent', 'sibling', 'index']],
       pathGroups: [
         {
@@ -94,23 +175,14 @@ const baseRules = {
   '@stylistic/jsx-curly-brace-presence': ['error', { props: 'never', children: 'never' }],
   'no-restricted-syntax': [
     'error',
-    {
-      selector:
-        "JSXAttribute[value.type='JSXExpressionContainer'][value.expression.type='Literal'][value.expression.value=true]",
-      message: "Omit the explicit '={true}'; use shorthand boolean JSX attribute instead.",
-    },
-    {
-      selector: "JSXAttribute[name.name='css']",
-      message: "Avoid the 'css' prop; use styled components or CSS modules.",
-    },
-    {
-      selector: "JSXAttribute[name.name='style']",
-      message: "Avoid inline 'style'; use styled components or CSS modules.",
-    },
+    ...baseRestrictedSyntax,
+    ...deleteActionRestrictedSyntax,
+    ...deleteModalRestrictedSyntax,
+    ...cancelModalRestrictedSyntax,
+    ...rowLinkRestrictedSyntax,
   ],
 };
 
-// Path aliases only (`@studio/*`, `@nemo/common/src/*`); relative imports, including siblings, are banned
 const relativeImportPattern = {
   regex: '^\\.{1,2}(?:/|$)',
   message: 'Use the @studio/* or @nemo/common/src/* alias instead of a relative import.',
@@ -121,6 +193,13 @@ const vitestImportPath = {
   message:
     "Do not import runtime values from 'vitest'. Test APIs are exposed as globals via `globals: true` in the shared vitest config (vi, describe, it, expect, beforeEach, afterEach). Type-only imports (e.g. `import type { Mock } from 'vitest'`) are allowed.",
   allowTypeImports: true,
+};
+
+const routerLinkImportPath = {
+  name: 'react-router',
+  importNames: ['Link', 'NavLink'],
+  message:
+    "Import Link and NavLink from '@nemo/common/src/components/PrefetchLink' instead. They load the page's code when the link is hovered or focused.",
 };
 
 const ignores = [
@@ -136,7 +215,6 @@ const ignores = [
 ];
 
 export default [
-  // Top level ignores defines files that are never parsed across all configs. A config can define its own ignores.
   {
     ignores,
   },
@@ -149,16 +227,19 @@ export default [
     },
   },
   {
+    rules: {
+      curly: ['error', 'all'],
+    },
+  },
+  {
     ...reactRefresh.configs.vite,
     files: ['packages/studio/**/*.{jsx,tsx}'],
   },
   ...tseslint.configs.recommended,
-  // Handles root directory
   {
     files: ['*'],
     languageOptions: baseLanguageOptions,
   },
-  // Handles common
   {
     files: [`${pathPrefix}packages/common/**/*.ts`, `${pathPrefix}packages/common/**/*.tsx`],
     plugins: {
@@ -168,11 +249,13 @@ export default [
     rules: {
       ...baseRules,
       'import/no-default-export': 'error',
-      'no-restricted-imports': ['error', { patterns: [relativeImportPattern] }],
+      'no-restricted-imports': [
+        'error',
+        { paths: [routerLinkImportPath], patterns: [relativeImportPattern] },
+      ],
     },
     languageOptions: baseLanguageOptions,
   },
-  // Handles UI
   {
     files: [`${pathPrefix}packages/studio/**/*.ts`, `${pathPrefix}packages/studio/**/*.tsx`],
     plugins: {
@@ -186,11 +269,13 @@ export default [
       ...baseRules,
       'import/no-default-export': 'error',
       'no-console': 'error',
-      'no-restricted-imports': ['error', { patterns: [relativeImportPattern] }],
+      'no-restricted-imports': [
+        'error',
+        { paths: [routerLinkImportPath], patterns: [relativeImportPattern] },
+      ],
     },
     languageOptions: baseLanguageOptions,
   },
-  // Enforce *.test.* filename convention across all test trees (src/, e2e-tests/, orval/, etc.)
   {
     files: [`${pathPrefix}**/*.{test,spec}.{js,jsx,ts,tsx}`],
     plugins: { vitest },
@@ -198,7 +283,7 @@ export default [
       'vitest/consistent-test-filename': ['error', { pattern: '.*\\.test\\.[jt]sx?$' }],
     },
   },
-  // Vitest + Testing Library rules — scoped to src/ only (e2e tests use Playwright's test(), not it())
+  // Scoped to src/ because e2e tests use Playwright's test(), not it()
   {
     files: [`${pathPrefix}**/src/**/*.{test,spec}.{js,jsx,ts,tsx}`],
     plugins: {
@@ -210,6 +295,18 @@ export default [
       'vitest/consistent-test-it': ['error', { fn: 'it' }],
       'testing-library/no-debugging-utils': 'error',
       'no-restricted-imports': ['error', { paths: [vitestImportPath] }],
+    },
+  },
+  // The prefetching links wrap React Router's own. The side nav's rows prefetch through their own
+  // `prefetch`, so they keep the plain NavLink. Shared test helpers mock `react-router` as a whole.
+  {
+    files: [
+      `${pathPrefix}packages/common/src/components/PrefetchLink/index.tsx`,
+      `${pathPrefix}packages/studio/src/components/Layouts/NavigationDrawer/**/*.tsx`,
+      `${pathPrefix}packages/studio/src/tests/**/*.{ts,tsx}`,
+    ],
+    rules: {
+      'no-restricted-imports': ['error', { patterns: [relativeImportPattern] }],
     },
   },
   // Re-merge the alias rule into common/studio tests, since the block above replaces no-restricted-imports
@@ -228,6 +325,23 @@ export default [
     rules: {
       ...baseRules,
       'import/no-default-export': 'off',
+    },
+  },
+  {
+    files: [`${pathPrefix}packages/common/src/components/ActionsMenu/index.tsx`],
+    rules: {
+      'no-restricted-syntax': ['error', ...baseRestrictedSyntax],
+    },
+  },
+  {
+    files: [`${pathPrefix}packages/common/src/components/CancelConfirmationModal/index.tsx`],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        ...baseRestrictedSyntax,
+        ...deleteActionRestrictedSyntax,
+        ...deleteModalRestrictedSyntax,
+      ],
     },
   },
 ];

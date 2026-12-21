@@ -34,7 +34,9 @@ export function useBulkDownload(options: UseBulkDownloadOptions): UseBulkDownloa
   const downloadOne = useCallback(
     async (path: string): Promise<boolean> => {
       const arrayBuffer = await downloadAsArrayBuffer({ workspace, datasetName, path });
-      if (!arrayBuffer) return false;
+      if (!arrayBuffer) {
+        return false;
+      }
       triggerDownload(arrayBuffer, getFileNameFromPath(path));
       return true;
     },
@@ -43,7 +45,9 @@ export function useBulkDownload(options: UseBulkDownloadOptions): UseBulkDownloa
 
   const handleBulkDownload = useCallback(
     async (files: FileSystemFile[]) => {
-      if (files.length === 0) return;
+      if (files.length === 0) {
+        return;
+      }
 
       setIsDownloading(true);
       const toastId = toast.workingWithId(

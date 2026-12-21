@@ -5,6 +5,7 @@ import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
 import { IconError } from '@nemo/icons/icons';
 import { PageHeader, Stack, StatusMessage } from '@nvidia/foundations-react-core';
 import { NoSpanSelected } from '@studio/components/IntakeDetail/NoSpanSelected';
+import { SessionDeleteButton } from '@studio/components/IntakeDetail/SessionDeleteButton';
 import { TraceDetailLayout } from '@studio/components/IntakeDetail/TraceDetailLayout';
 import { TraceSpanTree } from '@studio/components/IntakeDetail/TraceDetailSpanTree';
 import {
@@ -25,7 +26,11 @@ import {
   useBreadcrumbs,
 } from '@studio/providers/breadcrumbs/useBreadcrumbs';
 import { QUERY_PARAMETERS } from '@studio/routes/constants';
-import { getIntakeSessionRoute, getIntakeTracesRoute } from '@studio/routes/utils';
+import {
+  getAgentsListRoute,
+  getIntakeSessionRoute,
+  getIntakeTracesRoute,
+} from '@studio/routes/utils';
 import { getTraceDisplayName, type SessionTrajectory } from '@studio/util/intakeTelemetry';
 import { type FC, type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router';
@@ -86,12 +91,22 @@ export const SessionDetailView: FC<SessionDetailViewProps> = ({
       ? `Trace ${selectedTrajectory ? getTraceDisplayName(selectedTrajectory.trace) : traceId}`
       : sessionTitle;
   const sessionHref = getSessionHref(sessionId);
+  // Traces live on their agent's page, so the way back needs the agent the session's traces carry.
+  const agentName = trajectories.find(({ trace }) => trace.agent_name)?.trace.agent_name;
   const baseBreadcrumbs = useMemo(
     () =>
       routeContext?.kind === 'evaluation'
         ? routeContext.parentBreadcrumbs
-        : [{ slotLabel: 'Trace runs', href: getIntakeTracesRoute(workspace) }],
-    [routeContext, workspace]
+        : agentName
+          ? [
+              {
+                slotLabel: 'Trace runs',
+                href: getIntakeTracesRoute(workspace, { agentName }),
+                preserveQuery: true,
+              },
+            ]
+          : [{ slotLabel: 'Agents', href: getAgentsListRoute(workspace) }],
+    [agentName, routeContext, workspace]
   );
   const traceParentBreadcrumbs = useMemo(
     () => [...baseBreadcrumbs, { slotLabel: sessionTitle, href: sessionHref }],
@@ -100,11 +115,15 @@ export const SessionDetailView: FC<SessionDetailViewProps> = ({
   const { setBreadcrumbs } = useBreadcrumbs();
 
   useEffect(() => {
-    if (!traceId) setBreadcrumbs([...baseBreadcrumbs, { slotLabel: sessionTitle }]);
+    if (!traceId) {
+      setBreadcrumbs([...baseBreadcrumbs, { slotLabel: sessionTitle }]);
+    }
   }, [baseBreadcrumbs, setBreadcrumbs, sessionTitle, traceId]);
 
   useEffect(() => {
-    if (traceId || !linkedSpanId) return;
+    if (traceId || !linkedSpanId) {
+      return;
+    }
     setSearchParams(
       (previous) => {
         const next = new URLSearchParams(previous);
@@ -150,10 +169,12 @@ export const SessionDetailView: FC<SessionDetailViewProps> = ({
 
   if (sessionError?.response?.status === 404) {
     return (
-      <NotFound
-        subheader="Session Not Found"
-        message="The session does not exist or you do not have permission to view it."
-      />
+      <Stack padding="density-2xl" gap="density-lg">
+        <NotFound
+          subheader="Session Not Found"
+          message="The session does not exist or you do not have permission to view it."
+        />
+      </Stack>
     );
   }
 
@@ -174,7 +195,9 @@ export const SessionDetailView: FC<SessionDetailViewProps> = ({
     );
   }
 
-  if (!session) return null;
+  if (!session) {
+    return null;
+  }
 
   const traceView = (
     <Stack gap="density-2xl" className="min-w-0">
@@ -244,11 +267,23 @@ export const SessionDetailView: FC<SessionDetailViewProps> = ({
 
   return (
     <AccessibleTitle title={title}>
-      <Stack gap="density-2xl" padding="density-2xl" className="h-full overflow-auto">
+      <Stack gap="density-2xl" padding="density-2xl">
         <PageHeader
           className="p-0"
           slotHeading={title}
-          slotActions={routeContext?.kind === 'evaluation' ? routeContext.headerActions : undefined}
+          slotActions={
+            <Stack direction="row" gap="density-sm">
+              {routeContext?.kind === 'evaluation' ? routeContext.headerActions : null}
+              {routeContext?.kind !== 'evaluation' && (
+                <SessionDeleteButton
+                  key={[workspace, sessionId].join('/')}
+                  workspace={workspace}
+                  sessionId={sessionId}
+                  agentName={agentName}
+                />
+              )}
+            </Stack>
+          }
         />
         {routeContext?.kind === 'evaluation' && routeContext.renderBody
           ? routeContext.renderBody({ trajectories, traceView })

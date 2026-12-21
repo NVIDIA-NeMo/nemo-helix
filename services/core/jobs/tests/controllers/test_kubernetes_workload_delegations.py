@@ -2,13 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import datetime
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import MagicMock, patch
 
 import pytest
 from kubernetes import client
+from nemo_helix_plugin.jobs.spec import HelixJobEnvironmentVariable, HelixJobSecretEnvironmentVariableRef
 from nhx.common.auth import AuthContext
 from nhx.common.auth.workload_delegations import (
     KUBERNETES_POD_UID_REFERENCE_NAME,
+    WorkloadDelegationAlreadyActiveError,
     WorkloadDelegationConflictError,
     reference_delegation_name,
 )
@@ -90,6 +94,21 @@ def _expected_name(bound_reference_value: str = "pod-uid-123") -> str:
 
 
 def test_manager_registers_pod_uid_bound_delegation(test_step_pending_with_auth_context):
+    test_step_pending_with_auth_context.job_id = "immutable-job-id"
+    test_step_pending_with_auth_context.step_spec.environment = [
+        HelixJobEnvironmentVariable(name="KEY", from_secret=HelixJobSecretEnvironmentVariableRef(name="key")),
+        HelixJobEnvironmentVariable(name="PLAIN", value="1"),
+    ]
+    test_step_pending_with_auth_context.step_spec.secret_refs = ["team/shared", "default/key"]
+    test_step_pending_with_auth_context.step_spec.secret_ids = {
+        "team/shared": "secret-shared",
+        "default/key": "secret-key",
+    }
+    # A creator can't grant its own Secrets: the controller replaces any it set.
+    test_step_pending_with_auth_context.auth_context.service_attributes = {
+        "evals": {"build": "b-1"},
+        "secrets": {"readable": {"other/forged": None}},
+    }
     core_v1 = MagicMock()
     core_v1.list_namespaced_pod.return_value = client.V1PodList(items=[_pod("pod-uid-123")])
     register = MagicMock()
@@ -114,11 +133,17 @@ def test_manager_registers_pod_uid_bound_delegation(test_step_pending_with_auth_
     assert delegation.workload_id == "test-job-id"
     assert delegation.workload_generation == "test-job-attempt-id/test-step-id/pod-uid-123"
     assert delegation.job_id == "test-job-id"
+    assert delegation.job_uid == "immutable-job-id"
     assert delegation.attempt_id == "test-job-attempt-id"
     assert delegation.step_id == "test-step-id"
-    assert delegation.auth_context == AuthContext.model_validate(
+    expected_context = AuthContext.model_validate(
         test_step_pending_with_auth_context.auth_context.model_dump(mode="python", exclude_none=True)
     )
+    expected_context.service_attributes = {
+        "evals": {"build": "b-1"},
+        "secrets": {"readable": {"default/key": "secret-key", "team/shared": "secret-shared"}},
+    }
+    assert delegation.auth_context == expected_context
     assert delegation.expires_at > datetime.datetime.now(datetime.timezone.utc)
 
 
@@ -180,7 +205,7 @@ def test_manager_skips_work_when_step_has_no_auth_context(test_step_pending):
 def test_manager_treats_conflict_as_success_and_records_delegation(test_step_pending_with_auth_context):
     core_v1 = MagicMock()
     core_v1.list_namespaced_pod.return_value = client.V1PodList(items=[_pod("pod-uid-123")])
-    register = MagicMock(side_effect=WorkloadDelegationConflictError("already exists"))
+    register = MagicMock(side_effect=WorkloadDelegationAlreadyActiveError("already exists"))
     manager = _manager(core_v1=core_v1, register=register)
     target = _target()
 
@@ -196,10 +221,13 @@ def test_manager_treats_conflict_as_success_and_records_delegation(test_step_pen
     assert manager._delegations_by_target_key == {f"{target.namespace}/{target.name}": {_expected_name()}}
 
 
-def test_manager_retries_failed_registration_on_next_ensure(test_step_pending_with_auth_context):
+@pytest.mark.parametrize(
+    "failure", [RuntimeError("store offline"), WorkloadDelegationConflictError("registration raced")]
+)
+def test_manager_retries_failed_registration_on_next_ensure(test_step_pending_with_auth_context, failure: Exception):
     core_v1 = MagicMock()
     core_v1.list_namespaced_pod.return_value = client.V1PodList(items=[_pod("pod-uid-123")])
-    register = MagicMock(side_effect=[RuntimeError("store offline"), None])
+    register = MagicMock(side_effect=[failure, None])
     manager = _manager(core_v1=core_v1, register=register)
     target = _target()
 
@@ -294,3 +322,89 @@ def test_manager_can_revoke_by_key_after_native_job_object_is_gone():
     revoke.assert_called_once_with("ref:recorded-delegation")
     core_v1.list_namespaced_pod.assert_not_called()
     assert target_key not in manager._delegations_by_target_key
+
+
+def test_manager_concurrent_revoke_does_not_clobber_concurrent_ensure(test_step_pending_with_auth_context):
+    """A revoke snapshotting an older delegation must not wipe out a Pod UID registered concurrently."""
+    core_v1 = MagicMock()
+    core_v1.list_namespaced_pod.return_value = client.V1PodList(items=[_pod("pod-uid-new")])
+    target = _target()
+    target_key = f"{target.namespace}/{target.name}"
+
+    revoke_in_flight = threading.Barrier(2, timeout=5)
+    ensure_done = threading.Event()
+
+    def slow_revoke(_name: str) -> None:
+        # Pause mid-revoke so ensure_for_target registers pod-uid-new before _revoke_names commits.
+        revoke_in_flight.wait()
+        assert ensure_done.wait(timeout=5)
+
+    def register_and_wait(_delegation) -> None:
+        revoke_in_flight.wait()
+
+    manager = _manager(
+        core_v1=core_v1,
+        register=MagicMock(side_effect=register_and_wait),
+        revoke=MagicMock(side_effect=slow_revoke),
+    )
+    manager._delegations_by_target_key[target_key] = {"ref:old"}
+
+    def run_ensure() -> bool:
+        try:
+            return manager.ensure_for_target(test_step_pending_with_auth_context, target)
+        finally:
+            ensure_done.set()
+
+    with patch(
+        "nhx.core.jobs.controllers.backends.kubernetes.workload_delegations."
+        "is_workload_identity_token_exchange_enabled",
+        return_value=True,
+    ):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            revoke_future = pool.submit(manager.revoke_for_target, target)
+            ensure_future = pool.submit(run_ensure)
+            revoke_future.result(timeout=5)
+            assert ensure_future.result(timeout=5) is True
+
+    assert manager._delegations_by_target_key == {target_key: {_expected_name("pod-uid-new")}}
+
+
+def test_manager_allows_parallel_ensure_rpcs_across_targets(test_step_pending_with_auth_context):
+    """Network calls in ensure_for_target must not serialize behind the internal dict lock."""
+    barrier = threading.Barrier(4, timeout=5)
+
+    def list_pods(namespace: str, **kwargs):
+        selector = kwargs.get("label_selector", "")
+        uid = f"pod-for-{selector}"
+        return client.V1PodList(items=[_pod(uid)])
+
+    def parallel_register(_delegation) -> None:
+        # All 4 threads must reach register() concurrently; holding self._lock across RPCs would deadlock here.
+        barrier.wait()
+
+    core_v1 = MagicMock()
+    core_v1.list_namespaced_pod.side_effect = list_pods
+    manager = _manager(core_v1=core_v1, register=MagicMock(side_effect=parallel_register))
+
+    targets = [
+        KubernetesPodBoundWorkloadDelegationTarget(
+            namespace="test-namespace",
+            name=f"job-{i}",
+            labels={**_target().labels, JOB_STEP_ID_LABEL: f"step-{i}"},
+            service_account_name="default",
+        )
+        for i in range(4)
+    ]
+
+    with patch(
+        "nhx.core.jobs.controllers.backends.kubernetes.workload_delegations."
+        "is_workload_identity_token_exchange_enabled",
+        return_value=True,
+    ):
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(
+                pool.map(lambda t: manager.ensure_for_target(test_step_pending_with_auth_context, t), targets)
+            )
+
+    assert results == [True, True, True, True]
+    assert len(manager._delegations_by_target_key) == 4

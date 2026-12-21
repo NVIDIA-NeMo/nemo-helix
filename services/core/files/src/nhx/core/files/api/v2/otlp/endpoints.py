@@ -8,14 +8,16 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from nemo_helix_plugin.client.client import AsyncNemoClient
+from nemo_helix_plugin.jobs.types import job_artifact_base_path
 from nhx.common.auth import AuthClient, get_auth_client
-from nhx.common.entities.client import (
-    EntityClient,
-)
+from nhx.common.auth.client import JobLogScope
+from nhx.common.entities.client import EntityClient, EntityNotFoundError
 from nhx.common.jobs.schemas import HelixJobLogPage, InvalidPageCursorError
 from nhx.common.service.dependencies import get_entity_client, get_nemo_client
 from nhx.core.files.api.endpoint_helpers import (
+    HTTP_EXCEPTION_DETAIL,
     get_fileset,
+    require_writable_storage,
     resolve_storage_secrets_for_user,
 )
 from nhx.core.files.api.v2.otlp.schemas import (
@@ -28,11 +30,14 @@ from nhx.core.files.api.v2.otlp.schemas import (
 )
 from nhx.core.files.app.backends import storage_impl_factory
 from nhx.core.files.app.log_storage import LogEntry, LogStorage, dep_log_storage
+from nhx.core.files.entities import Fileset, JobArtifactOwner, JobLogAttempt
 from nhx.core.files.exceptions import InvalidFilterError, InvalidPathError
 from opentelemetry.proto.collector.logs.v1 import logs_service_pb2
 from pydantic import BaseModel, Field
 from starlette.status import (
     HTTP_200_OK,
+    HTTP_403_FORBIDDEN,
+    HTTP_409_CONFLICT,
 )
 
 logger = logging.getLogger(__name__)
@@ -144,11 +149,51 @@ async def query_otlp_logs(
         raise HTTPException(status_code=500, detail="Internal error processing query request")
 
 
+async def _get_job_log_destination(
+    entity_store: EntityClient,
+    scope: JobLogScope,
+    workspace: str,
+    name: str,
+    artifact_base_path: str | None,
+) -> tuple[Fileset, str]:
+    denied = HTTPException(HTTP_403_FORBIDDEN, detail="Log destination does not belong to this Job attempt")
+    if scope.workspace != workspace:
+        raise denied
+
+    # The signed attempt identifies the stored Job. Never use request fields
+    # to decide which Job's fileset the Files service should open.
+    entities = entity_store.as_service("files", internal=True)
+    try:
+        attempt = await entities.get_by_id(JobLogAttempt, scope.attempt_id)
+        if attempt.workspace != workspace:
+            raise denied
+        job = await entities.get_by_id(JobArtifactOwner, attempt.job)
+    except EntityNotFoundError as exc:
+        raise denied from exc
+    if (
+        job.workspace != workspace
+        or name != job.fileset
+        or artifact_base_path != job_artifact_base_path(job.name, job.output_location)
+    ):
+        raise denied
+
+    fileset = await get_fileset(workspace, name, entities)
+    if job.fileset_id is not None and fileset.id != job.fileset_id:
+        raise denied
+    return fileset, job.id if job.parent is not None else job.name
+
+
 @router.post(
     "/v2/workspaces/{workspace}/filesets/{name}/otlp/v1/logs",
     summary="Upload OTLP Logs to Fileset",
     response_model=OtelExportLogsServiceResponse,
     status_code=HTTP_200_OK,
+    responses={
+        HTTP_409_CONFLICT: {
+            "description": "Fileset storage is read-only",
+            **HTTP_EXCEPTION_DETAIL,
+        }
+    },
 )
 async def upload_otlp_logs(
     workspace: str,
@@ -165,6 +210,7 @@ async def upload_otlp_logs(
     Upload OTLP logs to a specified fileset in JSON or Protobuf format.
 
     Supports both application/json and application/x-protobuf content types.
+    Read-only storage returns HTTP 409 before reading the request body.
     """
 
     logger.debug(
@@ -172,8 +218,18 @@ async def upload_otlp_logs(
         name,
         workspace,
     )
-    fileset = await get_fileset(workspace, name, entity_store)
-    secrets = await resolve_storage_secrets_for_user(fileset.storage, workspace, client, auth_client)
+    job_scope = auth_client.workload_job_log_scope if auth_client.auth_enabled else None
+    expected_job = None
+    if job_scope is None:
+        fileset = await get_fileset(workspace, name, entity_store)
+    else:
+        fileset, expected_job = await _get_job_log_destination(
+            entity_store, job_scope, workspace, name, artifact_base_path
+        )
+    require_writable_storage(fileset.storage)
+    secrets = {}
+    if job_scope is None or fileset.storage.get_secret_references():
+        secrets = await resolve_storage_secrets_for_user(fileset.storage, workspace, client, auth_client)
     storage = storage_impl_factory(fileset.storage, secrets)
 
     # Parse request based on content type
@@ -196,6 +252,13 @@ async def upload_otlp_logs(
         except Exception as e:
             logger.error(f"Failed to parse JSON request: {str(e)}")
             raise HTTPException(status_code=400, detail=f"Invalid JSON format: {str(e)}")
+
+    if job_scope is not None and any(
+        get_resource_attribute(batch, "job") != expected_job
+        or get_resource_attribute(batch, "job_attempt") != job_scope.attempt_id
+        for batch in request.resourceLogs
+    ):
+        raise HTTPException(HTTP_403_FORBIDDEN, detail="Log attributes do not match this Job attempt")
 
     try:
         log_entries: list[LogEntry] = []

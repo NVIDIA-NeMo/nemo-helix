@@ -81,6 +81,14 @@ class TasksetRunPlan(BaseModel):
         )
     )
     workspace: str = Field(description="Workspace that owns the run, its plan fileset, and its task Jobs.")
+    submitted_by: str | None = Field(
+        default=None,
+        description=(
+            "Principal ID of the caller whose submit was accepted, so the plan shows who chose its sandbox "
+            "profile (sandbox_policy.restricted says whether that needed a grant). None in plans stored "
+            "before the field existed."
+        ),
+    )
     taskset_ref: str = Field(
         description=(
             "Taskset revision pinned at submit (workspace/name#revision, for example default/sort-suite#3), "
@@ -158,6 +166,8 @@ class TasksetBundleSpec(BaseModel):
     workspace: str
     plan_ref: str
     plan_digest: str
+    # Adoption compares both the stored Job spec and compiled step config with the original payload.
+    frozen_tasks_digest: str | None = Field(default=None, exclude_if=lambda value: value is None)
     accepted: list[AcceptedTaskOutput] = Field(min_length=1, description="Sorted by task_index.")
     started_at: datetime = Field(description="The run's accepted_at.")
     finished_at: datetime = Field(description="When the newest accepted task Job last changed.")

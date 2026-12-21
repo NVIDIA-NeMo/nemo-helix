@@ -5,7 +5,7 @@
 
 Translates the :class:`~nemo_agents_plugin.runner.backend.RunnerBackend` interface into
 nemo-deployments ``Deployment`` / ``DeploymentConfig`` entity operations. The deployments
-controller reconciles those entities onto a configured executor (docker, k8s, or openshell).
+controller reconciles those entities onto a configured executor (docker, k8s, openshell, or opensandbox).
 
 Long-running only (``restart_policy=Always``). Finite / run-to-completion belongs to
 AgentRun (Razvan RFCs), not AgentDeployment.
@@ -17,6 +17,8 @@ import asyncio
 import copy
 import logging
 from asyncio import sleep as async_sleep
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from pathlib import PurePosixPath
 from time import monotonic
 from typing import Any
@@ -40,6 +42,7 @@ from nemo_agents_plugin.runner.backend import DeploymentInfo, ExternalLog, LogLo
 from nemo_agents_plugin.runner.fabric_artifact_staging import (
     FabricArtifactStagingError,
     stage_fabric_ethos_config_files,
+    staging_principal,
 )
 from nemo_agents_plugin.spec_revision import SpecRevision, stage_with_spec_revision
 from nemo_agents_plugin.telemetry.container_urls import telemetry_url_fields
@@ -50,6 +53,7 @@ from nemo_agents_plugin.telemetry.intake_export import (
 from nemo_agents_plugin.utils import get_base_url, get_internal_base_url
 from nemo_deployments_plugin.backends.base import LogResult
 from nemo_deployments_plugin.backends.docker.config import DockerExecutorConfig
+from nemo_deployments_plugin.backends.opensandbox.config import OpenSandboxExecutorConfig
 from nemo_deployments_plugin.backends.openshell.config import OpenShellExecutorConfig
 from nemo_deployments_plugin.backends.registry import ExecutorRegistry, ExecutorSpec
 from nemo_deployments_plugin.config import DeploymentsConfig, ExecutorConfigEntry
@@ -161,8 +165,8 @@ def resolve_agent_gateway_url(
     """Return the platform base URL an agent should call, reachable from its container.
 
     An explicit *override* wins for any mode. Otherwise ``k8s`` uses
-    *internal_base_url* (the in-cluster API Service DNS), ``openshell`` uses
-    *platform_egress_url* (the executor's ``platform_egress`` host and port), and
+    *internal_base_url* (the in-cluster API Service DNS), ``openshell`` and ``opensandbox``
+    use *platform_egress_url* (the executor's ``platform_egress`` host and port), and
     ``docker`` rewrites a loopback *base_url* to ``host.docker.internal``, passing
     other hosts through.
 
@@ -171,7 +175,7 @@ def resolve_agent_gateway_url(
 
     Raises:
         UnreachableGatewayURLError: k8s mode with no *internal_base_url*, or
-            openshell mode with no *platform_egress_url*, and no *override*.
+            openshell or opensandbox mode with no *platform_egress_url*, and no *override*.
         ValueError: *mode* is not a container deployment mode.
     """
     if mode not in CONTAINER_DEPLOYMENT_MODES:
@@ -193,13 +197,13 @@ def resolve_agent_gateway_url(
             "or deployments.gateway_url_override."
         )
 
-    if mode == "openshell":
+    if mode in ("openshell", "opensandbox"):
         if platform_egress_url:
             return platform_egress_url.rstrip("/")
         raise UnreachableGatewayURLError(
-            "No sandbox-reachable inference base URL for openshell deployment: the openshell "
+            f"No sandbox-reachable inference base URL for {mode} deployment: the {mode} "
             "executor has no platform_egress, so the sandbox has no direct route to the platform. "
-            "Set a platform_egress block on the openshell executor (deployments.executors[].config), "
+            f"Set a platform_egress block on the {mode} executor (deployments.executors[].config), "
             "or set deployments.gateway_url_override."
         )
 
@@ -312,8 +316,8 @@ class ImageEntrypointUnsupportedError(ValueError):
 def image_entrypoint_unsupported_message(mode: str) -> str:
     """Return the user-facing error for ``use_image_entrypoint`` on *mode*."""
     return (
-        f"use_image_entrypoint is not supported for deployment_mode {mode!r}: the OpenShell sandbox "
-        "supervisor does not run the image ENTRYPOINT/CMD, so the platform must inject the serve "
+        f"use_image_entrypoint is not supported for deployment_mode {mode!r}: the sandbox does not "
+        "run the image ENTRYPOINT/CMD, so the platform must inject the serve "
         "command. Deploy without use_image_entrypoint, or use deployment_mode 'docker' or 'k8s'."
     )
 
@@ -389,6 +393,8 @@ def executor_for_mode(config: DeploymentsRunnerConfig, mode: DeploymentMode) -> 
         return config.k8s_executor or config.default_executor
     if mode == "openshell":
         return config.openshell_executor or config.default_executor
+    if mode == "opensandbox":
+        return config.opensandbox_executor or config.default_executor
     return config.default_executor
 
 
@@ -426,7 +432,25 @@ def openshell_platform_egress_url(executor: str | None) -> str | None:
     egress = OpenShellExecutorConfig.model_validate(entry.config).platform_egress
     if egress is None:
         return None
-    return f"http://{egress.host}:{egress.port}"
+    host = f"[{egress.host}]" if ":" in egress.host and not egress.host.startswith("[") else egress.host
+    return f"http://{host}:{egress.port}"
+
+
+def opensandbox_platform_egress_url(executor: str | None) -> str | None:
+    """Return the platform URL a sandbox on opensandbox *executor* reaches, or None."""
+    entry = _executor_entry(_resolve_executor_name(executor))
+    if entry is None or entry.backend != "opensandbox":
+        return None
+    egress = OpenSandboxExecutorConfig.model_validate(entry.config).platform_egress
+    return egress.url() if egress is not None else None
+
+
+def _platform_egress_url(executor: str | None, mode: DeploymentMode) -> str | None:
+    if mode == "openshell":
+        return openshell_platform_egress_url(executor)
+    if mode == "opensandbox":
+        return opensandbox_platform_egress_url(executor)
+    return None
 
 
 def require_executor_matches_mode(executor: str | None, mode: DeploymentMode) -> None:
@@ -700,16 +724,17 @@ class DeploymentsRunnerBackend(RunnerBackend):
 
     def __init__(self, config: AgentsConfig) -> None:
         self._config: DeploymentsRunnerConfig = config.deployments
-        self._entities: NemoEntitiesClient | None = None
         self._executor_registry: ExecutorRegistry | None = None
         self._executor_registry_lock = asyncio.Lock()
         self._executor_registry_task: asyncio.Task[ExecutorRegistry] | None = None
 
-    def _entity_client(self) -> NemoEntitiesClient:
-        if self._entities is None:
-            client = get_async_nemo_client(as_service="agents", internal=True)
-            self._entities = NemoEntitiesClient(AsyncEntitiesClient.from_client(client))
-        return self._entities
+    @asynccontextmanager
+    async def _entity_client(self) -> AsyncGenerator[NemoEntitiesClient]:
+        # The controller and API share this backend but run on different event
+        # loops. Create and close each operation's client on its calling loop
+        # rather than retaining a transport initialized by another loop.
+        async with get_async_nemo_client(as_service="agents", internal=True) as client:
+            yield NemoEntitiesClient(AsyncEntitiesClient.from_client(client))
 
     def _build_registry(self) -> ExecutorRegistry:
         config = DeploymentsConfig.get()
@@ -792,7 +817,6 @@ class DeploymentsRunnerBackend(RunnerBackend):
                 error="No container image provided and no deployments.default_image configured.",
             )
 
-        entities = self._entity_client()
         # Deployment resolution injects the platform's own base URL, which is not
         # necessarily reachable from inside the agent container. Rebase it onto a
         # container-reachable address.
@@ -803,9 +827,7 @@ class DeploymentsRunnerBackend(RunnerBackend):
                 mode=deployment_mode,
                 override=self._config.gateway_url_override,
                 internal_base_url=internal_base_url,
-                platform_egress_url=(
-                    openshell_platform_egress_url(executor) if deployment_mode == "openshell" else None
-                ),
+                platform_egress_url=_platform_egress_url(executor, deployment_mode),
             )
         except UnreachableGatewayURLError as exc:
             logger.error("Refusing to deploy agent %r: %s", name, exc)
@@ -856,7 +878,9 @@ class DeploymentsRunnerBackend(RunnerBackend):
         if is_fabric and (agent or source_fileset):
             agent_yaml_path = _fabric_config_mount_path(self._config.config_mount_path)
             try:
-                client = get_async_nemo_client(as_service="agents", internal=True)
+                client = get_async_nemo_client(
+                    as_service="agents", internal=True, on_behalf_of=staging_principal(auth_context)
+                )
                 files_client = AsyncFilesClient.from_client(client)
                 staged_config_files, staged_spec = await stage_with_spec_revision(
                     files_client,
@@ -902,47 +926,48 @@ class DeploymentsRunnerBackend(RunnerBackend):
             logger.error("Refusing to deploy agent %r: %s", name, exc)
             return DeploymentInfo(name=name, status="failed", error=str(exc))
         deployment_config.gateway_providers = providers or {}
-        created_config = await entities.create(deployment_config)
-        try:
-            deployment = Deployment(
-                name=name,
-                workspace=workspace,
-                deployment_config=name,
-                executor=executor,
-                desired_state="READY",
-                status="PENDING",
-            ).with_auth_context(auth_context)
-            await entities.create(deployment)
-        except Exception:
-            # Avoid orphaning the config if Deployment create fails.
+        async with self._entity_client() as entities:
+            created_config = await entities.create(deployment_config)
             try:
-                await entities.delete_by_id(
-                    DeploymentConfig, created_config.id, expected_db_version=created_config.db_version
-                )
+                deployment = Deployment(
+                    name=name,
+                    workspace=workspace,
+                    deployment_config=name,
+                    executor=executor,
+                    desired_state="READY",
+                    status="PENDING",
+                ).with_auth_context(auth_context)
+                await entities.create(deployment)
             except Exception:
-                logger.exception(
-                    "Failed to clean up DeploymentConfig '%s/%s' after Deployment create failure",
-                    workspace,
-                    name,
-                )
-            raise
+                # Avoid orphaning the config if Deployment create fails.
+                try:
+                    await entities.delete_by_id(
+                        DeploymentConfig, created_config.id, expected_db_version=created_config.db_version
+                    )
+                except Exception:
+                    logger.exception(
+                        "Failed to clean up DeploymentConfig '%s/%s' after Deployment create failure",
+                        workspace,
+                        name,
+                    )
+                raise
 
-        logger.info(
-            "Created deployment entities '%s/%s' (image=%s, mode=%s)",
-            workspace,
-            name,
-            resolved_image,
-            deployment_mode,
-        )
-        return DeploymentInfo(name=name, status="starting", endpoint="", endpoints=[], staged_spec=staged_spec)
+            logger.info(
+                "Created deployment entities '%s/%s' (image=%s, mode=%s)",
+                workspace,
+                name,
+                resolved_image,
+                deployment_mode,
+            )
+            return DeploymentInfo(name=name, status="starting", endpoint="", endpoints=[], staged_spec=staged_spec)
 
     async def get_deployment_status(self, workspace: str, name: str) -> DeploymentInfo | None:
-        entities = self._entity_client()
-        try:
-            deployment = await entities.get(Deployment, name=name, workspace=workspace)
-        except NemoEntityNotFoundError:
-            return None
-        return _info_from_deployment(deployment)
+        async with self._entity_client() as entities:
+            try:
+                deployment = await entities.get(Deployment, name=name, workspace=workspace)
+            except NemoEntityNotFoundError:
+                return None
+            return _info_from_deployment(deployment)
 
     async def delete_deployment(self, workspace: str, name: str) -> bool:
         """Tear down plugin Deployment (+ Config).
@@ -953,68 +978,68 @@ class DeploymentsRunnerBackend(RunnerBackend):
         still present so a later reconcile can finish cleanup. A timed-out
         delete is left FAILED; only a new user delete reopens it.
         """
-        entities = self._entity_client()
-        deployment_present = False
-        try:
-            deployment = await entities.get(Deployment, name=name, workspace=workspace)
-            if deployment.delete_timed_out():
-                return False
-            if deployment.status != "DELETING":
-                deployment.status = "DELETING"
-                deployment.desired_state = "STOPPED"
-                await entities.update(deployment)
-            deployment_present = True
-        except NemoEntityNotFoundError:
-            pass
-
-        try:
-            deployment_config = await entities.get(DeploymentConfig, name=name, workspace=workspace)
-        except NemoEntityNotFoundError:
-            deployment_config = None
-
-        if deployment_present:
-            gone = await self._wait_for_deployment_gone(workspace, name)
-            if not gone:
-                logger.warning(
-                    "Deployment '%s/%s' still present after %.1fs; keeping AgentDeployment "
-                    "and DeploymentConfig so teardown can finish on a later reconcile.",
-                    workspace,
-                    name,
-                    _DELETE_CONFIG_WAIT_S,
-                )
-                return False
-
-        if deployment_config is not None:
+        async with self._entity_client() as entities:
+            deployment_present = False
             try:
-                deployment_config = await entities.get_by_id(DeploymentConfig, deployment_config.id)
-                await entities.delete_by_id(
-                    DeploymentConfig, deployment_config.id, expected_db_version=deployment_config.db_version
-                )
+                deployment = await entities.get(Deployment, name=name, workspace=workspace)
+                if deployment.delete_timed_out():
+                    return False
+                if deployment.status != "DELETING":
+                    deployment.status = "DELETING"
+                    deployment.desired_state = "STOPPED"
+                    await entities.update(deployment)
+                deployment_present = True
             except NemoEntityNotFoundError:
                 pass
-            except NemoEntityConflictError:
-                logger.warning(
-                    "Deployment config '%s/%s' changed during deletion; will retry next reconcile", workspace, name
-                )
-                return False
-        return True
+
+            try:
+                deployment_config = await entities.get(DeploymentConfig, name=name, workspace=workspace)
+            except NemoEntityNotFoundError:
+                deployment_config = None
+
+            if deployment_present:
+                gone = await self._wait_for_deployment_gone(workspace, name)
+                if not gone:
+                    logger.warning(
+                        "Deployment '%s/%s' still present after %.1fs; keeping AgentDeployment "
+                        "and DeploymentConfig so teardown can finish on a later reconcile.",
+                        workspace,
+                        name,
+                        _DELETE_CONFIG_WAIT_S,
+                    )
+                    return False
+
+            if deployment_config is not None:
+                try:
+                    deployment_config = await entities.get_by_id(DeploymentConfig, deployment_config.id)
+                    await entities.delete_by_id(
+                        DeploymentConfig, deployment_config.id, expected_db_version=deployment_config.db_version
+                    )
+                except NemoEntityNotFoundError:
+                    pass
+                except NemoEntityConflictError:
+                    logger.warning(
+                        "Deployment config '%s/%s' changed during deletion; will retry next reconcile", workspace, name
+                    )
+                    return False
+            return True
 
     async def _wait_for_deployment_gone(self, workspace: str, dep_name: str) -> bool:
         """Return True if the Deployment entity disappears within the wait budget."""
-        entities = self._entity_client()
-        deadline = monotonic() + _DELETE_CONFIG_WAIT_S
-        while monotonic() < deadline:
-            try:
-                await entities.get(Deployment, name=dep_name, workspace=workspace)
-            except NemoEntityNotFoundError:
-                return True
-            await async_sleep(_DELETE_CONFIG_POLL_S)
-        return False
+        async with self._entity_client() as entities:
+            deadline = monotonic() + _DELETE_CONFIG_WAIT_S
+            while monotonic() < deadline:
+                try:
+                    await entities.get(Deployment, name=dep_name, workspace=workspace)
+                except NemoEntityNotFoundError:
+                    return True
+                await async_sleep(_DELETE_CONFIG_POLL_S)
+            return False
 
     async def list_deployments(self, workspace: str | None = None) -> list[DeploymentInfo]:
-        entities = self._entity_client()
-        result = await entities.list(Deployment, workspace=workspace or "-")
-        return [_info_from_deployment(deployment) for deployment in result.data]
+        async with self._entity_client() as entities:
+            result = await entities.list(Deployment, workspace=workspace or "-")
+            return [_info_from_deployment(deployment) for deployment in result.data]
 
     async def health_check(self, endpoint: str) -> bool:
         # Container modes trust the deployments-plugin readiness projection; the
@@ -1031,17 +1056,17 @@ class DeploymentsRunnerBackend(RunnerBackend):
         bridge to that implementation so Studio and ``nemo agents`` API callers
         don't have to shell out to substrate-specific CLIs.
         """
-        entities = self._entity_client()
-        try:
-            deployment = await entities.get(Deployment, name=name, workspace=workspace)
-            deployment_config = await entities.get(
-                DeploymentConfig, name=deployment.deployment_config, workspace=workspace
-            )
-        except NemoEntityNotFoundError:
-            return LogResult(lines=[])
-        if deployment_config.labels.get("nemo.agents/deployment") != name:
-            logger.warning("Refusing to read non-agent deployment logs")
-            return LogResult(lines=[])
+        async with self._entity_client() as entities:
+            try:
+                deployment = await entities.get(Deployment, name=name, workspace=workspace)
+                deployment_config = await entities.get(
+                    DeploymentConfig, name=deployment.deployment_config, workspace=workspace
+                )
+            except NemoEntityNotFoundError:
+                return LogResult(lines=[])
+            if deployment_config.labels.get("nemo.agents/deployment") != name:
+                logger.warning("Refusing to read non-agent deployment logs")
+                return LogResult(lines=[])
         try:
             backend = (await self._registry()).resolve(deployment.executor)
         except Exception as exc:
@@ -1060,4 +1085,3 @@ class DeploymentsRunnerBackend(RunnerBackend):
         if self._executor_registry is not None:
             self._executor_registry.shutdown_all()
         self._executor_registry = None
-        self._entities = None

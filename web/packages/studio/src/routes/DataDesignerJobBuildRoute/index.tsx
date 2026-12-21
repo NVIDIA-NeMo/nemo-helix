@@ -71,7 +71,9 @@ export const DataDesignerJobBuildRoute: FC = () => {
 
   const cloneSeed = useMemo<JobBuilderSeed | null>(() => {
     const cloneRequest = getCloneJobRequestFromState(locationState);
-    if (!cloneRequest?.spec) return null;
+    if (!cloneRequest?.spec) {
+      return null;
+    }
     const { config, num_records } = cloneRequest.spec;
     return {
       name: cloneRequest.name ?? 'untitled-dataset',
@@ -141,7 +143,9 @@ export const DataDesignerJobBuildRoute: FC = () => {
       errors.push('Records to generate must be a whole number of at least 1.');
     }
     setValidationErrors(errors);
-    if (errors.length > 0) setIsDetailsOpen(true);
+    if (errors.length > 0) {
+      setIsDetailsOpen(true);
+    }
     return errors;
   }, [builder]);
 
@@ -167,7 +171,9 @@ export const DataDesignerJobBuildRoute: FC = () => {
   });
 
   const handlePreview = useCallback(() => {
-    if (validateAndCollectErrors().length > 0) return;
+    if (validateAndCollectErrors().length > 0) {
+      return;
+    }
     setIsPreviewVisible(true);
     setIsPreviewExpanded(true);
     void runPreview();
@@ -177,7 +183,9 @@ export const DataDesignerJobBuildRoute: FC = () => {
   const submitError = createJob.error ? getErrorMessage(createJob.error) : null;
 
   const handleSubmit = useCallback(async () => {
-    if (validateAndCollectErrors().length > 0) return;
+    if (validateAndCollectErrors().length > 0) {
+      return;
+    }
     const { columns, models, name, rows } = builder.getBuilderValues();
 
     try {
@@ -210,11 +218,15 @@ export const DataDesignerJobBuildRoute: FC = () => {
     []
   );
   const onColumnRemove = useCallback(() => {
-    if (builder.selectedColumnId) builder.removeColumn(builder.selectedColumnId);
+    if (builder.selectedColumnId) {
+      builder.removeColumn(builder.selectedColumnId);
+    }
   }, [builder]);
   const onColumnClose = useCallback(() => builder.selectColumn(null), [builder]);
   const onModelRemove = useCallback(() => {
-    if (builder.selectedModelId) builder.removeModel(builder.selectedModelId);
+    if (builder.selectedModelId) {
+      builder.removeModel(builder.selectedModelId);
+    }
   }, [builder]);
   const onModelClose = useCallback(() => builder.selectModel(null), [builder]);
 

@@ -12,7 +12,6 @@ requires-python = ">=3.11,<3.15"
 # router.
 dependencies = [
   "fastapi>=0.115",
-  "nemo-helix",
   "nemo-helix-plugin",
   "pydantic>=2.12.0",
   "typer>=0.20.0",
@@ -43,7 +42,6 @@ build-backend = "hatchling.build"
 packages = ["src/nemo_agent_optimization_plugin"]
 
 [tool.uv.sources]
-nemo-helix = { workspace = true }
 nemo-helix-plugin = { workspace = true }
 
 [tool.pytest.ini_options]

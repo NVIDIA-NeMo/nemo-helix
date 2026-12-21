@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { TextInputSpinner } from '@nemo/common/src/components/form/TextInputSpinner';
+import { MiddleTruncatedText } from '@nemo/common/src/components/MiddleTruncatedText';
 import type { UseControllerComponentProps } from '@nemo/common/src/types';
 import { Filter } from '@nemo/icons/icons';
 import {
@@ -22,11 +23,9 @@ import {
 } from '@nvidia/foundations-react-core';
 import {
   type ChangeEvent,
-  type FC,
   type ReactNode,
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -38,65 +37,6 @@ import { useController } from 'react-hook-form';
  * string is treated as “unset”. Use ZWSP when the consumer wants no visible placeholder.
  */
 const INVISIBLE_TRIGGER_PLACEHOLDER = '\u200b';
-
-let measureCanvasContext: CanvasRenderingContext2D | null = null;
-
-function measureTextWidth(text: string, font: string): number {
-  measureCanvasContext ??= document.createElement('canvas').getContext('2d');
-  if (!measureCanvasContext) return text.length * 8;
-  measureCanvasContext.font = font;
-  return measureCanvasContext.measureText(text).width;
-}
-
-/** Shrinks from whichever side is longer so the trailing, most-distinguishing part of similar values survives. */
-function truncateMiddleToWidth(text: string, font: string, maxWidth: number): string {
-  if (measureTextWidth(text, font) <= maxWidth) return text;
-  const ellipsis = '\u2026';
-  let head = Math.ceil(text.length / 2);
-  let tail = text.length - head;
-  while (head + tail > 0) {
-    const candidate = `${text.slice(0, head)}${ellipsis}${text.slice(text.length - tail)}`;
-    if (measureTextWidth(candidate, font) <= maxWidth) return candidate;
-    if (head > tail) head -= 1;
-    else tail -= 1;
-  }
-  return ellipsis;
-}
-
-/**
- * Renders `text`, ellipsizing from the middle to fit its own allocated width instead of the end --
- * so values sharing a long common prefix (e.g. `nvidia-nemotron-3-super-120b-a12b` vs.
- * `...-ultra-550b-a55b`) stay distinguishable once selected. `w-full` makes its layout box track
- * the trigger's own already-constrained width rather than shrink-wrapping to the text content.
- *
- * `useLayoutEffect`, not `useEffect`: the truncated width depends on layout that isn't known until
- * after mount, but computing it in a post-paint effect would flash the untruncated (CSS
- * end-ellipsized) text for one frame on every mount with a pre-selected long value.
- */
-const MiddleTruncatedText: FC<{ text: string }> = ({ text }) => {
-  const ref = useRef<HTMLSpanElement | null>(null);
-  const [display, setDisplay] = useState(text);
-
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const recompute = () => {
-      const width = el.getBoundingClientRect().width;
-      if (width === 0) return;
-      setDisplay(truncateMiddleToWidth(text, getComputedStyle(el).font, width));
-    };
-    recompute();
-    const observer = new ResizeObserver(recompute);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [text]);
-
-  return (
-    <span ref={ref} className="block w-full text-left">
-      {display}
-    </span>
-  );
-};
 
 export interface SelectItemOption {
   /** The value to be stored in the form */
@@ -231,7 +171,9 @@ export const ControlledSearchableSelect = ({
 
   // Handle infinite scroll
   const loadMoreItems = useCallback(async () => {
-    if (isLoadingMoreLocal || !hasMore || !onLoadMore) return;
+    if (isLoadingMoreLocal || !hasMore || !onLoadMore) {
+      return;
+    }
     setIsLoadingMoreLocal(true);
     try {
       await onLoadMore();
@@ -247,7 +189,9 @@ export const ControlledSearchableSelect = ({
 
   useEffect(() => {
     const currentLoaderRef = loaderRef.current;
-    if (!showLoadMoreFooter || !currentLoaderRef) return;
+    if (!showLoadMoreFooter || !currentLoaderRef) {
+      return;
+    }
 
     const observer = new IntersectionObserver(
       (entries) => {
@@ -266,7 +210,9 @@ export const ControlledSearchableSelect = ({
   }, [loadMoreItems, showLoadMoreFooter]);
 
   useEffect(() => {
-    if (!selectOpen) return;
+    if (!selectOpen) {
+      return;
+    }
     const timeoutId = setTimeout(() => searchInputRef.current?.focus(), 0);
     return () => clearTimeout(timeoutId);
   }, [selectOpen]);
@@ -301,11 +247,15 @@ export const ControlledSearchableSelect = ({
   const defaultRenderValue = useCallback(
     (currentValue: string | string[] | undefined) => {
       if (Array.isArray(currentValue)) {
-        if (currentValue.length === 0) return undefined;
+        if (currentValue.length === 0) {
+          return undefined;
+        }
         const joined = currentValue.map((v) => resolveLabel(v) ?? v).join(', ');
         return <MiddleTruncatedText text={joined} />;
       }
-      if (!currentValue) return undefined;
+      if (!currentValue) {
+        return undefined;
+      }
       return <MiddleTruncatedText text={resolveLabel(currentValue) ?? currentValue} />;
     },
     [resolveLabel]
@@ -322,7 +272,9 @@ export const ControlledSearchableSelect = ({
         const fullText = Array.isArray(currentValue)
           ? currentValue.map((v) => resolveLabel(v) ?? v).join(', ')
           : currentValue && (resolveLabel(currentValue) ?? currentValue);
-        if (!rendered || !fullText) return rendered;
+        if (!rendered || !fullText) {
+          return rendered;
+        }
         // On the value, not the trigger: the tooltip's aria-describedby would replace the field's help text.
         return (
           <Tooltip slotContent={fullText}>
@@ -391,13 +343,13 @@ export const ControlledSearchableSelect = ({
             <Stack className="overflow-auto w-full" style={{ maxHeight }}>
               {isLoading && filteredOptions.length === 0 ? (
                 <Flex align="center" justify="center" className="py-4">
-                  <Spinner aria-label="Loading options" size="small" />
+                  <Spinner aria-label="Loading options" kind="ring" />
                 </Flex>
               ) : filteredOptions.length > 0 ? (
                 <>
                   {isLoading && (
                     <Flex align="center" justify="center" className="py-2">
-                      <Spinner aria-label="Refreshing options" size="small" />
+                      <Spinner aria-label="Refreshing options" kind="ring" />
                     </Flex>
                   )}
                   {(() => {
@@ -413,8 +365,11 @@ export const ControlledSearchableSelect = ({
                     for (const option of filteredOptions) {
                       const key = option.group;
                       const existing = buckets.get(key);
-                      if (existing) existing.push(option);
-                      else buckets.set(key, [option]);
+                      if (existing) {
+                        existing.push(option);
+                      } else {
+                        buckets.set(key, [option]);
+                      }
                     }
                     const orderedKeys = [
                       ...groupKeys.filter((k) => buckets.has(k)),
@@ -424,7 +379,9 @@ export const ControlledSearchableSelect = ({
                     ];
                     return orderedKeys.flatMap((key) => {
                       const items = buckets.get(key) ?? [];
-                      if (items.length === 0) return [];
+                      if (items.length === 0) {
+                        return [];
+                      }
                       const heading = key ? groupLabels?.[key] : undefined;
                       return [
                         heading ? (
@@ -455,7 +412,7 @@ export const ControlledSearchableSelect = ({
                           : 'h-px min-h-px w-full shrink-0 py-0'
                       }
                     >
-                      {loadingMore ? <Spinner aria-label="Loading more" size="small" /> : null}
+                      {loadingMore ? <Spinner aria-label="Loading more" kind="ring" /> : null}
                       {showDoneFooter ? (
                         <Text kind="body/regular/sm" className="text-subtle">
                           {doneLoadingMessage}
