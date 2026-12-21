@@ -588,23 +588,14 @@ async def test_a_backend_profile_passes_a_compose_task_its_helpers_can_run(clien
     assert not jobs.created
 
 
-@pytest.mark.parametrize(
-    ("compose", "path"),
-    [
-        ("services:\n  main:\n    command: [/app/tests/run.sh]\n", "services.main.command"),
-        ("services:\n  main:\n    cap_add: [SYS_PTRACE]\n", "services.main.cap_add"),
-        ("services:\n  db:\n    image: postgres:16\n    user: '999'\n", "services.db: user"),
-    ],
-)
-async def test_a_backend_profile_refuses_what_its_spec_cannot_carry(
-    clients, sandbox_policy, compose_task, compose, path
-):
-    compose_task(compose)
+async def test_a_backend_profile_refuses_what_its_spec_cannot_carry(clients, sandbox_policy, compose_task):
+    """Each refusal is the mapping's, tested with it; this checks the check reports one."""
+    compose_task("services:\n  main:\n    command: [/app/tests/run.sh]\n")
 
     rejected = await check(clients, _on_backend(sandbox_policy))
 
     assert rejected is not None and rejected.code == "invalid_compose_file"
-    assert rejected.detail.startswith("compose_unsupported") and path in rejected.detail
+    assert rejected.detail.startswith("compose_unsupported") and "services.main.command" in rejected.detail
 
 
 async def test_a_backend_profile_refuses_more_helpers_than_it_allows(clients, sandbox_policy, compose_task):

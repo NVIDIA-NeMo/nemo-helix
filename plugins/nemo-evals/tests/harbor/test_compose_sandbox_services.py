@@ -95,7 +95,7 @@ def test_a_built_service_runs_its_prepared_image_and_needs_one(tmp_path: Path) -
 
 
 @pytest.mark.parametrize(
-    ("compose", "path"),
+    ("compose", "fragment"),
     [
         ("services:\n  main:\n    command: [/run.sh]\n", "services.main.command"),
         ("services:\n  main:\n    entrypoint: [/run.sh]\n", "services.main.entrypoint"),
@@ -103,14 +103,27 @@ def test_a_built_service_runs_its_prepared_image_and_needs_one(tmp_path: Path) -
         ("services:\n  main:\n    cap_add: [SYS_PTRACE]\n", "services.main.cap_add"),
         ("services:\n  main:\n    user: '1000'\n", "services.main: user"),
         ("services:\n  db:\n    image: postgres:16\n    read_only: true\n", "services.db: user"),
+        ("services:\n  main:\n    expose: ['8080']\n  api:\n    image: nginx:1\n    expose: ['8080']\n", "same port"),
+        ("services:\n  my_db:\n    image: postgres:16\n", "services.my_db.name"),
+    ],
+    ids=[
+        "main-command",
+        "main-entrypoint",
+        "main-working-dir",
+        "main-cap-add",
+        "main-user",
+        "helper-read-only",
+        "main-and-helper-share-a-port",
+        "helper-name-not-a-hostname",
     ],
 )
 def test_what_an_idle_main_or_a_backends_helper_cannot_carry_is_refused(
-    tmp_path: Path, compose: str, path: str
+    tmp_path: Path, compose: str, fragment: str
 ) -> None:
+    """The error names what's refused, so the task's author can find it."""
     error = _error(_parsed(tmp_path, compose))
     assert error.code == "compose_unsupported"
-    assert path in error.paths[0]
+    assert fragment in str(error)
 
 
 def test_mains_image_entrypoint_alone_is_not_refused(tmp_path: Path) -> None:
@@ -130,17 +143,6 @@ def test_a_tmpfs_becomes_a_fresh_volume_with_a_notice(tmp_path: Path) -> None:
         "db's tmpfs at /scratch becomes a volume of the sandbox backend, which may not be memory-backed and doesn't "
         "keep a size limit"
     ]
-
-
-def test_main_and_a_helper_on_one_port_are_refused(tmp_path: Path) -> None:
-    compose = "services:\n  main:\n    expose: ['8080']\n  api:\n    image: nginx:1\n    expose: ['8080']\n"
-    error = _error(_parsed(tmp_path, compose))
-    assert error.code == "compose_unsupported" and "same port" in error.detail
-
-
-def test_a_helper_name_the_spec_refuses_is_named_in_the_error(tmp_path: Path) -> None:
-    error = _error(_parsed(tmp_path, "services:\n  my_db:\n    image: postgres:16\n"))
-    assert error.code == "compose_unsupported" and "services.my_db.name" in error.detail
 
 
 def test_a_helpers_cpu_memory_and_healthcheck_timing_are_dropped_with_notices(tmp_path: Path) -> None:
