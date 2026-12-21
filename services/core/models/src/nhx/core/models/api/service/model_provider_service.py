@@ -10,6 +10,7 @@ from nhx.common.api.filter import FilterOperation
 from nhx.common.auth import AuthContext
 from nhx.common.entities.client import EntityClient, EntityConflictError, EntityNotFoundError
 from nhx.common.entities.utils import parse_entity_ref
+from nhx.common.provider_credentials import ProviderCredentialAuthorization, record_provider_authorization
 from nhx.core.models.entities import Model
 from nhx.core.models.entities import ModelProvider as ModelProviderEntity
 from nhx.core.models.schemas import (
@@ -66,6 +67,10 @@ def _validate_extra_headers(headers: dict[str, str] | None, field_name: str) -> 
 
 def _entity_to_schema(entity: ModelProviderEntity) -> ModelProvider:
     """Convert an EntityBase ModelProvider to the API schema."""
+    created_at = entity.created_at
+    updated_at = entity.updated_at
+    if created_at is None or updated_at is None:
+        raise ValueError("A stored model provider must have creation and update timestamps.")
     return ModelProvider(
         id=entity.id,
         name=entity.name,
@@ -83,25 +88,28 @@ def _entity_to_schema(entity: ModelProviderEntity) -> ModelProvider:
         required_extra_body=entity.required_extra_body,
         required_extra_headers=entity.required_extra_headers,
         model_deployment_id=entity.model_deployment_id,
-        auth_context=entity.auth_context,
+        auth_context=entity.auth_context.model_copy(update={"service_attributes": {}}) if entity.auth_context else None,
         auth_header_format=entity.auth_header_format,
         calls_back_as_caller=entity.calls_back_as_caller,
-        created_at=entity.created_at,
-        updated_at=entity.updated_at,
+        created_at=created_at,
+        updated_at=updated_at,
     )
 
 
 class ModelProviderService:
     """Service layer for ModelProvider operations."""
 
-    def __init__(self, entity_client: EntityClient):
+    def __init__(self, entity_client: EntityClient, *, auth_context_client: EntityClient | None = None):
         self.entity_client = entity_client
+        self._auth_context_client = auth_context_client or entity_client
 
     async def create_model_provider(
         self,
         request: CreateModelProviderRequest,
         workspace: str,
         auth_context: AuthContext | None = None,
+        *,
+        authorization: ProviderCredentialAuthorization | None = None,
     ) -> ModelProvider:
         """Create a new model provider."""
         logger.debug("Creating model provider", extra={"workspace": workspace, "provider_name": request.name})
@@ -137,7 +145,7 @@ class ModelProviderService:
             calls_back_as_caller=request.calls_back_as_caller,
             status=request.status if request.status is not None else ModelProviderStatus.CREATED,
             status_message=request.status_message if request.status_message is not None else "Model provider created",
-        ).with_auth_context(auth_context)
+        ).with_auth_context(record_provider_authorization(auth_context, authorization) if auth_context else None)
 
         try:
             created = await self.entity_client.create(entity)
@@ -213,6 +221,8 @@ class ModelProviderService:
         name: str,
         request: UpsertModelProviderRequest,
         auth_context: AuthContext | None = None,
+        *,
+        authorization: ProviderCredentialAuthorization | None = None,
     ) -> ModelProvider:
         """Create or update a model provider."""
         logger.debug("Upserting model provider", extra={"workspace": workspace, "provider_name": name})
@@ -222,7 +232,7 @@ class ModelProviderService:
 
         existing_entity: ModelProviderEntity | None = None
         try:
-            existing_entity = await self.entity_client.get(
+            existing_entity = await self._auth_context_client.get(
                 ModelProviderEntity,
                 workspace=workspace,
                 name=name,
@@ -241,14 +251,17 @@ class ModelProviderService:
             status_message = "Model provider created"
 
         if existing_entity:
-            # If the credential or endpoint changed, the previously-computed status no longer
-            # describes the new (key, host_url) pair — a rotated key or a re-pointed host must
-            # be re-evaluated by the reconciler from scratch. Reset to CREATED and IGNORE any
-            # incoming status (Studio's edit modal re-sends the old status verbatim, which would
-            # otherwise re-assert a stale READY on a provider whose key was just rotated).
+            creator = existing_entity.auth_context
+            if authorization is not None and (
+                creator is None or creator.to_principal().effective_id != existing_entity.created_by
+            ):
+                creator = AuthContext(principal_id=existing_entity.created_by or "")
+            updated_context = record_provider_authorization(creator, authorization) if creator else None
             connection_changed = (
                 existing_entity.api_key_secret_name != request.api_key_secret_name
                 or existing_entity.host_url != request.host_url
+                or existing_entity.auth_header_format != request.auth_header_format
+                or existing_entity.auth_context != updated_context
             )
             if connection_changed:
                 status = ModelProviderStatus.CREATED
@@ -269,8 +282,7 @@ class ModelProviderService:
                 existing_entity.calls_back_as_caller = request.calls_back_as_caller
             existing_entity.status = status
             existing_entity.status_message = status_message
-            if auth_context:
-                existing_entity.with_auth_context(auth_context)
+            existing_entity.with_auth_context(updated_context)
 
             updated = await self.entity_client.update(existing_entity)
             logger.info("Model provider updated", extra={"workspace": updated.workspace, "provider_name": updated.name})
@@ -293,7 +305,7 @@ class ModelProviderService:
                 calls_back_as_caller=bool(request.calls_back_as_caller),
                 status=status,
                 status_message=status_message,
-            ).with_auth_context(auth_context)
+            ).with_auth_context(record_provider_authorization(auth_context, authorization) if auth_context else None)
 
             created = await self.entity_client.create(entity)
             logger.info("Model provider created", extra={"workspace": created.workspace, "provider_name": created.name})

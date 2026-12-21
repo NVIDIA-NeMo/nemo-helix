@@ -44,7 +44,11 @@ def raise_no_providers_for_model_entity(workspace: str, model_entity_name: str) 
 def raise_unresolved_provider_secret(workspace: str, provider_name: str) -> NoReturn:
     raise HTTPException(
         status.HTTP_424_FAILED_DEPENDENCY,
-        detail=(f"Could not fetch secret for provider {workspace}/{provider_name}; secret not found or unreachable"),
+        detail=(
+            f"Could not fetch secret for provider {workspace}/{provider_name}; secret not found or unreachable. "
+            "Check the Secret and its access. To reauthorize it, replace the provider using an account "
+            "that can read its configured Secret."
+        ),
     )
 
 

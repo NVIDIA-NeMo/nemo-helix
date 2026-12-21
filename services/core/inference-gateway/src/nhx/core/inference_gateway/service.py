@@ -121,7 +121,12 @@ class InferenceGatewayService(Service):
             return self.dependency_provider.get_service_nemo_client(plugin_name)
 
         # Initialize caches
-        model_cache = set_global_model_cache(ModelCache(secret_value_ttl=inference_gateway_config.secrets_ttl_sec))
+        model_cache = set_global_model_cache(
+            ModelCache(
+                secret_value_ttl=inference_gateway_config.secrets_ttl_sec,
+                refresh_interval=inference_gateway_config.refresh_model_cache_interval_sec,
+            )
+        )
         virtual_model_cache = set_global_virtual_model_cache(VirtualModelCache())
 
         # Discover and load inference middleware plugins

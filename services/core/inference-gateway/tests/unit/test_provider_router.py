@@ -47,10 +47,12 @@ def test_provider_proxy_with_auth(client: TestClient, mock_proxy_client, model_c
     """Test that the cached raw secret is sent as a Bearer token by default."""
     model_info = model_cache.get_from_provider("default", "tot")
     assert model_info
-    model_info.secret_value = "my-secret-token-123"
+    model_info.model_provider.api_key_secret_name = "registered-key"
+    model_info.secret_value = "synthetic-provider-key"
 
     headers = {
-        "Authorization": "Bearer test-token",  # should be filtered out
+        "Authorization": "Bearer synthetic-inference-caller",
+        "X-Api-Key": "synthetic-other-key",
         "Content-Type": "application/json",
     }
 
@@ -59,7 +61,9 @@ def test_provider_proxy_with_auth(client: TestClient, mock_proxy_client, model_c
 
     call_args = mock_proxy_client.request.call_args
     headers = CIMultiDict(call_args.kwargs["headers"])
-    assert headers["authorization"] == "Bearer my-secret-token-123"
+    assert headers["authorization"] == "Bearer synthetic-provider-key"
+    assert "x-api-key" not in headers
+    assert call_args.kwargs["allow_redirects"] is False
 
 
 def test_provider_proxy_with_unresolved_provider_secret(client: TestClient, model_cache: ModelCache):
