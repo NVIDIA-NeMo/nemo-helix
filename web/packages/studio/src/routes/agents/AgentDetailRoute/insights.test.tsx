@@ -7,6 +7,7 @@ vi.hoisted(() => {
 
 import { JOB_POLLING_INTERVAL_MS } from '@nemo/common/src/constants';
 import type { ExecuteJob } from '@nemo/sdk/generated/agents/schema';
+import { getCompassGetAnalysisConfigQueryKey } from '@nemo/sdk/generated/compass/compass-analysis-configs';
 import { getCompassListInsightsQueryKey } from '@nemo/sdk/generated/compass/compass-insights';
 import type { InsightListItem } from '@nemo/sdk/generated/compass/schema';
 import { LIST_POLL_MS } from '@studio/api/useLatestAnalysisRun';
@@ -15,7 +16,6 @@ import { workspace1 } from '@studio/mocks/entity-store/projects';
 import {
   analysisJobCreateHandler,
   analysisJobHandlers,
-  mockAnalysisConfig,
   mockAnalysisJob,
   mockInsights,
 } from '@studio/mocks/handlers/insights';
@@ -37,58 +37,97 @@ const checkActiveTab = async (tab: string) => {
   expect(await screen.findByRole('tab', { name: tab })).toHaveAttribute('aria-selected', 'true');
 };
 
+let latest: ExecuteJob | undefined;
+let findings: InsightListItem[];
+
+const runButton = () => screen.findByRole('button', { name: 'Get Insights' });
+// The header's deployment picker carries its own status badge, so run statuses are read off the tab.
+const tabPanel = () => within(screen.getByRole('tabpanel'));
+const nextPoll = (ms = JOB_POLLING_INTERVAL_MS) => act(() => vi.advanceTimersByTimeAsync(ms));
+const tile = (label: string) =>
+  screen
+    .getAllByTestId('stat-tile-surface')
+    .find((surface) => within(surface).queryByText(label, { exact: true }));
+
+beforeEach(() => {
+  latest = undefined;
+  findings = mockInsights;
+  server.use(
+    ...analysisJobHandlers(() => (latest ? [latest] : [])),
+    http.get(mockApiUrl(getCompassListInsightsQueryKey, ':workspace'), ({ request }) => {
+      const status = new URL(request.url).searchParams.get('status');
+      const data = status ? findings.filter((finding) => finding.status === status) : findings;
+      return HttpResponse.json({
+        data,
+        pagination: {
+          page: 1,
+          page_size: 100,
+          current_page_size: data.length,
+          total_pages: 1,
+          total_results: data.length,
+        },
+      });
+    })
+  );
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 describe('AgentDetailRoute insights tab', () => {
-  it('shows the stored analysis config when the tab is selected', async () => {
+  it('summarizes the insights and periodic analysis when the tab is selected', async () => {
     const user = userEvent.setup();
+    findings = [
+      { ...mockInsights[0], id: 'open-1', status: 'open' },
+      { ...mockInsights[0], id: 'resolved-1', status: 'resolved' },
+    ];
     renderDetail();
 
     await user.click(await screen.findByRole('tab', { name: 'Insights' }));
     await checkActiveTab('Insights');
-    expect(await screen.findByText('Enabled')).toBeInTheDocument();
-    expect(screen.getAllByText(mockAnalysisConfig.default_model)).toHaveLength(2);
+
+    await waitFor(() => expect(tile('Open insights')).toHaveTextContent('1'));
+    expect(tile('Insights')).toHaveTextContent('2');
+    expect(tile('Periodic analysis')).toHaveTextContent('On');
     expect(screen.getByRole('button', { name: 'Insights settings' })).toBeInTheDocument();
+  });
+
+  it('shows periodic analysis as not set up for an agent with no config', async () => {
+    server.use(
+      http.get(mockApiUrl(getCompassGetAnalysisConfigQueryKey, ':workspace', ':agent'), () =>
+        HttpResponse.json({ detail: 'Not found' }, { status: 404 })
+      )
+    );
+    renderDetail('?tab=insights');
+
+    await waitFor(() => expect(tile('Periodic analysis')).toHaveTextContent('Not set up'));
+    expect(await runButton()).toBeEnabled();
   });
 
   it('opens on the insights tab from a ?tab=insights link', async () => {
     renderDetail('?tab=insights');
     await checkActiveTab('Insights');
   });
+
+  it("switches to the agent's analysis runs, starting from their first page", async () => {
+    const user = userEvent.setup();
+    latest = mockAnalysisJob('react-agent', 'completed', {
+      context: { agent: 'react-agent', fast_model: 'default/fast-model', since: '' },
+    });
+    renderDetail('?tab=insights&page=2');
+
+    await user.click(await screen.findByRole('radio', { name: 'Jobs' }));
+
+    expect(await tabPanel().findByText('analysis-run-1')).toBeInTheDocument();
+    expect(tabPanel().getByText('All history')).toBeInTheDocument();
+    expect(tabPanel().getByText('default/fast-model')).toBeInTheDocument();
+    expect(tabPanel().getByText('Completed')).toBeInTheDocument();
+  });
 });
 
-describe('AgentDetailRoute insights tab latest analysis run', () => {
-  let latest: ExecuteJob | undefined;
-  let findings: InsightListItem[];
-
-  const runButton = () => screen.findByRole('button', { name: 'Get Insights' });
-  // The header's deployment picker carries its own status badge, so run statuses are read off the tab.
-  const tabPanel = () => within(screen.getByRole('tabpanel'));
-  const nextPoll = (ms = JOB_POLLING_INTERVAL_MS) => act(() => vi.advanceTimersByTimeAsync(ms));
-
-  beforeEach(() => {
-    latest = undefined;
-    findings = mockInsights;
-    server.use(
-      ...analysisJobHandlers(() => (latest ? [latest] : [])),
-      http.get(mockApiUrl(getCompassListInsightsQueryKey, ':workspace'), () =>
-        HttpResponse.json({
-          data: findings,
-          pagination: {
-            page: 1,
-            page_size: 100,
-            current_page_size: findings.length,
-            total_pages: 1,
-            total_results: findings.length,
-          },
-        })
-      )
-    );
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it('shows the queued run and disables Get Insights once a run is started', async () => {
+describe('AgentDetailRoute insights tab analysis runs', () => {
+  it('shows the queued run in the jobs view and disables Get Insights once a run is started', async () => {
     const user = userEvent.setup();
     server.use(
       analysisJobCreateHandler((_body, job) => {
@@ -103,16 +142,16 @@ describe('AgentDetailRoute insights tab latest analysis run', () => {
     );
 
     expect(await tabPanel().findByText('Queued')).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'Jobs' })).toBeChecked();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(await screen.findByText('Queued analysis run "analysis-run-1".')).toBeInTheDocument();
     await waitFor(async () => expect(await runButton()).toBeDisabled());
-    expect(screen.getByText(/You can start another run when this one finishes/)).toBeVisible();
   });
 
   it('follows a run from queued to running to completed and reports new findings', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     latest = mockAnalysisJob('react-agent', 'created');
-    renderDetail('?tab=insights');
+    renderDetail('?tab=insights&view=jobs');
 
     expect(await tabPanel().findByText('Queued')).toBeInTheDocument();
     expect(await runButton()).toBeDisabled();
@@ -137,13 +176,12 @@ describe('AgentDetailRoute insights tab latest analysis run', () => {
     expect(await screen.findByText('Analysis complete: 1 new finding.')).toBeInTheDocument();
     expect(tabPanel().getByText('Completed')).toBeInTheDocument();
     expect(await runButton()).toBeEnabled();
-    expect(screen.getByRole('button', { name: 'View job' })).toBeInTheDocument();
   });
 
   it('reports a failed run and re-enables Get Insights', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     latest = mockAnalysisJob('react-agent', 'active');
-    renderDetail('?tab=insights');
+    renderDetail('?tab=insights&view=jobs');
 
     expect(await tabPanel().findByText('Running')).toBeInTheDocument();
 
@@ -161,9 +199,9 @@ describe('AgentDetailRoute insights tab latest analysis run', () => {
 
   it('picks up a run started outside the page on the next list poll', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    renderDetail('?tab=insights');
+    renderDetail('?tab=insights&view=jobs');
 
-    expect(await screen.findByText('Enabled')).toBeInTheDocument();
+    expect(await tabPanel().findByText('No analysis runs yet')).toBeInTheDocument();
     await waitFor(async () => expect(await runButton()).toBeEnabled());
 
     latest = mockAnalysisJob('react-agent', 'active');
@@ -175,17 +213,16 @@ describe('AgentDetailRoute insights tab latest analysis run', () => {
 
   it('does not block new runs on a paused job', async () => {
     latest = mockAnalysisJob('react-agent', 'paused');
-    renderDetail('?tab=insights');
+    renderDetail('?tab=insights&view=jobs');
 
-    expect(await screen.findByTestId('latest-analysis-run')).toBeInTheDocument();
+    expect(await tabPanel().findByText('analysis-run-1')).toBeInTheDocument();
     await waitFor(async () => expect(await runButton()).toBeEnabled());
-    expect(screen.queryByText(/You can start another run/)).not.toBeInTheDocument();
   });
 
   it('does not toast for a run that had already finished when the page opened', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     latest = mockAnalysisJob('react-agent', 'completed');
-    renderDetail('?tab=insights');
+    renderDetail('?tab=insights&view=jobs');
 
     expect(await tabPanel().findByText('Completed')).toBeInTheDocument();
     await nextPoll();

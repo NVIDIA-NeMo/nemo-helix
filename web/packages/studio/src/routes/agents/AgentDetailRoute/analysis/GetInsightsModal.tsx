@@ -18,6 +18,7 @@ interface GetInsightsModalProps {
   agent: string;
   config?: AnalysisConfig;
   onClose: () => void;
+  onStarted: () => void;
 }
 
 export const GetInsightsModal: FC<GetInsightsModalProps> = ({
@@ -25,6 +26,7 @@ export const GetInsightsModal: FC<GetInsightsModalProps> = ({
   agent,
   config,
   onClose,
+  onStarted,
 }) => {
   const toast = useToast();
   const [saving, setSaving] = useState(false);
@@ -66,7 +68,7 @@ export const GetInsightsModal: FC<GetInsightsModalProps> = ({
       onSuccess: ({ status, jobName, message }) => {
         if (status === 'started') {
           toast.success(`Queued analysis run "${jobName}".`);
-          onClose();
+          onStarted();
         } else {
           toast.error(message ?? 'Failed to start the analysis run.');
         }

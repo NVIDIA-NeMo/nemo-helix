@@ -6,8 +6,11 @@ import { ThemeProvider } from '@nvidia/foundations-react-core';
 import { useLatestAnalysisRunStatus } from '@studio/api/useLatestAnalysisRun';
 import { InsightsHeaderActions } from '@studio/routes/agents/AgentDetailRoute/analysis/InsightsHeaderActions';
 import { analysisConfig, analysisConfigQuery } from '@studio/tests/util/analysisConfig';
+import { LOCATION_DISPLAY_TEST_ID } from '@studio/tests/util/constants';
+import { LocationDisplay } from '@studio/tests/util/LocationDisplay';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router';
 
 vi.mock('@nemo/sdk/generated/compass/compass-analysis-configs', async (importOriginal) => ({
   ...(await importOriginal<
@@ -21,9 +24,10 @@ vi.mock('@studio/api/useLatestAnalysisRun', () => ({
 }));
 
 vi.mock('@studio/routes/agents/AgentDetailRoute/analysis/GetInsightsModal', () => ({
-  GetInsightsModal: ({ config }: { config?: { id: string } }) => (
+  GetInsightsModal: ({ config, onStarted }: { config?: { id: string }; onStarted: () => void }) => (
     <div role="dialog" aria-label="Get Insights dialog">
       {config ? `config ${config.id}` : 'no config'}
+      <button onClick={onStarted}>Start run</button>
     </div>
   ),
 }));
@@ -44,7 +48,10 @@ const mockBlocksNewRun = (blocksNewRun: boolean) =>
 const renderActions = () =>
   render(
     <ThemeProvider>
-      <InsightsHeaderActions workspace="demo-epa" agent="email-security-triage" />
+      <MemoryRouter initialEntries={['/agent?tab=insights&page=3']}>
+        <InsightsHeaderActions workspace="demo-epa" agent="email-security-triage" />
+        <LocationDisplay />
+      </MemoryRouter>
     </ThemeProvider>
   );
 
@@ -66,6 +73,20 @@ describe('InsightsHeaderActions', () => {
 
     expect(screen.getByRole('dialog', { name: 'Get Insights dialog' })).toHaveTextContent(
       'config insights-analysis-config-1'
+    );
+  });
+
+  it('closes Get Insights and shows the jobs view from its first page once a run starts', async () => {
+    const user = userEvent.setup();
+    useConfig.mockReturnValue(analysisConfigQuery(analysisConfig()));
+
+    renderActions();
+    await user.click(getInsightsButton());
+    await user.click(screen.getByRole('button', { name: 'Start run' }));
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByTestId(LOCATION_DISPLAY_TEST_ID)).toHaveTextContent(
+      '/agent?tab=insights&view=jobs'
     );
   });
 

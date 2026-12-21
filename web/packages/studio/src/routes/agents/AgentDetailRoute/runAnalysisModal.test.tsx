@@ -298,7 +298,6 @@ describe('Run analysis modal', () => {
     expect(body.default_model).toBe('default/override-model');
     expect(body.fast_model).toBe(mockAnalysisConfig.fast_model);
     expect(configWrites).toEqual([]);
-    expect(screen.getAllByText(mockAnalysisConfig.default_model).length).toBeGreaterThan(0);
   });
 
   it('returns an overridden model to the stored default with Use default', async () => {

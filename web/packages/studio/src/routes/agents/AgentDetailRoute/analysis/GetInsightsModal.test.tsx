@@ -55,6 +55,7 @@ const save = vi.mocked(saveAnalysisConfig);
 const invalidateQueries = vi.mocked(queryClient.invalidateQueries);
 const mutateRun = vi.fn();
 const onClose = vi.fn();
+const onStarted = vi.fn();
 
 const mockTriggerRun = (result?: InsightsTriggerResult) => {
   mutateRun.mockImplementation(
@@ -77,6 +78,7 @@ const renderModal = (config?: AnalysisConfig) =>
       agent="email-security-triage"
       config={config}
       onClose={onClose}
+      onStarted={onStarted}
     />
   );
 
@@ -91,7 +93,7 @@ beforeEach(() => {
 });
 
 describe('GetInsightsModal', () => {
-  it('queues a run with the stored config and reports the job', async () => {
+  it('queues a run with the stored config, reports the job and hands off to the jobs view', async () => {
     const user = userEvent.setup();
     mockTriggerRun({
       agent: 'email-security-triage',
@@ -112,7 +114,7 @@ describe('GetInsightsModal', () => {
     );
     expect(save).not.toHaveBeenCalled();
     expect(toast.success).toHaveBeenCalledWith('Queued analysis run "analysis-run-1".');
-    expect(onClose).toHaveBeenCalled();
+    expect(onStarted).toHaveBeenCalled();
   });
 
   it('reports why a run did not start and stays open', async () => {
@@ -127,7 +129,7 @@ describe('GetInsightsModal', () => {
     await user.click(screen.getByRole('button', { name: 'Get Insights' }));
 
     expect(toast.error).toHaveBeenCalledWith('Could not reach the Jobs service.');
-    expect(onClose).not.toHaveBeenCalled();
+    expect(onStarted).not.toHaveBeenCalled();
   });
 
   it('saves the picked models with periodic analysis off before the first run', async () => {
@@ -167,6 +169,6 @@ describe('GetInsightsModal', () => {
 
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Model not found.'));
     expect(mutateRun).not.toHaveBeenCalled();
-    expect(onClose).not.toHaveBeenCalled();
+    expect(onStarted).not.toHaveBeenCalled();
   });
 });

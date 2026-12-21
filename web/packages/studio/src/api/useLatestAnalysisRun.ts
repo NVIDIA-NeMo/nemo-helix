@@ -38,19 +38,31 @@ const IN_FLIGHT_STATUSES: HelixJobStatus[] = [
   HelixJobStatus.active,
 ];
 
-export const latestAnalysisRunParams = (agent: string): AgentsListExecuteJobsParams => ({
-  page_size: 1,
-  sort: ExecuteJobsSortField['-created_at'],
+/** The agent's analysis runs: execute jobs of the Compass agent type whose subject is the agent. */
+export const analysisRunsParams = (
+  agent: string,
+  {
+    page = 1,
+    page_size = 1,
+    sort = ExecuteJobsSortField['-created_at'],
+  }: Pick<AgentsListExecuteJobsParams, 'page' | 'page_size' | 'sort'> = {}
+): AgentsListExecuteJobsParams => ({
+  page,
+  page_size,
+  sort,
   filter: jsonFilter<ExecuteJobsListFilter>({
     'spec.plugin_managed_agent_type': { $eq: COMPASS_AGENT_TYPE },
     'spec.subject': { $eq: agent },
   }),
 });
 
+export const latestAnalysisRunParams = (agent: string): AgentsListExecuteJobsParams =>
+  analysisRunsParams(agent);
+
 const isInFlight = (status?: HelixJobStatus): boolean =>
   !!status && IN_FLIGHT_STATUSES.includes(status);
 
-/** Polls fast while the latest run is in flight, and slowly otherwise to notice new runs. */
+/** Polls fast while a listed run is in flight, and slowly otherwise to notice new runs. */
 export const runPollInterval = (
   page: ExecuteJobsPage | undefined,
   fetchFailureCount: number
@@ -58,7 +70,8 @@ export const runPollInterval = (
   if (fetchFailureCount > 0) {
     return LIST_POLL_MS;
   }
-  return isInFlight(analysisJobStatus(page?.data[0])) ? JOB_POLLING_INTERVAL_MS : LIST_POLL_MS;
+  const anyInFlight = (page?.data ?? []).some((job) => isInFlight(analysisJobStatus(job)));
+  return anyInFlight ? JOB_POLLING_INTERVAL_MS : LIST_POLL_MS;
 };
 
 const countInsightsSince = async (
