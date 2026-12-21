@@ -145,11 +145,11 @@ async def check_gym_dataset_layout(
     prefix = f"{ref.path.strip('/')}/" if ref.path and ref.path.strip("/") else ""
     listed = (item.path.lstrip("/") for item in listing.data)
     paths = [path.removeprefix(prefix) for path in listed if path.startswith(prefix)]
-    train_files, _ = select_split_files(paths, (".jsonl",))
+    train_files, _ = select_split_files(paths)
     if not train_files:
         raise ValueError(
-            f"GRPO dataset fileset '{workspace}/{ref.name}' must contain a training JSONL file under '{prefix}', "
-            "such as training.jsonl (Gym JSONL rows, not DPO preference triples)."
+            f"GRPO dataset fileset '{workspace}/{ref.name}' must contain a training JSONL or JSON array file "
+            f"under '{prefix}', such as training.jsonl (Gym rows, not DPO preference triples)."
         )
 
 

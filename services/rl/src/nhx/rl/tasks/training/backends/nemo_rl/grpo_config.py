@@ -12,6 +12,7 @@ from typing import Any
 
 import yaml
 from nemo_helix_plugin.jobs.constants import NEMO_JOB_UID_ENVVAR
+from nhx.customization_common.dataset_files import as_jsonl
 from nhx.customization_common.schemas.checkpoint import (
     CheckpointTraits,
     traits_from_step_model,
@@ -289,6 +290,9 @@ def _resolve_gym_paths(
                 "A sandboxed GRPO dataset holds one training file and at most one validation file; found "
                 f"{[f.name for f in train_files]} and {[f.name for f in val_files]} in {dataset_path}."
             )
+        # JSON arrays are rewritten to JSONL in the workspace, which the training master reads.
+        train_files = as_jsonl(train_files, workspace_dir / "dataset" / "train_json")
+        val_files = as_jsonl(val_files, workspace_dir / "dataset" / "validation_json")
         pvc_train = train_files[0]
         pvc_val = val_files[0] if val_files else dataset_path / VAL_FILE
         validator = DatasetValidator(training_type=customizer_config.training.training_type)
