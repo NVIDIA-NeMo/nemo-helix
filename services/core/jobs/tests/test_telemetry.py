@@ -9,7 +9,7 @@ from importlib.metadata import PackageNotFoundError
 from unittest.mock import patch
 
 import pytest
-from nemo_helix_plugin.jobs.telemetry import build_job_telemetry_custom_fields
+from nemo_helix_plugin.jobs.telemetry import build_job_telemetry_custom_fields, stamp_job_telemetry_plugins
 from nemo_helix_plugin.telemetry.handler import QueuedEvent, _redact_endpoint, build_payload
 from nhx.core.jobs.telemetry import (
     _pending_job_run_events,
@@ -156,6 +156,42 @@ def test_job_tool_category_normalizes_source_and_preserves_plugin_lookup(
         status="completed",
         status_details={},
         custom_fields=build_job_telemetry_custom_fields("session-123", plugins=plugins),
+        created_at=None,
+        updated_at=None,
+    )
+    assert telemetry is not None
+    assert telemetry.event.tool_category == expected
+
+
+@pytest.mark.parametrize(
+    ("service_name", "expected"),
+    [
+        ("nemo-agents-plugin", "agents"),
+        ("nemo-agents-plugin-execute", "agents"),
+        ("nemo-agents-plugin-package", "agents"),
+        ("agent-hardener", "other"),
+        ("nemo-agent-optimization-plugin-run-strategy", "agent-optimization"),
+        ("nemo-anonymizer-plugin", "anonymizer"),
+        ("nemo-anonymizer-plugin.evaluate", "anonymizer"),
+        ("builder.build", "other"),
+        ("customization", "post-training"),
+        ("nemo-data-designer-plugin", "data-designer"),
+        ("data-designer.retrieval-generate", "data-designer"),
+        ("nemo-evals", "evals"),
+        ("nemo-evals.agent-evaluate", "evals"),
+        ("nemo-evals.retrieve-eval", "evals"),
+        ("nemo-auditor", "garak"),
+        ("safe-synthesizer", "safe-synthesizer"),
+        ("user-sim.conversations", "other"),
+    ],
+)
+def test_every_job_submitting_plugin_has_a_tool_category(service_name: str, expected: str) -> None:
+    # The job route factory uses the service name as the job source and stamps it as the plugin.
+    telemetry = build_job_run_telemetry(
+        source=service_name,
+        status="completed",
+        status_details={},
+        custom_fields=stamp_job_telemetry_plugins(build_job_telemetry_custom_fields("session-123"), service_name),
         created_at=None,
         updated_at=None,
     )

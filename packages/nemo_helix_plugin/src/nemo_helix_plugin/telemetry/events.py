@@ -102,8 +102,14 @@ def command_tool_category(command: str) -> ToolCategory:
 _JOB_TOOL_CATEGORIES: dict[str, ToolCategory] = {
     "agent": "agents",
     "agents": "agents",
+    "agents-plugin-execute": "agents",
+    "agents-plugin-package": "agents",
+    "agent-hardener": "other",
     "anonymizer": "anonymizer",
+    "anonymizer-plugin": "anonymizer",
     "audit": "garak",
+    "auditor": "garak",
+    "builder": "other",
     "garak": "garak",
     "customization": "post-training",
     "post-training": "post-training",
@@ -115,11 +121,14 @@ _JOB_TOOL_CATEGORIES: dict[str, ToolCategory] = {
     "safe-synthesizer": "safe-synthesizer",
     "agent-optimization": "agent-optimization",
     "agent-optimization-plugin-run-strategy": "agent-optimization",
+    "user-sim": "other",
 }
 
 
 def job_tool_category(source: str, plugins: list[str]) -> ToolCategory:
-    categories = {_JOB_TOOL_CATEGORIES[label] for label in [source, *plugins] if label in _JOB_TOOL_CATEGORIES}
+    # Plugins name each job collection "<plugin>.<job>"; the category belongs to the plugin.
+    labels = [label.split(".", 1)[0] for label in [source, *plugins]]
+    categories = {_JOB_TOOL_CATEGORIES[label] for label in labels if label in _JOB_TOOL_CATEGORIES}
     # Do not arbitrarily attribute a composite workload to one of its tools.
     return next(iter(categories)) if len(categories) == 1 else "unknown"
 
