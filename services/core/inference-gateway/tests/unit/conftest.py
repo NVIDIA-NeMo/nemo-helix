@@ -39,8 +39,8 @@ def default_model_infos() -> list[ModelProviderInfo]:
                 workspace="default",
                 name="ollama",
                 host_url="http://localhost:11434",
-                created_at=datetime.now(),
-                updated_at=datetime.now(),
+                created_at=datetime(2026, 1, 1),
+                updated_at=datetime(2026, 1, 1),
                 served_models=[
                     ServedModelMapping(
                         model_entity_id="e2e-test/meta_llama-3.2-1b-instruct",
@@ -56,8 +56,8 @@ def default_model_infos() -> list[ModelProviderInfo]:
                 name="tot",
                 host_url="https://mock-nim.example.invalid",
                 api_key_secret_name="fake_api_key_secret_name",
-                created_at=datetime.now(),
-                updated_at=datetime.now(),
+                created_at=datetime(2026, 1, 1),
+                updated_at=datetime(2026, 1, 1),
                 served_models=[
                     ServedModelMapping(
                         model_entity_id="e2e-test/meta_llama-3.2-1b-instruct",
@@ -78,12 +78,18 @@ def new_model_infos() -> list[ModelProviderInfo]:
                 workspace="default",
                 name="new",
                 host_url="http://localhost:8080",
-                created_at=datetime.now(),
-                updated_at=datetime.now(),
+                created_at=datetime(2026, 1, 1),
+                updated_at=datetime(2026, 1, 1),
                 status=ModelProviderStatus.READY,
             ),
         ),
     ]
+
+
+@pytest.fixture
+def aws_signing_clock(time_machine):
+    """Pin SDK signing and credential-expiry checks, including work in worker threads."""
+    time_machine.move_to("2026-01-01T00:00:00+00:00", tick=False)
 
 
 @pytest.fixture

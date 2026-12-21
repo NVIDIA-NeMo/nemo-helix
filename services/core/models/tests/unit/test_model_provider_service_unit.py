@@ -1315,7 +1315,10 @@ async def test_bedrock_create_and_update_are_canonical_schema_only(mock_entity_c
 
 
 @pytest.mark.asyncio
-async def test_http_to_aws_does_not_inherit_router_flag_or_mutate_before_authorization(mock_entity_client):
+@pytest.mark.parametrize("backend_type", ["aws_bedrock_runtime", "aws_bedrock_mantle"])
+async def test_http_to_aws_does_not_inherit_router_flag_or_mutate_before_authorization(
+    mock_entity_client, backend_type
+):
     from nhx.core.models.api.service.model_provider_service import ModelProviderConnectionError
 
     entity = create_provider_entity(
@@ -1325,14 +1328,14 @@ async def test_http_to_aws_does_not_inherit_router_flag_or_mutate_before_authori
     service = ModelProviderService(mock_entity_client)
     with pytest.raises(ModelProviderConnectionError, match="calls_back_as_caller"):
         await service.upsert_model_provider(
-            "default", "provider", UpsertModelProviderRequest(backend_type="aws_bedrock_runtime")
+            "default", "provider", UpsertModelProviderRequest(backend_type=backend_type)
         )
     mock_entity_client.update.assert_not_called()
     with pytest.raises(PermissionError):
         await service.upsert_model_provider(
             "default",
             "provider",
-            UpsertModelProviderRequest(backend_type="aws_bedrock_runtime", calls_back_as_caller=False),
+            UpsertModelProviderRequest(backend_type=backend_type, calls_back_as_caller=False),
             authorize_connection=AsyncMock(side_effect=PermissionError()),
         )
     assert entity.host_url == "https://example.com" and entity.calls_back_as_caller
