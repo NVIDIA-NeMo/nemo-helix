@@ -7,7 +7,7 @@
   "scripts": {
     "preinstall": "npx only-allow pnpm",
     "postinstall": "pnpm --filter @nemo/sdk gen:all && pnpm run sync-skills",
-    "sync-skills": "pnpm --filter nemo-studio-ui exec kui-sync-skills --dir .agents || true",
+    "sync-skills": "pnpm --filter nemo-studio-ui exec kui-sync-skills --dir ../../.agents || true",
     "test": "pnpm run -r test",
     "test:e2e": "pnpm run -r test:e2e",
     "build": "pnpm run -r build",

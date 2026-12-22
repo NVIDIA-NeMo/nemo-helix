@@ -936,7 +936,7 @@ type PrimitivePropsWithRef$1<E extends React$2.ElementType> = React$2.ComponentP
   asChild?: boolean;
 };
 //#endregion
-//#region ../../node_modules/.pnpm/@nvidia+foundations-react-core@1.24.0_@types+react-dom@19.2.3_@types+react@19.2.14__@ty_040bddb4e17ed61660c5529f25531073/node_modules/@nvidia/foundations-react-core/dist/sanitize-href-C-UPtCBA.d.ts
+//#region ../../node_modules/.pnpm/@nvidia+foundations-react-core@1.26.2_@types+react-dom@19.2.3_@types+react@19.2.14__@ty_0e0f16a291324717cad4b1d0b9808bfa/node_modules/@nvidia/foundations-react-core/dist/sanitize-href-DZj8g2je.d.ts
 /**
  * Common attributes
  * @see {@link https://react.dev/reference/react-dom/components/common}
@@ -1106,7 +1106,12 @@ interface DensityVariantProps {
    */
   density?: keyof typeof densityVariant | null;
 }
-interface FormFieldContextType {
+/**
+ * The describing elements a control can reference. Used by the self-healing
+ * registration so the control's ARIA only points at elements that actually mount.
+ */
+type FormFieldAriaSlot = "label" | "helper" | "info";
+interface FormFieldRootContextValue {
   /**
    * The ID of the form field (for connecting label and input). The value of this attribute must be unique.
    */
@@ -1184,6 +1189,13 @@ interface FormFieldContextType {
    * By default, this will automatically determine if the form field contains a `:required` input, otherwise it will be manually controlled.
    */
   required?: boolean;
+  /**
+   * Lets a describing child (label, helper, info) report that it has
+   * mounted with the given `id`. `FormFieldRoot` uses these registrations to
+   * heal the control's `aria-*` after hydration so they only reference elements
+   * that actually exist. Returns a cleanup that unregisters on unmount.
+   */
+  registerAria?: (slot: FormFieldAriaSlot, id: string) => () => void;
 }
 interface PortalProps extends PropsWithChildren {
   /**
@@ -1220,7 +1232,7 @@ type SafeHrefProp<T extends {
   href: string;
 };
 //#endregion
-//#region ../../node_modules/.pnpm/@nvidia+foundations-react-core@1.24.0_@types+react-dom@19.2.3_@types+react@19.2.14__@ty_040bddb4e17ed61660c5529f25531073/node_modules/@nvidia/foundations-react-core/dist/index.d.ts
+//#region ../../node_modules/.pnpm/@nvidia+foundations-react-core@1.26.2_@types+react-dom@19.2.3_@types+react@19.2.14__@ty_0e0f16a291324717cad4b1d0b9808bfa/node_modules/@nvidia/foundations-react-core/dist/index.d.ts
 declare const text$1: (props?: ({
   fontFamily?: "sans" | "mono" | null | undefined;
   fontWeight?: "light" | "regular" | "semibold" | "bold" | null | undefined;
@@ -1252,18 +1264,26 @@ interface TextProps extends PrimitivePropsWithRef<"span"> {
   underline?: boolean;
 }
 /**
- * Renders text with the design system's typography tokens applied.
- * @param props - {@link TextProps}
+ * Typography for an individual heading, paragraph, or run of text.
  *
- * @llm Always pick a `kind` from the typography scale rather than overriding `fontSize` / `fontWeight` individually.
- * @llm Pair heading kinds (`title/*`, `display/*`) with `asChild` and a semantic `h1`–`h6` so screen readers can navigate by heading level.
- * @llm Do not render text in uppercase — no `uppercase` utility, no manually capitalized strings. Acronyms (API, GPU, URL) are the only exception.
- * @llm Text renders an inline `<span>`, so vertical margin utilities (`mt-*`, `mb-*`, `my-*`) are silently dropped — horizontal margins (`ml-*`, `mr-*`, `mx-*`) work fine. Inside a `Flex` or `Stack` this rarely surfaces because the parent `gap` handles spacing; it bites standalone `Text` in a vertical flow, where you should add `block` (or wrap in a block element).
- * @llm Do not hallucinate `kind` values — only use the ones defined in the type.
- * @llm When in doubt, map context to kind: page heading → `title/lg`; section heading → `title/md`; sub-section heading → `title/sm`; paragraph → `body/regular/md`; card title → `body/bold/xl`; card description → `body/regular/sm`; metadata → `label/regular/sm` with `text-secondary`; form label → `label/regular/sm`; hero headline → `display/lg`; code → `mono/sm` or `mono/md`.
- * @llm Do NOT render text in uppercase because all-caps reduces reading speed 10-15%
- * @llm `display/*` kinds are reserved for hero and marketing surfaces; use `title/*` for standard in-app headings.
- * @since 1.0.0
+ * Props: {@link TextProps}
+ *
+ * ### When to use
+ *
+ * Use Text to style one phrase or element, and {@link TextContent} for an article with several headings and paragraphs. Use {@link Label} to name an input and focus it when clicked. Use {@link Anchor} for links readers can follow by keyboard or open in a new tab.
+ *
+ * ### Usage guidelines
+ *
+ * - Choose a [typography preset](/fundamentals/typography) first. Override individual properties only when no preset fits.
+ * - Use `title/lg` for page headings, `title/md` for sections, and `title/sm` for subsections. Reserve `display/lg` for short hero headlines or figures.
+ * - Use `body/regular/md` for paragraphs. Pair `body/bold/xl` card titles with `body/regular/sm` descriptions.
+ * - Use `label/regular/sm` for compact labels and metadata. Give metadata a secondary color with `color: var(--text-color-secondary)` in CSS. Text has no color option.
+ * - Use `mono/sm` or `mono/md` for code and paths. For highlighted source code, use {@link CodeSnippet}. For commands and their output, use {@link TerminalLine}.
+ * - A label preset changes only the appearance of text. Underlining a phrase alone gives it no link behavior.
+ * - Write in sentence case. Reserve all caps for acronyms such as GPU.
+ * - Text renders an inline `<span>` with `kind="label/regular/md"` by default. Use `asChild` with a single native element. Choose the heading level by document structure so screen readers can navigate it at any size.
+ * - Vertical margins have no effect on an inline span. Use a block element or the gap between children of a {@link Stack} or {@link Flex}.
+ * - Set `kind="inherit"` to keep the surrounding typography when changing one property.
  *
  * @example
  * ```tsx
@@ -1273,64 +1293,57 @@ interface TextProps extends PrimitivePropsWithRef<"span"> {
  * ```
  *
  * @example
- * Pick a `kind` from one of the five families: `display/*` for the largest hero text, `title/*` for headings, `body/*` for prose, `label/*` for short UI labels, and `mono/*` for code or technical identifiers. Each family offers multiple sizes and weights — see the `kind` type for the full set.
  * ```tsx
- * <Stack gap="density-md">
- * 	<Text kind="display/lg">Display Heading</Text>
- * 	<Text kind="title/md">Section Title</Text>
- * 	<Text kind="body/regular/md">
- * 		The quick brown fox jumps over the lazy dog
+ * <Stack gap="density-sm">
+ * 	<Text asChild kind="title/md">
+ * 		<h2>Training history</h2>
  * 	</Text>
- * 	<Text kind="label/semibold/sm">Form Label</Text>
- * 	<Text kind="mono/md">console.log("hello")</Text>
+ * 	<Text asChild kind="body/regular/md">
+ * 		<p>All 12 runs finished without errors.</p>
+ * 	</Text>
+ * 	<Text
+ * 		kind="label/regular/sm"
+ * 		style={{ color: "var(--text-color-secondary)" }}
+ * 	>
+ * 		Updated 5 minutes ago
+ * 	</Text>
  * </Stack>
  * ```
  *
  * @example
- * Reach for the granular fontFamily, fontWeight, fontSize, lineHeight, and fontStyle props as an escape hatch when no predefined kind matches the design.
+ * ```tsx
+ * <Stack gap="density-sm">
+ * 	<Text asChild kind="body/bold/xl">
+ * 		<h3>
+ * 			Run{" "}
+ * 			<Text kind="inherit" fontFamily="mono">
+ * 				r42
+ * 			</Text>
+ * 		</h3>
+ * 	</Text>
+ * 	<Text asChild kind="body/regular/sm">
+ * 		<p>
+ * 			Checkpoints for run{" "}
+ * 			<Text kind="inherit" fontFamily="mono">
+ * 				r42
+ * 			</Text>{" "}
+ * 			expire in 7 days.
+ * 		</p>
+ * 	</Text>
+ * </Stack>
+ * ```
+ *
+ * @example
  * ```tsx
  * <Text
- * 	fontFamily="sans"
- * 	fontWeight="semibold"
+ * 	asChild
+ * 	kind="body/regular/md"
  * 	fontSize="18"
  * 	lineHeight="150"
  * 	fontStyle="italic"
  * >
- * 	Custom typography
+ * 	<blockquote>We cut training time in half without adding GPUs.</blockquote>
  * </Text>
- * ```
- *
- * @example
- * Add the underline prop on top of any kind to flag inline emphasis like links or highlighted terms without changing the type style.
- * ```tsx
- * <Text kind="body/regular/md" underline>
- * 	Underlined passage
- * </Text>
- * ```
- *
- * @example
- * Use kind="inherit" when Text is nested inside an element that already defines the type style (e.g. inside another Text or a styled heading) and you only need the Text primitive's other props.
- * ```tsx
- * <Text asChild kind="title/lg">
- * 	<h2>
- * 		<Text kind="inherit" underline>
- * 			Inherits parent typography
- * 		</Text>
- * 	</h2>
- * </Text>
- * ```
- *
- * @example
- * Use asChild to apply Text styling to a semantic HTML element like h1–h6 without adding an extra wrapper.
- * ```tsx
- * <Text asChild kind="title/lg">
- * 	<h1>Semantic Heading</h1>
- * </Text>
- * ```
- *
- * @example
- * ```html
- * <span class="nv-text nv-text--label-regular-md">Text content</span>
  * ```
  */
 declare const Text: React$2.ForwardRefExoticComponent<Omit<TextProps, "ref"> & React$2.RefAttributes<HTMLSpanElement>>;
@@ -1370,79 +1383,56 @@ interface AnchorProps extends PrimitivePropsWithRef<"a">, Pick<TextProps, "fontW
   external?: boolean;
 }
 /**
- * Interactive text that navigates the user to another page, section, or resource.
- * @param props - {@link AnchorProps}
+ * A text link that navigates to another page or resource.
  *
- * @alias Link
+ * Props: {@link AnchorProps}
  *
- * @llm Use Anchor for navigation (URL or route). For actions that do not navigate (submit, toggle, open a modal), use Button instead.
- * @llm To open a link in a new tab, use `external` rather than setting `target="_blank"` and `rel` by hand — it also adds the external-link icon and the accessible suffix.
- * @see {@link Button}
- * @see {@link Breadcrumbs}
- * @since 1.0.0
+ * ### When to use
+ *
+ * Use Anchor to link to a page, a section, an email address or a phone number. Use {@link Breadcrumbs} for a trail of parent pages. Use {@link Button} for actions like submitting a form or opening a dialog.
+ *
+ * ### Usage guidelines
+ *
+ * - Name the destination in the link text so the link makes sense on its own.
+ * - Keep the default underline inside a sentence. Use the standalone style for a link on its own line.
+ * - Set `textKind="inherit"` to match surrounding text or choose a {@link Text} preset with `textKind`.
  *
  * @example
  * ```tsx
- * <Flex gap="density-md">
- * 	<Anchor href="/" kind="inline">
- * 		Inline
- * 	</Anchor>
- * 	<Anchor href="/" kind="standalone">
- * 		Standalone
- * 	</Anchor>
- * </Flex>
+ * <Text asChild kind="body/regular/md">
+ * 	<p>
+ * 		Read the <Anchor href="../button/">Button guide</Anchor> before adding an
+ * 		action.
+ * 	</p>
+ * </Text>
  * ```
  *
  * @example
- * Use the standalone treatment for navigation and calls to action outside prose.
  * ```tsx
- * <Anchor href="/docs" kind="standalone">
- * 	View documentation
+ * <Anchor kind="standalone" href="../">
+ * 	Browse components
  * </Anchor>
  * ```
  *
  * @example
- * Use asChild to render framework specific link components with our styling
+ * Use `external` for an off-site link. It adds `target="_blank"`, `rel="noopener noreferrer"`, an icon and a screen reader announcement. An explicit `rel` replaces the default, and a target other than `_blank` removes the announcement.
  * ```tsx
- * <Anchor asChild>
- * 	<NextLink href="/">Home</NextLink>
- * </Anchor>
- * ```
- *
- * @example
- * Use `external` to open the link in a new tab, secure it with `rel="noopener noreferrer"`, and append an external-link icon plus an accessible "(opens in a new tab)" suffix, all in one prop.
- * ```tsx
- * <Anchor href="https://example.com" external>
- * 	Open documentation
- * </Anchor>
- * ```
- *
- * @example
- * A disabled anchor drops its destination and leaves the tab order.
- * ```tsx
- * <Anchor disabled href="/">
- * 	Disabled Link
- * </Anchor>
- * ```
- *
- * @example
- * For an Anchor that looks like a link but triggers an action
- * ```tsx
- * <Anchor asChild>
- * 	<button onClick={() => console.log("Button clicked")} type="button">
- * 		View Details
- * 	</button>
- * </Anchor>
- * ```
- *
- * @example
- * ```html
- * <a
- *   href="https://example.com"
- *   class="nv-text nv-text--body-regular-md nv-anchor"
+ * <Anchor
+ * 	href="https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/a"
+ * 	external
  * >
- *   Anchor
- * </a>
+ * 	MDN anchor reference
+ * </Anchor>
+ * ```
+ *
+ * @example
+ * `disabled` removes the destination and takes the link out of the Tab order. Use `disabled="focusable"` when keyboard users still need to find the unavailable link.
+ *
+ * With `asChild`, the child keeps its destination and Anchor blocks clicks only after hydration. Remove the child's destination yourself to prevent navigation through the browser menu or before JavaScript loads.
+ * ```tsx
+ * <Anchor href="/reports" disabled="focusable">
+ * 	View monthly reports
+ * </Anchor>
  * ```
  */
 declare const Anchor: React$2.ForwardRefExoticComponent<Omit<AnchorProps, "ref"> & React$2.RefAttributes<HTMLAnchorElement>>;
@@ -1528,8 +1518,8 @@ interface ButtonProps extends Omit<PrimitivePropsWithRef<"button">, "color" | "d
  * @llm Use children for the label in both states; `slotLoading` customizes only the indicator, including with `asChild`.
  * @llm For a custom arrow indicator, pass `<Spinner size="small" aria-label="Loading" />` to `slotLoading`. The slot makes it decorative; announce progress in a live region outside the button.
  * @llm Prefer an ellipsis (`...`) at the end of loading labels, such as "Sending..."; this is writing guidance, not automatic punctuation.
- * @llm Icon-only buttons must set `aria-label` describing the action. Reserve icon-only buttons for universally understood symbols (close, edit, delete, settings, kebab).
- * @llm Tertiary buttons need an affordance so they read as interactive. Options: trailing arrow/right caret for navigation-style actions, leading icon for utility verbs ("Edit", "Configure"), a color shift, or uppercase + letterspacing for dev-tool UIs. The default for hero contexts is the trailing arrow. A tertiary button with no icon, no color shift, and no label styling reads as a caption rather than an action.
+ * @llm Icon-only buttons need an accessible name describing the action, from `aria-label` or `VisuallyHidden` text. Reserve icon-only buttons for universally understood symbols (close, edit, delete, settings, kebab).
+ * @llm Tertiary buttons need an affordance so they read as interactive. Options: trailing arrow/right caret for navigation-style actions, leading icon for utility verbs ("Edit", "Configure"), or a color shift. Never set the label in all caps, including in dev-tool UIs. The default for hero contexts is the trailing arrow. A tertiary button with no icon and no color shift reads as a caption rather than an action.
  * @see {@link ButtonGroup}
  * @see {@link Anchor}
  * @since 1.0.0
@@ -1897,6 +1887,14 @@ interface DividerRootProps extends PrimitivePropsWithRef<"div">, Pick<PrimitiveC
  */
 declare const DividerRoot: React$2.ForwardRefExoticComponent<Omit<DividerRootProps, "ref"> & React$2.RefAttributes<HTMLDivElement>>;
 interface DividerProps extends DividerElementProps, Pick<PrimitiveComponentProps, "asChild" | "padding" | "paddingX" | "paddingY" | "paddingTop" | "paddingRight" | "paddingBottom" | "paddingLeft"> {
+  /**
+   * Content shown before the line, such as a label or an action. The line fills the space that remains.
+   */
+  slotStart?: ReactNode;
+  /**
+   * Content shown after the line, such as a count or an action. The line fills the space that remains.
+   */
+  slotEnd?: ReactNode;
   /** Native HTML attributes forwarded to the internal composed components. */
   attributes?: {
     DividerRoot?: NativeElementAttributes<"div", typeof DividerRoot>;
@@ -1904,69 +1902,110 @@ interface DividerProps extends DividerElementProps, Pick<PrimitiveComponentProps
   };
 }
 /**
- * A horizontal or vertical line that visually separates groups of content. Use to create breaks between sections, list items, or toolbar regions where a heading or whitespace alone would be too subtle.
- * @param props - {@link DividerProps}
+ * A horizontal or vertical line that separates distinct regions of content.
  *
- * @llm Prefer spacing or a section heading over a Divider inside cards and between form sections — lines there read as visual noise. Reserve Divider for breaks between distinct regions (sidebar sections, list groups, panel areas). For form sections, replace dividers with a `Text kind="title/sm"` heading and spacing.
- * @llm Use `orientation="vertical"` only for toolbars or side-by-side layouts; default to horizontal.
- * @llm Default to `width="small"`; reserve `"medium"` for more visual weight when separating major page sections.
+ * Props: {@link DividerProps}
  *
- * @see {@link Stack}
- * @since 1.0.0
+ * ### When to use
+ *
+ * Use Divider to separate distinct regions, such as navigation groups in a sidebar, when spacing alone doesn't make the boundary clear.
+ * You may not need a Divider when headings and spacing already make each section clear, such as between sections of a form.
+ * Choose {@link Resizable} when people need to drag a boundary to resize adjacent panels.
+ *
+ * ### Usage guidelines
+ *
+ * - Make lines decorative when headings or labels already communicate the grouping, so screen readers don't announce redundant separators.
+ * - Start with the small thickness. Reserve heavier rules for boundaries that need more visual weight.
+ * - The `width` variant controls thickness, not length: medium is 2px and large is 4px. Set the available span through the surrounding layout.
+ * - Give a vertical rule a container with a definite height that doesn't grow across the row.
+ * - Keep text between rules available to screen readers and make the surrounding lines decorative.
+ * - Put content before or after a rule only on a horizontal divider, and make its line decorative: the content already names the boundary.
+ * - Set `decorative` for ornamental lines; otherwise Divider has separator semantics. Use {@link Stack}'s `slotDivider` to repeat the same separator between items.
+ * - Pass a label or action to `slotStart` or `slotEnd` and the line fills the space beside it.
  *
  * @example
  * ```tsx
- * <Stack className="w-full" gap="density-lg">
- * 	<Divider />
- * 	<Divider width="medium" />
- * 	<Divider width="large" />
+ * <Stack
+ * 	gap="density-md"
+ * 	style={{ width: "100%" }}
+ * 	slotDivider={<Divider decorative />}
+ * >
+ * 	<Stack gap="density-xs">
+ * 		<Text kind="label/semibold/md">Project resources</Text>
+ * 		<Text>Datasets and training jobs</Text>
+ * 	</Stack>
+ * 	<Stack gap="density-xs">
+ * 		<Text kind="label/semibold/md">Workspace settings</Text>
+ * 		<Text>Members and access</Text>
+ * 	</Stack>
  * </Stack>
  * ```
  *
  * @example
  * ```tsx
  * <Flex align="center" gap="density-lg">
- * 	<Divider />
- * 	<Text kind="label/semibold/md">Text</Text>
- * 	<Divider />
+ * 	<Text>CPU resources</Text>
+ * 	<div style={{ height: "2rem", flex: "none" }}>
+ * 		<Divider decorative orientation="vertical" />
+ * 	</div>
+ * 	<Text>GPU resources</Text>
  * </Flex>
  * ```
  *
  * @example
  * ```tsx
- * <Divider orientation="vertical" />
+ * <Flex align="center" gap="density-lg" style={{ width: "100%" }}>
+ * 	<Divider decorative />
+ * 	<Text style={{ flexShrink: 0 }}>Or use an access token</Text>
+ * 	<Divider decorative />
+ * </Flex>
  * ```
  *
  * @example
- * Use a horizontal divider to reinforce the boundary between adjacent sections when headings alone are not enough.
+ * Use start content for a label or action that introduces what follows the boundary, and end content for a detail about it, such as a count. For a label with a rule on both sides, use two dividers as in [Text between rules](#text-between-rules).
  * ```tsx
- * <Stack gap="density-lg">
- * 	<section>
- * 		<h2>Overview</h2>
- * 	</section>
- * 	<Divider paddingY="density-md" />
- * 	<section>
- * 		<h2>Configuration</h2>
- * 	</section>
+ * <Stack gap="density-lg" style={{ width: "100%" }}>
+ * 	<Divider
+ * 		decorative
+ * 		slotStart={<Text kind="label/regular/sm">Earlier this week</Text>}
+ * 	/>
+ * 	<Divider
+ * 		decorative
+ * 		slotEnd={<Text kind="label/regular/sm">3 messages</Text>}
+ * 	/>
  * </Stack>
  * ```
  *
  * @example
- * ```tsx
- * <DividerRoot paddingY="density-md">
- * 	<DividerElement orientation="horizontal" width="medium" />
- * </DividerRoot>
- * ```
+ * Use the parts directly when `Divider`'s props don't give you enough control, such as when you need to change the HTML element around the line.
+ * For example, use a list-item wrapper for a divider inside a list.
  *
- * @example
- * ```html
- * <div class="nv-divider-root">
- *   <div
- *     class="nv-divider-element nv-divider-element--orientation-horizontal"
- *     role="separator"
- *     aria-orientation="horizontal"
- *   ></div>
- * </div>
+ * A `<ul>` needs `<li>` children.
+ * `DividerRoot asChild` makes the list item the divider's wrapper, while `Divider`'s `asChild` only changes the line.
+ *
+ * The line is decorative in this example: `role="none"` keeps its wrapper out of the list-item count, and `decorative` removes the separator announcement.
+ * ```tsx
+ * <Stack asChild gap="density-md" style={{ width: "100%" }}>
+ * 	<ul role="list" aria-label="Supported file formats">
+ * 		<li>
+ * 			<Text>PDF</Text>
+ * 		</li>
+ * 		<li>
+ * 			<Text>DOCX</Text>
+ * 		</li>
+ * 		<DividerRoot asChild paddingY="density-md">
+ * 			<li role="none">
+ * 				<DividerElement decorative />
+ * 			</li>
+ * 		</DividerRoot>
+ * 		<li>
+ * 			<Text>PNG</Text>
+ * 		</li>
+ * 		<li>
+ * 			<Text>JPEG</Text>
+ * 		</li>
+ * 	</ul>
+ * </Stack>
  * ```
  */
 declare const Divider: React$2.ForwardRefExoticComponent<Omit<DividerProps, "ref"> & React$2.RefAttributes<HTMLDivElement>>;
@@ -2598,8 +2637,8 @@ declare const cardMedia: (props?: ({
 interface CardMediaProps extends SlottablePropsWithRef<"div"> {
   /**
    * Forces the theme of overlaid `slotHeader` content so it contrasts with the media beneath.
-   * - "dark" - For light or bright media; renders overlaid content in the dark theme.
-   * - "light" - For dark media; renders overlaid content in the light theme.
+   * - "dark" - For dark media; renders overlaid content in the dark theme, with light text.
+   * - "light" - For light media; renders overlaid content in the light theme, with dark text.
    */
   mediaTheme?: VariantProps<typeof cardMedia>["mediaTheme"];
   /** Overlays content (typically the card title and actions) on top of the media. */
@@ -2657,202 +2696,184 @@ interface CardProps extends CardRootProps, Pick<CardMediaProps, "mediaTheme"> {
   };
 }
 /**
- * A container that groups content, actions, and optional media about a single subject. Cards are fluid and grow to fill their container.
- * @param props - {@link CardProps}
+ * A container for the content, media, and actions of one subject, in a vertical or horizontal layout.
  *
- * @llm The Card already has padding, so do not add padding to the Card component or to it's children.
- * @llm Card is for single-subject entity display (one cluster, one user, one model). Do not use Card as a general container on dashboards — use Panel instead. Card's interaction states and internal structure add unintended visual layering when used as a generic wrapper.
- * @llm Cards are fluid and grow to fill their container — do not set fixed widths. Control sizing through the parent layout (e.g. a responsive Grid). Apply `className="h-fit"` when a card should shrink to its content height.
- * @llm Identity test for Card vs Panel: if the container represents "a thing" with its own name and attributes, use Card; if it represents "a region of content", use Panel.
- * @llm When users choose cards (a plan, options, items for a bulk action), render each card as a `<label>` with a `CardControl`; do not toggle `selected` from a click handler.
- * @llm Use `selected` only for state the card does not own: the current page on a link card (with `aria-current="page"`), the active item in a list-detail view (with `aria-selected`), or read-only status such as "Current plan". Never add a hidden input just to get the selected look.
- * @llm Pair multi-select cards with a visible consequence — a bulk-action toolbar, a selection-count indicator, or a primary action — so users understand what choosing a card does.
- * @llm A Card is EITHER a single click target (set `interactive` and render via `asChild` as a link or button, or render via `asChild` as a `<label>` that holds a `CardControl`) OR carries inline action buttons on its surface — never both. Combining them creates competing click targets and ambiguous focus order.
- * @llm A `CardControl` makes the card interactive and selectable on its own, so do not also set `interactive` or `selected`. The input is the source of truth, and a stale `selected` leaves the visual state, the screen reader state, and the submitted form value disagreeing.
- * @llm When a Card is `interactive`, do not place other interactive elements (Button, Anchor, Menu, etc.) inside it. Nested click targets break the "whole card is one click" affordance.
+ * Props: {@link CardProps}
  *
- * @see {@link Panel}
- * @see {@link Grid}
- * @since 1.0.0
+ * ### When to use
+ *
+ * Use Card for repeated items that each represent one named subject, such as a dataset in a catalog. Use {@link Panel} for a region of a page, such as a settings section or a dashboard widget, {@link Table} to compare many items by their attributes, and {@link ChatBubble} for one turn in a conversation. Use {@link Modal} for a confirmation that blocks the page, and {@link Toast} for a short-lived message such as "Settings saved".
+ *
+ * ### Usage guidelines
+ *
+ * - Card is fluid and pads its own content. Size it with the layout around it rather than a fixed width, and add no padding to the card or its children.
+ * - Make a card either one click target or a static surface with its own links and buttons, never both.
+ * - When users choose cards, use a label with a native radio or checkbox rather than toggling `selected` from a click handler.
+ * - The interactive and selected states only change the card's look. The link, button, or radio inside it carries the behavior and what assistive technology announces.
+ * - Give each card title a real heading, and keep the same order of status badges, eyebrow, title, description, and tags across a collection. Put a resource type in the eyebrow, not a badge.
  *
  * @example
- * ```tsx
- * <Card className="h-fit">
- * 	<Badge kind="solid" color="gray">
- * 		Training complete
- * 	</Badge>
- * 	<Text kind="title/sm">Model ready</Text>
- * 	<Text kind="body/regular/md" className="text-secondary">
- * 		Your model is ready for evaluation.
- * 	</Text>
- * </Card>
- * ```
- *
- * @example
- * The header slot is rendered absolutely over the media. Use it to add a persistent label or badge above the body content. If there is no media, the header will be rendered above the body content. It is a flex container with a preset gap.
  * ```tsx
  * <Card
  * 	slotHeader={
- * 		<Flex gap="inherit">
- * 			<Badge>New</Badge>
- * 			<Badge>Alt</Badge>
- * 		</Flex>
+ * 		<Badge color="purple" kind="solid">
+ * 			Preview
+ * 		</Badge>
  * 	}
- * >
- * 	Card body content
- * </Card>
- * ```
- *
- * @example
- * Use when the card needs a visual hero area like an image or video above or alongside the content. If the media rendered is dark or light, and you're using `slotHeader` in conjunction with it, you may want to set `mediaTheme` to ensure text and components are readable. This will set light/dark theme in the header slot to ensure sufficient contrast.
- * ```tsx
- * <Card
- * 	slotHeader={<span>Featured</span>}
- * 	slotMedia={<MediaImg />}
- * 	mediaTheme="light"
- * >
- * 	Card content below media
- * </Card>
- * ```
- *
- * @example
- * Use a horizontal compact card for dense lists where media and content should share a row.
- * ```tsx
- * <Card
- * 	layout="horizontal"
- * 	density="compact"
  * 	slotMedia={
- * 		<div
- * 			aria-hidden="true"
- * 			style={{
- * 				background: "linear-gradient(135deg, #1b2636, #42617a)",
- * 				minHeight: 100,
- * 			}}
+ * 		<img
+ * 			alt=""
+ * 			src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 234'%3E%3Crect width='400' height='234' fill='%23cfd8dc'/%3E%3Cpath d='M0 234 140 110l80 70 60-50 120 104z' fill='%2390a4ae'/%3E%3C/svg%3E"
  * 		/>
  * 	}
  * >
- * 	<Text asChild kind="title/sm">
- * 		<h3>GPU instance</h3>
- * 	</Text>
- * 	<p>Ready to deploy</p>
- * </Card>
- * ```
- *
- * @example
- * Keep selection state on the native control and reflect it on the card for visual treatment.
- * ```tsx
- * () => {
- * 	const [selected, setSelected] = useState(true);
- * 	return (
- * 		<Card selected={selected} slotHeader={<h3>H100 GPU</h3>}>
- * 			<label>
- * 				<input
- * 					type="checkbox"
- * 					checked={selected}
- * 					onChange={(event) => setSelected(event.currentTarget.checked)}
- * 				/>{" "}
- * 				Selected
- * 			</label>
- * 		</Card>
- * 	);
- * }
- * ```
- *
- * @example
- * Choose a media theme that keeps overlaid labels legible against the background.
- * ```tsx
- * <Flex gap="density-sm">
- * 	<Card
- * 		className="flex-1"
- * 		mediaTheme="dark"
- * 		slotMedia={<div className="absolute inset-0 bg-gray-900" />}
- * 		slotHeader={
- * 			<Stack align="start" gap="density-sm">
- * 				<Badge kind="solid">Components adjust too</Badge>
- * 				<Text className="text-primary">Readable text</Text>
- * 			</Stack>
- * 		}
- * 	>
- * 		<span className="font-semibold">DeepSeek</span>
- * 	</Card>
- * 	<Card
- * 		className="flex-1"
- * 		mediaTheme="light"
- * 		slotMedia={<div className="absolute inset-0 bg-gray-100" />}
- * 		slotHeader={
- * 			<Stack align="start" gap="density-sm">
- * 				<Badge kind="solid">Components adjust too</Badge>
- * 				<Text className="text-primary">Readable text</Text>
- * 			</Stack>
- * 		}
- * 	>
- * 		<span className="font-semibold">OpenAI</span>
- * 	</Card>
- * </Flex>
- * ```
- *
- * @example
- * Canonical browse-collection card anatomy for a single entity (model catalog, dataset gallery, template library, related-item strip). Slot order: eyebrow with the publisher, then the resource type when the collection mixes types (`label/bold/md`, `text-secondary`) → title (`title/sm`) → description (`body/regular/md`, `text-secondary`) → topic `Tag` row (`outline` / `gray`) → footer metadata (`text-placeholder`, `align="center"`, `justify="between"`: it is information, not an action row). Every card in the collection must share this same slot structure — see the entity-cards pattern guide.
- * ```tsx
- * <Card>
  * 	<Stack gap="density-sm">
  * 		<Text className="text-secondary" kind="label/bold/md">
- * 			NVIDIA · Model
+ * 			Climate Lab · Dataset
  * 		</Text>
- * 		<Text kind="title/sm">Nemotron 3 Super 120B</Text>
- * 		<Text kind="body/regular/md" className="text-secondary">
- * 			120B-parameter reasoning model optimized for enterprise RAG.
+ * 		<Text asChild kind="title/sm">
+ * 			<h3>Global weather readings</h3>
+ * 		</Text>
+ * 		<Text className="text-secondary" kind="body/regular/md">
+ * 			Hourly temperature and rainfall from 4,000 stations since 1990.
  * 		</Text>
  * 	</Stack>
  * 	<Flex gap="density-md" wrap="wrap">
- * 		<Tag kind="outline" color="gray" readOnly>
- * 			Reasoning
+ * 		<Tag color="gray" kind="outline" readOnly>
+ * 			Climate
  * 		</Tag>
- * 		<Tag kind="outline" color="gray" readOnly>
- * 			English
+ * 		<Tag color="gray" kind="outline" readOnly>
+ * 			Time series
  * 		</Tag>
- * 		<Tag kind="outline" color="gray" readOnly>
- * 			RAG
- * 		</Tag>
- * 	</Flex>
- * 	<Flex gap="density-lg" align="center" justify="between">
- * 		<Text className="text-placeholder" kind="label/regular/sm">
- * 			12.4k · 120B
- * 		</Text>
- * 		<Text className="text-placeholder" kind="label/regular/sm">
- * 			Updated 3d
- * 		</Text>
  * 	</Flex>
  * </Card>
  * ```
  *
  * @example
- * Use when the entire card should be a clickable target, such as navigation or selection. Render as an `<a>` for navigation or a button for actions. Do not place other interactive elements (Button, Anchor, Menu, etc.) on the card surface — competing click targets are ambiguous. If you need inline actions per card instead, omit `interactive` and use the `With Actions` pattern below.
+ * Match the media theme to the image under overlaid badges, dark for dark images and light for light ones, so the labels stay readable. Darken a busy image with a CSS `filter` if it still competes.
+ *
+ * Set `mediaTheme="dark"` or `mediaTheme="light"`.
  * ```tsx
- * <Card asChild interactive>
- * 	<button type="button" onClick={handleClick}>
- * 		<Stack asChild gap="density-xs">
- * 			<span>
- * 				<Text className="text-secondary" kind="label/bold/md">
- * 					DeepSeek
- * 				</Text>
- * 				<Text kind="title/sm">DeepSeek-V3.1</Text>
- * 				<Text kind="body/regular/md" className="text-secondary">
- * 					DeepSeek V3.1 Instruct is a hybrid AI model with fast reasoning,
- * 					128K context, and strong tool use.
- * 				</Text>
- * 			</span>
- * 		</Stack>
- * 	</button>
+ * <Grid colMinWidth="220px" gap="density-md">
+ * 	<Card
+ * 		mediaTheme="dark"
+ * 		slotHeader={<Badge kind="solid">Sold out</Badge>}
+ * 		slotMedia={
+ * 			<img
+ * 				alt=""
+ * 				src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 234'%3E%3Crect width='400' height='234' fill='%23101820'/%3E%3Cpath d='M0 234 140 110l80 70 60-50 120 104z' fill='%23263238'/%3E%3C/svg%3E"
+ * 			/>
+ * 		}
+ * 	>
+ * 		<Text asChild kind="title/sm">
+ * 			<h3>Night sky workshop</h3>
+ * 		</Text>
+ * 	</Card>
+ * 	<Card
+ * 		mediaTheme="light"
+ * 		slotHeader={<Badge kind="solid">Waitlist</Badge>}
+ * 		slotMedia={
+ * 			<img
+ * 				alt=""
+ * 				src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 234'%3E%3Crect width='400' height='234' fill='%23cfd8dc'/%3E%3Cpath d='M0 234 140 110l80 70 60-50 120 104z' fill='%2390a4ae'/%3E%3C/svg%3E"
+ * 			/>
+ * 		}
+ * 	>
+ * 		<Text asChild kind="title/sm">
+ * 			<h3>Morning hike</h3>
+ * 		</Text>
+ * 	</Card>
+ * </Grid>
+ * ```
+ *
+ * @example
+ * When the whole card opens one destination, make the card a native link or button with the interactive treatment, and put no other links or buttons inside it. The media comes before the title, so give a decorative image an empty `alt` and let the title name the link.
+ *
+ * Set `asChild` and `interactive`, and pass an `<a href>` or `<button>` as the only child, which becomes the card root.
+ * ```tsx
+ * <Grid colMinWidth="220px" gap="density-md">
+ * 	<Card
+ * 		asChild
+ * 		interactive
+ * 		slotMedia={
+ * 			<img
+ * 				alt=""
+ * 				src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 234'%3E%3Crect width='400' height='234' fill='%23cfd8dc'/%3E%3Cpath d='M0 234 140 110l80 70 60-50 120 104z' fill='%2390a4ae'/%3E%3C/svg%3E"
+ * 			/>
+ * 		}
+ * 	>
+ * 		<a href="#scheduling-basics">
+ * 			<Text asChild kind="title/sm">
+ * 				<h3>Scheduling basics</h3>
+ * 			</Text>
+ * 			<Text className="text-secondary" kind="body/regular/md">
+ * 				How the scheduler places jobs on shared machines.
+ * 			</Text>
+ * 		</a>
+ * 	</Card>
+ * 	<Card
+ * 		asChild
+ * 		interactive
+ * 		slotMedia={
+ * 			<img
+ * 				alt=""
+ * 				src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 234'%3E%3Crect width='400' height='234' fill='%23cfd8dc'/%3E%3Cpath d='M0 234 140 110l80 70 60-50 120 104z' fill='%2390a4ae'/%3E%3C/svg%3E"
+ * 			/>
+ * 		}
+ * 	>
+ * 		<a href="#storage-quotas">
+ * 			<Text asChild kind="title/sm">
+ * 				<h3>Storage quotas</h3>
+ * 			</Text>
+ * 			<Text className="text-secondary" kind="body/regular/md">
+ * 				Set limits per team and get warned before you reach them.
+ * 			</Text>
+ * 		</a>
+ * 	</Card>
+ * </Grid>
+ * ```
+ *
+ * @example
+ * For more than one action, keep the card static: link the title and put buttons at the bottom. Name repeated buttons after their card, such as "Delete Atlas".
+ * ```tsx
+ * <Card className="h-fit">
+ * 	<Stack gap="density-sm">
+ * 		<Text asChild kind="title/sm">
+ * 			<h3>
+ * 				<a href="#project-atlas">Atlas</a>
+ * 			</h3>
+ * 		</Text>
+ * 		<Text className="text-secondary" kind="body/regular/md">
+ * 			Owned by Dana Lee · Updated May 2
+ * 		</Text>
+ * 	</Stack>
+ * 	<Flex gap="density-md" justify="end" wrap="wrap">
+ * 		<Button aria-label="Duplicate Atlas" kind="tertiary">
+ * 			Duplicate
+ * 		</Button>
+ * 		<Button aria-label="Delete Atlas" color="danger" kind="secondary">
+ * 			Delete
+ * 		</Button>
+ * 	</Flex>
  * </Card>
  * ```
  *
  * @example
- * Use radio inputs when selecting one card from a group, or checkbox inputs when selecting multiple cards. Render the card as a `<label>` and put a `CardControl` inside it; the card picks up the interactive treatment and mirrors the input's checked, focus, and disabled states.
+ * When people pick cards, make each card a label that holds a native radio or checkbox, and show what the selection does. Give radios the same `name` to choose one card, and use checkboxes to choose several. The card hides the input, keeps it keyboard accessible, applies the interactive treatment, and shows the selected state while the input is checked. Leave `interactive` and `selected` unset.
+ *
+ * Render the card with `asChild` as a `<label>` and put a `CardControl` in it. Pass `checked` and `onChange` to `CardControl` like any input when you manage the value in state.
+ *
+ * Use `selected` only for state the card does not own, and set the matching ARIA state on the interactive element:
+ *
+ * - The current page on a link card, with `aria-current="page"`.
+ * - The active item in a list-detail view, with `aria-selected` only when the card has a role that supports it, such as `option` or `tab`. A native link or button does not support `aria-selected`; use `aria-current` on a link.
+ * - Read-only status, such as the plan an account is on today.
+ *
+ * Never set both on one card. The input is the source of truth, so a stale `selected` leaves the visual state, the screen reader state, and the submitted value disagreeing.
  * ```tsx
- * <fieldset>
- * 	<legend>Plan</legend>
- * 	<Grid colMinWidth="200px" gap="2">
+ * <fieldset className="m-0 border-0 p-0">
+ * 	<legend className="mb-2">Plan</legend>
+ * 	<Grid colMinWidth="220px" gap="density-md">
  * 		<Card asChild>
  * 			<label>
  * 				<CardControl name="plan" type="radio" value="starter" />
@@ -2885,74 +2906,102 @@ interface CardProps extends CardRootProps, Pick<CardMediaProps, "mediaTheme"> {
  * ```
  *
  * @example
- * Use when the user needs to perform actions without navigating to a detail view, or when multiple distinct actions are available per card. The card itself is not a click target in this pattern — do not also enable `interactive`.
- * ```tsx
- * <Card>
- * 	Card content... Right aligned actions:
- * 	<Flex gap="density-md" justify="end" wrap="wrap">
- * 		<Button kind="tertiary">Export</Button>
- * 		<Button kind="secondary">Share</Button>
- * 	</Flex>
- * 	Or you can have actions stretch across the card:
- * 	<Flex gap="density-md" justify="end" wrap="wrap">
- * 		<Button kind="tertiary" style={{ flex: 1 }}>
- * 			Export
- * 		</Button>
- * 		<Button kind="secondary" style={{ flex: 1 }}>
- * 			Share
- * 		</Button>
- * 	</Flex>
- * 	Or for just a single action:
- * 	<Button color="brand" style={{ width: "100%" }}>
- * 		Share
- * 	</Button>
- * </Card>
- * ```
+ * Use horizontal cards for lists where text matters more than media.
  *
- * @example
- * It's common to use cards in a responsive grid. Using the grid component, set a minimum column width and let the cards automatically resize to fill the available space.
- * ```tsx
- * <Grid colMinWidth="250px" gap="density-md">
- * 	<Card>Card 1</Card>
- * 	<Card>Card 2</Card>
- * 	<Card>Card 3</Card>
- * </Grid>
- * ```
+ * Use `horizontal-responsive` when the same card has to fit wide and narrow spaces. It lays media beside the text while the card is at least 28rem wide and stacks them below that, based on the card's own width rather than the window's. Put the card in a parent that sets its width, such as a Grid cell or Stack, not one that sizes to its content. Use `horizontal` to keep the media beside the text at every width.
  *
- * @example
+ * Set `layout="horizontal-responsive"`.
  * ```tsx
- * <Stack gap="density-xs">
- * 	<CardRoot interactive={false} kind="solid">
- * 		<CardMedia mediaTheme="light" slotHeader={<Badge>Featured</Badge>}>
- * 			<MediaImg />
- * 		</CardMedia>
- * 		<CardContent>Composed card with media</CardContent>
- * 	</CardRoot>
- * 	<CardRoot>
- * 		<CardContent>
- * 			<div className="nv-card-content-header">
- * 				<Badge>Featured</Badge>
- * 			</div>
- * 			Composed card without media
- * 		</CardContent>
- * 	</CardRoot>
+ * <Stack gap="density-md">
+ * 	<Card
+ * 		layout="horizontal-responsive"
+ * 		slotMedia={
+ * 			<img
+ * 				alt=""
+ * 				src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 234'%3E%3Crect width='400' height='234' fill='%23cfd8dc'/%3E%3Cpath d='M0 234 140 110l80 70 60-50 120 104z' fill='%2390a4ae'/%3E%3C/svg%3E"
+ * 			/>
+ * 		}
+ * 	>
+ * 		<Text asChild kind="title/sm">
+ * 			<h3>Road traffic counts</h3>
+ * 		</Text>
+ * 		<Text className="text-secondary" kind="body/regular/md">
+ * 			Vehicle counts from 900 city sensors, updated every 15 minutes.
+ * 		</Text>
+ * 	</Card>
+ * 	<Card
+ * 		layout="horizontal-responsive"
+ * 		slotMedia={
+ * 			<img
+ * 				alt=""
+ * 				src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 234'%3E%3Crect width='400' height='234' fill='%23cfd8dc'/%3E%3Cpath d='M0 234 140 110l80 70 60-50 120 104z' fill='%2390a4ae'/%3E%3C/svg%3E"
+ * 			/>
+ * 		}
+ * 	>
+ * 		<Text asChild kind="title/sm">
+ * 			<h3>Air quality index</h3>
+ * 		</Text>
+ * 		<Text className="text-secondary" kind="body/regular/md">
+ * 			Daily pollutant readings for 120 regions.
+ * 		</Text>
+ * 	</Card>
  * </Stack>
  * ```
  *
  * @example
- * ```html
- * <div class="nv-card-root nv-card-root--kind-solid nv-card-root--layout-vertical">
- *   <div class="nv-card-media">
- *     <img src="./images/placeholder.png" alt="New York City skyline" />
- *     <div class="nv-card-media-header">
- *       <span class="nv-badge nv-badge--kind-solid">Featured</span>
- *     </div>
- *   </div>
- *   <div class="nv-card-content">
- *     <h3 class="nv-text nv-text--title-sm">New York City</h3>
- *     <p class="nv-text nv-text--body-regular-md" style="color: var(--text-color-secondary);">The City that Never Sleeps</p>
- *   </div>
- * </div>
+ * A [Grid](/components/grid) with a minimum column width sets card width and gives a row one height. To size a card to its content, set its height to `fit-content`.
+ * ```tsx
+ * <Grid colMinWidth="250px" gap="density-md">
+ * 	<Card>
+ * 		<Text asChild kind="title/sm">
+ * 			<h3>Road traffic counts</h3>
+ * 		</Text>
+ * 		<Text className="text-secondary" kind="body/regular/md">
+ * 			Vehicle counts from 900 city sensors.
+ * 		</Text>
+ * 	</Card>
+ * 	<Card>
+ * 		<Text asChild kind="title/sm">
+ * 			<h3>Air quality index</h3>
+ * 		</Text>
+ * 		<Text className="text-secondary" kind="body/regular/md">
+ * 			Daily pollutant readings for 120 regions, with a five-year archive and
+ * 			hourly forecasts.
+ * 		</Text>
+ * 	</Card>
+ * 	<Card>
+ * 		<Text asChild kind="title/sm">
+ * 			<h3>River levels</h3>
+ * 		</Text>
+ * 		<Text className="text-secondary" kind="body/regular/md">
+ * 			Gauge heights from 300 stations.
+ * 		</Text>
+ * 	</Card>
+ * </Grid>
+ * ```
+ *
+ * @example
+ * Compose `CardRoot`, `CardMedia`, and `CardContent` yourself when `Card`'s props don't give you enough control, such as media after the content in a horizontal card, or labels both over the media and above the text. Render only the parts you need; `Card` places the header for you, but the parts do not, so wrap a content header in `nv-card-content-header`.
+ * ```tsx
+ * <CardRoot layout="horizontal">
+ * 	<CardContent>
+ * 		<div className="nv-card-content-header">
+ * 			<Badge kind="solid">Updated today</Badge>
+ * 		</div>
+ * 		<Text asChild kind="title/sm">
+ * 			<h3>Road traffic counts</h3>
+ * 		</Text>
+ * 		<Text className="text-secondary" kind="body/regular/md">
+ * 			Vehicle counts from 900 city sensors.
+ * 		</Text>
+ * 	</CardContent>
+ * 	<CardMedia mediaTheme="dark" slotHeader={<Badge kind="solid">Live</Badge>}>
+ * 		<img
+ * 			alt=""
+ * 			src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 234'%3E%3Crect width='400' height='234' fill='%23101820'/%3E%3Cpath d='M0 234 140 110l80 70 60-50 120 104z' fill='%23263238'/%3E%3C/svg%3E"
+ * 		/>
+ * 	</CardMedia>
+ * </CardRoot>
  * ```
  */
 declare const Card$1: React$2.ForwardRefExoticComponent<Omit<CardProps, "ref"> & React$2.RefAttributes<HTMLDivElement>>;
@@ -2992,7 +3041,7 @@ interface LabelProps extends PrimitivePropsWithRef<"label"> {
  * - A label names one control. Name a group of checkboxes or radios with a `<fieldset>` and its `<legend>`, and give each option its own label.
  * - `disabled` only dims the label. Use it alongside a control that is itself disabled, so the two do not disagree.
  * - Match the label size to the control it names.
- * - Keep a help trigger such as a Tooltip out of the label: a label may contain only the control it names. Use FormField's `slotInfo` for help beside the label.
+ * - Keep a help trigger such as a {@link Tooltip} out of the label: a label may contain only the control it names. Use FormField's `slotInfo` for help beside the label.
  *
  * @example
  * ```tsx
@@ -3248,9 +3297,10 @@ interface DropdownSectionEntry extends Omit<MenuSectionEntry, "items" | "attribu
 }
 type DropdownEntry = string | DropdownDefaultItemEntry | DropdownCheckboxItemEntry | DropdownRadioGroupEntry | DropdownSubSection | DropdownSectionEntry | DropdownDividerItemEntry;
 type DropdownRenderLinkItem = SafeHrefProp<DropdownDefaultItemEntry>;
-type DropdownProps = PropsWithChildren<Pick<DropdownRootProps, "id" | "open" | "defaultOpen" | "modal" | "onOpenChange" | "size"> & Pick<DropdownContentProps, "density" | "onPointerDownOutside" | "onInteractOutside" | "onEscapeKeyDown" | "align" | "side" | "onCloseAutoFocus" | "portal" | "portalContainer"> & Pick<DropdownTriggerProps, "asChild" | "showChevron"> & NativeElementAttributes<"button", typeof DropdownTrigger>> & {
+type DropdownProps = PropsWithChildren<Pick<DropdownRootProps, "id" | "open" | "defaultOpen" | "modal" | "onOpenChange" | "size"> & Pick<DropdownContentProps, "density" | "onPointerDownOutside" | "onInteractOutside" | "onEscapeKeyDown" | "align" | "side" | "onOpenAutoFocus" | "onCloseAutoFocus" | "portal" | "portalContainer"> & Pick<DropdownTriggerProps, "asChild" | "showChevron"> & NativeElementAttributes<"button", typeof DropdownTrigger>> & {
   /**
    * Whether Tab closes the popup or moves through its enabled items while keeping it open.
+   * On the items-based `Dropdown` this already defaults to `"close"`; the composed `DropdownRoot` has its own `tabBehavior` that defaults to `"navigate"`.
    * @deprecated - will be removed in the next major version and only allow "close"
    * @defaultValue "close"
    */
@@ -3486,6 +3536,28 @@ interface PopoverProps extends PopoverContentProps, Pick<PopoverRootProps, "id" 
  * ```
  *
  * @example
+ * Wrap `PopoverTrigger` in `Tooltip` inside `PopoverRoot` for a summary on hover or focus and details on click. The tooltip stays hidden while the popover is open. Give the trigger an `aria-label`, because the meter alone does not name it.
+ * ```tsx
+ * <PopoverRoot>
+ * 	<Tooltip slotContent="118 GB of 500 GB used">
+ * 		<PopoverTrigger asChild>
+ * 			<Button aria-label="Storage usage" color="neutral" kind="tertiary">
+ * 				<Meter className="w-5" max={500} value={118} />
+ * 			</Button>
+ * 		</PopoverTrigger>
+ * 	</Tooltip>
+ * 	<PopoverContent>
+ * 		<Stack gap="density-sm" padding="density-xl">
+ * 			<Text kind="label/bold/md">Storage breakdown</Text>
+ * 			<Text kind="body/regular/sm">Datasets: 74 GB</Text>
+ * 			<Text kind="body/regular/sm">Checkpoints: 31 GB</Text>
+ * 			<Text kind="body/regular/sm">Logs: 13 GB</Text>
+ * 		</Stack>
+ * 	</PopoverContent>
+ * </PopoverRoot>
+ * ```
+ *
+ * @example
  * Use composed primitives when you need full control over the popover trigger and content layout.
  * ```tsx
  * <PopoverRoot>
@@ -3613,7 +3685,7 @@ interface FormFieldRootProps extends Omit<PrimitivePropsWithRef<"div">, "id"> {
   /** Form control name submitted with the field's value. */
   name?: string;
   /** Validation state shared with descendants to drive styling, messaging, and the control's invalid state. */
-  status?: FormFieldContextType["status"];
+  status?: FormFieldRootContextValue["status"];
   /** Marks the field as required, rendering the required indicator and propagating to the control. */
   required?: boolean;
   /**
@@ -3644,7 +3716,7 @@ interface FormFieldRootProps extends Omit<PrimitivePropsWithRef<"div">, "id"> {
    * Field context shared with descendants, used in place of the one derived from the individual field props, which are then ignored.
    * @deprecated Prefer using the individual props
    */
-  context?: FormFieldContextType;
+  context?: FormFieldRootContextValue;
   /**
    * Placement of the label relative to the input.
    * - "top" - Standard creation flows and most forms. Supports variable-width inputs and is the fastest position for completion.
@@ -3653,7 +3725,7 @@ interface FormFieldRootProps extends Omit<PrimitivePropsWithRef<"div">, "id"> {
    */
   labelPosition?: FormFieldRootVariantProps["labelPosition"];
 }
-interface FormFieldProps extends Omit<PrimitivePropsWithRef<"div">, "children">, Pick<FormFieldRootProps, "labelPosition" | "labelable">, Pick<FormFieldContextType, "required"> {
+interface FormFieldProps extends Omit<PrimitivePropsWithRef<"div">, "children">, Pick<FormFieldRootProps, "labelPosition" | "labelable">, Pick<FormFieldRootContextValue, "required"> {
   /** Unique identifier used to associate the label and helper text with the underlying input. Falls back to an auto-generated ID. */
   id?: string;
   /** Validation state that drives styling, selects the helper message, and marks an errored control as invalid. */
@@ -3673,7 +3745,7 @@ interface FormFieldProps extends Omit<PrimitivePropsWithRef<"div">, "children">,
   /** Helper message rendered below the input when no validation status is set. */
   slotHelp?: ReactNode;
   /** Input element(s) wrapped by the field, or a render function that receives the field's accessibility context. */
-  children?: ReactNode | ((args: FormFieldContextType) => ReactElement);
+  children?: ReactNode | ((args: FormFieldRootContextValue) => ReactElement);
   /** Native HTML attributes forwarded to the internal composed components. */
   attributes?: {
     Label?: NativeElementAttributes<"label", typeof Label>;
@@ -3729,6 +3801,7 @@ interface TabsListProps extends SlottablePropsWithRef<"div"> {
  * @param props - {@link TabsListProps}
  */
 declare const TabsList: React$2.ForwardRefExoticComponent<Omit<TabsListProps, "ref"> & React$2.RefAttributes<HTMLDivElement>>;
+/** Whether a tab activates when it receives focus or only on Enter or Space. */
 type TabsActivationMode = "automatic" | "manual";
 interface TabsRootProps extends PrimitivePropsWithRef<"div"> {
   /**
@@ -3856,8 +3929,8 @@ interface RangeMeta {
    */
   pageSize: number;
 }
-type PaginationAction = "form";
-interface PaginationContextType {
+/** Page, page size, totals, and change handlers shared by the parts of a pagination control. */
+interface PaginationRootContextValue {
   getHref?: (destination: {
     page: number;
     pageSize: number;
@@ -4496,9 +4569,9 @@ type SelectProps = BaseSelectProps & SelectSingleAndMultipleProps;
 declare const Select: React$2.ForwardRefExoticComponent<SelectProps & React$2.RefAttributes<HTMLButtonElement>>;
 interface PaginationRootProps extends PrimitivePropsWithRef<"div"> {
   /** Builds URLs for arrows, numbered pages, and page-size options. Page-size destinations use page 1. */
-  getHref?: PaginationContextType["getHref"];
+  getHref?: PaginationRootContextValue["getHref"];
   /** Renders navigation links with a custom component, typically a framework router link. */
-  renderLink?: PaginationContextType["renderLink"];
+  renderLink?: PaginationRootContextValue["renderLink"];
   /** Total number of items in the underlying dataset. Used to derive the page count and item range. */
   totalItems: number;
   /**
@@ -4531,7 +4604,7 @@ interface PaginationRootProps extends PrimitivePropsWithRef<"div"> {
   /**
    * Submits `page` and `pageSize` through the associated form instead of updating internal state. Use the pagination parsing helpers to resolve repeated fields from shared forms.
    */
-  action?: PaginationAction;
+  action?: PaginationRootContextValue["action"];
 }
 declare const tagRoot: (props?: ({
   color?: "blue" | "green" | "red" | "yellow" | "purple" | "teal" | "gray" | null | undefined;
@@ -4940,8 +5013,9 @@ declare const tableRoot: (props?: ({
   layout?: "auto" | "fixed" | null | undefined;
   align?: "center" | "left" | "right" | null | undefined;
   hoverableRows?: boolean | null | undefined;
+  showLastRowDivider?: boolean | null | undefined;
   fullWidth?: boolean | null | undefined;
-  background?: "base" | "raised" | "none" | null | undefined;
+  background?: "base" | "none" | "raised" | null | undefined;
   cellHeight?: "dense" | "default" | null | undefined;
 } & ClassProp) | undefined) => string;
 type TableRootVariantProps = VariantProps<typeof tableRoot>;
@@ -4962,6 +5036,11 @@ interface TableRootProps extends Omit<ComponentPropsWithRef<"table">, "align">, 
    * @defaultValue false
    */
   hoverableRows?: TableRootVariantProps["hoverableRows"];
+  /**
+   * Draws a divider under the last body row as well. By default that row has none, so the table does not double the border of a container such as a card. A row followed by a `<tfoot>` keeps its divider either way.
+   * @defaultValue false
+   */
+  showLastRowDivider?: TableRootVariantProps["showLastRowDivider"];
   /**
    * Controls the minimum height of cell content.
    * - "default" - Cells reserve a minimum content height so rows stay a consistent height.
@@ -5028,12 +5107,13 @@ interface TextAreaProps extends PropsFromRoot, PropsFromTextArea {
  * A multi-line text input for free-form responses such as descriptions, comments, or notes.
  * @param props - {@link TextAreaProps}
  *
- * @llm Reach for TextInput when the response will almost always fit on a single line. Use TextArea when multi-line content is expected (descriptions, comments, messages).
+ * @llm Reach for TextInput when the response will almost always fit on a single line. Use TextArea when multi-line content is expected (descriptions, comments, messages). Use RichTextEditor when authors need formatting such as bold, lists, or links.
  * @llm Prefer `resizeable="auto"` so the field grows with content instead of forcing the user to scroll inside a fixed box. Reach for `resizeable="manual"` only when the layout requires a fixed-height field with a drag handle.
  * @llm Omitting `resizeable` produces a fixed-height textarea that scrolls internally — this is rarely the right choice; `auto` is almost always preferred for usability.
  * @llm Placeholder text is not a label substitute. Wrap in FormField with `slotLabel` or set `aria-label` for standalone fields.
  * @see {@link TextInput}
  * @see {@link FormField}
+ * @see {@link RichTextEditor}
  * @since 1.0.0
  *
  * @example
@@ -5222,10 +5302,11 @@ interface TextAreaProps extends PropsFromRoot, PropsFromTextArea {
  * ```
  */
 declare const TextArea: React$2.ForwardRefExoticComponent<TextAreaProps & React$2.RefAttributes<HTMLTextAreaElement>>;
+interface CustomProperties {
+  [key: `--${string}`]: string | number;
+}
 declare module "react" {
-  interface CSSProperties {
-    [key: `--${string}`]: string | number;
-  }
+  interface CSSProperties extends CustomProperties {}
 }
 //#endregion
 //#region src/components/FormModal/index.d.ts
