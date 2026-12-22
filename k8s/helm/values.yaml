@@ -1606,7 +1606,7 @@ platformSeedJob:
   backoffLimit: 6
   # -- Maximum time in seconds the Job can run.
   activeDeadlineSeconds: 600
-  # -- Pod-level security context for the platform seeding Job pod.
+  # -- Pod-level security context for the platform seeding Job pod. Unless explicitly set, fsGroup follows the effective runAsGroup so the seed process can read group-readable Secret volumes.
   # @default -- This object has the following default values for the pod security context.
   podSecurityContext:
     # -- UID of the `nvs` user the image files are owned by. Set to `null` (and `runAsGroup`) where the platform assigns UIDs, such as OpenShift. An explicit global `podSecurityContext.runAsUser` / `runAsGroup` takes precedence over this default.
