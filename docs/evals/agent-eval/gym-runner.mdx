@@ -86,8 +86,10 @@ policy_model_name: <model, e.g. meta/llama-3.1-8b-instruct>
 ```
 
 Keep it out of version control. Gym searches the working directory first, then its install root.
-Platform jobs do not read this local file. Configure their model route with `hydra_params`, and map
-secret environment variables through `GymRunnerTarget.env_secrets`. See
+Platform jobs do not read this local file. A colocated job can call a platform model through
+`gateway_model` (see [Call a platform model from a colocated job](#call-a-platform-model-from-a-colocated-job));
+otherwise configure the model route with `hydra_params`, and map secret environment variables through
+`GymRunnerTarget.env_secrets`. See
 [Configure Sandboxed Gym](/documentation/evaluate-models/agent-eval/gym-sandbox-configuration).
 
 ## The dataset
@@ -456,6 +458,36 @@ nemo evals agent-evaluate --spec-file gym_agent_eval.json
 
 [Run a Custom Gym Environment](/documentation/evaluate-models/agent-eval/gym-custom-environment) has
 a worked spec.
+
+### Call a platform model from a colocated job
+
+Set `gateway_model` on the target to point Gym's policy server at a model or VirtualModel served by
+the Inference Gateway. The job sets `policy_base_url`, `policy_model_name`, and `policy_api_key` for
+you:
+
+```json
+{
+  "tasks": "default/mcqa-suite",
+  "target": {
+    "kind": "gym",
+    "source": {
+      "component": "simple_agent",
+      "config": "responses_api_agents/simple_agent/configs/simple_agent.yaml"
+    },
+    "resources_server": "mcqa",
+    "gateway_model": "default/my-model"
+  }
+}
+```
+
+- With platform auth on, the job mints an `inference`-scoped Scoped Access Key for itself and revokes
+  it when the job ends. The platform must enable Scoped Access Keys (`auth.access_keys.enabled`), and
+  a user must submit the job: service accounts and platform services cannot mint keys, so their
+  submissions are refused.
+- `gateway_model` replaces the `policy_*` keys in `hydra_params`; a target that sets both is refused.
+  Judge models an environment configures under its own keys are unchanged.
+- Only colocated jobs support `gateway_model`. A sandbox-enabled deployment refuses it at submit; set
+  the `policy_*` keys in `hydra_params` and the key in `env_secrets` there instead.
 
 On a sandbox-enabled deployment, the Evaluator step runs in `nhx-tasks` and calls a separate
 `nhx-gym-host`. On a deployment using the compatibility path, Evaluator and Gym run together in
