@@ -367,8 +367,9 @@ async def update_agent(
     """Update an agent, keeping every field the request omits.
 
     ``config`` is a JSON merge patch: send only the keys to change, and null to
-    remove one. Other fields are replaced. Existing deployments and jobs keep
-    the config they were created with; create a new deployment to apply a change.
+    remove one. Other fields are replaced. Existing deployments keep the config
+    they were created with; create a new deployment to apply a change. Jobs that
+    have not started yet may run with the updated config.
     """
     try:
         agent = await entity_client.get(Agent, name=name, workspace=workspace)

@@ -205,9 +205,11 @@ paths:
 
         ``config`` is a JSON merge patch: send only the keys to change, and null to
 
-        remove one. Other fields are replaced. Existing deployments and jobs keep
+        remove one. Other fields are replaced. Existing deployments keep the config
 
-        the config they were created with; create a new deployment to apply a change.'
+        they were created with; create a new deployment to apply a change. Jobs that
+
+        have not started yet may run with the updated config.'
       operationId: update_agent_apis_agents_v2_workspaces__workspace__agents__name__patch
       parameters:
       - name: workspace
