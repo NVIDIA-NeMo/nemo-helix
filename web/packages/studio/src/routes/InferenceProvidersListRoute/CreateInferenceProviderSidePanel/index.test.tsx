@@ -334,7 +334,7 @@ describe('CreateInferenceProviderSidePanel', () => {
       const panel = await screen.findByTestId('nv-side-panel-content');
 
       await user.click(within(panel).getByRole('combobox', { name: /api key secret/i }));
-      await user.click(await screen.findByRole('menuitem', { name: 'New Secret' }));
+      await user.click(await screen.findByRole('option', { name: 'New Secret' }));
 
       await waitFor(() => {
         const modal = screen.getByTestId('nv-modal-content');
@@ -349,7 +349,7 @@ describe('CreateInferenceProviderSidePanel', () => {
       const panel = await screen.findByTestId('nv-side-panel-content');
 
       await user.click(within(panel).getByRole('combobox', { name: /api key secret/i }));
-      await user.click(await screen.findByRole('menuitem', { name: 'New Secret' }));
+      await user.click(await screen.findByRole('option', { name: 'New Secret' }));
 
       const modal = await screen.findByTestId('nv-modal-content');
       const name = within(modal).getByRole('textbox', { name: 'Name' });
