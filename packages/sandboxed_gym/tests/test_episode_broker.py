@@ -867,3 +867,30 @@ def test_file_transfers_are_audited(client, caplog):
     ]
     assert all(event["path"] == "/work/f.txt" for event in events)
     assert all(event["bytes"] == len(b"hello") for event in events)
+
+
+@pytest.mark.parametrize("timeout", [1890, 5490])
+def test_extended_timeouts_reach_backend(backend, timeout):
+    config = make_config(max_ttl_s=9000, max_exec_timeout_s=5490, reject_excess_timeouts=True)
+    with TestClient(build_broker_app(backend=backend, config=config, token=TOKEN)) as client:
+        client.headers.update({BROKER_AUTH_HEADER: TOKEN})
+        episode = create_episode(client, ttl_s=9000)
+        assert backend.specs[0].ttl_s == 9000
+        response = client.post(f"/episodes/{episode}/exec", json={"command": "true", "timeout_s": timeout})
+        assert response.status_code == 200
+        assert backend.last_exec["timeout_s"] == timeout
+
+
+def test_insufficient_profile_limits_refuse_before_backend(backend):
+    config = make_config(max_ttl_s=8999, max_exec_timeout_s=5489, reject_excess_timeouts=True)
+    with TestClient(build_broker_app(backend=backend, config=config, token=TOKEN)) as client:
+        client.headers.update({BROKER_AUTH_HEADER: TOKEN})
+        response = client.post("/episodes", json={"image": APPROVED_IMAGE, "ttl_s": 9000})
+        assert response.status_code == 400
+        assert "9000" in response.text and "8999" in response.text
+        assert not backend.specs
+        episode = create_episode(client)
+        response = client.post(f"/episodes/{episode}/exec", json={"command": "true", "timeout_s": 5490})
+        assert response.status_code == 400
+        assert "5490" in response.text and "5489" in response.text
+        assert not getattr(backend, "last_exec", None)
