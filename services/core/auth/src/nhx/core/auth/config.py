@@ -3,10 +3,10 @@
 
 """Configuration for the Auth service (v2)."""
 
-from typing import Literal, Optional
+from typing import Literal, Optional, Self
 
 from nhx.common.config import AuthConfig as SharedAuthConfig
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class WorkspaceRoleConfig(BaseModel):
@@ -62,6 +62,17 @@ class AuthServiceConfig(SharedAuthConfig):
         description="Minimum seconds between deny-triggered role binding reloads for one workspace "
         "on one replica. Denials inside the interval are answered from the current policy data.",
     )
+
+    @model_validator(mode="after")
+    def check_go_opa_limits(self) -> Self:
+        if self.embedded_pdp_backend == "go-opa":
+            if self.policy_decision_point_provider != "embedded":
+                raise ValueError("go-opa is an embedded evaluator, not an external OPA provider")
+            if self.model_fields_set & {"embedded_pdp_cpu_limit", "embedded_pdp_memory_limit_mb"}:
+                raise ValueError(
+                    "go-opa does not enforce WASM fuel or linear-memory limits; use wasmtime for those limits"
+                )
+        return self
 
     # Platform admin bootstrap
     admin_email: Optional[str] = Field(

@@ -38,6 +38,21 @@ async def test_on_startup_preflights_embedded_policy_wasm(monkeypatch: pytest.Mo
 
 
 @pytest.mark.asyncio
+async def test_go_startup_preflights_native_runtime_instead_of_wasm(monkeypatch):
+    Configuration.set_override(AuthServiceConfig(enabled=True, embedded_pdp_backend="go-opa"))
+    monkeypatch.setattr(
+        "nhx.core.auth.service.ensure_embedded_policy_wasm", lambda **_: pytest.fail("unexpected WASM preflight")
+    )
+
+    def unavailable():
+        raise RuntimeError("native preflight failed")
+
+    monkeypatch.setattr("nhx.core.auth.service.get_policy", unavailable)
+    with pytest.raises(RuntimeError, match="native preflight failed"):
+        await AuthService().on_startup()
+
+
+@pytest.mark.asyncio
 async def test_on_startup_requires_signing_key_for_brokered_login():
     Configuration.set_override(
         AuthServiceConfig.model_validate(

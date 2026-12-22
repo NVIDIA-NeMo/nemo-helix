@@ -32,7 +32,10 @@ from sqlalchemy import delete, update
 
 
 @pytest_asyncio.fixture
-async def policy_store(tmp_path, monkeypatch):
+async def policy_store(tmp_path, monkeypatch, request):
+    backend = getattr(request, "param", "wasmtime")
+    if backend == "go-opa":
+        pytest.importorskip("opa_bindings", reason="optional Go OPA backend")
     config = EntitiesConfig(database_config=DatabaseConfig(url=f"sqlite:///{tmp_path}/entities.db"))
     await initialize_async_engine(config)
     engine = await get_async_engine()
@@ -44,7 +47,7 @@ async def policy_store(tmp_path, monkeypatch):
         await session.commit()
     # Installed third-party plugins are not part of this core-policy regression.
     monkeypatch.setattr("nhx.core.auth.app.bundle._merge_plugin_authz_contributions", lambda data: (data, set()))
-    Configuration.set_override(AuthServiceConfig(enabled=True, bundle_cache_seconds=0))
+    Configuration.set_override(AuthServiceConfig(enabled=True, bundle_cache_seconds=0, embedded_pdp_backend=backend))
     _reset_policy_state_for_testing()
     try:
         yield session_maker
@@ -74,11 +77,12 @@ def read_input(principal="viewer@example.com", method="GET"):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("policy_store", ["wasmtime", "go-opa"], indirect=True)
 async def test_zero_cache_over_independent_http_contexts(policy_store):
     """TCP request tasks must not inherit the calling task's reload-depth context.
 
     Use the real endpoint, database reader, account resolver, static policy builder,
-    and WASM evaluator. No Entities HTTP route is provided: a recursive policy fetch
+    and embedded evaluator. No Entities HTTP route is provided: a recursive policy fetch
     must fail rather than accidentally succeeding via an inherited ContextVar.
     """
     await add_binding(policy_store)
@@ -165,6 +169,7 @@ async def test_zero_cache_over_independent_http_contexts(policy_store):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("policy_store", ["wasmtime", "go-opa"], indirect=True)
 async def test_refresh_failure_does_not_publish_or_authorize_stale_grants(policy_store, monkeypatch):
     await add_binding(policy_store)
     assert await policy_data.load_policy_data()

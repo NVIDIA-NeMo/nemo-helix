@@ -660,9 +660,15 @@ class AuthConfig(create_service_config_class("auth")):  # ty: ignore[unsupported
         default="embedded",
         description=(
             "Policy Decision Point provider: "
-            "'embedded' for auth service's built-in WASM engine, "
+            "'embedded' for evaluation in the auth service, "
             "'opa' for external OPA sidecar."
         ),
+    )
+
+    embedded_pdp_backend: Literal["wasmtime", "go-opa"] = Field(
+        default="wasmtime",
+        description="Evaluator for the embedded policy provider. The experimental go-opa backend requires "
+        "opa-golib-python-bindings==0.5.0 and does not enforce WASM fuel or memory limits.",
     )
 
     policy_decision_point_request_timeout_seconds: int = Field(

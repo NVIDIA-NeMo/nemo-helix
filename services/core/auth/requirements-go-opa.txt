@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Experimental opt-in. Published macOS arm64/x86_64 and manylinux_2_34 aarch64/x86_64 wheels only.
+opa-golib-python-bindings==0.5.0 \
+    --hash=sha256:64aafae89cfcfbc6831aaeb95f10df3850e39de370642815cbea111a98d4a36f \
+    --hash=sha256:0923a3743eec90129cc7e3b5185fa7d012b26c47f51312a556850cbb4d6b82ef \
+    --hash=sha256:50da3ef1a6f8d1803db91cdcc4e25e6b8e0946ab02f5311064c729906d9bc28e \
+    --hash=sha256:2915a99563a52e9c7ae37de834da6858ce4b483956f67c888e3109f78fb23452
