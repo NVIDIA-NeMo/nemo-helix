@@ -119,6 +119,10 @@ def test_docker_backend_starts_clickhouse_sidecar_on_api_network(
         assert clickhouse_container.aliases == [docker_backend.NHX_CLICKHOUSE_NETWORK_ALIAS]
         assert clickhouse_container.env["CLICKHOUSE_SKIP_USER_SETUP"] == "1"
 
+        assert api_container.name is not None and api_container.name.startswith(
+            docker_backend.NHX_API_CONTAINER_NAME_PREFIX
+        )
+        assert api_container.env["NHX_JOBS_DOCKER_OWNER_ID"] == api_container.name
         assert api_container.network is backend.network
         assert api_container.container_kwargs["user"] == "0:0"
         assert api_container.env["NHX_INTAKE_CLICKHOUSE_URL"] == docker_backend._clickhouse_api_url()
