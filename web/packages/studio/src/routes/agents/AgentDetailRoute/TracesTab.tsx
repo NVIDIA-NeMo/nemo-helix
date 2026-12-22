@@ -52,7 +52,11 @@ export const TracesTab: FC<TracesTabProps> = ({
           params.set(VIEW_SEARCH_PARAM, next);
         }
         const prevFilters = prev.get(FILTERS_SEARCH_PARAM);
-        if (prevFilters !== null && next !== 'sessions') {
+        if (
+          prevFilters !== null &&
+          next !== 'sessions' &&
+          prev.get(VIEW_SEARCH_PARAM) !== 'sessions'
+        ) {
           const shared = decodeColumnFiltersParam(prevFilters).filter(
             ({ id }) => id === 'started_at' || id === 'status'
           );
