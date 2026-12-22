@@ -167,6 +167,7 @@ def gym_runtime_target(
             job_uid=ctx.job_uid,
             workspace=ctx.workspace,
             persistent_storage_path=ctx.storage.persistent,
+            attempt_id=ctx.attempt_id,
             progress=progress,
         )
     if target.environment is not None:

@@ -670,6 +670,7 @@ extra-paths = [
   # nemo-evals plugin is not a workspace member; add its src so ty can
   # resolve nemo_evals imports when checking plugin test files.
   "plugins/nemo-evals/src",
+  "plugins/nemo-evals/examples",
   # Source path for the Compass plugin.
   "plugins/nemo-compass/src",
   # prompt-master plugin is not a workspace member; add its src so ty can
