@@ -15,7 +15,7 @@ if TYPE_CHECKING:
     from sandboxed_gym.backends._opensandbox_driver import OpenSandboxDriver
     from sandboxed_gym.sandbox_types import SandboxExecResult, SandboxHandle
 
-from sandboxed_gym.config import JOB_ID_METADATA_KEY
+from sandboxed_gym.config import JOB_ID_METADATA_KEY, PLATFORM_LABEL_PREFIX, RESERVED_METADATA_PREFIX
 from sandboxed_gym.egress import build_egress_policy
 from sandboxed_gym.host.models import (
     GymHostBootstrapFailed,
@@ -195,8 +195,11 @@ class OpenSandboxGymHostProvider:
         if spec.dataset_mount is not None:
             volumes.append(self._volume_dict(spec.dataset_mount, "dataset"))
 
+        if any(str(k).startswith((RESERVED_METADATA_PREFIX, PLATFORM_LABEL_PREFIX)) for k in spec.labels):
+            raise ValueError("Gym host labels include a reserved key")
         metadata = {
             JOB_ID_METADATA_KEY: spec.job_id,
+            "nemo-rl-sandbox-role": "host",
             **{str(k): str(v) for k, v in spec.labels.items()},
         }
 
@@ -307,6 +310,12 @@ class OpenSandboxGymHostProvider:
             provider=provider,
             _credentials=self._proxy_credential_headers(),
         )
+
+    async def model_address(self, handle: GymHostHandle) -> str:
+        """Resolve the host through the operator's existing OpenSandbox handle."""
+        from sandboxed_gym.model_routes import sandbox_address
+
+        return await sandbox_address(self._resource_handles[handle.host_id].raw)
 
     async def wait_ready(self, handle: "GymHostHandle[OpenSandboxDriver]", timeout_s: float) -> None:
         """Poll ``health_url`` until status is ready."""
