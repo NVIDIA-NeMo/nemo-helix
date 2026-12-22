@@ -520,7 +520,11 @@ export const AgentDetailRoute: FC = () => {
                 gap="density-2xl"
                 className="hidden h-full w-90 shrink-0 overflow-y-auto lg:flex"
               >
-                <AgentRuntimePanel deployment={selectedDeployment} modelNames={modelNames} />
+                <AgentRuntimePanel
+                  workspace={workspace}
+                  deployment={selectedDeployment}
+                  agentModelNames={modelNames}
+                />
                 <AgentToolsPanel
                   workspace={workspace}
                   config={agent?.config}
