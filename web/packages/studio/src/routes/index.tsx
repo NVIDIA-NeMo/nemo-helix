@@ -79,6 +79,15 @@ export const routes: RouteObject[] = [
             path: '/workspaces',
             element: <RootRedirect />,
           },
+        ],
+      },
+      {
+        element: (
+          <PluginProvider>
+            <PageLayout sideNav={(collapsed) => <WorkspaceSideNav collapsed={collapsed} />} />
+          </PluginProvider>
+        ),
+        children: [
           {
             path: '*',
             element: <NoMatchRoute />,
@@ -130,11 +139,11 @@ export const routes: RouteObject[] = [
               ...memberRoutes,
             ],
           },
+          {
+            path: '*',
+            element: <NoMatchRoute />,
+          },
         ],
-      },
-      {
-        path: '*',
-        element: <NoMatchRoute />,
       },
     ],
   },
