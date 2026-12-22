@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Mapping
 from enum import StrEnum
-from typing import Any, Protocol, runtime_checkable
+from typing import Annotated, Any, Literal, Protocol, runtime_checkable
 
 from nhx_sandbox.core.errors import UnsupportedOperation
 from nhx_sandbox.egress import EgressPolicy
@@ -31,6 +31,7 @@ __all__ = [
     "EgressControl",
     "ExecRequest",
     "ExecResult",
+    "HelperService",
     "Isolation",
     "PlatformEgress",
     "PortConnection",
@@ -40,7 +41,11 @@ __all__ = [
     "SandboxInfo",
     "SandboxPhase",
     "SandboxRef",
+    "SandboxServices",
     "SandboxSpec",
+    "ServiceAccess",
+    "ServiceRole",
+    "ServiceVolumeMount",
     "WorkloadNeeds",
     "WorkloadUser",
     "capability_refusals",
@@ -137,6 +142,127 @@ class Resources(BaseModel):
     gpus: int = Field(default=0, ge=0, description="Number of GPUs.")
 
 
+ServiceRole = Literal["sidecar", "run_once", "after_main"]
+"""When a helper container starts relative to the main container. Helpers start in the order they're listed.
+
+* ``sidecar``: before the main container, and keeps running. With ``readiness``, the next container waits until
+  it passes (Compose's ``service_healthy``); without, only until it starts.
+* ``run_once``: runs to completion, and must exit 0, before the next container starts (Compose's
+  ``service_completed_successfully``), such as a database migration or a seeder.
+* ``after_main``: beside the main container, for a helper that depends on it. Nothing waits for it.
+"""
+
+
+class ServiceVolumeMount(BaseModel):
+    """One of ``SandboxServices.volumes`` mounted into a container, which is how containers share files."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    volume: str = Field(min_length=1, description="The name of a volume in `SandboxServices.volumes`.")
+    path: str = Field(pattern=r"^/", description="Where the volume appears in the container.")
+    read_only: bool = Field(default=False, description="The container can read the volume but not write it.")
+
+
+class HelperService(BaseModel):
+    """One helper container next to the main one, such as a Compose service other than ``main``.
+
+    It shares the main container's network, so each reaches the other by name. It runs its image's own start
+    command unless ``command`` or ``args`` replace it; a caller reaches into it only through ``ServiceAccess``.
+    A folder it writes outside its volumes belongs in ``writable_paths``, since its own filesystem may be read-only.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    # A DNS label, since the name is also the helper's hostname.
+    name: str = Field(
+        pattern=r"^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$",
+        description="The hostname the other containers reach it by; Compose's service name.",
+    )
+    image: str = Field(min_length=1, description="The helper's image, ideally pinned by digest.")
+    role: ServiceRole = Field(default="sidecar", description="When it starts relative to the main container.")
+    command: list[str] | None = Field(default=None, description="Replaces the image's `ENTRYPOINT`.")
+    args: list[str] | None = Field(default=None, description="Replaces the image's `CMD`.")
+    env: dict[str, str] = Field(
+        default_factory=dict,
+        description="The helper's environment. Backends may keep it where others can read it, so no secrets.",
+    )
+    ports: list[int] = Field(default_factory=list, description="Ports it listens on; unique across the sandbox.")
+    readiness: list[str] | None = Field(
+        default=None,
+        description="A command, run in the helper, that exits 0 once it's ready (Compose's healthcheck).",
+    )
+    volume_mounts: list[ServiceVolumeMount] = Field(default_factory=list, description="The volumes it mounts.")
+    shm_size_mib: int | None = Field(
+        default=None,
+        gt=0,
+        description="Shared memory (`/dev/shm`) it needs, in MiB. A backend that can't give this much refuses it.",
+    )
+    # A need, not a mechanism: only the backend knows whether its helpers can already write there.
+    writable_paths: tuple[Annotated[str, Field(pattern=r"^/")], ...] = Field(
+        default=(),
+        description=(
+            "Folders the helper must be able to write beyond its volumes, such as one a caller collects artifacts "
+            "from. A backend whose helpers have a writable filesystem needs to do nothing, so files the image "
+            "ships there stay. A backend whose helpers have a read-only filesystem makes each folder writable its "
+            "own way, such as by mounting an empty volume there, which hides files the image ships in it."
+        ),
+    )
+
+
+class SandboxServices(BaseModel):
+    """The helper containers of a multi-container sandbox, such as a Compose task's services, and what the main
+    container gets from them.
+
+    Only backends with ``capabilities.multi_container`` accept it. Each refuses in ``check`` what it can't honour
+    rather than drop it, since a task that depends on a helper would otherwise score differently.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    volumes: list[str] = Field(
+        default_factory=list,
+        description="Volumes the containers can mount. Each starts empty and lives as long as the sandbox.",
+    )
+    services: list[HelperService] = Field(default_factory=list, description="The helpers, in start order.")
+    main_env: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Environment for every command in the main container, such as a Compose file's `environment` for "
+            "`main`. Backends keep it with the sandbox's definition, so no secrets."
+        ),
+    )
+    main_volume_mounts: list[ServiceVolumeMount] = Field(
+        default_factory=list, description="The volumes the main container mounts."
+    )
+    main_readiness: list[str] | None = Field(
+        default=None,
+        description=(
+            "A command, run in the main container, that exits 0 once it's ready. Backends don't run it: the "
+            "caller does, after `create`, which promises a main container that runs commands but not one that "
+            "has run its image's own start command."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _consistent(self) -> SandboxServices:
+        """Reject what only shows across containers: repeated names or ports, and mounts of undeclared volumes."""
+        names = [service.name for service in self.services]
+        if len(set(names)) != len(names):
+            raise ValueError("helper service names must be unique")
+        if "main" in names:
+            raise ValueError("'main' is the main container's name, not a helper's")
+
+        # The containers share one network, so two of them can't listen on one port.
+        ports = [port for service in self.services for port in service.ports]
+        if len(set(ports)) != len(ports):
+            raise ValueError("two helpers listen on the same port; the containers share one network")
+
+        mounts = [*self.main_volume_mounts, *(mount for service in self.services for mount in service.volume_mounts)]
+        if undeclared := sorted({mount.volume for mount in mounts} - set(self.volumes)):
+            raise ValueError(f"mounted volumes not declared in volumes: {undeclared}")
+        return self
+
+
 class SandboxSpec(BaseModel):
     """What a caller wants from one new sandbox, stated as intent.
 
@@ -204,6 +330,13 @@ class SandboxSpec(BaseModel):
             "(OpenShell's Landlock policy, or a read-only image filesystem). A backend that can't make one "
             "writable refuses the spec rather than hand back a sandbox that fails later. Granting a path "
             "doesn't change who owns it, so the workload's user still needs permission to write there."
+        ),
+    )
+    services: SandboxServices | None = Field(
+        default=None,
+        description=(
+            "Helper containers next to the main one, such as a Compose task's services. Only backends with "
+            "`capabilities.multi_container` accept it; `check` says what a backend can't honour."
         ),
     )
 
@@ -384,6 +517,13 @@ class Capabilities(BaseModel):
         description=(
             "The backend can open a byte connection to a port inside a running sandbox (`PortConnector`), so a "
             "caller can talk to a server in the sandbox without a route into its network."
+        ),
+    )
+    service_access: bool = Field(
+        default=False,
+        description=(
+            "The backend can run a command in a helper container and read a file from one (`ServiceAccess`), so a "
+            "caller can collect what a helper wrote."
         ),
     )
     confidential_exec_env: bool = Field(
@@ -602,6 +742,37 @@ class PortConnector(Protocol):
         ...
 
 
+@runtime_checkable
+class ServiceAccess(Protocol):
+    """Reaches the helper containers of a running sandbox, on backends that set ``capabilities.service_access``.
+
+    It's how a caller collects what a helper wrote, such as a Harbor artifact. Helpers run images nobody built
+    for the sandbox, which may hold little more than a shell, so the calls are kept to what such an image can
+    answer: one command, or one file.
+    """
+
+    async def service_exec(self, ref: SandboxRef, service: str, request: ExecRequest) -> ExecResult:
+        """Run one command in the running helper ``service`` and return how it ended.
+
+        A backend may allow helper commands less time than main's. It refuses a longer ``timeout_s`` rather
+        than cut the command short.
+
+        Raises:
+            UnsupportedOperation: The request asks for stdin, a user or a timeout the backend can't give a helper.
+            SandboxNotFound: The sandbox, or a running helper of that name, is gone.
+        """
+        ...
+
+    async def service_read_file(self, ref: SandboxRef, service: str, path: str) -> bytes:
+        """Read one file from the helper ``service``.
+
+        Raises:
+            SandboxNotFound: The sandbox, or a helper of that name, is gone.
+            SandboxBackendError: The file couldn't be read, such as one over the backend's size limit.
+        """
+        ...
+
+
 def require_own_ref(ref: SandboxRef, backend: str) -> None:
     """Raise ``ValueError`` if ``ref`` came from another backend, whose ids could collide with this one's."""
     if ref.backend != backend:
@@ -631,7 +802,8 @@ def capability_refusals(capabilities: Capabilities, spec: SandboxSpec, needs: Wo
         reasons.append("the task needs GPUs, and this backend has none")
     if needs.runs_as_root and not capabilities.exec_as_root:
         reasons.append("the task runs commands as root, and this backend never runs anything as root")
-    if needs.multi_container and not capabilities.multi_container:
+    # A spec with helpers needs them whatever ``needs`` says, so ``create`` never drops them silently.
+    if (needs.multi_container or spec.services is not None) and not capabilities.multi_container:
         reasons.append("the task needs several containers, and this backend runs one per sandbox")
     if isinstance(spec.egress, PlatformEgress):
         if capabilities.egress_per_sandbox:
