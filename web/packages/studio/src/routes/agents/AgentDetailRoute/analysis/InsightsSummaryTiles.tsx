@@ -35,8 +35,11 @@ const periodicTile = ({
   notFound: boolean;
   enabled?: boolean;
 }): Pick<StatTileDiagnosticProps, 'value' | 'trailingLabel'> => {
-  if (isLoading || loadFailed) {
+  if (isLoading) {
     return { value: '—' };
+  }
+  if (loadFailed) {
+    return { value: '—', trailingLabel: "Couldn't load settings" };
   }
   if (notFound) {
     return { value: 'Off', trailingLabel: 'Not set up' };

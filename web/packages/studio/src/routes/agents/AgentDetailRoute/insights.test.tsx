@@ -105,6 +105,21 @@ describe('AgentDetailRoute insights tab', () => {
     expect(await runButton()).toBeEnabled();
   });
 
+  it('says when the analysis settings fail to load', async () => {
+    server.use(
+      http.get(mockApiUrl(getCompassGetAnalysisConfigQueryKey, ':workspace', ':agent'), () =>
+        HttpResponse.json({ detail: 'Server error' }, { status: 500 })
+      )
+    );
+    renderDetail('?tab=insights');
+
+    await waitFor(() =>
+      expect(tile('Periodic analysis')).toHaveTextContent("Couldn't load settings")
+    );
+    expect(await runButton()).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Insights settings' })).toBeDisabled();
+  });
+
   it('opens on the insights tab from a ?tab=insights link', async () => {
     renderDetail('?tab=insights');
     await checkActiveTab('Insights');
