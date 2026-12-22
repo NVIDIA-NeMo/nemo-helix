@@ -512,7 +512,8 @@ class EvaluatorConfig(NemoConfig):
             "Optional fully qualified image reference for evaluate and CPU agent-evaluate steps, including "
             "saved-trial scoring and sandboxed Gym orchestration. When unset, uses "
             "platform.image_registry/nhx-tasks:platform.image_tag. Does not override colocated Gym, "
-            "Gym sandbox hosts, Harbor taskset dispatchers, staging, retrieval, or image-build jobs."
+            "Gym sandbox hosts, Harbor taskset dispatchers, retrieval, or image-build jobs. Staging uses the "
+            "platform tasks image unless the profile is in sandboxed_gym_stage_with_worker_profiles."
         ),
     )
 
@@ -550,6 +551,11 @@ class EvaluatorConfig(NemoConfig):
         "use the OpenSandbox server proxy. Optional egress lists must be subsets of the deployment allowlist.",
     )
 
+    sandboxed_gym_stage_with_worker_profiles: tuple[str, ...] = Field(
+        default=(),
+        description="Sandboxed Gym profiles that use the evaluator's CPU image for FileSet staging. "
+        "The image must include nemo_evals.tasks.stage_environment.",
+    )
     gym_job_executor_profile: str = Field(
         default="default",
         min_length=1,
