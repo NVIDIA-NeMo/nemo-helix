@@ -3,14 +3,18 @@
 
 import { KVPair } from '@nemo/common/src/components/KVPair';
 import { MiddleTruncatedText } from '@nemo/common/src/components/MiddleTruncatedText';
+import { WorkspaceModelSelect } from '@nemo/common/src/components/ModelSelectV2/WorkspaceModelSelect';
 import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
+import { hasModelProvider } from '@nemo/common/src/utils/models';
 import type { Agent } from '@nemo/sdk/generated/agents/schema/Agent';
 import { Anchor, Stack, TextArea } from '@nvidia/foundations-react-core';
 import { DetailPanel } from '@studio/components/DetailPanel';
+import { stripWorkspacePrefix } from '@studio/routes/agents/AgentDetailRoute/overview/agentModelRoute';
 import { EditableValue } from '@studio/routes/agents/AgentDetailRoute/overview/EditableValue';
+import { replaceAgentModel } from '@studio/routes/agents/AgentDetailRoute/overview/replaceAgentModel';
 import { useAgentModelRoutes } from '@studio/routes/agents/AgentDetailRoute/overview/useAgentModelRoutes';
-import type { FC } from 'react';
+import { type FC, Fragment } from 'react';
 
 interface AgentSummaryPanelProps {
   workspace: string;
@@ -38,19 +42,50 @@ export const AgentSummaryPanel: FC<AgentSummaryPanelProps> = ({ workspace, agent
           value={
             modelRoutes.length > 0 ? (
               <Stack gap="2" className="min-w-0">
-                {modelRoutes.map(({ name, href }) =>
-                  href ? (
-                    <Anchor key={name} asChild>
-                      <Link to={href} title={name} aria-label={name} className="block min-w-0">
-                        <MiddleTruncatedText text={name} />
+                {modelRoutes.map(({ name, href }) => {
+                  const shortName = stripWorkspacePrefix(name, workspace);
+                  const display = href ? (
+                    <Anchor asChild>
+                      <Link to={href} title={name} aria-label={shortName} className="block min-w-0">
+                        <MiddleTruncatedText text={shortName} />
                       </Link>
                     </Anchor>
                   ) : (
-                    <span key={name} title={name} className="block min-w-0">
-                      <MiddleTruncatedText text={name} />
+                    <span title={name} className="block min-w-0">
+                      <MiddleTruncatedText text={shortName} />
                     </span>
-                  )
-                )}
+                  );
+                  if (!agent?.name || agent.plugin_managed_agent) {
+                    return <Fragment key={name}>{display}</Fragment>;
+                  }
+                  return (
+                    <EditableValue
+                      key={name}
+                      workspace={workspace}
+                      agentName={agent.name}
+                      label={modelRoutes.length > 1 ? `model ${name}` : 'model'}
+                      value={name}
+                      toRequest={(model) => ({
+                        config: replaceAgentModel(agent.config, name, model),
+                      })}
+                      renderEditor={(model, setModel) => (
+                        <WorkspaceModelSelect
+                          workspace={workspace}
+                          include={hasModelProvider}
+                          value={{ model: model.includes('/') ? model : `${workspace}/${model}` }}
+                          onValueChange={(selection) =>
+                            setModel(stripWorkspacePrefix(selection.model, workspace))
+                          }
+                          hideAdapters
+                          fullWidth
+                          aria-label="Model"
+                        />
+                      )}
+                    >
+                      {display}
+                    </EditableValue>
+                  );
+                })}
               </Stack>
             ) : null
           }
