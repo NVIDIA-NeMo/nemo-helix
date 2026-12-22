@@ -49,6 +49,7 @@ from nemo_helix_plugin.agents.types import (
     RegisterAgentRequest,
     SampleAgentStreamEvent,
     Skill,
+    UpdateAgentRequest,
 )
 from nemo_helix_plugin.client.endpoint import delete, get, patch, post, put
 from nemo_helix_plugin.client.types import BinaryContent, CursorPagination, Paginated, PreparedRequest, Stream
@@ -114,6 +115,11 @@ def register_agent(
     exist_ok: bool = False,
     query_params: RedeployLockQueryParams | None = None,
 ) -> Agent: ...
+
+
+@patch(f"{_AGENTS}/{{name}}")
+@abstractmethod
+def update_agent(*, workspace: str | None = None, name: str, body: UpdateAgentRequest) -> Agent: ...
 
 
 @delete(f"{_AGENTS}/{{name}}")

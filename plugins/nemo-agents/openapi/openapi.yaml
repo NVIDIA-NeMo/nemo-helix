@@ -196,6 +196,51 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+    patch:
+      tags:
+      - Agents
+      summary: Update Agent
+      description: 'Update an agent, keeping every field the request omits.
+
+
+        ``config`` is a JSON merge patch: send only the keys to change, and null to
+
+        remove one. Other fields are replaced. Existing deployments and jobs keep
+
+        the config they were created with; create a new deployment to apply a change.'
+      operationId: update_agent_apis_agents_v2_workspaces__workspace__agents__name__patch
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateAgentRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Agent'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
     delete:
       tags:
       - Agents
@@ -6778,6 +6823,64 @@ components:
           type: array
       title: StringFilter
       type: object
+    UpdateAgentRequest:
+      properties:
+        description:
+          type: string
+          title: Description
+          description: Human-readable description.
+        labels:
+          additionalProperties:
+            type: string
+          type: object
+          title: Labels
+          description: Key/value labels for filtering and display, never for authorization.
+            Keys are '<name>' or '<prefix>/<name>' with no dots. Replaces all stored
+            labels.
+        config:
+          additionalProperties: true
+          type: object
+          title: Config
+          description: 'JSON merge patch (RFC 7396) for the stored config: objects
+            merge by key, null removes a key, and lists and scalars are replaced.
+            The merged config must be valid for the agent''s config_format.'
+        context_schema:
+          title: Context Schema
+          description: 'JSON Schema the per-run `context` of an execute job must match.
+            Checked when the job is created; set `additionalProperties: false` to
+            reject unknown keys. Omit to accept any context. Replaces the stored schema;
+            null clears it.'
+          additionalProperties: true
+          type: object
+        default_input:
+          title: Default Input
+          description: Prompt an execute job uses when its request omits `input`.
+            Null clears it.
+          type: string
+        post_run_actions:
+          items:
+            type: string
+          type: array
+          minItems: 1
+          uniqueItems: true
+          title: Post Run Actions
+          description: Post-run action kinds an execute job of this agent may choose.
+            A job that names none runs 'agents.noop' when it is in the set, or the
+            only member when there is one; otherwise the job must choose. List installed
+            kinds with `nemo agents post-run-actions list`.
+        reference:
+          allOf:
+          - $ref: '#/components/schemas/ReferenceConfigInput'
+          description: Agent source and container references. Replaces the stored
+            reference; null clears it.
+      additionalProperties: false
+      type: object
+      title: UpdateAgentRequest
+      description: 'Request body for ``PATCH /v2/workspaces/{workspace}/agents/{name}``.
+
+
+        Omitted fields keep their stored values. ``config`` is merged; every other
+        field is replaced.'
     ValidationError:
       properties:
         loc:

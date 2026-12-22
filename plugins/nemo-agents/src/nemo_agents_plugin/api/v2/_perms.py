@@ -19,6 +19,7 @@ class AgentPerms(PermissionSet, namespace="agents.agents"):
     CREATE = perm("Create agents")
     LIST = perm("List agents")
     READ = perm("Read an agent")
+    UPDATE = perm("Update an agent")
     DELETE = perm("Delete an agent")
 
 
