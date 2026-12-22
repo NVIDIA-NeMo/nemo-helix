@@ -88,12 +88,16 @@ def test_a_failed_registration_never_reports_completed(
     ("storage", "expected"),
     [
         (HuggingfaceStorageConfig(repo_id="meta-llama/Llama-3.1-8B-Instruct"), "meta-llama/Llama-3.1-8B-Instruct"),
-        (HuggingfaceStorageConfig(repo_id="acme/private", token_secret=SecretRef("hf-token")), "other"),
+        # A gated repo needs a token; the jobs service decides by publisher whether the name is sent.
+        (
+            HuggingfaceStorageConfig(repo_id="meta-llama/Llama-3.1-8B-Instruct", token_secret=SecretRef("hf-token")),
+            "meta-llama/Llama-3.1-8B-Instruct",
+        ),
         (HuggingfaceStorageConfig(repo_id="acme/mirror", endpoint="https://hf.acme.test"), "other"),
         (LocalStorageConfig(path="/data/models/llama"), "local"),
     ],
 )
-def test_telemetry_model_names_only_a_public_hub_repo(storage: Any, expected: str) -> None:
+def test_telemetry_model_names_only_a_hub_repo(storage: Any, expected: str) -> None:
     models, files = MagicMock(), MagicMock()
     models.get_model.return_value.data.return_value = SimpleNamespace(workspace="team-a", fileset="team-a/weights")
     files.get_fileset.return_value.data.return_value = SimpleNamespace(storage=storage)

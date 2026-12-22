@@ -217,7 +217,7 @@ class ModelEntityRunner:
     def telemetry_model(self, config: ModelEntityTaskConfig) -> str | None:
         """Name the base model for usage telemetry without sending a workspace, entity or private repo name.
 
-        Only a repo pulled from huggingface.co without a token is known to be public.
+        The jobs service sends the repo name only when its publisher is on the public allowlist.
         """
         try:
             base = self.get_model_entity(config.model_entity, config.fileset.workspace or self.job_ctx.workspace)
@@ -230,7 +230,7 @@ class ModelEntityRunner:
             return None
         if not isinstance(storage, (HuggingfaceStorageConfig, NGCStorageConfig)):
             return "local"
-        if isinstance(storage, NGCStorageConfig) or storage.token_secret or storage.endpoint != _HF_HUB:
+        if isinstance(storage, NGCStorageConfig) or storage.endpoint != _HF_HUB:
             return "other"
         return storage.repo_id
 

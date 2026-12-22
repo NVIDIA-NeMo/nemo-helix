@@ -31,6 +31,32 @@ _STATUS_MAP = {
 
 # Same shape the telemetry schema accepts for Safe Synthesizer model IDs.
 _PUBLIC_MODEL_ID = re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]{0,63}/)?[A-Za-z0-9][A-Za-z0-9._-]{0,126}")
+# Hugging Face organizations that publish base models. A repo name is sent only under one of these,
+# so a private or made-up name is never reported. Add a publisher here to have its models named.
+_PUBLIC_MODEL_PUBLISHERS = frozenset(
+    {
+        "apple",
+        "baai",
+        "bigcode",
+        "codellama",
+        "deepseek-ai",
+        "facebook",
+        "google",
+        "google-bert",
+        "huggingfacetb",
+        "ibm-granite",
+        "intfloat",
+        "meta-llama",
+        "microsoft",
+        "mistralai",
+        "nvidia",
+        "openai",
+        "qwen",
+        "sentence-transformers",
+        "tiiuae",
+        "unsloth",
+    }
+)
 
 _SAFE_JOB_TYPE_BUCKETS = frozenset(
     {
@@ -85,13 +111,16 @@ def _job_type_bucket(source: str) -> str:
 
 
 def _model_label(raw_model: object) -> str:
-    """Pass a public-style ``org/name`` model ID; never a path, URL, or anything else a job reported."""
+    """Pass a model ID from a known public publisher; never a path, URL, or anything else a job reported."""
     model = raw_model.strip() if isinstance(raw_model, str) else ""
     if not model:
         return "undefined"
+    if model in ("local", "other"):
+        return model
     if model.startswith(("/", "~", ".")) or "\\" in model or PureWindowsPath(model).drive:
         return "local"
-    return model if _PUBLIC_MODEL_ID.fullmatch(model) else "other"
+    publisher = model.split("/", 1)[0].lower()
+    return model if _PUBLIC_MODEL_ID.fullmatch(model) and publisher in _PUBLIC_MODEL_PUBLISHERS else "other"
 
 
 def _token_count(details: dict[str, Any], key: str) -> int:

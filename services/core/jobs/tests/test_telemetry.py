@@ -204,6 +204,9 @@ def test_every_job_submitting_plugin_has_a_tool_category(service_name: str, expe
     ("reported", "expected"),
     [
         ("meta-llama/Llama-3.1-8B-Instruct", "meta-llama/Llama-3.1-8B-Instruct"),
+        ("Qwen/Qwen2.5-7B-Instruct", "Qwen/Qwen2.5-7B-Instruct"),
+        ("acme/private-model", "other"),
+        ("my-team-model", "other"),
         ("local", "local"),
         ("/home/someone/models/llama", "local"),
         ("~/models/llama", "local"),
