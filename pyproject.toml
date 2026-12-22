@@ -805,3 +805,10 @@ include = [
 
 [tool.ty.overrides.rules]
 no-matching-overload = "ignore"
+
+# The sandbox host installs the pinned Gym provider API separately from the workspace.
+[[tool.ty.overrides]]
+include = ["packages/sandboxed_gym/src/sandboxed_gym/runtime/broker_provider.py"]
+
+[tool.ty.overrides.analysis]
+allowed-unresolved-imports = ["nemo_gym.sandbox.providers.base"]
