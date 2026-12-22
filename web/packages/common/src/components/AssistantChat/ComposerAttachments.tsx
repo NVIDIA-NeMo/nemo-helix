@@ -1,9 +1,13 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { type Attachment, AttachmentPrimitive, ComposerPrimitive } from '@assistant-ui/react';
-import { IconImage, Close } from '@nemo/icons/icons';
-import { Flex, Tooltip } from '@nvidia/foundations-react-core';
+import {
+  type Attachment as ComposerAttachment,
+  ComposerPrimitive,
+  useAttachmentRuntime,
+} from '@assistant-ui/react';
+import { IconImage } from '@nemo/icons/icons';
+import { Attachment, type AttachmentProps, Tooltip } from '@nvidia/foundations-react-core';
 import { useEffect, useState } from 'react';
 
 const useImagePreviewUrl = (file?: File): string | undefined => {
@@ -23,55 +27,53 @@ const useImagePreviewUrl = (file?: File): string | undefined => {
   return url;
 };
 
-const ComposerAttachmentChip = ({ attachment }: { attachment: Attachment }) => {
+const ATTACHMENT_STATUS: Partial<
+  Record<ComposerAttachment['status']['type'], AttachmentProps['status']>
+> = {
+  running: 'uploading',
+  incomplete: 'error',
+};
+
+const ComposerAttachmentChip = ({ attachment }: { attachment: ComposerAttachment }) => {
+  const attachmentRuntime = useAttachmentRuntime();
   const liftedImage = attachment.content?.find((part) => part.type === 'image')?.image;
   const previewFromFile = useImagePreviewUrl(attachment.file);
   const previewUrl = previewFromFile ?? liftedImage;
+  const status = ATTACHMENT_STATUS[attachment.status.type];
   return (
-    <Tooltip slotContent={attachment.name}>
-      <AttachmentPrimitive.Root className="group/attachment relative size-14 shrink-0 overflow-hidden rounded-lg border border-base bg-surface-sunken">
-        {previewUrl ? (
-          <img
-            src={previewUrl}
-            alt={attachment.name}
-            className="size-full object-cover"
-            draggable={false}
-          />
-        ) : (
-          <div className="flex size-full items-center justify-center text-fg-subtle">
-            <IconImage size="18" />
-          </div>
-        )}
-        <AttachmentPrimitive.Remove asChild>
-          <button
-            type="button"
-            aria-label={`Remove ${attachment.name}`}
-            className="absolute right-0.5 top-0.5 flex size-5 cursor-pointer items-center justify-center rounded-full bg-[rgb(0_0_0/0.55)] text-white opacity-0 outline-none transition-opacity hover:bg-[rgb(0_0_0/0.75)] focus-visible:opacity-100 group-hover/attachment:opacity-100 [@media(hover:none)]:opacity-100"
-          >
-            <Close size="12" />
-          </button>
-        </AttachmentPrimitive.Remove>
-      </AttachmentPrimitive.Root>
-    </Tooltip>
+    <li>
+      <Tooltip slotContent={attachment.name}>
+        <Attachment
+          kind="media"
+          status={status}
+          slotMedia={
+            previewUrl ? <img src={previewUrl} alt="" draggable={false} /> : <IconImage size="18" />
+          }
+          slotDescription={status === 'error' ? 'Could not attach the image' : undefined}
+          onRemove={() => void attachmentRuntime.remove()}
+        >
+          {attachment.name}
+        </Attachment>
+      </Tooltip>
+    </li>
   );
 };
 
 /**
- * Renders the current composer's attachments as a wrapping row of thumbnail
- * chips. Collapses to nothing (`empty:hidden`) when there are no attachments.
+ * Renders the current composer's attachments as a wrapping list of KUI media
+ * `Attachment` tiles. Collapses to nothing (`empty:hidden`) when there are no attachments.
  * Reads from the surrounding `ComposerPrimitive.Root`, so it works for both the
  * main prompt composer and the inline edit composer.
  */
 export const ComposerAttachmentsRow = () => (
-  <Flex
-    gap="density-xs"
-    wrap="wrap"
-    padding="density-xs"
-    className="empty:hidden"
+  <ul
+    role="list"
+    aria-label="Attachments"
+    className="flex flex-wrap gap-density-xs p-density-xs empty:hidden"
     data-testid="assistant-chat-composer-attachments"
   >
     <ComposerPrimitive.Attachments>
       {({ attachment }) => <ComposerAttachmentChip attachment={attachment} />}
     </ComposerPrimitive.Attachments>
-  </Flex>
+  </ul>
 );

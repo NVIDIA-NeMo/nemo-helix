@@ -58,15 +58,14 @@ export const TraceFileImportPanel: FC<TraceFileImportPanelProps> = ({
     if (!selected) {
       return null;
     }
-    const { id, label, detection } = selected;
+    const { label, detection } = selected;
     return (
       <FileTag
-        key={id}
-        fileName={`${label} · ${detection.format ? FORMAT_LABELS[detection.format] : '?'}`}
+        fileName={label}
+        description={detection.format ? FORMAT_LABELS[detection.format] : 'Unrecognized format'}
         status={detection.format ? 'success' : 'error'}
-        aria-label={`Remove ${label}`}
         disabled={disabled}
-        onClick={onRemove}
+        onRemove={onRemove}
       />
     );
   };

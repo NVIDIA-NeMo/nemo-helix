@@ -1773,6 +1773,345 @@ interface ButtonProps extends Omit<PrimitivePropsWithRef<"button">, "color" | "d
  * ```
  */
 declare const Button: React$2.ForwardRefExoticComponent<Omit<ButtonProps, "ref"> & React$2.RefAttributes<HTMLButtonElement>>;
+interface SpinnerPropsBase extends Omit<ComponentPropsWithRef<"span">, "children"> {
+  /**
+   * Visual size of the spinner. Each kind has its own scale: the `"default"` kind renders 32px,
+   * 64px, and 128px tall (and proportionally wider), the square `"ring"` kind 12px, 16px, and 24px.
+   * Leave `size` unset to scale the ring with the surrounding text (`1em`).
+   * @defaultValue "medium" for the `"default"` kind, `1em` for `"ring"`
+   */
+  size?: "small" | "medium" | "large";
+  /**
+   * Which indicator to draw. `"default"` is the NVIDIA arrow mark; `"ring"` is a small rotating ring.
+   * @defaultValue "default"
+   */
+  kind?: "default" | "ring";
+}
+/**
+ * An indicator for short waits with unknown progress.
+ * @param props - {@link SpinnerProps}
+ *
+ * @llm Name the work with `slotDescription`, or add an `aria-label` when a visible message will not fit.
+ * @llm Use Skeleton when the content's shape is known.
+ * @llm Use ProgressBar for longer work, even when progress is unknown.
+ * @llm Use the default arrow for a section or page wait. Use `kind="ring"` beside text or in a table cell, where its smaller size and neutral color draw less attention.
+ * @llm For `kind="default"` set `size` to match the context: `"small"` beside a control, `"medium"` (the default) inside a panel, and `"large"` when the spinner owns the whole view; it renders 32px, 64px, and 128px tall.
+ * @llm For `kind="ring"` leave `size` unset so the ring scales with the surrounding text (`1em`); setting it fixes the ring at 12px, 16px, or 24px.
+ *
+ * @see {@link Skeleton}
+ * @see {@link ProgressBar}
+ * @since 1.0.0
+ *
+ * @example
+ * Use for a short wait when a visible message will not fit. Name the work with `aria-label` so screen readers have context.
+ * ```tsx
+ * <Spinner aria-label="Fetching checkpoints" />
+ * ```
+ *
+ * @example
+ * Name the work with `slotDescription` when a visible message helps explain the wait. The description also labels the spinner for assistive technology.
+ * ```tsx
+ * <Spinner slotDescription="Loading models..." />
+ * ```
+ *
+ * @example
+ * Use `kind="ring"` beside text or in a table cell, where its smaller size and neutral color draw less attention. Leave `size` unset so the ring scales with the surrounding text (`1em`).
+ * ```tsx
+ * <Flex align="center" gap="density-md">
+ * 	<Spinner kind="ring" aria-label="Checking availability" />
+ * 	<span>Checking availability...</span>
+ * </Flex>
+ * ```
+ *
+ * @example
+ * Use the small arrow beside text, medium for a section wait, and large when the wait occupies a whole view. Leave `size` unset for the ring to scale with surrounding text (`1em`); setting it fixes the ring at 12px, 16px, or 24px.
+ * ```tsx
+ * <Stack align="start" gap="density-xl">
+ * 	<Spinner size="small" aria-label="Loading" />
+ * 	<Spinner size="medium" aria-label="Loading" />
+ * 	<Spinner size="large" aria-label="Loading" />
+ * </Stack>
+ * ```
+ *
+ * @example
+ * ```html
+ * <div
+ *   role="status"
+ *   aria-labelledby="spinner-description"
+ *   class="nv-spinner-root nv-spinner-root--size-large"
+ * >
+ *   <span>
+ *     <svg height="100%" width="100%" viewBox="0 0 142 128">
+ *       <g transform="translate(36, 0)">
+ *         <polygon
+ *           class="nv-spinner-arrow"
+ *           points="17 0, 34 31, 0 31"
+ *           transform="translate(0, 1)"
+ *           style="animation-delay: -1s;"
+ *         ></polygon>
+ *         <polygon
+ *           class="nv-spinner-arrow"
+ *           points="0 0, 34 0, 17 31"
+ *           transform="translate(18, 0)"
+ *           style="animation-delay: -0.9444s;"
+ *         ></polygon>
+ *         <polygon
+ *           class="nv-spinner-arrow"
+ *           points="17 0, 34 31, 0 31"
+ *           transform="translate(36, 1)"
+ *           style="animation-delay: -0.8888s;"
+ *         ></polygon>
+ *       </g>
+ *       <g transform="translate(18, 32)">
+ *         <polygon
+ *           class="nv-spinner-arrow"
+ *           points="17 0, 34 31, 0 31"
+ *           transform="translate(0, 1)"
+ *           style="animation-delay: -1s;"
+ *         ></polygon>
+ *         <polygon
+ *           class="nv-spinner-arrow"
+ *           points="0 0, 34 0, 17 31"
+ *           transform="translate(18, 0)"
+ *           style="animation-delay: -0.9444s;"
+ *         ></polygon>
+ *         <polygon
+ *           class="nv-spinner-arrow"
+ *           points="17 0, 34 31, 0 31"
+ *           transform="translate(36, 1)"
+ *           style="animation-delay: -0.8888s;"
+ *         ></polygon>
+ *         <polygon
+ *           class="nv-spinner-arrow"
+ *           points="0 0, 34 0, 17 31"
+ *           transform="translate(54, 0)"
+ *           style="animation-delay: -0.8333s;"
+ *         ></polygon>
+ *         <polygon
+ *           class="nv-spinner-arrow"
+ *           points="17 0, 34 31, 0 31"
+ *           transform="translate(72, 1)"
+ *           style="animation-delay: -0.7777s;"
+ *         ></polygon>
+ *       </g>
+ *       <g transform="translate(0, 64)">
+ *         <polygon
+ *           class="nv-spinner-arrow"
+ *           points="17 0, 34 31, 0 31"
+ *           transform="translate(0, 1)"
+ *           style="animation-delay: 0s;"
+ *         ></polygon>
+ *         <polygon
+ *           class="nv-spinner-arrow"
+ *           points="0 0, 34 0, 17 31"
+ *           transform="translate(18, 0)"
+ *           style="animation-delay: -0.1111s;"
+ *         ></polygon>
+ *         <polygon
+ *           class="nv-spinner-arrow"
+ *           points="17 0, 34 31, 0 31"
+ *           transform="translate(36, 1)"
+ *           style="animation-delay: -1s;"
+ *         ></polygon>
+ *         <polygon
+ *           class="nv-spinner-arrow"
+ *           points="0 0, 34 0, 17 31"
+ *           transform="translate(54, 0)"
+ *           style="animation-delay: -0.8333s;"
+ *         ></polygon>
+ *         <polygon
+ *           class="nv-spinner-arrow"
+ *           points="17 0, 34 31, 0 31"
+ *           transform="translate(72, 1)"
+ *           style="animation-delay: -0.6666s;"
+ *         ></polygon>
+ *         <polygon
+ *           class="nv-spinner-arrow"
+ *           points="0 0, 34 0, 17 31"
+ *           transform="translate(90, 0)"
+ *           style="animation-delay: -0.7222s;"
+ *         ></polygon>
+ *         <polygon
+ *           class="nv-spinner-arrow"
+ *           points="17 0, 34 31, 0 31"
+ *           transform="translate(108, 1)"
+ *           style="animation-delay: -0.6666s;"
+ *         ></polygon>
+ *       </g>
+ *       <g transform="translate(0, 96)">
+ *         <polygon
+ *           class="nv-spinner-arrow"
+ *           points="0 0, 34 0, 17 31"
+ *           transform="translate(0, 0)"
+ *           style="animation-delay: -0.1666s;"
+ *         ></polygon>
+ *         <polygon
+ *           class="nv-spinner-arrow"
+ *           points="17 0, 34 31, 0 31"
+ *           transform="translate(18, 1)"
+ *           style="animation-delay: -0.2222s;"
+ *         ></polygon>
+ *         <polygon
+ *           class="nv-spinner-arrow"
+ *           points="0 0, 34 0, 17 31"
+ *           transform="translate(36, 0)"
+ *           style="animation-delay: -0.1666s;"
+ *         ></polygon>
+ *         <polygon
+ *           class="nv-spinner-arrow"
+ *           points="17 0, 34 31, 0 31"
+ *           transform="translate(54, 1)"
+ *           style="animation-delay: -0.3333s;"
+ *         ></polygon>
+ *         <polygon
+ *           class="nv-spinner-arrow"
+ *           points="0 0, 34 0, 17 31"
+ *           transform="translate(72, 0)"
+ *           style="animation-delay: -0.5s;"
+ *         ></polygon>
+ *         <polygon
+ *           class="nv-spinner-arrow"
+ *           points="17 0, 34 31, 0 31"
+ *           transform="translate(90, 1)"
+ *           style="animation-delay: -0.6111s;"
+ *         ></polygon>
+ *         <polygon
+ *           class="nv-spinner-arrow"
+ *           points="0 0, 34 0, 17 31"
+ *           transform="translate(108, 0)"
+ *           style="animation-delay: -0.5555s;"
+ *         ></polygon>
+ *       </g>
+ *     </svg>
+ *   </span>
+ *   <span class="nv-spinner-description" id="spinner-description">
+ *     Loading models...
+ *   </span>
+ * </div>
+ * ```
+ */
+declare const Spinner: React$2.ForwardRefExoticComponent<(Omit<SpinnerPropsBase & {
+  /** Message rendered below the spinner. Also labels the spinner for assistive technology, so an `aria-label` is not required when set. */
+  slotDescription: ReactNode;
+  /**
+   * Message rendered below the spinner that also labels it for assistive technology.
+   * @deprecated Use `slotDescription` instead.
+   */
+  description?: ReactNode;
+  /** Accessible label. Omit when `slotDescription` is provided. */
+  "aria-label"?: never;
+}, "ref"> | Omit<SpinnerPropsBase & {
+  slotDescription?: undefined;
+  /**
+   * Message rendered below the spinner that also labels it for assistive technology.
+   * @deprecated Use `slotDescription` instead.
+   */
+  description?: ReactNode;
+  /** Accessible label describing what is loading. */
+  "aria-label": string;
+}, "ref"> | Omit<SpinnerPropsBase & {
+  /**
+   * Message rendered below the spinner that also labels it for assistive technology.
+   * @deprecated Use `slotDescription` instead.
+   */
+  description: ReactNode;
+  slotDescription?: never;
+  "aria-label"?: never;
+}, "ref">) & React$2.RefAttributes<HTMLSpanElement>>;
+/**
+ * The group holding the action buttons of a composed attachment, such as remove and retry.
+ * @param props - {@link AttachmentActionsProps}
+ *
+ * @see {@link Attachment}
+ */
+declare const AttachmentActions: React$2.ForwardRefExoticComponent<Omit<React$2.DetailedHTMLProps<React$2.HTMLAttributes<HTMLDivElement>, HTMLDivElement>, "ref"> & React$2.RefAttributes<HTMLDivElement>>;
+/**
+ * The text region of a composed attachment, holding the heading and description.
+ * @param props - {@link AttachmentContentProps}
+ *
+ * @see {@link Attachment}
+ */
+declare const AttachmentContent: React$2.ForwardRefExoticComponent<Omit<React$2.DetailedHTMLProps<React$2.HTMLAttributes<HTMLDivElement>, HTMLDivElement>, "ref"> & React$2.RefAttributes<HTMLDivElement>>;
+/**
+ * The detail line under the heading of a composed attachment, such as the file size, upload progress, or an error message.
+ * @param props - {@link AttachmentDescriptionProps}
+ *
+ * @see {@link Attachment}
+ */
+declare const AttachmentDescription: React$2.ForwardRefExoticComponent<Omit<React$2.DetailedHTMLProps<React$2.HTMLAttributes<HTMLDivElement>, HTMLDivElement>, "ref"> & React$2.RefAttributes<HTMLDivElement>>;
+/**
+ * The file name of a composed attachment. Wrap the name in a native `a` or `button` to make the whole attachment one action.
+ * @param props - {@link AttachmentHeadingProps}
+ *
+ * @see {@link Attachment}
+ */
+declare const AttachmentHeading: React$2.ForwardRefExoticComponent<Omit<React$2.DetailedHTMLProps<React$2.HTMLAttributes<HTMLDivElement>, HTMLDivElement>, "ref"> & React$2.RefAttributes<HTMLDivElement>>;
+/**
+ * The preview region of a composed attachment, holding a thumbnail image or a file-type icon. A direct `img`, `picture`, or `video` child is cropped to fill it.
+ * @param props - {@link AttachmentMediaProps}
+ *
+ * @see {@link Attachment}
+ */
+declare const AttachmentMedia: React$2.ForwardRefExoticComponent<Omit<React$2.DetailedHTMLProps<React$2.HTMLAttributes<HTMLDivElement>, HTMLDivElement>, "ref"> & React$2.RefAttributes<HTMLDivElement>>;
+declare const attachmentRoot: (props?: ({
+  kind?: "media" | "file" | null | undefined;
+  size?: "small" | "medium" | null | undefined;
+  status?: "error" | "uploading" | "success" | null | undefined;
+} & ClassProp) | undefined) => string;
+type AttachmentRootVariantProps = VariantProps<typeof attachmentRoot>;
+interface AttachmentRootProps extends ComponentPropsWithRef<"div"> {
+  /**
+   * The layout of the attachment.
+   * - "file" - A row with a preview, the file name, a detail line, and actions.
+   * - "media" - A square thumbnail tile. The name and details stay available to assistive technology but are not shown.
+   * @defaultValue "file"
+   */
+  kind?: NonNullable<AttachmentRootVariantProps["kind"]>;
+  /**
+   * The size of the attachment: its preview, text, and action buttons, or the tile of the `media` kind. The height follows the content.
+   * @defaultValue "medium"
+   */
+  size?: NonNullable<AttachmentRootVariantProps["size"]>;
+  /**
+   * The transfer state of the file. Leave unset for a file with no state to report.
+   * - "uploading" - The file is still being sent.
+   * - "success" - The file finished uploading.
+   * - "error" - The upload failed.
+   */
+  status?: NonNullable<AttachmentRootVariantProps["status"]>;
+}
+/**
+ * The container of a composed attachment. Sets the layout, size, and status styling shared by the regions inside it.
+ * @param props - {@link AttachmentRootProps}
+ *
+ * @see {@link Attachment}
+ */
+declare const AttachmentRoot: React$2.ForwardRefExoticComponent<Omit<AttachmentRootProps, "ref"> & React$2.RefAttributes<HTMLDivElement>>;
+interface AttachmentProps extends Pick<AttachmentRootProps, "kind" | "size" | "status">, NativeElementAttributes<"div", typeof AttachmentRoot> {
+  /** The file name, as text. Pass a native `a` or `button type="button"`, or a router link, holding the name to make the whole attachment one action. */
+  children: ReactNode;
+  /** The preview shown before the file name, typically an `img` thumbnail or a file-type icon. It is cropped to a fixed size. The `file` kind defaults to an icon that follows `status`; pass `null` to render no preview. */
+  slotMedia?: ReactNode;
+  /** The detail line under the file name, such as the file size, upload progress, or an error message. Styled as an error when `status` is `"error"`. Leave unset to show the name alone. */
+  slotDescription?: ReactNode;
+  /** Extra action buttons rendered before the built-in retry and remove buttons. */
+  slotActions?: ReactNode;
+  /** Called when the remove button is activated. Provide this handler to render the button. While `status` is `"uploading"`, the button is labelled as a cancel button, but the component does not cancel the upload or remove itself; do both in this handler. */
+  onRemove?: MouseEventHandler<HTMLButtonElement>;
+  /** Called when the retry button is activated. Provide this handler to render the button while `status` is `"error"`. */
+  onRetry?: MouseEventHandler<HTMLButtonElement>;
+  /** Native HTML attributes forwarded to the internal composed components. Set `aria-label` on `AttachmentRemoveButton`, `AttachmentRetryButton`, or `AttachmentSpinner` to replace its default label, such as with a translated string. */
+  attributes?: {
+    AttachmentMedia?: NativeElementAttributes<"div", typeof AttachmentMedia>;
+    AttachmentContent?: NativeElementAttributes<"div", typeof AttachmentContent>;
+    AttachmentHeading?: NativeElementAttributes<"div", typeof AttachmentHeading>;
+    AttachmentDescription?: NativeElementAttributes<"div", typeof AttachmentDescription>;
+    AttachmentActions?: NativeElementAttributes<"div", typeof AttachmentActions>;
+    AttachmentRemoveButton?: NativeElementAttributes<"button", typeof Button>;
+    AttachmentRetryButton?: NativeElementAttributes<"button", typeof Button>;
+    AttachmentSpinner?: NativeElementAttributes<"span", typeof Spinner>;
+  };
+}
 declare const inputShell: (props?: ({
   kind?: "flat" | "floating" | null | undefined;
   layout?: "horizontal" | "vertical" | null | undefined;
@@ -4533,31 +4872,6 @@ interface PaginationRootProps extends PrimitivePropsWithRef<"div"> {
    */
   action?: PaginationAction;
 }
-declare const tagRoot: (props?: ({
-  color?: "blue" | "green" | "red" | "yellow" | "purple" | "teal" | "gray" | null | undefined;
-  density?: "compact" | "standard" | "spacious" | null | undefined;
-  kind?: "outline" | "solid" | null | undefined;
-  selected?: boolean | null | undefined;
-} & ClassProp) | undefined) => string;
-type TagRootVariants = VariantProps<typeof tagRoot>;
-interface TagProps extends Omit<PrimitivePropsWithRef<"button">, "color">, Omit<TagRootVariants, "density">, DensityVariantProps {
-  /**
-   * The visual style of the tag.
-   * @defaultValue "solid"
-   */
-  kind?: TagRootVariants["kind"];
-  /**
-   * Accent color of the tag.
-   * @defaultValue "blue"
-   */
-  color?: TagRootVariants["color"];
-  /**
-   * Renders the tag as a non-interactive `<span>` instead of a `<button>`. Use when placing a tag inside another interactive element like a clickable card.
-   */
-  readOnly?: boolean;
-  /** Marks the tag as selected, applying the selected style and removing the hover state. */
-  selected?: TagRootVariants["selected"];
-}
 interface SliderInputProps extends Omit<ComponentPropsWithoutRef<"input">, "type"> {}
 /**
  * The native `<input type="range">` that owns the slider's value, focus, and keyboard interaction.
@@ -6809,20 +7123,33 @@ export declare const ExpandableMessage: FC<Props$5>;
 //#endregion
 //#region src/components/FileTag/index.d.ts
 type FileTagStatus = 'success' | 'pending' | 'error' | 'idle';
-interface FileTagProps extends Omit<TagProps, 'style'> {
+interface FileTagProps {
   fileName?: string;
+  /**
+   * The file's state. `success` and `error` show as the matching Attachment status.
+   * `pending` (selected but not uploaded yet) and `idle` show no status.
+   */
   status?: FileTagStatus;
+  /** The detail line under the file name, such as its size or what went wrong. */
+  description?: ReactNode;
   noFileText?: string;
   required?: boolean;
   onNoFileClick?: () => void;
+  /** The preview before the file name. Defaults to a document icon that follows `status`. */
   slotStart?: ReactNode;
   className?: string;
-  onClick?: MouseEventHandler<HTMLButtonElement>;
+  /** Removes the file. Provide it to render a remove button named after the file. */
+  onRemove?: MouseEventHandler<HTMLButtonElement>;
+  /** Retries the file. Provide it to render a retry button while `status` is `error`. */
+  onRetry?: MouseEventHandler<HTMLButtonElement>;
+  /** Hides the remove and retry buttons, such as while the form is submitting. */
   disabled?: boolean;
+  size?: AttachmentProps['size'];
 }
 /**
- * Tag component for displaying file names with optional status indicators.
- * Used in forms and file upload contexts. Supports required state and custom click handlers.
+ * Shows a selected or uploaded file as a KUI `Attachment`, with remove and retry buttons when
+ * their handlers are given. Without a file name it shows `noFileText` instead.
+ * Wrap several of them in a list (`ul`/`li`) so assistive technology announces the count.
  */
 export declare const FileTag: FC<FileTagProps>;
 //#endregion
@@ -6877,7 +7204,11 @@ interface Accept {
 }
 //#endregion
 //#region src/components/FileUpload/index.d.ts
-type RenderFileTagFn = (file: File, disabled: boolean, onClick: MouseEventHandler<HTMLButtonElement>) => ReactNode;
+/**
+ * Renders one selected file. FileUpload wraps each result in a list item, so return the file's
+ * `FileTag` (or other content) without a list wrapper.
+ */
+type RenderFileTagFn = (file: File, disabled: boolean, onRemove: MouseEventHandler<HTMLButtonElement>) => ReactNode;
 interface FileUploadProps extends DropzoneOptions {
   label?: string;
   required?: boolean;

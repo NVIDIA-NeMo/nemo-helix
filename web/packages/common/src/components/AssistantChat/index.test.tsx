@@ -1037,8 +1037,9 @@ describe('AssistantChat', { timeout: interactionTimeoutMs }, () => {
     );
 
     expect(screen.getByText('Look at this')).toBeInTheDocument();
-    const image = screen.getByRole('img', { name: /Attached image/i });
-    expect(image).toHaveAttribute('src', imageUrl);
+    const attachment = screen.getByTestId('assistant-chat-message-image');
+    expect(within(attachment).getByText('Attached image')).toBeInTheDocument();
+    expect(within(attachment).getByRole('presentation')).toHaveAttribute('src', imageUrl);
   });
 
   it('seeds the edit composer with the original image attachment', async () => {
@@ -1071,8 +1072,10 @@ describe('AssistantChat', { timeout: interactionTimeoutMs }, () => {
     expect(within(editComposer).getByRole('textbox', { name: /Edit message/i })).toHaveValue(
       'Look at this'
     );
-    expect(within(editComposer).getByRole('img')).toHaveAttribute('src', imageUrl);
-    expect(within(editComposer).getByRole('button', { name: /Remove/i })).toBeInTheDocument();
+    const attachments = within(editComposer).getByRole('list', { name: 'Attachments' });
+    expect(within(attachments).getAllByRole('listitem')).toHaveLength(1);
+    expect(within(attachments).getByRole('presentation')).toHaveAttribute('src', imageUrl);
+    expect(within(attachments).getByRole('button', { name: /Remove file/i })).toBeInTheDocument();
   });
 
   it('renders composer override content in place of the prompt input', () => {

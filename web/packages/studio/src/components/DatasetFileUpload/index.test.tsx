@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { formatFileSize } from '@nemo/common/src/components/UploadModal/utils';
 import { DatasetFileUpload } from '@studio/components/DatasetFileUpload';
 import { mockFile, mockFile2, mockFile3 } from '@studio/mocks/studio-ui/files';
-import { render, screen } from '@studio/tests/util/render';
+import { render, screen, within } from '@studio/tests/util/render';
 import userEvent from '@testing-library/user-event';
 
 describe('DatasetFileUpload', () => {
@@ -50,7 +51,22 @@ describe('DatasetFileUpload', () => {
         files={files}
       />
     );
-    await user.click(await screen.findByText(mockFile.name));
+    await user.click(await screen.findByRole('button', { name: `Remove file ${mockFile.name}` }));
     expect(mockOnChange).toHaveBeenCalledWith([]);
+  });
+
+  it('lists each selected file with its size', () => {
+    render(
+      <DatasetFileUpload
+        required
+        multiple
+        accept={{ 'text/plain': ['.txt'] }}
+        files={[mockFile, mockFile2]}
+      />
+    );
+    const list = screen.getByRole('list', { name: 'Selected files' });
+    expect(within(list).getAllByRole('listitem')).toHaveLength(2);
+    expect(within(list).getByText(mockFile.name)).toBeInTheDocument();
+    expect(within(list).getByText(formatFileSize(mockFile.size))).toBeInTheDocument();
   });
 });

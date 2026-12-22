@@ -6,7 +6,7 @@ import { ingestTraceFiles } from '@studio/components/ImportTracesModal/ingestTra
 import { workspace1 } from '@studio/mocks/entity-store/projects';
 import { mockAnalysisConfig } from '@studio/mocks/handlers/insights';
 import { server } from '@studio/mocks/node';
-import { renderRoute, screen } from '@studio/tests/util/render';
+import { renderRoute, screen, within } from '@studio/tests/util/render';
 import { waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
@@ -96,8 +96,13 @@ describe('ImportTracesModal', () => {
     await user.click(await screen.findByRole('tab', { name: 'Select files' }));
     await choose(atifFile, spansFile);
 
-    expect(await screen.findByText('trace.json · ATIF')).toBeInTheDocument();
-    expect(screen.getByText('spans.json · Spans')).toBeInTheDocument();
+    const selected = await screen.findByRole('list', { name: 'Selected files' });
+    const items = within(selected).getAllByRole('listitem');
+    expect(items).toHaveLength(2);
+    expect(within(items[0]).getByText('trace.json')).toBeInTheDocument();
+    expect(within(items[0]).getByText('ATIF')).toBeInTheDocument();
+    expect(within(items[1]).getByText('spans.json')).toBeInTheDocument();
+    expect(within(items[1]).getByText('Spans')).toBeInTheDocument();
     expect(screen.queryByText('Drop files or click to select files')).not.toBeInTheDocument();
   });
 
@@ -108,10 +113,10 @@ describe('ImportTracesModal', () => {
     await user.click(await screen.findByRole('tab', { name: 'Select files' }));
     await choose(atifFile, spansFile);
 
-    await user.click(await screen.findByRole('button', { name: 'Remove trace.json' }));
+    await user.click(await screen.findByRole('button', { name: 'Remove file trace.json' }));
 
-    await waitFor(() => expect(screen.queryByText('trace.json · ATIF')).not.toBeInTheDocument());
-    expect(screen.getByText('spans.json · Spans')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('trace.json')).not.toBeInTheDocument());
+    expect(screen.getByText('spans.json')).toBeInTheDocument();
   });
 
   it('explains a file it cannot route, and refuses to import it', async () => {
