@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from logging import getLogger
 from types import MappingProxyType
@@ -263,6 +263,13 @@ async def _finalize_benchmark_metric_result(
     return EvaluationResult(row_scores=row_scores, aggregate_scores=aggregated)
 
 
+def _with_row_headers(default_headers: dict[str, str] | None, row_headers: Mapping[str, str]) -> dict[str, str]:
+    """Apply ``row_headers`` over ``default_headers``, matching header names case-insensitively."""
+    replaced = {name.lower() for name in row_headers}
+    kept = {name: value for name, value in (default_headers or {}).items() if name.lower() not in replaced}
+    return {**kept, **row_headers}
+
+
 async def _run_producer_workers(
     *,
     items: list[dict],
@@ -278,6 +285,7 @@ async def _run_producer_workers(
     preprocess_hooks: Sequence[PreprocessRequest],
     postprocess_hooks: Sequence[PostprocessResponse],
     logger: logging.Logger,
+    row_headers: Sequence[Mapping[str, str]] | None = None,
 ) -> None:
     """Generate samples in parallel and broadcast each to every metric queue."""
     index_queue: asyncio.Queue[int] = asyncio.Queue()
@@ -320,7 +328,11 @@ async def _run_producer_workers(
                                 postprocess_hooks=postprocess_hooks,
                                 agent_inference_fn=cast(AgentInferenceFn | None, inference_fn),
                                 client=cast(httpx.AsyncClient | None, client),
-                                default_headers=default_headers,
+                                default_headers=(
+                                    _with_row_headers(default_headers, row_headers[idx])
+                                    if row_headers
+                                    else default_headers
+                                ),
                             )
                         else:
                             model_inference_fn = (
@@ -462,6 +474,7 @@ async def _run_streaming_pipeline(
     postprocess_hooks: Sequence[PostprocessResponse],
     progress: ProgressReporter | None,
     logger: logging.Logger,
+    row_headers: Sequence[Mapping[str, str]] | None = None,
 ) -> None:
     """Generate and score rows, signalling consumers once all producers finish."""
 
@@ -480,6 +493,7 @@ async def _run_streaming_pipeline(
             preprocess_hooks=preprocess_hooks,
             postprocess_hooks=postprocess_hooks,
             logger=logger,
+            row_headers=row_headers,
         )
         for pipeline in pipelines:
             for _ in range(worker_count):
@@ -526,6 +540,7 @@ async def evaluate_benchmark(
     progress: ProgressReporter | None = None,
     aggregate_fields: tuple[AggregateFieldName, ...] | None = None,
     logger: logging.Logger | None = None,
+    row_headers: Sequence[Mapping[str, str]] | None = None,
 ) -> BenchmarkEvaluationResult:
     """Run one benchmark evaluation using the shared streaming pipeline.
 
@@ -557,6 +572,8 @@ async def evaluate_benchmark(
             inference call.
         default_headers: Optional headers appended to every online target request
             (mirrors :class:`ComputeMetricPipeline.default_headers`).
+        row_headers: Optional headers for each row's agent request, one mapping per row in
+            ``rows`` order, applied over ``default_headers``. Model targets ignore them.
         progress: Optional progress reporter; ``increment_work`` fires once per
             metric/row result.
         aggregate_fields: Optional aggregate score fields to keep in the returned result.
@@ -611,6 +628,7 @@ async def evaluate_benchmark(
                 postprocess_hooks=postprocess_hooks,
                 progress=progress,
                 logger=log,
+                row_headers=row_headers,
             )
             await wait_for_workers(workers)
         except Exception as exc:

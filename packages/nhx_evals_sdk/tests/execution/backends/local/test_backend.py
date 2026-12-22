@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -291,3 +293,68 @@ class TestPrepareRowsUnresolvedMapping:
 
         assert [row["reference"] for row in mapped] == ["answer0", "answer1", "answer2"]
         assert "resolved nothing" not in caplog.text
+
+
+class TestLocalBackendRowHeaders:
+    """The backend builds per-row headers from the prepared rows before evaluating any of them."""
+
+    @staticmethod
+    def _patch(mocker: MockerFixture, rows: list[dict]) -> AsyncMock:
+        mocker.patch("nhx_evals_sdk.execution.backends.local.backend.prepare_dataset_rows", return_value=rows)
+        return mocker.patch(
+            "nhx_evals_sdk.execution.backends.local.backend.sdk_evaluate_benchmark",
+            new=AsyncMock(
+                return_value=BenchmarkEvaluationResult(
+                    row_scores=[], aggregate_scores=AggregatedMetricResult(scores=[]), per_metric={}
+                )
+            ),
+        )
+
+    @pytest.mark.asyncio
+    async def test_the_factory_sees_the_prepared_rows_once(self, mocker: MockerFixture) -> None:
+        rows = [{"prompt": "a"}, {"prompt": "b"}]
+        mock_sdk = self._patch(mocker, rows)
+        calls: list[list[dict]] = []
+
+        def factory(seen):
+            calls.append(list(seen))
+            return [{"X-Row": row["prompt"]} for row in seen]
+
+        backend = LocalBackend()
+        backend.row_headers = factory
+        await backend.evaluate_dataset(metrics=[DuplicateMetric()], dataset=rows, params=RunConfig())
+
+        assert calls == [rows]
+        assert mock_sdk.await_args is not None
+        assert mock_sdk.await_args.kwargs["row_headers"] == [{"X-Row": "a"}, {"X-Row": "b"}]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "factory",
+        [lambda rows: None, lambda rows: [{"X-Row": "only-one"}]],
+        ids=["declines", "wrong-length"],
+    )
+    async def test_headers_that_dont_cover_every_row_are_not_sent(self, mocker: MockerFixture, factory) -> None:
+        mock_sdk = self._patch(mocker, [{"prompt": "a"}, {"prompt": "b"}])
+        backend = LocalBackend()
+        backend.row_headers = factory
+
+        await backend.evaluate_dataset(metrics=[DuplicateMetric()], dataset=[{}, {}], params=RunConfig())
+
+        assert mock_sdk.await_args is not None
+        assert mock_sdk.await_args.kwargs["row_headers"] is None
+
+    @pytest.mark.asyncio
+    async def test_a_factory_error_fails_the_run_before_any_row_is_evaluated(self, mocker: MockerFixture) -> None:
+        mock_sdk = self._patch(mocker, [{"prompt": "a"}])
+
+        def refuse(rows: Sequence[Mapping[str, Any]]) -> None:
+            raise RuntimeError("rows have no unique ids")
+
+        backend = LocalBackend()
+        backend.row_headers = refuse
+
+        with pytest.raises(RuntimeError, match="no unique ids"):
+            await backend.evaluate_dataset(metrics=[DuplicateMetric()], dataset=[{}], params=RunConfig())
+
+        mock_sdk.assert_not_awaited()
