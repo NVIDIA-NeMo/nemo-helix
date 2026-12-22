@@ -3809,3 +3809,20 @@ async def test_a_gpu_only_gym_profile_names_the_setting(mocker: MockerFixture) -
 def test_the_gym_profile_cannot_be_a_sandboxed_profile() -> None:
     with pytest.raises(ValidationError, match="gym_job_executor_profile"):
         EvaluatorConfig(gym_job_executor_profile="gym", sandboxed_gym_profiles={"gym": True})
+
+
+def test_replayed_staging_completion_cannot_clear_bundle_after_cutoff(tmp_path):
+    ctx = _job_context(tmp_path)
+    saved = ctx.storage.persistent / AGENT_BUNDLE_DIR / "previous"
+    saved.parent.mkdir(parents=True)
+    saved.write_bytes(b"active worker")
+    spec = AgentEvalSpec(
+        tasks=[_task_spec()],
+        target=GymRunnerTarget(
+            source=GymAgentSource(component="simple_agent", config="agent.yaml"), start_not_after="2000-01-01T00:00:00Z"
+        ),
+    )
+    for _ in range(2):
+        with pytest.raises(TimeoutError, match="start_not_after"):
+            AgentEvalJob().run(spec.model_dump(), ctx=ctx, client=_sync_sdk_with_identity())
+    assert saved.read_bytes() == b"active worker"

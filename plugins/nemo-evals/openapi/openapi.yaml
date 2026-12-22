@@ -6358,6 +6358,12 @@ components:
           const: gym
           title: Kind
           default: gym
+        start_not_after:
+          title: Start Not After
+          description: Latest time a Gym worker may start, including the time zone.
+            Does not stop a running episode.
+          type: string
+          format: date-time
         environment:
           allOf:
           - $ref: '#/components/schemas/FilesetRef'

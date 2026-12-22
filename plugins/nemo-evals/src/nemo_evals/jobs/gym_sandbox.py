@@ -699,6 +699,7 @@ def serve_config(
             }
     return {
         "job_id": sandbox_id,
+        **({"start_not_after": target.start_not_after.isoformat()} if target.start_not_after is not None else {}),
         "host_provider": plan.host_provider,
         "environment_path": environment_mount_path if fileset_environment else None,
         "environment_offline": offline,
@@ -859,6 +860,7 @@ class SessionBackedGymRunner:
         from sandboxed_gym import SandboxedGymOrchestrator, SandboxedGymServeConfig
         from sandboxed_gym.job_reaper import reap_job_sandboxes
 
+        self._target.require_start_window()
         reject_reward_views(tasks, self._target.scoring)
         if self._plan.record_rollouts:
             from nemo_evals.jobs.gym_rollouts import require_scalar_metrics, scoring_rows
@@ -887,6 +889,7 @@ class SessionBackedGymRunner:
         # sweep ran: a rerun reuses the job's storage, and they would keep writing to it. This run starts
         # the job's only Gym session, so nothing of its own exists yet. Never raises: a sweep that fails
         # leaves things as they were. A platform job only; see ``__init__``.
+        serve.require_start_window()
         if self._should_sweep_before_start:
             await asyncio.to_thread(
                 reap_job_sandboxes,
@@ -899,6 +902,7 @@ class SessionBackedGymRunner:
         # (SIGTERM) then can't unwind past `start` blocked on the host's readiness, or past a blocked
         # rollout, before the kubelet's SIGKILL, so `atexit` never runs and the host outlives the job.
         # With the handler, SIGTERM destroys every sandbox labelled with this job, then exits by the signal.
+        serve.require_start_window()
         gym_orchestrator.install_job_sandbox_reaper(
             serve.job_id,
             host_provider=serve.host_provider,
