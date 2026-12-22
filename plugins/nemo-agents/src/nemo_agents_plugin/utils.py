@@ -16,6 +16,7 @@ from typing import Any, Generator
 from urllib.parse import urlsplit
 
 import yaml
+from nemo_agents_plugin.agent_config import TelemetryConfig
 from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.client.errors import NotFoundError as ClientNotFoundError
 from nemo_helix_plugin.entities import parse_qualified_name
@@ -317,6 +318,30 @@ def rebind_intake_ingest_workspace(config: dict[str, Any], workspace: str) -> di
         if path != parts.path:
             storage_config["endpoint"] = parts._replace(path=path).geturl()
     return config
+
+
+def intake_ingest_workspaces(telemetry: TelemetryConfig) -> list[str]:
+    """Return the workspace of each Intake ingest endpoint the agent exports ATIF to.
+
+    One entry per HTTP storage that points at an Intake ingest URL; other storages
+    are left out. Empty when telemetry is switched off.
+    """
+    if telemetry.enabled is False or telemetry.atif is None:
+        return []
+    storage_configs = telemetry.atif.get("storage", [])
+    if not isinstance(storage_configs, list):
+        return []
+    workspaces: list[str] = []
+    for storage_config in storage_configs:
+        if not isinstance(storage_config, dict) or storage_config.get("type") != "http":
+            continue
+        endpoint = storage_config.get("endpoint")
+        if not isinstance(endpoint, str):
+            continue
+        path = urlsplit(endpoint).path
+        if match := _INTAKE_WORKSPACE_RE.search(path):
+            workspaces.append(path[match.end(1) : match.start(2)])
+    return workspaces
 
 
 def inject_fabric_trace_agent_name(

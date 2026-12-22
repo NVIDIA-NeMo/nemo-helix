@@ -6,9 +6,23 @@ from __future__ import annotations
 import functools
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
-from typing import Any, ClassVar, Dict, Generic, List, Optional, Protocol, Self, Set, Type, TypeVar, get_type_hints
+from typing import (
+    Any,
+    ClassVar,
+    Dict,
+    Generic,
+    List,
+    Literal,
+    Optional,
+    Protocol,
+    Self,
+    Set,
+    Type,
+    TypeVar,
+    get_type_hints,
+)
 
 from nemo_helix_plugin.client.errors import (
     ConflictError,
@@ -653,6 +667,8 @@ class EntityClient:
         page: int = 1,
         page_size: int = 100,
         on_decode_error: Callable[[Entity, ValidationError], None] | None = None,
+        workspaces: Sequence[str] | None = None,
+        distinct_on: Literal["name"] | None = None,
     ) -> ListResponse[EntityT]:
         """List entities with filtering and pagination.
 
@@ -675,6 +691,8 @@ class EntityClient:
             page: Page number
             page_size: Items per page
             on_decode_error: Report and skip a row whose model fails validation
+            workspaces: With workspace "-", list only these workspaces, in order of precedence
+            distinct_on: Keep one entity per name, from the earliest of ``workspaces`` that has it
 
         Returns:
             ListResponse containing data and pagination info
@@ -704,6 +722,10 @@ class EntityClient:
             query_params["filter"] = effective_filter_str
         if sort:
             query_params["sort"] = _convert_sort_to_api_sort(sort)
+        if workspaces is not None:
+            query_params["workspaces"] = ",".join(workspaces)
+        if distinct_on is not None:
+            query_params["distinct_on"] = distinct_on
 
         response = await self._client.list_entities(
             entity_type=_get_entity_type(entity_type),

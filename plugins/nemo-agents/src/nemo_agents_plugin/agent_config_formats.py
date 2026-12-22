@@ -58,6 +58,9 @@ class _NatWorkflowConfigHandler:
         agent_name: str,
     ) -> dict[str, Any]:
         resolved = inject_gateway_url(config, workspace)
+        # NAT forbids unknown workflow fields. Keep the Helix tag on the
+        # stored agent, outside the native runtime's workflow.
+        resolved.pop("config_format", None)
         resolved = inject_default_model(resolved)
         inject_nemo_trace_fields(resolved, workspace=workspace, agent_name=agent_name)
         return resolved
@@ -104,6 +107,17 @@ _AGENT_CONFIG_FORMAT_HANDLERS: dict[str, AgentConfigFormatHandler] = {
     NAT_WORKFLOW_CONFIG_FORMAT: _NatWorkflowConfigHandler(),
     NEMO_AGENTS_SPEC_CONFIG_FORMAT: _NemoAgentsSpecConfigHandler(),
 }
+
+
+def resolve_agent_config_format(config: dict[str, Any], config_format: str | None = None) -> str:
+    """Resolve a new agent file consistently across registration and local commands."""
+    fallback = NEMO_AGENTS_SPEC_CONFIG_FORMAT if config_format is None else config_format
+    resolved = config.get("config_format", fallback)
+    if config_format is not None and resolved != config_format:
+        raise InvalidAgentConfigError("--config-format must match config_format in the agent file.")
+    if not isinstance(resolved, str) or resolved not in _AGENT_CONFIG_FORMAT_HANDLERS:
+        raise UnsupportedAgentConfigFormatError(f"unsupported config_format {resolved!r}")
+    return resolved
 
 
 def get_agent_config_format_handler(config_format: str) -> AgentConfigFormatHandler:

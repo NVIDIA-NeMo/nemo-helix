@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import logging
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
@@ -26,12 +26,13 @@ from nemo_helix_plugin.jobs.image import get_qualified_image
 from nemo_helix_plugin.jobs.spec import HelixJobSpec as HelixJobSpecModel
 from nemo_helix_plugin.jobs.types import CreateHelixJobRequest
 from nemo_helix_plugin.models.types import UpdateModelMetadataRequest
-from nhx.common.api.common import ErrorResponse, Page
+from nhx.common.api.common import ErrorResponse, Page, PaginationData
 from nhx.common.api.parsed_filter import ParsedFilter, make_filter_dep
 from nhx.common.api.utils import generate_openapi_extra_params
 from nhx.common.auth import AuthClient, Principal, get_auth_client
 from nhx.common.auth.target import workspace_scoped_access
 from nhx.common.client_factory import get_async_nemo_client
+from nhx.common.entities import ALL_WORKSPACES
 from nhx.common.entities.client import EntityConflictError, EntityNotFoundError, EntityValidationError
 from nhx.core.models.api.dependencies import (
     get_adapter_entity_service,
@@ -184,6 +185,14 @@ async def create_model(
     return created_model
 
 
+async def _with_models_list(auth_client: AuthClient, workspaces: list[str]) -> list[str]:
+    if auth_client.principal.on_behalf_of:
+        permitted = await auth_client.filter_workspaces(set(workspaces), actor=[], subject=["models.list"])
+    else:
+        permitted = await auth_client.filter_workspaces(set(workspaces), actor=["models.list"])
+    return [workspace for workspace in workspaces if workspace in permitted]
+
+
 @router.get(
     "/v2/workspaces/{workspace}/models",
     summary="List Models",
@@ -214,6 +223,21 @@ async def list_models(
         default=False,
         description="Whether to include full spec details",
     ),
+    workspaces: str | None = Query(
+        default=None,
+        description=(
+            f"With workspace '{ALL_WORKSPACES}', list only these comma-separated workspaces, in order of precedence. "
+            "Workspaces without `models.list` are left out."
+        ),
+        examples=["my-workspace,default"],
+    ),
+    distinct_on: Literal["name"] | None = Query(
+        default=None,
+        description=(
+            "Return one model per name, from the earliest of `workspaces` that has a match. "
+            "Requires `workspaces`. Filters apply before deduplication."
+        ),
+    ),
     service: ModelEntityService = Depends(get_model_entity_service),
     auth_client: AuthClient = Depends(get_auth_client),
 ) -> Page[ModelEntity]:
@@ -234,6 +258,31 @@ async def list_models(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Workspace-restricted keys cannot filter on adapter relationships",
             )
+        listed = workspaces.split(",") if workspaces is not None else None
+        if distinct_on is not None and listed is None:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="distinct_on requires workspaces")
+        if listed is not None:
+            if workspace != ALL_WORKSPACES or filter_workspace != workspace or ALL_WORKSPACES in listed:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        f"workspaces only applies when listing all workspaces ('{ALL_WORKSPACES}'), "
+                        "without filter[workspace]"
+                    ),
+                )
+            listed = await _with_models_list(auth_client, listed)
+            if not listed:
+                return Page(
+                    data=[],
+                    pagination=PaginationData(
+                        page=page_params.page,
+                        page_size=page_params.page_size,
+                        current_page_size=0,
+                        total_pages=0,
+                        total_results=0,
+                    ),
+                    sort=sort,
+                )
 
         result = await service.list_model_entities(
             workspace=filter_workspace,
@@ -243,6 +292,8 @@ async def list_models(
             sort=sort,
             verbose=verbose,
             workspace_only=workspace_only,
+            workspaces=listed,
+            distinct_on=distinct_on,
         )
 
         return result

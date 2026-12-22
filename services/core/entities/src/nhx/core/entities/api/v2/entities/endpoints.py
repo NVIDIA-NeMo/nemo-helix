@@ -74,6 +74,7 @@ class EntityRoute(AuthorizationTargetRoute):
 
 router = APIRouter(route_class=EntityRoute)
 API_TAG = "Entity Store"
+MAX_LISTED_WORKSPACES = 20
 logger = logging.getLogger(__name__)
 
 _ENTITY_WRITE_ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
@@ -351,11 +352,16 @@ async def create_entity(
         - sort: Sort field
         - page, page_size: Pagination
         - filter: Advanced filters (JSON, text, or bracket notation)
+        - workspaces: With workspace="-", list only these comma-separated workspaces. Ones the caller
+          can't access are left out.
+        - distinct_on=name: With workspaces, return one entity per name, taken from the earliest
+          listed workspace that has a match. Counts and pages cover the deduplicated list.
 
         Examples:
         ```
         GET /apis/entities/v2/workspaces/default/entities/customization_config?sort=-created_at
         GET /apis/entities/v2/workspaces/-/entities/customization_config  # Cross-workspace query
+        GET /apis/entities/v2/workspaces/-/entities/model?workspaces=my-ws,default&distinct_on=name
         ```
     """),
 )
@@ -384,11 +390,36 @@ async def list_entities(
         default=None,
         description="Optional direct string data field whose matching values should be counted.",
     ),
+    workspaces: Annotated[
+        str | None,
+        Query(
+            description=(
+                f"With workspace '{ALL_WORKSPACES}', list only these comma-separated workspaces, in order of "
+                f"precedence (at most {MAX_LISTED_WORKSPACES}). Workspaces the caller can't access are left out."
+            ),
+            examples=["my-workspace,default"],
+        ),
+    ] = None,
+    distinct_on: Annotated[
+        Literal["name"] | None,
+        Query(
+            description=(
+                "Return one entity per name, from the earliest of `workspaces` that has a match. "
+                "Requires `workspaces`. Filters apply before deduplication."
+            ),
+        ),
+    ] = None,
 ) -> EntitiesPage:
     """List entities with filtering, supporting cross-workspace queries."""
     if workspace != ALL_WORKSPACES:
         await require_control_entity_access(auth_client, workspace, entity_type, "list")
     await require_relationship_access(auth_client, filter)
+    listed_workspaces = workspaces.split(",") if workspaces is not None else None
+    if listed_workspaces is not None and len(listed_workspaces) > MAX_LISTED_WORKSPACES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"'workspaces' can contain at most {MAX_LISTED_WORKSPACES} workspaces",
+        )
     if workspace == ALL_WORKSPACES:
         accessible_workspaces = await get_accessible_workspaces(repository)
         accessible_workspaces = await get_control_entity_list_workspaces(
@@ -418,6 +449,8 @@ async def list_entities(
             sort=sort,
             filter_op=effective_filter,
             relationship_child_workspaces=accessible_workspaces,
+            workspaces=listed_workspaces,
+            distinct_on=distinct_on,
         )
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
@@ -430,6 +463,8 @@ async def list_entities(
                 group_by=count_by,
                 filter_op=effective_filter,
                 relationship_child_workspaces=accessible_workspaces,
+                workspaces=listed_workspaces,
+                distinct_on=distinct_on,
             )
         except ValueError as e:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e

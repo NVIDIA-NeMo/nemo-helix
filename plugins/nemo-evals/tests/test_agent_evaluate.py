@@ -2079,6 +2079,8 @@ async def test_compile_sandboxed_gym_uses_cpu_tasks_and_ignores_colocated_image_
 
 
 async def test_compile_gym_environment_propagates_platform_sandbox_protocol(mocker: MockerFixture) -> None:
+    # The service wheel can compile for a newer worker even with nemo-sandboxed-gym 0.2.0.
+    mocker.patch("nemo_evals.jobs.gym_sandbox.gym_host_models", SimpleNamespace())
     _patch_execution_profiles(mocker, [_kubernetes_profile_with_job_storage()])
     mocker.patch(
         "nemo_evals.jobs.agent_compiler.get_qualified_image",

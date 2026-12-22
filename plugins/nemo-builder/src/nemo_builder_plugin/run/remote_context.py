@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""One build context, fetched as the in-cluster build fetches it, then packed for a remote build service.
+"""One build context, fetched as the in-cluster build fetches it, then packed for a remote build service; or, for a
+copy, a context holding only ``FROM <image>``.
 
 The tar holds regular files and directories only, with ``Dockerfile`` at its root: no link, device or FIFO, so
 nothing outside the context reaches the service. The same tree always packs to the same bytes.
@@ -87,10 +88,33 @@ def pack_context(files: FilesClient, source: ContextSource, *, workspace: str, s
         shutil.rmtree(work, ignore_errors=True)
 
 
+def pack_copy(base_image: str, *, scratch: Path) -> Path:
+    """Pack a context holding only a ``Dockerfile`` that reads ``FROM <base_image>`` to ``scratch/context.tar.gz``.
+
+    A build service that builds only from contexts builds a copy this way. Its digest differs from the copied
+    image's, as any image the service publishes to its own registry would. ``base_image`` goes into the Dockerfile
+    as it is, so it must be one reference: anything else would add a flag or an instruction to the build.
+    """
+    if not base_image or base_image.startswith("-") or any(character.isspace() for character in base_image):
+        raise ContextRefused(f"the image to copy, {base_image!r}, is not a single image reference")
+    work = scratch / "work"
+    try:
+        work.mkdir(parents=True)
+        (work / DOCKERFILE).write_text(f"FROM {base_image}\n", encoding="utf-8")
+        return _write_tar(work, scratch / "context.tar.gz")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def _pack(files: FilesClient, source: ContextSource, *, workspace: str, work: Path, packed: Path) -> Path:
+    """Fetch ``source`` into ``work`` as the in-cluster build lays it out, then pack its context dir to ``packed``."""
     layout = WorkLayout(PurePosixPath(work))
     fetch_source(files, layout, source, workspace=workspace)
-    context = _context_dir(layout, source)
+    return _write_tar(_context_dir(layout, source), packed)
+
+
+def _write_tar(context: Path, packed: Path) -> Path:
+    """Pack the tree at ``context`` to ``packed``: the same tree always gives the same bytes."""
     with packed.open("wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz:
         with tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as tar:
             for name, is_dir in _entries(context):

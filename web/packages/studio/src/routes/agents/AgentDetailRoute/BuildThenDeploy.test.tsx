@@ -36,13 +36,20 @@ const Launcher: FC<{ request: BuildThenDeployRequest }> = ({ request }) => {
 
 const AgentPage = () => {
   const [pending, setPending] = useState<PendingImageBuild | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   return (
     <>
       <div>{useLocation().state ? 'request pending' : 'request consumed'}</div>
       {pending ? (
         <div>{`Waiting on ${pending.jobName ?? 'submit'} for ${pending.mode}`}</div>
       ) : null}
-      <BuildThenDeploy workspace={workspace} agentName={agent} onPendingChange={setPending} />
+      {submitError ? <div>{`Submit error: ${submitError}`}</div> : null}
+      <BuildThenDeploy
+        workspace={workspace}
+        agentName={agent}
+        onPendingChange={setPending}
+        onSubmitError={setSubmitError}
+      />
     </>
   );
 };
@@ -152,6 +159,21 @@ describe('BuildThenDeploy', () => {
     renderFrom(getAgentsListRoute(workspace), { mode: 'docker' });
 
     expect(await screen.findByText(/did not produce an image to deploy/)).toBeInTheDocument();
+    expect(deployments).toEqual([]);
+  });
+
+  it('reports a rejected submission instead of deploying', async () => {
+    const { deployments } = mockPackagingAndDeploys({ status: 'completed' });
+    server.use(
+      http.post(jobsUrl, () =>
+        HttpResponse.json({ detail: 'no index serves this version' }, { status: 422 })
+      )
+    );
+    renderFrom(getAgentsListRoute(workspace), { mode: 'docker' });
+
+    expect(
+      await screen.findByText(/Submit error: Could not start the image build: .*no index serves/)
+    ).toBeInTheDocument();
     expect(deployments).toEqual([]);
   });
 

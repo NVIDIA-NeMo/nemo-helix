@@ -4,7 +4,7 @@
 import { ControlledCheckbox } from '@nemo/common/src/components/form/ControlledCheckbox';
 import { ControlledSelect } from '@nemo/common/src/components/form/ControlledSelect';
 import { ControlledTextInput } from '@nemo/common/src/components/form/ControlledTextInput';
-import { Anchor, Banner, Block, Flex, Stack, Text } from '@nvidia/foundations-react-core';
+import { Anchor, Block, Flex, InlineNotice, Stack, Text } from '@nvidia/foundations-react-core';
 import {
   type EvaluationFormValues,
   COMPARISON_METRICS,
@@ -91,10 +91,10 @@ export const MetricPanel: FC = () => {
       </Text>
 
       {noGroundTruth ? (
-        <Banner kind="inline" status="info">
-          Metrics that score against a Reference are unavailable, because this dataset has none
-          mapped. To enable those metrics, go back to Configuration to map a Reference field.
-        </Banner>
+        <InlineNotice
+          slotHeading="Note"
+          slotSubheading="Metrics that score against a Reference are unavailable, because this dataset has none mapped. To enable those metrics, go back to Configuration to map a Reference field."
+        />
       ) : null}
 
       <Stack gap="density-lg" className="min-w-0">

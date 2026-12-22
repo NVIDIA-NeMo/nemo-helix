@@ -18,22 +18,20 @@ import json
 import logging
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from subprocess import SubprocessError, run
 from typing import Any
 
 import yaml
+from nemo_agents_plugin.agent_config_formats import resolve_agent_config_format
 from nemo_agents_plugin.container.errors import (
     AgentConfigValidationError,
     ContainerToolingUnavailableError,
     ImageBuildError,
     ManagedFileConflictError,
 )
-from nemo_agents_plugin.entities import (
-    NAT_WORKFLOW_CONFIG_FORMAT,
-    NEMO_AGENTS_SPEC_CONFIG_FORMAT,
-)
+from nemo_agents_plugin.entities import NEMO_AGENTS_SPEC_CONFIG_FORMAT
 
 logger = logging.getLogger(__name__)
 
@@ -401,28 +399,42 @@ def _source_checkout_dist_dir() -> Path | None:
         return None
     for parent in Path(next(iter(locations))).resolve().parents:
         if (parent / "pyproject.toml").is_file() and (parent / "plugins").is_dir():
-            dist = parent / "dist"
-            return dist if dist.is_dir() else None
+            return parent / "dist"
     return None
 
 
 def resolve_latest_wheel() -> Path:
     """Return the most recently built wheel in the source checkout's ``dist``."""
-    from nemo_agents_plugin.container.template import WHEEL_ENV, WHEEL_LATEST
+    from nemo_agents_plugin.container.template import WHEEL_BUILD_COMMAND, WHEEL_ENV, WHEEL_LATEST
 
     dist = _source_checkout_dist_dir()
     if dist is None:
         raise ValueError(
-            f"{WHEEL_ENV}={WHEEL_LATEST} needs a source checkout with a 'dist' directory, "
-            "which this install is not. Point it at a wheel path instead."
+            f"{WHEEL_ENV}={WHEEL_LATEST} needs a source checkout, which this install is not. "
+            "Point it at a wheel path instead."
         )
-    wheels = sorted(dist.glob("nemo_helix-*.whl"), key=lambda path: path.stat().st_mtime, reverse=True)
+    wheels = sorted(
+        dist.glob("nemo_helix-*.whl") if dist.is_dir() else [], key=lambda path: path.stat().st_mtime, reverse=True
+    )
     if not wheels:
         raise ValueError(
-            f"{WHEEL_ENV}={WHEEL_LATEST} found no nemo-helix wheels in {dist}. Build one with "
-            "`uv build --package nemo-helix --wheel --out-dir dist`."
+            f"{WHEEL_ENV}={WHEEL_LATEST} found no nemo-helix wheels in {dist}. Build one from the "
+            f"checkout root with `{WHEEL_BUILD_COMMAND}`."
         )
     return wheels[0]
+
+
+def resolve_env_wheel(env: Mapping[str, str] = os.environ) -> Path | None:
+    """Return the wheel ``NEMO_AGENTS_WHEEL`` names, resolving ``LATEST``, or None when unset."""
+    from nemo_agents_plugin.container.template import WHEEL_ENV, WHEEL_LATEST
+
+    from_env = env.get(WHEEL_ENV, "").strip()
+    if not from_env:
+        return None
+    # A real path wins over the sentinel, so a file named LATEST is still usable.
+    if not Path(from_env).exists() and from_env.upper() == WHEEL_LATEST:
+        return resolve_latest_wheel()
+    return Path(from_env)
 
 
 def build_fabric_agent_image(
@@ -509,12 +521,10 @@ def build_fabric_agent_image(
             emit_progress(
                 on_progress, f"warning: ignoring {WHEEL_ENV}={from_env}; --dockerfile decides what is installed"
             )
-        # A real path wins over the sentinel, so a file named LATEST is still usable.
-        elif from_env and not Path(from_env).exists() and from_env.upper() == WHEEL_LATEST:
-            wheel = resolve_latest_wheel()
-            emit_progress(on_progress, f"{WHEEL_ENV}={WHEEL_LATEST} resolved to {wheel.name}")
         elif from_env:
-            wheel = Path(from_env)
+            wheel = resolve_env_wheel()
+            if wheel is not None and from_env.upper() == WHEEL_LATEST:
+                emit_progress(on_progress, f"{WHEEL_ENV}={WHEEL_LATEST} resolved to {wheel.name}")
     if wheel is not None and dockerfile is not None:
         # A supplied Dockerfile installs whatever it wants and never sees the
         # staged wheel, so the wheel must not speak for the version either.
@@ -592,6 +602,7 @@ def build_fabric_agent_image(
             agent_version=agent_version,
             agent_author=agent_author,
             build_env=build_env_for_id,
+            config_format=NEMO_AGENTS_SPEC_CONFIG_FORMAT,
         )
         if tag is None:
             tag = _default_tag_from_meta(meta)
@@ -706,7 +717,7 @@ def build_fabric_agent_image(
             ignore_file.unlink(missing_ok=True)
 
 
-def detect_agent_config_format(agent_config: Path) -> str:
+def detect_agent_config_format(agent_config: Path, *, config_format: str | None = None) -> str:
     try:
         raw = agent_config.read_text(encoding="utf-8")
     except OSError as exc:
@@ -722,10 +733,7 @@ def detect_agent_config_format(agent_config: Path) -> str:
     if not isinstance(data, dict):
         raise ValueError("Agent config root must be a YAML mapping.")
 
-    config_format = data.get("config_format", NAT_WORKFLOW_CONFIG_FORMAT)
-    if config_format not in {NAT_WORKFLOW_CONFIG_FORMAT, NEMO_AGENTS_SPEC_CONFIG_FORMAT}:
-        raise ValueError(f"Unsupported agent config format: {config_format!r}")
-    return config_format
+    return resolve_agent_config_format(data, config_format)
 
 
 _TAG_NAME_INVALID = re.compile(r"[^a-z0-9._-]")

@@ -3,7 +3,10 @@
 
 import type { ModelMetadata } from '@nemo/sdk/generated/platform/schema';
 import { RoleModelSelect } from '@studio/routes/AnonymizerBuilderRoute/components/RoleModelSelect';
-import { REPLACE_ROLE } from '@studio/routes/AnonymizerBuilderRoute/constants';
+import {
+  DEFAULT_MAX_TOKENS_CEILING,
+  REPLACE_ROLE,
+} from '@studio/routes/AnonymizerBuilderRoute/constants';
 import {
   getAnonymizerFormDefaults,
   roleModelSchema,
@@ -94,17 +97,26 @@ describe('RoleModelSelect reasoning', () => {
     ).toBe(true);
   });
 
-  it('caps max tokens at the context window when the output limit is unknown', async () => {
+  it('keeps the usual ceiling for a model with a large context window and no output limit', async () => {
+    const { getForm } = renderRole({ context_length: 1048576 });
+
+    expect(await screen.findByText('Temperature')).toBeInTheDocument();
+    expect(getForm().getValues(`roleModels.${REPLACE_ROLE}.maxTokensLimit`)).toBe(
+      DEFAULT_MAX_TOKENS_CEILING
+    );
+  });
+
+  it('never asks for more tokens than the context window holds', async () => {
     const { getForm } = renderRole({ context_length: 8192 });
 
     expect(await screen.findByText('Temperature')).toBeInTheDocument();
-    expect(getForm().getValues(`roleModels.${REPLACE_ROLE}.maxOutputTokens`)).toBe(8192);
+    expect(getForm().getValues(`roleModels.${REPLACE_ROLE}.maxTokensLimit`)).toBe(8192);
   });
 
-  it('prefers the output limit over the context window', async () => {
+  it('stores the output limit', async () => {
     const { getForm } = renderRole({ context_length: 131072, max_output_tokens: 4096 });
 
     expect(await screen.findByText('Temperature')).toBeInTheDocument();
-    expect(getForm().getValues(`roleModels.${REPLACE_ROLE}.maxOutputTokens`)).toBe(4096);
+    expect(getForm().getValues(`roleModels.${REPLACE_ROLE}.maxTokensLimit`)).toBe(4096);
   });
 });

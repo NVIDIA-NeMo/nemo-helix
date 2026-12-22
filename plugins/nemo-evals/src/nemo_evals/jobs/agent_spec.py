@@ -36,7 +36,14 @@ from nemo_helix_plugin.agents.types import EnvironmentSpecInline, FilesetSkillSo
 from nemo_helix_plugin.models.refs import split_adapter_ref
 from nemo_helix_plugin.refs import ENTITY_REF_PATTERN
 from nhx_evals_sdk.agent_eval.runtimes.fabric.env import validate_fabric_env
-from nhx_evals_sdk.agent_eval.runtimes.gym.config import SCORING_DESCRIPTION, GymScoring
+from nhx_evals_sdk.agent_eval.runtimes.gym.config import (
+    BIND_DESCRIPTION,
+    HYDRA_DESCRIPTION,
+    REWARD_KEY_DESCRIPTION,
+    SCORING_DESCRIPTION,
+    GymHydraParams,
+    GymScoring,
+)
 from nhx_evals_sdk.agent_eval.runtimes.gym.dataset import ID_PREFIX_PATTERN, check_id_prefix
 from nhx_evals_sdk.agent_eval.runtimes.harbor.env import validate_harbor_env
 from nhx_evals_sdk.agent_eval.runtimes.harbor.mcp_servers import HarborMcpServer, require_unique_mcp_server_names
@@ -757,8 +764,7 @@ class GymRunnerTarget(_EvalTarget):
     )
     bind_resources_server: bool = Field(
         default=True,
-        description="Auto-bind the agent's `resources_server.name` via a Hydra override. Set False for "
-        "self-contained agents that already bind their own resources-server.",
+        description=BIND_DESCRIPTION,
     )
     docker: bool = Field(
         default=False,
@@ -773,12 +779,9 @@ class GymRunnerTarget(_EvalTarget):
         "(`policy_*`). Configures `policy_base_url`, `policy_model_name`, and a per-job Inference Gateway key "
         "automatically for colocated Gym runs; does not configure environment-specific judge servers.",
     )
-    hydra_params: dict[str, Any] = Field(
+    hydra_params: GymHydraParams = Field(
         default_factory=dict,
-        description="Parameters merged into Gym's Hydra config, as nested data — {'model': {'temperature': 0.7}} "
-        "rather than pre-serialized Hydra strings — so a spec survives being sent as JSON. Flattened to "
-        "Hydra's grammar at invocation, after the auto-derived resources-server binding. Distinct from "
-        "`env_vars`: these configure the Gym environment, not the OS environment.",
+        description=HYDRA_DESCRIPTION,
     )
     env_vars: dict[str, str] = Field(
         default_factory=dict,
@@ -817,7 +820,7 @@ class GymRunnerTarget(_EvalTarget):
         gt=0,
         description="Grace period for the Gym subprocess group to exit on SIGTERM before escalating to SIGKILL.",
     )
-    reward_key: str = Field(default="reward", description="Key read from each rollout record.")
+    reward_key: str = Field(default="reward", description=REWARD_KEY_DESCRIPTION)
     scoring: GymScoring = Field(default="gym", description=SCORING_DESCRIPTION)
 
     @field_validator("environment")

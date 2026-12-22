@@ -124,7 +124,9 @@ def resolve_server(gym_root: Path, server: str) -> Path:
     return rel
 
 
-def referenced_servers(config_files: list[Path]) -> list[tuple[str, str]]:
+def referenced_servers(
+    config_files: list[Path], *, server_types: tuple[str, ...] = SERVER_TYPES
+) -> list[tuple[str, str]]:
     """Implementations named under a server type in the packaged configs.
 
     The instance key is not the directory Gym starts. ``math_with_judge_simple_agent`` runs
@@ -141,7 +143,7 @@ def referenced_servers(config_files: list[Path]) -> list[tuple[str, str]]:
             if not isinstance(instance, dict):
                 continue
             for server_type, impls in instance.items():
-                if server_type not in SERVER_TYPES or not isinstance(impls, dict):
+                if server_type not in server_types or not isinstance(impls, dict):
                     continue
                 for impl in impls:
                     key = (server_type, str(impl))
@@ -160,7 +162,12 @@ def locked_server_dirs(gym_root: Path, pkg_server_dir: Path, selected: Path, con
     """
     from nhx.rl.tasks.environment.server_locks import LEGACY_AGENT_SERVER
 
-    referenced = [Path(server_type) / impl for server_type, impl in referenced_servers(config_files)]
+    # Environment servers have their own locks too. They are not additional top-level
+    # wheel requirements: e.g. single_agent_turn_legacy and vllm_model pin different packaging versions.
+    referenced = [
+        Path(t) / impl
+        for t, impl in referenced_servers(config_files, server_types=(*SERVER_TYPES, "environment_servers"))
+    ]
     if any(rel.parts[0] == "responses_api_agents" for rel in [selected, *referenced]):
         referenced.append(LEGACY_AGENT_SERVER)
     in_tree = gym_root / selected

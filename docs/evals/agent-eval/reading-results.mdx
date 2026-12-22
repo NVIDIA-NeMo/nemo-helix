@@ -200,13 +200,14 @@ JSON/JSONL artifacts and skips the HTML. The `.json` and `.jsonl` files are alwa
 
 An `agent-evaluate` platform job persists the same JSON and JSONL data without `report.html`. A job
 that keeps its tasks in a file also persists `frozen_tasks.json`, the exact tasks it ran. It
-publishes two named job results:
+publishes a bundle and attempts to save a separate summary.
 
 - `agent-eval-results` — the complete bundle, including tasks, trials, scores, metadata, and summary.
   It also holds each runner's evidence, which `trials.jsonl` references by bundle-relative path:
   Gym's output under `gym_run/`, Fabric's per-trial evidence under `evidence/fabric/`, and Harbor's
   job output under `evidence/harbor/`.
-- `summary` — `summary.json` by itself for lightweight retrieval.
+- `summary` — an optional copy of `summary.json` for lightweight retrieval. A job can
+  complete even if the worker could not save this copy.
 
 ### Choose what the job retains
 
@@ -262,21 +263,30 @@ each trial as it finishes; other targets are scored after their trials, in `eval
 
 ### Download job results
 
-Wait for the platform job to reach a terminal state before reading either result:
+Wait for the job to complete. If the standalone summary is missing, read the copy
+in the downloaded bundle. This recovery requires that `result_ignore_patterns`
+kept `summary.json`.
 
 ```python
-from pathlib import Path
-
+from nemo_evals.sdk import Evaluator
 from nemo_helix_plugin.client.client import NemoClient
+from nemo_helix_plugin.client.errors import NotFoundError
+from nhx_evals_sdk.agent_eval.results import AgentEvalSummary
 
-client = NemoClient.from_config()
-for _event in client.jobs.watch_job("<job-name>"):
-    pass  # yields status and log events until the job reaches a terminal state
-
-stored = client.evals.get_agent_eval_result(name="<result-name>").data()
-bundle = client.evals.download_agent_eval_job_result(job="<job-name>", name="agent-eval-results").read()
-Path("agent-eval-results.tar.gz").write_bytes(bundle)
+with NemoClient.from_config() as client:
+    evaluator = Evaluator.from_client(client)
+    job = evaluator.get_agent_eval_job_resource("<job-name>")
+    job.wait_until_done()
+    bundle = job.download_artifacts("results") / "agent-eval-results"
+    try:
+        summary = job.get_result()
+    except NotFoundError:
+        summary = AgentEvalSummary.model_validate_json((bundle / "summary.json").read_bytes())
+    print(summary.scores)
 ```
+
+The downloader raises `FileExistsError` if `results/<job name>` already exists.
+Use a different parent directory for a second download.
 
 You can also download the bundle through the Jobs CLI:
 

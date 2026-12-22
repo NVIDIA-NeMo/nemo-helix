@@ -373,7 +373,12 @@ class SkillInline(BaseModel):
 
 
 class AgentInline(BaseModel):
-    """Inline agent definition without entity identity."""
+    """Agent definition without entity identity.
+
+    Jobs can accept this inline instead of a registered agent reference.
+    Each consumer validates the formats it supports. For example, the
+    execute job accepts only Fabric agents.
+    """
 
     description: str = Field(default="", description="Human-readable description of the agent.")
     config: JsonMap = Field(
@@ -381,10 +386,19 @@ class AgentInline(BaseModel):
         description="Agent config dict interpreted according to config_format.",
     )
     config_format: str = Field(
-        default=NAT_WORKFLOW_CONFIG_FORMAT,
-        description="Agent config schema tag.",
+        default=NEMO_AGENTS_SPEC_CONFIG_FORMAT,
+        description="Agent config format. Use `nemo-agents-spec-v1` for Fabric or `nat-workflow-v1` for legacy NAT.",
     )
     context_schema: JsonMap | None = Field(default=None, description=CONTEXT_SCHEMA_DESCRIPTION)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _use_nested_format(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "config_format" not in data:
+            config = data.get("config")
+            if isinstance(config, dict) and "config_format" in config:
+                return {**data, "config_format": config["config_format"]}
+        return data
 
 
 class ReferenceConfig(BaseModel):
@@ -424,8 +438,8 @@ class PluginManagedAgentSpec(BaseModel):
     )
 
 
-class Agent(EntityMetadata, AgentInline):
-    """An agent definition stored in the Agents service."""
+class RegisteredAgentFields(AgentInline):
+    """Fields shared by stored Agent entities and typed client responses."""
 
     default_input: str | None = Field(default=None, description=DEFAULT_INPUT_DESCRIPTION)
     post_run_actions: PostRunActionKinds = Field(
@@ -436,6 +450,21 @@ class Agent(EntityMetadata, AgentInline):
     plugin_managed_agent: PluginManagedAgentSpec | None = Field(
         default=None, description=PLUGIN_MANAGED_AGENT_DESCRIPTION
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _read_legacy_format(cls, data: Any) -> Any:
+        # The entity store and API both include the persisted ID. Registrations
+        # always write a format, but records predating the tag were NAT.
+        if isinstance(data, dict) and (data.get("id") or data.get("entity_id")) and "config_format" not in data:
+            config = data.get("config", {})
+            if isinstance(config, dict) and "config_format" not in config:
+                return {**data, "config_format": NAT_WORKFLOW_CONFIG_FORMAT}
+        return data
+
+
+class Agent(EntityMetadata, RegisteredAgentFields):
+    """An agent definition stored in the Agents service."""
 
 
 class AgentComputeSpec(EntityMetadata, ComputeSpecInline):
@@ -533,16 +562,11 @@ class RegisterAgentRequest(BaseModel):
         default_factory=_default_post_run_actions, description=POST_RUN_ACTIONS_DESCRIPTION
     )
     config_format: str = Field(
-        default_factory=lambda data: (
-            data["config"].get("config_format", NAT_WORKFLOW_CONFIG_FORMAT)
-            if data.get("config")
-            else NEMO_AGENTS_SPEC_CONFIG_FORMAT
-        ),
+        default_factory=lambda data: data["config"].get("config_format", NEMO_AGENTS_SPEC_CONFIG_FORMAT),
         validate_default=True,
         description=(
-            "Config format identifier. Uses config.config_format when present; otherwise defaults to "
-            "nemo-agents-spec-v1 for an empty config or nat-workflow-v1 for a nonempty config. "
-            "An explicit value must match config.config_format."
+            "Defaults to config.config_format when present, otherwise nemo-agents-spec-v1 (Fabric). "
+            "Specify nat-workflow-v1 for legacy NAT workflows. If both formats are supplied they must match."
         ),
     )
 

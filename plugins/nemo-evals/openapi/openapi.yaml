@@ -6399,8 +6399,8 @@ components:
         bind_resources_server:
           type: boolean
           title: Bind Resources Server
-          description: Auto-bind the agent's `resources_server.name` via a Hydra override.
-            Set False for self-contained agents that already bind their own resources-server.
+          description: Bind the selected resources server to the agent. Set the environment
+            verifier separately. Disable for agents that supply their own binding.
           default: true
         docker:
           type: boolean
@@ -6421,12 +6421,10 @@ components:
           additionalProperties: true
           type: object
           title: Hydra Params
-          description: "Parameters merged into Gym's Hydra config, as nested data\
-            \ \u2014 {'model': {'temperature': 0.7}} rather than pre-serialized Hydra\
-            \ strings \u2014 so a spec survives being sent as JSON. Flattened to Hydra's\
-            \ grammar at invocation, after the auto-derived resources-server binding.\
-            \ Distinct from `env_vars`: these configure the Gym environment, not the\
-            \ OS environment."
+          description: Gym overrides applied after agent binding. Use nested mappings
+            for portability. Dots denote paths on the CLI and are literal in sandbox
+            keys. For direct Codex set model_server to null and supply the model and
+            endpoint explicitly. Credentials alone do not change routing.
         env_vars:
           additionalProperties:
             type: string
@@ -6485,7 +6483,10 @@ components:
         reward_key:
           type: string
           title: Reward Key
-          description: Key read from each rollout record.
+          description: Finite numeric field to read from a scored rollout. Flat replies
+            require an object response and a finite numeric reward even for a custom
+            selector. Only execute_only=true permits an absent reward, which suppresses
+            all scores. Missing or invalid selected values are unscored.
           default: reward
         scoring:
           type: string
@@ -6493,10 +6494,10 @@ components:
           - gym
           - external
           title: Scoring
-          description: 'Who grades the run. `gym` scores the verifier''s reward. `external`
-            captures rollouts for grading outside Helix: no reward is reported, a
-            rollout that answered without failing counts as captured, and the run
-            fails only if none did.'
+          description: Both modes keep Gym's configured verification. 'gym' reports
+            eligible scores. 'external' captures nonblank answers without a reported
+            failure for outside grading and suppresses Gym rewards, components and
+            aggregates. It does not set execute_only.
           default: gym
       additionalProperties: false
       type: object

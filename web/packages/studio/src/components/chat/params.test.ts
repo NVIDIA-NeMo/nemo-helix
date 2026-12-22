@@ -3,8 +3,10 @@
 
 import type { InferenceParams } from '@nemo/sdk/generated/platform/schema';
 import {
+  capMaxTokens,
   CHAT_INFERENCE_PARAM_METADATA,
   chatParamDefaults,
+  chatParamMetadataForModel,
   chatParamMetadataWithMaxTokens,
   mergeChatParams,
 } from '@studio/components/chat/params';
@@ -47,5 +49,34 @@ describe('chatParamDefaults', () => {
       temperature: CHAT_INFERENCE_PARAM_METADATA.temperature.default,
       max_tokens: 4096,
     });
+  });
+});
+
+describe('chatParamMetadataForModel', () => {
+  it("caps Max Tokens at the model's output limit", () => {
+    expect(chatParamMetadataForModel(32768).max_tokens).toEqual({
+      ...CHAT_INFERENCE_PARAM_METADATA.max_tokens,
+      max: 32768,
+    });
+  });
+
+  it('lowers the default for a model whose limit is below it', () => {
+    expect(chatParamMetadataForModel(256).max_tokens).toEqual(
+      expect.objectContaining({ max: 256, default: 256 })
+    );
+  });
+});
+
+describe('capMaxTokens', () => {
+  it('lowers max_tokens above the cap', () => {
+    expect(capMaxTokens({ temperature: 0.7, max_tokens: 8192 }, 4096)).toEqual({
+      temperature: 0.7,
+      max_tokens: 4096,
+    });
+  });
+
+  it('keeps params within the cap unchanged', () => {
+    const params = { temperature: 0.7, max_tokens: 512 };
+    expect(capMaxTokens(params, 4096)).toBe(params);
   });
 });

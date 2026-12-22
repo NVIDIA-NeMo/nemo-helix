@@ -3,6 +3,7 @@
 
 import type { RunJob } from '@nemo/sdk/generated/anonymizer/schema';
 import {
+  isRewriteJob,
   jobSource,
   jobStrategy,
   metadataTextColumn,
@@ -24,6 +25,14 @@ describe('jobStrategy', () => {
   it('is undefined when the spec carries no config', () => {
     expect(jobStrategy({ name: 'job-1' } as RunJob)).toBeUndefined();
     expect(jobStrategy(job({}))).toBeUndefined();
+  });
+});
+
+describe('isRewriteJob', () => {
+  it('is true only for a rewrite config', () => {
+    expect(isRewriteJob(job({ rewrite: { risk_tolerance: 'low' } }))).toBe(true);
+    expect(isRewriteJob(job({ replace: { kind: 'hash' } }))).toBe(false);
+    expect(isRewriteJob({ name: 'job-1' } as RunJob)).toBe(false);
   });
 });
 

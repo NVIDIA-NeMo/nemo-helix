@@ -577,8 +577,8 @@ any other action is rejected. Add the actions its jobs need under
 ## Requirements and Limits
 
 - **Config format.** Only `nemo-agents-spec-v1` agents can run as execute jobs.
-  Legacy NAT workflow configs are rejected; use `nemo agents evaluate` or a
-  deployment for those.
+  Use a deployment to run a legacy NAT workflow. For new evaluations, use
+  [AgentEval with a registered Fabric agent](/documentation/evaluate-models/agent-eval/fabric-runner#evaluate-an-agent-registered-on-the-platform).
 - **Fabric environment.** The merged agent config must select the `local` Fabric
   environment provider. Because an environment spec can override the provider,
   this is checked after the merge.

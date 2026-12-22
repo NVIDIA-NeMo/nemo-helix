@@ -199,6 +199,24 @@ def test_resolve_output_fileset_skips_upload_when_body_raises(tmp_path: Path, ct
     upload.assert_not_called()
 
 
+def test_deprecated_job_warns_and_still_runs_nat_eval(
+    tmp_path: Path, ctx: JobContext, caplog: pytest.LogCaptureFixture
+) -> None:
+    eval_yaml = tmp_path / "config.yml"
+    eval_yaml.write_text("eval: {}\n")
+    with patch("nemo_agents_plugin.jobs.evaluate_agent.run", return_value=subprocess.CompletedProcess([], 0)) as run:
+        result = EvaluateAgentJob().run({"eval_config": str(eval_yaml)}, ctx=ctx)
+
+    assert any(
+        record.levelname == "WARNING"
+        and "deprecated" in record.message
+        and "nemo evals agent-evaluate" in record.message
+        for record in caplog.records
+    )
+    assert run.call_args.args[0][:2] == ["nat", "eval"]
+    assert result == {"status": "completed", "returncode": 0}
+
+
 def test_run_failed_subprocess_skips_fileset_upload(tmp_path: Path, ctx: JobContext) -> None:
     eval_yaml = tmp_path / "config.yml"
     eval_yaml.write_text("eval:\n  general:\n    output_dir: ./.tmp\n")

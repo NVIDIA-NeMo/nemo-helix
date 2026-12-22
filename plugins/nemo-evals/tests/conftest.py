@@ -11,10 +11,10 @@ import math
 import pickle
 import re
 import tempfile
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Literal
 from unittest.mock import AsyncMock, Mock
 
 import httpx
@@ -232,9 +232,13 @@ class FakeEntityStore(EntityClient):
         page: int = 1,
         page_size: int = 100,
         on_decode_error: Callable[[Entity, ValidationError], None] | None = None,
+        workspaces: Sequence[str] | None = None,
+        distinct_on: Literal["name"] | None = None,
     ) -> ListResponse:
         if filter_str is not None or filter_obj is not None:
             raise NotImplementedError("the fake entity store filters by filter_operation only")
+        if workspaces is not None or distinct_on is not None:
+            raise NotImplementedError("the fake entity store lists one workspace or all of them")
         items = [
             entity
             for (entity_type_name, record_workspace, _, _), entity in self.entities.items()

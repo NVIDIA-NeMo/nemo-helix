@@ -290,6 +290,25 @@ describe('AssistantChat', { timeout: interactionTimeoutMs }, () => {
   });
 
   it(
+    'sends the reasoning setting with the request',
+    async () => {
+      renderAssistantChat(
+        <AssistantChat model="test-model" workspace="default" reasoning={{ effort: 'low' }} />
+      );
+
+      await userEvent.type(screen.getByRole('textbox', { name: /Task prompt/i }), 'Hello model');
+      await userEvent.click(screen.getByRole('button', { name: /Submit/i }));
+
+      await waitFor(() =>
+        expect(mocks.createChatCompletion).toHaveBeenCalledWith(
+          expect.objectContaining({ reasoning: { effort: 'low' } })
+        )
+      );
+    },
+    interactionTimeoutMs
+  );
+
+  it(
     'sends text prompts through useChatCompletion',
     async () => {
       renderAssistantChat(<AssistantChat model="test-model" workspace="default" />);
