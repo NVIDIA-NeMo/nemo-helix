@@ -2267,7 +2267,16 @@ def test_named_codex_keeps_policy_and_literal_metadata_keys():
         "labels": {"istio.io/dataplane-mode": "ambient"},
         "openai_api_key": "${oc.env:KEY}",
     }
-    config = gym_global_config(target(agent="codex_agent", agent_ref_name="deepswe_codex_agent", hydra_params=params))
+    config = gym_global_config(
+        target(
+            agent="codex_agent",
+            agent_config="responses_api_agents/codex_agent/configs/codex_agent.yaml",
+            agent_ref_name="deepswe_codex_agent",
+            model_type="openai_model",
+            hydra_params=params,
+        )
+    )
+    assert config["_nhx_private_model"] is True
     assert config["labels"] == {"istio.io/dataplane-mode": "ambient"}
     assert config["deepswe_codex_agent"]["responses_api_agents"]["codex_agent"] == {
         **agent,
@@ -2358,3 +2367,20 @@ def test_start_cutoff_requires_timezone_and_survives_serve_config():
     assert cfg.start_not_after == job.start_not_after
     with pytest.raises(TimeoutError, match="start_not_after"):
         cfg.require_start_window()
+
+
+def test_gym_host_ingress_only_for_sandboxed_deepswe_codex():
+    from nemo_evals.jobs.agent_compiler import _gym_network
+
+    agent = target(
+        agent="codex_agent",
+        agent_config=None,
+        agent_ref_name="deepswe_codex_agent",
+        environment=FilesetRef(root="deepswe-e2e/pilot"),
+        model_type="openai_model",
+        resources_server="deepswe_codex_resources_server",
+    )
+    assert _gym_network(target(), capable_plan()) is None
+    assert _gym_network(agent, None) is None
+    net = _gym_network(agent, capable_plan())
+    assert net is not None and net.gym_agent_to_host and not net.ingress

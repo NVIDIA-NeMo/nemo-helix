@@ -30,7 +30,9 @@ from uuid import uuid4
 from sandboxed_gym import job_reaper
 from sandboxed_gym.backends.base import EpisodeBackendError, UnsupportedEpisodeOperationError
 from sandboxed_gym.config import JOB_ID_METADATA_KEY
+from sandboxed_gym.egress import EgressPolicy
 from sandboxed_gym.execd import EXECD_ACCESS_TOKEN_ENV, EXECD_ACCESS_TOKEN_HEADER
+from sandboxed_gym.opensandbox_policy import create_options_with_policy
 from sandboxed_gym.quantity import quantity_bytes
 from sandboxed_gym.sandbox_types import (
     SandboxExecResult,
@@ -311,7 +313,7 @@ class OpenSandboxDriver:
             connection, execd_access_token=execd_access_token, config_class=self.sdk["ConnectionConfig"]
         )
 
-    async def create(self, spec: SandboxSpec) -> SandboxHandle:
+    async def create(self, spec: SandboxSpec, *, egress: EgressPolicy | None = None) -> SandboxHandle:
         """Create a sandbox whose execd answers only this driver.
 
         Each call generates a fresh execd token, set as ``EXECD_ACCESS_TOKEN`` in the sandbox's environment
@@ -349,7 +351,11 @@ class OpenSandboxDriver:
                     metadata=metadata,
                     resource=limits,
                     resource_requests=requests or None,
-                    network_policy=_network_policy(self._create_options),
+                    network_policy=_network_policy(
+                        create_options_with_policy(self._create_options, egress)
+                        if egress is not None
+                        else self._create_options
+                    ),
                     extensions=_extensions(self._create_options, spec),
                     entrypoint=list(spec.entrypoint) if spec.entrypoint else None,
                     volumes=_volumes(spec) or None,

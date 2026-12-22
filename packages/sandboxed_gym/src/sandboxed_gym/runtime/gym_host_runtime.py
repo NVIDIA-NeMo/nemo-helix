@@ -45,6 +45,7 @@ from pathlib import Path
 from select import select
 from subprocess import check_output
 from subprocess import run as run_process
+from sysconfig import get_path as python_install_path
 from types import SimpleNamespace
 from typing import Any
 
@@ -1124,6 +1125,43 @@ def _verify_staged_package(package: EnvironmentPackage, expected_digest: str) ->
     print(f"gym-host: verified environment sha256={expected_digest}", flush=True)
 
 
+def _prepare_private_model_checkout(config: dict[str, Any], package: EnvironmentPackage | None) -> None:
+    """Wheel-only hosts need a writable copy of the image's model server before package staging."""
+    if not config.get("_nhx_private_model"):
+        return
+    if package is not None and (package.root / "responses_api_models").exists():
+        raise EnvironmentPackageError("A private model must come from the host image")
+    if _image_gym_search_root() is not None:
+        return
+    model = Path("responses_api_models") / "openai_model"
+    source = Path(python_install_path("purelib")) / model
+    if not (source / "app.py").is_file():
+        raise RuntimeError("Missing pinned Gym model")
+    checkout = Path(tempfile.mkdtemp(prefix="gym-private-"))
+    atexit.register(shutil.rmtree, checkout, ignore_errors=True)
+    shutil.copytree(source, checkout / model)
+    os.environ[IMAGE_GYM_SRC_ENV_KEY] = str(checkout)
+
+
+def _install_private_model(config: dict[str, Any]) -> None:
+    """Keep the model implementation in the image, outside the environment FileSet."""
+    if not config.pop("_nhx_private_model", False):
+        return
+    root = _image_gym_search_root()
+    if not root:
+        raise RuntimeError("Private model requires an image checkout")
+    server = Path(root) / "responses_api_models" / "openai_model"
+    if not (server / "app.py").is_file() or server.is_symlink():
+        raise RuntimeError("Missing pinned Gym model")
+    with (server / "nhx_model.py").open("xb") as out:
+        out.write(Path(__file__).with_name("private_openai_model.py").read_bytes())
+    # An explicit default_host overrides Gym's per-server address selection, even on loopback.
+    config.pop("default_host", None)
+    config.update(use_absolute_ip=True, absolute_ip_server_types=["responses_api_models"])
+    model = config.setdefault("policy_model", {}).setdefault("responses_api_models", {}).setdefault("openai_model", {})
+    model.update(entrypoint="nhx_model.py", port=21001, num_workers=1)
+
+
 def _stage_packaged_servers_into_gym_checkout(package: EnvironmentPackage) -> bool:
     """Copy packaged servers onto the writable Gym checkout Gym will actually launch.
 
@@ -1331,6 +1369,7 @@ def bootstrap_gym_host() -> tuple[Any, Any, Any]:
     expected_digest = os.environ.get("NHX_GYM_ENVIRONMENT_SHA256")
     if expected_digest and environment_package is None:
         raise EnvironmentPackageError("An approved package was required but is missing")
+    _prepare_private_model_checkout(global_config, environment_package)
     if environment_package is not None:
         # Copy shipped servers onto the writable checkout, then search that checkout first.
         # A FileSet directory that merely holds requirements.txt is not a tree Gym can launch.
@@ -1338,6 +1377,9 @@ def bootstrap_gym_host() -> tuple[Any, Any, Any]:
         _prepend_environment_search_root(str(environment_package.root), checkout_first=checkout_first)
         if expected_digest:
             _verify_staged_package(environment_package, expected_digest)
+    elif global_config.get("_nhx_private_model"):
+        _prepend_environment_search_root(str(_image_gym_search_root()))
+    _install_private_model(global_config)
     # Before the wheels-v1 install, which uses the uv cache too.
     _ensure_writable_uv_dirs(global_config, os.environ.get("NHX_WORK_PATH", "/job/work"))
     _install_wheels_v1_dependencies(
@@ -1403,7 +1445,7 @@ NG_ATTEMPT_INDEX = "_ng_attempt_index"
 #: on the way out.
 SG_EXAMPLE_ID = "_sg_example_id"
 
-_ROW_IDENTITY_KEYS = (NG_TASK_INDEX, NG_ROLLOUT_INDEX, NG_ATTEMPT_INDEX, SG_EXAMPLE_ID)
+_ROW_IDENTITY_KEYS = (NG_TASK_INDEX, NG_ROLLOUT_INDEX, SG_EXAMPLE_ID, "_ng_rollout_id", NG_ATTEMPT_INDEX)
 
 
 def _with_row_identity(result: Any, row: Any) -> Any:
@@ -1479,6 +1521,8 @@ def _flat_result(row: dict, reply: Any) -> dict:
         if not isinstance(reply, dict):
             raise ValueError("Agent /run must return a JSON object.")
         result = {**reply, **identity}
+        # Only the dispatch row can supply a private capture ID via _with_row_identity.
+        result.pop("_ng_rollout_id", None)
         for key in ("_ng_omitted", "_ng_omitted_rollout", "_ng_dispatch_drained", "_ng_unrouted_run_error"):
             result.pop(key, None)
         if "failure" in result and "episode_id" in result:
@@ -1535,7 +1579,7 @@ def _flat_result(row: dict, reply: Any) -> dict:
 def _capture_filename(result: dict) -> str | None:
     """Gym's capture filename for this rollout, or None when it did not name one.
 
-    Gym keys a capture ``"{task}-{rollout}"``, suffixed ``-a{attempt}`` past the first attempt
+    Gym uses an explicit rollout ID or ``"{task}-{rollout}"``, suffixed ``-a{attempt}`` past the first attempt
     (``nemo_gym.rollout_correlation``). A result missing either index has no capture written for it
     either, so there is nothing to look for rather than something to search for.
     """
@@ -1543,9 +1587,14 @@ def _capture_filename(result: dict) -> str | None:
     rollout = result.get(NG_ROLLOUT_INDEX)
     if not isinstance(task, int) or not isinstance(rollout, int) or isinstance(task, bool) or isinstance(rollout, bool):
         return None
+    rollout_id = result.get("_ng_rollout_id")
+    if rollout_id is None:
+        rollout_id = f"{task}-{rollout}"
+    if not isinstance(rollout_id, str) or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,229}", rollout_id) is None:
+        return None
     attempt = result.get(NG_ATTEMPT_INDEX)
-    suffix = f"-a{attempt}" if isinstance(attempt, int) and not isinstance(attempt, bool) and attempt > 0 else ""
-    return f"{task}-{rollout}{suffix}.capture.jsonl"
+    suffix = f"-a{attempt}" if type(attempt) is int and 0 < attempt <= 9999 else ""
+    return f"{rollout_id}{suffix}.capture.jsonl"
 
 
 def _read_capture(capture_dir: str, result: dict, *, budget: int) -> tuple[list[dict], int]:

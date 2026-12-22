@@ -37,6 +37,7 @@ from sandboxed_gym.host.models import (
     render_host_error,
 )
 from sandboxed_gym.host.provider import SandboxedGymHostProvider, get_host_provider
+from sandboxed_gym.model_routes import ModelRoutes
 from sandboxed_gym.rollout_events import reliable_rollout_events
 from sandboxed_gym.run_sync import run_coro_sync
 from sandboxed_gym.runtime.agent_bundle import AGENT_EXECUTABLE_ENV_KEY
@@ -539,6 +540,13 @@ class SandboxedGymSession:
         """
         if not examples:
             raise ValueError("rollout batch must not be empty")
+
+        routes = getattr(self._broker_server, "model_routes", None)
+        if isinstance(routes, ModelRoutes):
+            bindings = {row["image"]: row["_ng_rollout_id"] for row in examples}
+            if len(bindings) != len(examples):
+                raise ValueError("Expected one private rollout per task image")
+            routes.register(bindings)
         return await self._post_all_chunks(examples, on_results)
 
     async def _post_all_chunks(
@@ -1206,6 +1214,15 @@ class SandboxedGymOrchestrator:
             try:
                 cfg.require_start_window()
                 host = async_runner.run(host_provider.create_host(host_spec))
+                routes = getattr(broker_server, "model_routes", None)
+                if cfg.broker_config().private_model_routes and not isinstance(routes, ModelRoutes):
+                    raise ValueError("Private model routes require a compatible broker")
+                if isinstance(routes, ModelRoutes):
+                    from sandboxed_gym.host.opensandbox import OpenSandboxGymHostProvider
+
+                    if not isinstance(host_provider, OpenSandboxGymHostProvider):
+                        raise ValueError("Private model routes require an OpenSandbox host")
+                    routes.bind_host(async_runner.run(host_provider.model_address(host)))
                 bootstrap_timeout_s = cfg.sandbox.bootstrap_timeout_s or cfg.sandbox.ready_timeout_s
                 async_runner.run(host_provider.wait_ready(host, bootstrap_timeout_s))
             except Exception:
