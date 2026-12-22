@@ -61,8 +61,10 @@ from sandboxed_gym.environment_package import (
     EnvironmentPackage,
     EnvironmentPackageError,
     WheelsV1Package,
+    environment_inventory,
     inspect_environment_components,
     inspect_environment_namespaces,
+    inventory_digest,
     load_environment_package,
     validate_environment_namespaces,
 )
@@ -1102,6 +1104,25 @@ def _link_wheels_v1_component_venvs(
         )
 
 
+def _verify_staged_package(package: EnvironmentPackage, expected_digest: str) -> None:
+    """Check the mounted package and the server source tree searched first by Gym."""
+    files = environment_inventory(package.root)
+    if inventory_digest(files) != expected_digest:
+        raise EnvironmentPackageError("Staged environment differs from its approved SHA-256")
+    root = Path(_image_gym_search_root() or package.root)
+    for path, expected in files.items():
+        if path.split("/", 1)[0] not in _CUSTOM_SERVER_SUBDIRS or not path.endswith(".py"):
+            continue
+        staged = root / path
+        if not staged.is_file() or not staged.resolve().is_relative_to(root.resolve()):
+            raise EnvironmentPackageError(f"Missing staged server module: {path}")
+        with staged.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
+                raise EnvironmentPackageError(f"Staged server module differs: {path}")
+        print(f"gym-host: verified {staged} sha256={expected}", flush=True)
+    print(f"gym-host: verified environment sha256={expected_digest}", flush=True)
+
+
 def _stage_packaged_servers_into_gym_checkout(package: EnvironmentPackage) -> bool:
     """Copy packaged servers onto the writable Gym checkout Gym will actually launch.
 
@@ -1306,11 +1327,16 @@ def bootstrap_gym_host() -> tuple[Any, Any, Any]:
     # Compose config paths before dependency installation or Gym imports can execute
     # anything from the mounted package.
     global_config = _compose_gym_config_with_environment_package(global_config, environment_package)
+    expected_digest = os.environ.get("NHX_GYM_ENVIRONMENT_SHA256")
+    if expected_digest and environment_package is None:
+        raise EnvironmentPackageError("An approved package was required but is missing")
     if environment_package is not None:
         # Copy shipped servers onto the writable checkout, then search that checkout first.
         # A FileSet directory that merely holds requirements.txt is not a tree Gym can launch.
         checkout_first = _stage_packaged_servers_into_gym_checkout(environment_package)
         _prepend_environment_search_root(str(environment_package.root), checkout_first=checkout_first)
+        if expected_digest:
+            _verify_staged_package(environment_package, expected_digest)
     # Before the wheels-v1 install, which uses the uv cache too.
     _ensure_writable_uv_dirs(global_config, os.environ.get("NHX_WORK_PATH", "/job/work"))
     _install_wheels_v1_dependencies(
