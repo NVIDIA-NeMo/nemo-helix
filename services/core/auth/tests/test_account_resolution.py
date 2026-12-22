@@ -307,6 +307,33 @@ async def test_malformed_service_principal_fails_closed_without_materializing(
 
 
 @pytest.mark.asyncio
+async def test_service_name_mapped_from_a_kubernetes_service_account_is_allowed(fake_store: _FakeStore):
+    config = AuthServiceConfig.model_validate(
+        {
+            "oidc": {
+                "workload": {
+                    "client_id": "nemo-helix-workload",
+                    "token_private_key_file": "/run/secrets/token-signing/private.pem",
+                    "kubernetes_service_accounts": {
+                        "system:serviceaccount:aire-dev:openshell": "openshell-credential-driver"
+                    },
+                }
+            }
+        }
+    )
+    resolver = AccountResolver(config)
+
+    context = await resolver.resolve_authz_input({"principal_id": "service:openshell-credential-driver"})
+
+    assert context.to_policy_fields()["caller_kind"] == "service_principal"
+    assert fake_store.calls[0]["subject"] == "openshell-credential-driver"
+    with pytest.raises(ServicePrincipalNotAllowedError, match="Unknown service principal"):
+        await AccountResolver(AuthServiceConfig()).resolve_authz_input(
+            {"principal_id": "service:openshell-credential-driver"}
+        )
+
+
+@pytest.mark.asyncio
 async def test_unknown_service_principal_fails_closed(fake_store: _FakeStore):
     resolver = AccountResolver(AuthServiceConfig())
 

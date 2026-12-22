@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# OpenShell chart values, not NeMo Helix values. Deploy with driver-sidecar.yaml.
+replicaCount: 1
+podSecurityContext:
+  fsGroup: 1000
+  # Don't recursively grant group access to the driver's private files on remount.
+  fsGroupChangePolicy: OnRootMismatch
+gatewayConfig:
+  openshell.gateway:
+    credential_drivers: [nemo]
+    enable_workspace_secrets: false
+  openshell.credential_drivers.nemo:
+    transport: uds
+    socket_path: /run/nemo-credential-driver/private/driver.sock

@@ -100,6 +100,26 @@ certificate Secret with the chart's volume settings on the controller and any
 API process that needs the gateway connection. TLS configuration does not remove
 the authentication limitation described above.
 
+## Configure credentials for sandboxed workloads
+
+The `openshell.gatewayEndpoint` shortcut connects the executor to the gateway.
+It does not install the credential driver or set `gateway_credentials`.
+
+| Workload needs | Configure |
+| --- | --- |
+| External service secrets | [Run the credential driver](https://github.com/NVIDIA-NeMo/nemo-helix/blob/main/plugins/nemo-deployments/examples/openshell/credential-driver.md) beside the gateway and approve injection profiles. |
+| Helix access with `auth.oidc.workload` enabled | Configure [delegated access](https://github.com/NVIDIA-NeMo/nemo-helix/blob/main/plugins/nemo-agents/docs/provider-fulfillments.md#delegated-helix-access) even if the workload has no external secrets. |
+
+For either case, define an explicit `openshell` entry in
+`platformConfig.deployments.executors`. Put `gateway_credentials` alongside
+`gateway_endpoint` and `platform_egress` in its `config`. Preserve the other
+executors when replacing the list.
+
+To authenticate the driver itself without a static Helix token, follow the
+[Kubernetes sidecar example](https://github.com/NVIDIA-NeMo/nemo-helix/tree/main/plugins/nemo-deployments/examples/openshell/kubernetes).
+It maps the gateway pod's service account, not the sandbox's. This does not change
+how the executor authenticates to OpenShell.
+
 ## Deploy an agent
 
 [Sandboxed Deployments](/documentation/agents/deploy-agents/sandboxed-deployments) covers agent
