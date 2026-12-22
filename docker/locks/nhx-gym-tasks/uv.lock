@@ -778,7 +778,7 @@ wheels = [
 [[package]]
 name = "nemo-gym"
 version = "0.7.0rc0"
-source = { git = "https://github.com/NVIDIA-NeMo/Gym.git?rev=b4c8b03daf3f531ee0e43ab6bcbbd0306c013e25#b4c8b03daf3f531ee0e43ab6bcbbd0306c013e25" }
+source = { git = "https://github.com/soluwalana/Gym.git?rev=157924d2aba4f552f375933e666f7a7c8250af9b#157924d2aba4f552f375933e666f7a7c8250af9b" }
 dependencies = [
     { name = "aiohttp" },
     { name = "anthropic" },
@@ -831,7 +831,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "nemo-gym", extras = ["ray"], git = "https://github.com/NVIDIA-NeMo/Gym.git?rev=b4c8b03daf3f531ee0e43ab6bcbbd0306c013e25" },
+    { name = "nemo-gym", extras = ["ray"], git = "https://github.com/soluwalana/Gym.git?rev=157924d2aba4f552f375933e666f7a7c8250af9b" },
     { name = "tiktoken", specifier = "==0.13.0" },
 ]
 

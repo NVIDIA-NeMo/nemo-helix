@@ -12,7 +12,7 @@ UV_PROJECT_ENVIRONMENT=.venv-conversion uv sync --frozen --package nhx-rl --extr
 
 # Any Gym server -> an environment package
 .venv-conversion/bin/python scripts/grpo-examples/gym_to_env_package.py \
-  --gym-root ~/workspace/Gym --nemo-rl-root ~/workspace/RL \
+  --gym-root ~/workspace/Gym \
   --server resources_servers/math_with_judge \
   --format wheels-v1 --arch x86_64 --out-dir /tmp/mwj-env
 
@@ -23,7 +23,7 @@ uv run --no-project --with datasets scripts/grpo-examples/prepare_math_with_judg
 
 # CLEVR-CoGenT: the vlm server lives in this repo, not in the Gym checkout.
 .venv-conversion/bin/python scripts/grpo-examples/gym_to_env_package.py \
-  --gym-root ~/workspace/Gym --nemo-rl-root ~/workspace/RL \
+  --gym-root ~/workspace/Gym \
   --server-dir scripts/grpo-examples/servers/vlm \
   --config clevr_cogent.yaml \
   --format wheels-v1 --arch x86_64 --out-dir /tmp/clevr-env
@@ -35,8 +35,11 @@ uv run --no-project --with datasets --with pillow scripts/grpo-examples/prepare_
 
 **NeMo Gym is not vendored in nemo-helix** and is not a platform dependency. Packaging a Gym
 server (`native-v1`, or `wheels-v1` from a Gym tree) runs on the machine that builds the
-package, so clone Gym there; the training cluster never needs a checkout:
+package, so clone Gym there; the training cluster never needs a checkout. Use the Gym commit the
+sandbox image runs (the commit in `docker/locks/nhx-gym-host/pyproject.toml`): the host refuses a
+package whose `nemo-gym` was built from a different Gym.
 
 ```bash
-git clone https://github.com/NVIDIA-NeMo/Gym ~/workspace/Gym
+git clone https://github.com/soluwalana/Gym ~/workspace/Gym
+git -C ~/workspace/Gym checkout 157924d2aba4f552f375933e666f7a7c8250af9b
 ```

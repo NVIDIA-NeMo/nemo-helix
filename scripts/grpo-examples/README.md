@@ -34,19 +34,18 @@ UV_PROJECT_ENVIRONMENT=.venv-conversion uv sync --frozen --package nhx-rl --extr
 ```bash
 .venv-conversion/bin/python scripts/grpo-examples/gym_to_env_package.py \
   --gym-root ~/workspace/Gym \
-  --nemo-rl-root ~/workspace/RL \
   --server resources_servers/math_with_judge \
   --format wheels-v1 --arch x86_64 \
   --out-dir /tmp/mwj-env
 ```
 
-`wheels-v1` vendors the versions the training image runs. Gym pins every per-server virtualenv
-to that `nemo-gym`, `ray` and `openai`, and a closure built against different ones is ignored
-and resolved from an index instead. `--nemo-rl-root` is the NeMo-RL checkout at the commit
-`NEMO_RL_REF` pins; the caller fetches it. `ray` comes from its `uv.lock`, and `openai` from
-the version the `nemo-gym` package in that lock selects (the lock also carries a second openai
-for other extras). `nemo-gym` comes from `--gym-root`'s `package_info.py`, which must be the
-Gym commit that checkout records.
+`wheels-v1` vendors the versions the Gym sandbox runs: `nhx-gym-host`, the image evaluations run
+too. Gym pins every per-server virtualenv to that `nemo-gym`, `ray` and `openai`, and a closure
+built against different ones is ignored and resolved from an index instead. `--host-lock-root`
+is the sandbox image's lock project, `docker/locks/nhx-gym-host` in this checkout by default, so
+run from a checkout at the platform's release. `ray`, `openai` and every other pin come from its
+`uv.lock`, and its `[tool.uv]` limits the wheelhouse. `nemo-gym` comes from `--gym-root`'s
+`package_info.py`, which must be the Gym commit that lock names.
 
 The same script emits `native-v1` — one flag, not a second script:
 
@@ -76,7 +75,7 @@ The two differ in exactly two ways, both handled for you:
 | `--format` | `wheels-v1` vendors the closure and needs no egress at job start; `native-v1` ships no wheels and resolves from an index, so the cluster must allow internet |
 | `--arch` | `x86_64` or `aarch64` — the training images ship for both, so match the nodes: `kubectl get nodes -o jsonpath='{.items[*].status.nodeInfo.architecture}'` |
 | `--config` | Repeatable. Defaults to `<implementation>.yaml`; other configs in the directory usually pair the server with an agent this package does not carry |
-| `--nemo-rl-root` | Required for `wheels-v1`. NeMo-RL checkout at the `NEMO_RL_REF` commit. Its `[tool.uv]` limits the wheelhouse, and its `uv.lock` supplies ray and openai |
+| `--host-lock-root` | `wheels-v1` only. The Gym host image's lock project; default `docker/locks/nhx-gym-host` in this checkout. Its `[tool.uv]` limits the wheelhouse, and its `uv.lock` supplies ray, openai and every other pin |
 
 It copies the server tree (dropping `data/`, `tests/` and any `.jsonl`), strips inline
 `datasets:` blocks pointing at in-tree files, writes `policy_model.yaml` where the format
@@ -159,7 +158,7 @@ NeMo-RL scores CLEVR inside `VLMEnvironment`. Gym has no equivalent, so `servers
 
 ```bash
 .venv-conversion/bin/python scripts/grpo-examples/gym_to_env_package.py \
-  --gym-root ~/workspace/Gym --nemo-rl-root ~/workspace/RL \
+  --gym-root ~/workspace/Gym \
   --server-dir scripts/grpo-examples/servers/vlm \
   --config clevr_cogent.yaml \
   --format wheels-v1 --arch x86_64 --out-dir /tmp/clevr-env

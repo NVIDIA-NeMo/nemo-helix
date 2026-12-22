@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 from dataclasses import replace
 from pathlib import Path
 
@@ -103,7 +104,7 @@ def _make_grpo_step(
             sandbox_environment_path="/job/environment",
             sandbox_dataset_path="/job/dataset",
             sandboxed=True,
-            gym_runtime_image="nvcr.io/nvidia/nhx-rl-training:test",
+            gym_runtime_image="nvcr.io/nvidia/nhx-gym-host:test",
         ),
         training=TrainingStepConfig.TrainingConfig(
             training_type=TrainingType.GRPO,
@@ -203,11 +204,47 @@ def test_compile_grpo_config_sandboxed_paths(
     assert "lora_cfg" not in cfg["policy"]["automodel_cfg"]
 
     sandbox = nemo_gym["sandbox"]
+    # OpenSandbox runs no image CMD, so the image's launcher is named as the start command.
+    # No launcher: the host provider starts the Gym host runtime directly.
+    assert "entrypoint" not in sandbox
     assert sandbox["environment_pvc_claim"] == "nhx-job-storage"
     assert sandbox["workspace_pvc_claim"] == "nhx-job-storage"
     assert sandbox["dataset_pvc_claim"] == "nhx-job-storage"
     assert sandbox["environment_sub_path"] == "jobs/default/job-123/environment"
     assert sandbox["dataset_sub_path"] == "jobs/default/job-123/dataset"
+
+
+@pytest.mark.parametrize("allow_internet", [False, True])
+def test_compile_grpo_config_image_environment(
+    tmp_path: Path, job_ctx: NHXJobContext, monkeypatch: pytest.MonkeyPatch, allow_internet: bool
+) -> None:
+    """An environment built into the sandbox image: no package, relative config_paths, the job's image."""
+    monkeypatch.setenv("NHX_JOB_STORAGE_PVC_CLAIM", "nhx-job-storage")
+    image = "registry.example.com/envs/math@sha256:" + "a" * 64
+    config_paths = ["resources_servers/math_with_judge/configs/math_with_judge.yaml"]
+    step, _ = _prepared_step(tmp_path)
+    assert step.gym is not None
+    step.gym = step.gym.model_copy(
+        update={
+            "environment_path": None,
+            "sandbox_environment_path": None,
+            "config_paths": config_paths,
+            "gym_runtime_image": image,
+            "allow_internet": allow_internet,
+        }
+    )
+    shutil.rmtree(tmp_path / "environment")
+
+    nemo_gym = compile_grpo_config(step, job_ctx)["env"]["nemo_gym"]
+
+    assert nemo_gym["config_paths"] == config_paths
+    # Unset, so the host runs the image's Gym tree instead of requiring a package at the mount.
+    assert "environment_path" not in nemo_gym
+    assert nemo_gym["environment_offline"] is not allow_internet
+    assert nemo_gym["sandbox"]["image"] == image
+    assert "entrypoint" not in nemo_gym["sandbox"]
+    assert nemo_gym["sandbox"]["environment_sub_path"] == "jobs/default/job-123/environment"
+    assert (job_ctx.storage_path / "environment").is_dir()
 
 
 def test_compile_grpo_config_colocated_anchors_config_paths(

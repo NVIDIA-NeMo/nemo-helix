@@ -23,7 +23,7 @@ from sandboxed_gym.wire import BROKER_TOKEN_ENV, BROKER_URL_ENV
 
 #: The Gym commit the Gym host and tasks images install (``docker/locks/nhx-gym-{host,tasks}/pyproject.toml``).
 #: Evals requires a host to report it, so an older ``sandbox_runtime_image`` cannot skip the rollout contract.
-PINNED_GYM_REVISION = "b4c8b03daf3f531ee0e43ab6bcbbd0306c013e25"
+PINNED_GYM_REVISION = "157924d2aba4f552f375933e666f7a7c8250af9b"
 
 DEFAULT_JOB_ID = "nemo-rl-job"
 DEFAULT_RUNTIME_HTTP_PORT = 8080

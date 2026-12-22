@@ -49,7 +49,7 @@ For a local SDK run, this runner is **not** zero-dependency — it shells out to
 ```bash
 uv venv ~/gym-env --python 3.13.15
 uv pip install --no-config --python ~/gym-env/bin/python \
-  "nemo-gym[ray] @ git+https://github.com/NVIDIA-NeMo/Gym.git@b4c8b03daf3f531ee0e43ab6bcbbd0306c013e25" tiktoken
+  "nemo-gym[ray] @ git+https://github.com/soluwalana/Gym.git@157924d2aba4f552f375933e666f7a7c8250af9b" tiktoken
 export PATH="$HOME/gym-env/bin:$PATH"
 ```
 
@@ -211,8 +211,9 @@ See [Run a Custom Gym Environment](/documentation/evaluate-models/agent-eval/gym
 
 ## Migrate to native Gym routing and replies
 
-Helix Evals now uses [Gym `b4c8b03`](https://github.com/NVIDIA-NeMo/Gym/tree/b4c8b03daf3f531ee0e43ab6bcbbd0306c013e25)
-directly. Update existing configurations and flat rollout producers together.
+Helix Evals now uses [Gym `157924d`](https://github.com/soluwalana/Gym/tree/157924d2aba4f552f375933e666f7a7c8250af9b), upstream
+[Gym `b4c8b03`](https://github.com/NVIDIA-NeMo/Gym/tree/b4c8b03daf3f531ee0e43ab6bcbbd0306c013e25) with the
+Customizer sandbox changes, directly. Update existing configurations and flat rollout producers together.
 
 ### Set the verifier and model route explicitly
 

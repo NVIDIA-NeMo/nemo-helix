@@ -45,6 +45,8 @@ SOUNDFILE_FILE_REMOVALS = {
     "/opt/uv_cache/archive-v0/*/soundfile.py",
 }
 BASE_VENV_MINIMUM_PYTHON_PACKAGE_VERSIONS = {
+    # The driver merges a lora_merged adapter after training.
+    "peft": "0.20.0",
     "wandb": "0.31.0",
 }
 

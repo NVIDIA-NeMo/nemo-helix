@@ -223,9 +223,9 @@ Qwen3-0.6B, Qwen3-0.6B-Base, Nemotron 3 Embed 1B, and Nemotron 3.5 Lightning sna
 ~66 GB and is synced only by the `h100` test.
 
 The GRPO environment packages are not published. They vendor the `nemo-gym`, `ray`, and `openai`
-versions of the NeMo-RL commit the training image is built from, so CI builds them from the
+versions of the Gym sandbox image (`docker/locks/nhx-gym-host`), so CI builds them from the
 checkout under test (`generate_grpo_assets.py --env-only`) and a pin bump cannot leave
-them stale. That build is the one place CI pulls from outside S3: it clones NeMo-RL,
+them stale. That build is the one place CI pulls from outside S3: it clones NeMo-RL for its Gym,
 downloads wheels from PyPI, and the `deepscaler-math` conversion fetches the environment
 from the Prime Intellect hub and its dataset (`agentica-org/DeepScaleR-Preview-Dataset`)
 from Hugging Face.
@@ -269,6 +269,7 @@ does not require GPUs or OpenSandbox.
 |---|---|---|
 | `E2E_MIN_UPLIFT` | Minimum SFT uplift (F1 on SQuAD) that the Automodel and Unsloth SFT tests require; tuned must also beat base. Qwen3-0.6B gains 0.40-0.48, so 0.3 fails a model that did not learn without flaking on run-to-run noise (~0.01). The DPO, GRPO, and embedding tests always require their own uplift (embedding: nDCG@10 >= +0.05) | `0.3` |
 | `E2E_GSM8K_MIN_UPLIFT` | Minimum GSM8K answer-accuracy uplift the GSM8K SFT test requires; tuned must also beat base. No baseline run yet | `0.0` |
+| `E2E_GRPO_ENVIRONMENT_IMAGE` | `nhx-gym-host` pinned by digest (`registry/nhx-gym-host@sha256:...`), approved on the platform in `platformConfig.rl.gym_environment_images`. The GRPO smoke runs Gym's built-in `math_with_judge` from it as an image environment; unset, that case is skipped. | unset |
 | `E2E_MODEL_FREE_NIM_IMAGE` / `E2E_MODEL_FREE_NIM_TAG` | Model-free NIM that the Automodel smoke test serves its outputs on | `nvcr.io/nim/nvidia/vllm-model-free-nim` / `latest` |
 | `E2E_GPU_TEST_TIMEOUT` | Per-test timeout in seconds (the embedding test sets its own 12-hour timeout) | `5400` |
 | `E2E_ASSETS_CACHE_DIR` | Local cache for assets synced from S3 | `e2e/customizer/.asset-cache` |

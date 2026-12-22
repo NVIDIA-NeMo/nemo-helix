@@ -15,9 +15,6 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 ResourceClass = Literal["cpu", "gpu"]
 
-PINNED_IMAGE_REF_PATTERN = r"@sha256:[0-9a-f]{64}$"
-"""An image reference pinned by digest: ``registry/repo@sha256:<64 lowercase hex>``."""
-
 
 class OpenSandboxClientSettings(BaseModel):
     """Client tuning per sandbox profile (operator config, M2 story 3). No server address, no key."""

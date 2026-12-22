@@ -25,8 +25,9 @@ ARG USERNAME=ubuntu
 ARG USER_UID=1000
 ARG USER_GID=1000
 
-# Use the patched uv for platform glue and the base runtime.
-COPY --from=ghcr.io/astral-sh/uv:0.13.4 /uv /uvx /usr/local/bin/
+# The runtime uv is the exact version NeMo-RL's pyproject requires: NeMo-RL runs it in /opt/nemo-rl
+# when it builds a missing worker venv. Platform glue keeps the platform's uv.
+COPY --from=ghcr.io/astral-sh/uv:0.13.6 /uv /uvx /usr/local/bin/
 COPY --from=ghcr.io/astral-sh/uv:0.13.4 /uv /usr/local/bin/uv-glue
 
 COPY --from=platform-workspace / /app
@@ -41,7 +42,7 @@ RUN ln -sfn /opt/nemo_rl_venv /opt/venv
 RUN UV_CACHE_DIR=/root/.cache/uv \
     uv-glue pip freeze --python /opt/nemo_rl_venv/bin/python --exclude-editable > /tmp/base-python-freeze.txt
 
-# Editable platform glue WITH dependency resolution. The [integrations] extra is
+# Editable platform glue WITH dependency resolution. The [integrations] and [training] extras are
 # training-runtime only; nhx-api installs nhx-rl without extras. The from-source
 # base ships clean package metadata, so uv can resolve the glue's real deps
 # (typer, sniffio, ngcsdk, sqlalchemy, kubernetes, fastapi, ...) instead of us
@@ -83,7 +84,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     -e /app/packages/nhx_common \
     -e /app/packages/nhx_customization_common \
     -e "/app/packages/sandboxed_gym[server,ray]" \
-    -e "/app/services/rl[integrations]"
+    -e "/app/services/rl[integrations,training]"
 
 # Same package as the driver venv. These workers import sandboxed_gym.
 # --no-deps: the nemo_gym extra already installed fastapi, uvicorn, pyyaml,

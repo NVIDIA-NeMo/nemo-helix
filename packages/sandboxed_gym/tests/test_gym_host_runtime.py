@@ -1189,7 +1189,11 @@ def test_bootstrap_composes_a_wheels_package_like_native_v1(tmp_path, monkeypatc
     }
     setattr(fake_modules["nemo_gym.cli.env"], "RunHelper", FakeRunHelper)
     setattr(fake_modules["nemo_gym.global_config"], "GlobalConfigDictParserConfig", lambda **kwargs: kwargs)
-    setattr(fake_modules["nemo_gym.global_config"], "get_global_config_dict", lambda: {"head_server": {"port": 5000}})
+    setattr(
+        fake_modules["nemo_gym.global_config"],
+        "get_global_config_dict",
+        lambda config=None: {"head_server": {"port": 5000}},
+    )
     setattr(fake_modules["nemo_gym.server_utils"], "HEAD_SERVER_KEY_NAME", "head_server")
     setattr(fake_modules["nemo_gym.server_utils"], "BaseServerConfig", FakeBaseServerConfig)
     setattr(fake_modules["omegaconf"], "DictConfig", lambda value: value)
@@ -1210,6 +1214,7 @@ def test_bootstrap_composes_a_wheels_package_like_native_v1(tmp_path, monkeypatc
     monkeypatch.setattr(runtime, "_free_port_in_range", lambda low, high: 5000)
     monkeypatch.setattr(runtime, "_create_rollout_helper", lambda: "rollout-helper")
     monkeypatch.setattr(runtime, "_install_wheels_v1_dependencies", lambda loaded_package, work_path: None)
+    monkeypatch.setattr(runtime, "_start_loopback_ray_head", lambda config: None)
     monkeypatch.setenv("NHX_ENVIRONMENT_PATH", str(tmp_path))
     monkeypatch.setenv(runtime.ENVIRONMENT_PACKAGE_REQUIRED_ENV_KEY, "true")
     monkeypatch.setenv("NHX_WORK_PATH", str(tmp_path / "work"))
@@ -1264,7 +1269,9 @@ def test_bootstrap_installs_wheels_before_starting_gym(monkeypatch, bound_port, 
     setattr(fake_modules["nemo_gym.global_config"], "GlobalConfigDictParserConfig", lambda **kwargs: kwargs)
     fake_modules["nemo_gym.config.global_config"] = fake_modules["nemo_gym.global_config"]
     setattr(fake_modules["nemo_gym.global_config"], "HEAD_SERVER_CONSTRAINTS_KEY_NAME", "head_server_constraints")
+    setattr(fake_modules["nemo_gym.global_config"], "RAY_HEAD_NODE_ADDRESS_KEY_NAME", "ray_head_node_address")
     setattr(fake_modules["nemo_gym.global_config"], "get_global_config_dict", lambda config=None: resolved)
+    setattr(fake_modules["omegaconf"], "open_dict", lambda config: contextlib.nullcontext())
     setattr(fake_modules["nemo_gym.server_utils"], "HEAD_SERVER_KEY_NAME", "head_server")
     setattr(fake_modules["nemo_gym.server_utils"], "BaseServerConfig", FakeBaseServerConfig)
     setattr(fake_modules["omegaconf"], "DictConfig", lambda value: value)
@@ -1273,6 +1280,8 @@ def test_bootstrap_installs_wheels_before_starting_gym(monkeypatch, bound_port, 
 
     monkeypatch.setattr(runtime, "_load_global_config_dict", lambda: {})
     monkeypatch.setattr(runtime, "_apply_uv_dirs", lambda config: None)
+    monkeypatch.setattr(runtime, "_gym_ray_server_names", lambda config: ["ray_agent"])
+    monkeypatch.setattr(runtime.subprocess, "run", lambda argv, check: events.append("ray-started"))
     monkeypatch.setattr(runtime, "_free_port_in_range", lambda low, high: 5000)
     monkeypatch.setattr(runtime, "_create_rollout_helper", lambda: "rollout-helper")
     package = MagicMock(root="/job/environment")
@@ -1333,11 +1342,43 @@ def test_bootstrap_installs_wheels_before_starting_gym(monkeypatch, bound_port, 
         "environment-composed",
         "environment-root-prepended",
         "wheels-installed",
+        "ray-started",
         "gym-started",
     ]
+    assert resolved["ray_head_node_address"].startswith("127.0.0.1:")
     assert head_server_config.host == "127.0.0.1"
     assert head_server_config.port == bound_port
     assert rollout_helper == "rollout-helper"
+
+
+@pytest.mark.parametrize(
+    ("ray_servers", "configured_head", "starts"),
+    [(["ray_agent"], None, True), ([], None, False), (["ray_agent"], "127.0.0.1:6379", False)],
+    ids=["a-server-uses-ray", "no-server-uses-ray", "a-launcher-started-one"],
+)
+def test_ray_starts_on_loopback_only_when_a_server_uses_it(monkeypatch, ray_servers, configured_head, starts):
+    fake_config = ModuleType("nemo_gym.config.global_config")
+    setattr(fake_config, "RAY_HEAD_NODE_ADDRESS_KEY_NAME", "ray_head_node_address")
+    fake_omegaconf = ModuleType("omegaconf")
+    setattr(fake_omegaconf, "open_dict", lambda config: contextlib.nullcontext())
+    monkeypatch.setitem(runtime.sys.modules, "nemo_gym.config.global_config", fake_config)
+    monkeypatch.setitem(runtime.sys.modules, "omegaconf", fake_omegaconf)
+    monkeypatch.setattr(runtime, "_gym_ray_server_names", lambda config: ray_servers)
+    started: list[list[str]] = []
+    monkeypatch.setattr(runtime.subprocess, "run", lambda argv, check: started.append(argv))
+    config: dict[str, Any] = {"ray_head_node_address": configured_head} if configured_head else {}
+
+    runtime._start_loopback_ray_head(config)
+
+    if not starts:
+        assert started == []
+        assert config.get("ray_head_node_address") == configured_head
+        return
+    [argv] = started
+    assert argv[1:5] == ["start", "--head", "--disable-usage-stats", "--include-dashboard=false"]
+    assert "--node-ip-address=127.0.0.1" in argv
+    port = int(argv[-1].removeprefix("--port="))
+    assert config["ray_head_node_address"] == f"127.0.0.1:{port}"
 
 
 # --------------------------------------------------------------------------------------------

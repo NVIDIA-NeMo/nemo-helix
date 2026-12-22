@@ -164,13 +164,14 @@ UV_PROJECT_ENVIRONMENT=.venv-conversion uv sync --package nhx-rl --extra convers
   --validation-fraction 0.1
 ```
 
-Pin `--hub-version` so the vendored release is reproducible. `--nemo-rl-root` is a NeMo-RL checkout, submodules included, at the commit `NEMO_RL_REF` pins in `docker-bake.hcl`. The converter reads the training image's `nemo-gym`, `ray` and `openai` versions from it; without it, the package needs sandbox egress to start.
+Pin `--hub-version` so the vendored release is reproducible. `--nemo-rl-root` is a NeMo-RL checkout, submodules included, at the commit `NEMO_RL_REF` pins in `docker-bake.hcl`; the converter builds `nemo-gym` from its Gym submodule, the Gym the sandbox runs. Without it (or `--gym-root`), the package needs sandbox egress to start. Every other version, `ray` and `openai` included, comes from the Gym host image's lock: GRPO and evaluations run the same `nhx-gym-host` image.
 
 | Flag | Purpose |
 |---|---|
 | `--hub-id` | Required for conversion (not for `--validate-only`) |
 | `--hub-version` | Hub package version |
-| `--nemo-rl-root` | NeMo-RL checkout at `NEMO_RL_REF`; supplies the image's `nemo-gym`, `ray` and `openai` pins |
+| `--nemo-rl-root` | NeMo-RL checkout at `NEMO_RL_REF`; its Gym submodule supplies `nemo-gym` |
+| `--host-lock-root` | The Gym host image's lock project (`docker/locks/nhx-gym-host`); supplies `ray`, `openai` and every other pin. Defaults to the copy the converter ships |
 | `--out-dir` / `--dataset-dir` | Environment package and Gym JSONL |
 | `--vf-env-id` / `--vf-env-args` | Verifiers load id (default: last segment of the hub slug) and JSON object of loader kwargs |
 | `--dataset-size` / `--validation-fraction` | Row cap (`-1` = all); split in `[0, 1)` (`0` = train only) |
@@ -439,7 +440,7 @@ Job JSON: [GRPO and Reward Environments](/documentation/customizer-reference/grp
 
 ## CLEVR-CoGenT
 
-Vision GRPO example. The server is `scripts/grpo-examples/servers/vlm`. Build the package from the Gym checkout the RL image pins (`--nemo-rl-root`); a newer Gym shadows the image copy. `--prompt nemotron-omni` is Super VL. `--prompt qwen` is [Qwen3-VL-8B-Instruct](/documentation/customizer-reference/models/qwen#qwen3-vl-8b-instruct).
+Vision GRPO example. The server is `scripts/grpo-examples/servers/vlm`. Build the package from the Gym commit the sandbox image runs (`--gym-root`, the fork commit `docker/locks/nhx-gym-host` pins); a newer Gym shadows the image copy. `--prompt nemotron-omni` is Super VL. `--prompt qwen` is [Qwen3-VL-8B-Instruct](/documentation/customizer-reference/models/qwen#qwen3-vl-8b-instruct).
 
 ```bash
 uv run --no-project --with datasets --with pillow \
@@ -456,7 +457,6 @@ Package the server with the conversion environment's Python, not `uv run` agains
 .venv-conversion/bin/python scripts/grpo-examples/gym_to_env_package.py \
   --server-dir scripts/grpo-examples/servers/vlm \
   --gym-root <gym-checkout> \
-  --nemo-rl-root <nemo-rl-checkout> \
   --config clevr_cogent.yaml \
   --format wheels-v1 \
   --arch x86_64 \
