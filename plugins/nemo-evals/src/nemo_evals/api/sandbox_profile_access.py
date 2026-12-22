@@ -9,7 +9,8 @@ One permission covers every restricted profile. Submit and the profile listing a
 
 from dataclasses import dataclass
 
-from fastapi import Request
+from fastapi import HTTPException, Request
+from nemo_evals.config import get_config
 from nemo_helix_plugin.auth import RuntimeAuthClient, current_auth_client
 from nemo_helix_plugin.authz import PermissionSet, perm
 
@@ -96,3 +97,14 @@ class RestrictedProfileAccess:
 def get_restricted_profile_access(request: Request) -> RestrictedProfileAccess:
     """FastAPI dependency: the restricted-profile check bound to the request's caller."""
     return RestrictedProfileAccess(current_auth_client(request))
+
+
+async def authorize_agent_job_profile(request: Request, workspace: str, profile: str | None) -> None:
+    """Check the workspace grant before resolving tasks, files or credentials."""
+    name = profile or "default"
+    limits = get_config().sandboxed_gym_limits.get(name)
+    if limits is not None and limits.restricted:
+        try:
+            await get_restricted_profile_access(request).require(name, workspace)
+        except RestrictedSandboxProfileError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc

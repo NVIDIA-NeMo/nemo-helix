@@ -60,6 +60,7 @@ class OpenSandboxEpisodeBackend:
         create: Mapping[str, Any] | None = None,
         probe: Mapping[str, Any] | None = None,
         operations: Mapping[str, Any] | None = None,
+        resource_caps: Mapping[str, str] | None = None,
         verification: Literal["off", "default_action", "strict"] = "default_action",
     ) -> None:
         self.egress = egress
@@ -67,6 +68,7 @@ class OpenSandboxEpisodeBackend:
         self._connection = dict(connection) if connection else {}
         self._provider = OpenSandboxDriver(
             connection=self._connection,
+            resource_caps=resource_caps,
             create=create_options_with_policy(create, egress),
             probe=probe,
             operations=operations,

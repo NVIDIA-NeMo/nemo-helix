@@ -702,3 +702,15 @@ async def test_an_open_create_can_be_rolled_back_by_the_jobs_reaper(monkeypatch:
     cleanup_filters.clear()
     await rollback()
     assert cleanup_filters == [{_SANDBOX_CREATE_ATTEMPT_ID_METADATA_KEY: attempt_id}]
+
+
+def test_episode_limits_default_to_typed_requests_and_cannot_undercut_them():
+    requests = _resource_requests(spec_with(cpu=2, memory_mib=8192, disk_gib=20))
+    assert _resource_limits({}, requests) == requests
+    assert _resource_limits({"resource": {"cpu": "3"}}, requests) == {**requests, "cpu": "3"}
+    for name, limit in (("cpu", "1999m"), ("memory", "7Gi"), ("ephemeral-storage", "19Gi")):
+        with pytest.raises(ValueError, match=name):
+            _resource_limits({"resource": {name: limit}}, requests)
+
+    with pytest.raises(ValueError, match="exceeds cap"):
+        _resource_limits({"resource": {"cpu": "4"}}, requests, {"cpu": "3"})
