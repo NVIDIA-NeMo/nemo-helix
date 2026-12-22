@@ -13,14 +13,14 @@ catalogs:
       specifier: npm:@nvidia/react-gui-icons@1.0.0
       version: 1.0.0
     '@nvidia/foundations-css':
-      specifier: 1.25.0
-      version: 1.25.0
+      specifier: 1.26.2
+      version: 1.26.2
     '@nvidia/foundations-react-core':
-      specifier: 1.25.0
-      version: 1.25.0
+      specifier: 1.26.2
+      version: 1.26.2
     '@nvidia/foundations-tailwind-plugin':
-      specifier: 1.25.0
-      version: 1.25.0
+      specifier: 1.26.2
+      version: 1.26.2
     '@storybook/addon-a11y':
       specifier: ^10.6.6
       version: 10.6.6
@@ -328,7 +328,7 @@ importers:
         version: link:../sdk
       '@nvidia/foundations-react-core':
         specifier: 'catalog:'
-        version: 1.25.0(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
+        version: 1.26.2(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
       '@opentelemetry/api-logs':
         specifier: ^0.219.0
         version: 0.219.0
@@ -588,7 +588,7 @@ importers:
         version: link:../sdk
       '@nvidia/foundations-react-core':
         specifier: 'catalog:'
-        version: 1.25.0(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
+        version: 1.26.2(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
       '@tanstack/react-query':
         specifier: 'catalog:'
         version: 5.90.21(react@19.2.7)
@@ -667,7 +667,7 @@ importers:
         version: link:../sdk
       '@nvidia/foundations-react-core':
         specifier: 'catalog:'
-        version: 1.25.0(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
+        version: 1.26.2(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
       '@opentelemetry/api':
         specifier: ^1.9.1
         version: 1.9.1
@@ -797,10 +797,10 @@ importers:
         version: link:../testing
       '@nvidia/foundations-css':
         specifier: 'catalog:'
-        version: 1.25.0
+        version: 1.26.2
       '@nvidia/foundations-tailwind-plugin':
         specifier: 'catalog:'
-        version: 1.25.0
+        version: 1.26.2
       '@playwright/test':
         specifier: ^1.57.0
         version: 1.58.2
@@ -1824,19 +1824,19 @@ packages:
       '@emnapi/core': ^1.7.1 || 2.0.0-beta.2 || 2.0.0-beta.3
       '@emnapi/runtime': ^1.7.1 || 2.0.0-beta.2 || 2.0.0-beta.3
 
-  '@nvidia/foundations-css@1.25.0':
-    resolution: {integrity: sha512-xBv2P4KqVvm3ZEFYoGK8vOeAoyLwyt1FE3WfHOP80CLZeR5+bzrETNKR9ThKpSHMRoCST6xdE1PuzZq2fHxj3Q==}
+  '@nvidia/foundations-css@1.26.2':
+    resolution: {integrity: sha512-SDDpy5ZvTthx5R0spGRJHPp1IzVUiOox3Fo7arqB6vXv8tvDb1aUOO9daDm6F3G31IqVkw9Y+PypzzPXyopqSw==}
     hasBin: true
 
-  '@nvidia/foundations-react-core@1.25.0':
-    resolution: {integrity: sha512-FslpEIiCN22DSy3MEnQrpSDZs3B6e3J28lltYrTi9TGuXXd1oNNm5H9ZLZdxhSVSqzavlCRng27F+Y8tJEfy3A==}
+  '@nvidia/foundations-react-core@1.26.2':
+    resolution: {integrity: sha512-ew56LlhEj+oxF4i9Xn7fWjqBGFu4M/kmL3MEk9SDpXeKsKB9AIlSmF452nYLdUfQup0y2jMxnlSiRju5f4vZTg==}
     hasBin: true
     peerDependencies:
       react: ^18.0.0 || ^19.0.0
       react-dom: ^18.0.0 || ^19.0.0
 
-  '@nvidia/foundations-tailwind-plugin@1.25.0':
-    resolution: {integrity: sha512-WqMS+mfJhIsh+uPBzDGsTVO2hR+KykOmLvxCdcHWx1/Ejs8rxz8v8RtWyjGPgfXlZo0De7Wr+Eoiu1YSowshlA==}
+  '@nvidia/foundations-tailwind-plugin@1.26.2':
+    resolution: {integrity: sha512-TcV4vNYSoXJBw9eg5dZ5DNth4W/2NjP8ApbBV/TgeY2nRPCLqjQxmmQKb6hdEjJ8SYdo8h5bGLurTS7y9V8/zQ==}
 
   '@nvidia/react-gui-icons@1.0.0':
     resolution: {integrity: sha512-8RLlb+rgufv3HRUOSykgF8CDt/5Btftmx4r8S+soawrzgYgprvOVTO20Q/31mbaP2wAyEWavaG2G6JQNKtz4Fw==}
@@ -4999,9 +4999,6 @@ packages:
   blob-polyfill@9.0.20240710:
     resolution: {integrity: sha512-DPUO/EjNANCgSVg0geTy1vmUpu5hhp9tV2F7xUSTUd1jwe4XpwupGB+lt5PhVUqpqAk+zK1etqp6Pl/HVf71Ug==}
 
-  boolbase@1.0.0:
-    resolution: {integrity: sha512-JZOSA7Mo9sNGB8+UjSgzdLtokWAky1zbztM3WRLCbZ70/3cTANmQmOdR7y2g+J0e2WXywy1yS468tY+IruqEww==}
-
   brace-expansion@1.1.18:
     resolution: {integrity: sha512-Edep/X9fGqVNmzKBVsDYIOtD+z1tuezV70LBjdCst9Tqu76lsnvRiZ6oTic1n+/BIwX6QDGAO94PN4N2SADvtw==}
 
@@ -5195,16 +5192,9 @@ packages:
     resolution: {integrity: sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA==}
     engines: {node: '>= 8'}
 
-  css-select@5.2.2:
-    resolution: {integrity: sha512-TizTzUddG/xYLA3NXodFM0fSbNizXjOKhqiQQwvhlspadZokn1KDy0NZFS0wuEubIYAV5/c1/lAr0TaaFXEXzw==}
-
   css-tree@3.2.1:
     resolution: {integrity: sha512-X7sjQzceUhu1u7Y/ylrRZFU2FS6LRiFVp6rKLPg23y3x3c3DOKAwuXGDp+PAGjh6CSnCjYeAul8pcT8bAl+lSA==}
     engines: {node: ^10 || ^12.20.0 || ^14.13.0 || >=15.0.0}
-
-  css-what@6.2.2:
-    resolution: {integrity: sha512-u/O3vwbptzhMs3L1fQE82ZSLHQQfto5gyZzwteVIEyeaY5Fc7R4dapF/BvRoSYFeqfBk4m0V1Vafq5Pjv25wvA==}
-    engines: {node: '>= 6'}
 
   css.escape@1.5.1:
     resolution: {integrity: sha512-YUifsXXuknHlUsmlgyY0PKzgPOr7/FjCePfHNt0jxm83wHZi44VDMQ7/fGNkjY3/jV1MC+1CmZbaHzugyeRtpg==}
@@ -5382,19 +5372,6 @@ packages:
 
   dom-helpers@5.2.1:
     resolution: {integrity: sha512-nRCa7CK3VTrM2NmGkIy4cbK7IZlgBE/PYMn55rrXefr5xXDP0LdtfPnblFDoVdcAfslJ7or6iqAUnx0CCGIWQA==}
-
-  dom-serializer@2.0.0:
-    resolution: {integrity: sha512-wIkAryiqt/nV5EQKqQpo3SToSOV9J0DnbJqwK7Wv/Trc92zIAYZ4FlMu+JPFW1DfGFt81ZTCGgDEabffXeLyJg==}
-
-  domelementtype@2.3.0:
-    resolution: {integrity: sha512-OLETBj6w0OsagBwdXnPdN0cnMfF9opN69co+7ZrbfPGrdpPVNBUj02spi6B1N7wChLQiPn4CSH/zJvXw56gmHw==}
-
-  domhandler@5.0.3:
-    resolution: {integrity: sha512-cgwlv/1iFQiFnU96XXgROh8xTeetsnJiDsTc7TYCLFd9+/WNkIqPTxiM/8pSd8VIrhXGTf1Ny1q1hquVqDJB5w==}
-    engines: {node: '>= 4'}
-
-  domutils@3.2.2:
-    resolution: {integrity: sha512-6kZKyUajlDuqlHKVX1w7gyslj9MPIXzIFiz/rGu35uC1wMi+kMhQwGhl4lt9unC9Vb9INnY9Z3/ZA3+FhASLaw==}
 
   dot-case@3.0.4:
     resolution: {integrity: sha512-Kv5nKlh6yRrdrGvxeJ2e5y2eRUpkUosIW4A2AS38zwSz27zu7ufDwQPi5Jhs3XAlGNetl3bmnGhQsMtkKJnj3w==}
@@ -5930,10 +5907,6 @@ packages:
 
   hast-util-whitespace@3.0.0:
     resolution: {integrity: sha512-88JUN06ipLwsnv+dVn+OIYOvAuvBMy/Qoi6O7mQHxdPXpjy+Cd6xRkWwux7DKO+4sYILtLBRIKgsdpS2gQc7qw==}
-
-  he@1.2.0:
-    resolution: {integrity: sha512-F/1DnUGPopORZi0ni+CvrCgHQ5FyEAHRLSApuYWMmrbSwoN2Mn/7k+Gl38gJnR7yyDZk6WLXwiGod1JOWNDKGw==}
-    hasBin: true
 
   headers-polyfill@4.0.3:
     resolution: {integrity: sha512-IScLbePpkvO846sIwOtOTDjutRMWdXdJmXdMvk6gCBHxFO8d+QKOQedyZSxFTTFYRSmlgSTDtXqqq4pcenBXLQ==}
@@ -6771,9 +6744,6 @@ packages:
       encoding:
         optional: true
 
-  node-html-parser@7.1.0:
-    resolution: {integrity: sha512-iJo8b2uYGT40Y8BTyy5ufL6IVbN8rbm/1QK2xffXU/1a/v3AAa0d1YAoqBNYqaS4R/HajkWIpIfdE6KcyFh1AQ==}
-
   node-releases@2.0.54:
     resolution: {integrity: sha512-YHs7BmmcsdAI5Ozuf8JZo6PT0mv2GIWC9vMfvUC3dp65M8hn7Ux8CPL+2oBI7juNuj9d0ndhTcznq2ODBps9cQ==}
     engines: {node: '>=18'}
@@ -6781,9 +6751,6 @@ packages:
   npm-run-path@6.0.0:
     resolution: {integrity: sha512-9qny7Z9DsQU8Ou39ERsPU4OZQlSTP47ShQzuKZ6PRXpYLtIFgl/DEBYEXKlvcEa+9tHVcK8CF81Y2V72qaZhWA==}
     engines: {node: '>=18'}
-
-  nth-check@2.1.1:
-    resolution: {integrity: sha512-lqjrjmaOoAnWfMmBPL+XNnynZh2+swxiX3WUE0s4yEHI6m+AwrK2UZOimIRl3X/4QctVqS8AiZjFqyOGrMXb/w==}
 
   object-assign@4.1.1:
     resolution: {integrity: sha512-rJgTQnkUnH1sFw8yT6VSU3zD3sWmu6sZhIseY8VX+GRu3P6F7Fu+JNDoXfklElbLJSnc3FUQHVe4cU5hj+BcUg==}
@@ -9285,9 +9252,9 @@ snapshots:
       '@tybys/wasm-util': 0.10.4
     optional: true
 
-  '@nvidia/foundations-css@1.25.0': {}
+  '@nvidia/foundations-css@1.26.2': {}
 
-  '@nvidia/foundations-react-core@1.25.0(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)':
+  '@nvidia/foundations-react-core@1.26.2(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)':
     dependencies:
       '@date-fns/tz': 1.4.1
       '@radix-ui/react-primitive': 2.1.4(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
@@ -9301,7 +9268,6 @@ snapshots:
       '@shikijs/types': 4.1.0
       class-variance-authority: 0.7.1
       date-fns: 4.1.0
-      node-html-parser: 7.1.0
       react: 19.2.7
       react-compiler-runtime: 1.0.0(react@19.2.7)
       react-day-picker: 9.14.0(react@19.2.7)
@@ -9310,9 +9276,9 @@ snapshots:
       - '@types/react'
       - '@types/react-dom'
 
-  '@nvidia/foundations-tailwind-plugin@1.25.0':
+  '@nvidia/foundations-tailwind-plugin@1.26.2':
     dependencies:
-      '@nvidia/foundations-css': 1.25.0
+      '@nvidia/foundations-css': 1.26.2
 
   '@nvidia/react-gui-icons@1.0.0(react-dom@19.2.7(react@19.2.7))(react@19.2.7)':
     dependencies:
@@ -12206,8 +12172,6 @@ snapshots:
 
   blob-polyfill@9.0.20240710: {}
 
-  boolbase@1.0.0: {}
-
   brace-expansion@1.1.18:
     dependencies:
       balanced-match: 1.0.2
@@ -12399,20 +12363,10 @@ snapshots:
       shebang-command: 2.0.0
       which: 2.0.2
 
-  css-select@5.2.2:
-    dependencies:
-      boolbase: 1.0.0
-      css-what: 6.2.2
-      domhandler: 5.0.3
-      domutils: 3.2.2
-      nth-check: 2.1.1
-
   css-tree@3.2.1:
     dependencies:
       mdn-data: 2.27.1
       source-map-js: 1.2.1
-
-  css-what@6.2.2: {}
 
   css.escape@1.5.1: {}
 
@@ -12576,24 +12530,6 @@ snapshots:
     dependencies:
       '@babel/runtime': 7.29.7
       csstype: 3.2.3
-
-  dom-serializer@2.0.0:
-    dependencies:
-      domelementtype: 2.3.0
-      domhandler: 5.0.3
-      entities: 4.5.0
-
-  domelementtype@2.3.0: {}
-
-  domhandler@5.0.3:
-    dependencies:
-      domelementtype: 2.3.0
-
-  domutils@3.2.2:
-    dependencies:
-      dom-serializer: 2.0.0
-      domelementtype: 2.3.0
-      domhandler: 5.0.3
 
   dot-case@3.0.4:
     dependencies:
@@ -13313,8 +13249,6 @@ snapshots:
   hast-util-whitespace@3.0.0:
     dependencies:
       '@types/hast': 3.0.4
-
-  he@1.2.0: {}
 
   headers-polyfill@4.0.3: {}
 
@@ -14369,21 +14303,12 @@ snapshots:
     dependencies:
       whatwg-url: 5.0.0
 
-  node-html-parser@7.1.0:
-    dependencies:
-      css-select: 5.2.2
-      he: 1.2.0
-
   node-releases@2.0.54: {}
 
   npm-run-path@6.0.0:
     dependencies:
       path-key: 4.0.0
       unicorn-magic: 0.3.0
-
-  nth-check@2.1.1:
-    dependencies:
-      boolbase: 1.0.0
 
   object-assign@4.1.1: {}
 
