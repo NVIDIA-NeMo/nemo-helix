@@ -336,7 +336,16 @@ export const AgentDetailRoute: FC = () => {
                 deployments={agentDeployments}
                 selected={selectedDeployment}
                 canCreate={!!agentName && !isDeploying && !isAgentPending}
-                onSelect={setSelectedDeploymentName}
+                onSelect={(name) => {
+                  setSelectedDeploymentName(name);
+                  setSearchParams(
+                    (prev) => {
+                      prev.delete('page');
+                      return prev;
+                    },
+                    { replace: true }
+                  );
+                }}
                 onCreate={onDeploy}
               />
             )}
@@ -452,6 +461,7 @@ export const AgentDetailRoute: FC = () => {
             <TracesTab
               workspace={workspace}
               agentName={agentName}
+              deployment={selectedDeployment}
               onImportTraces={() => setImportTracesOpen(true)}
             />
           </TabsContent>
