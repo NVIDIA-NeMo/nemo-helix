@@ -5,9 +5,10 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 from sandboxed_gym.config import K8S_LABEL_VALUE_RE, EpisodeBrokerConfig
 from sandboxed_gym.host.models import (
@@ -28,6 +29,7 @@ class SandboxedGymServeConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     job_id: str = DEFAULT_JOB_ID
+    start_not_after: AwareDatetime | None = Field(default=None, exclude_if=lambda value: value is None)
     host_provider: str = "opensandbox"
     environment_path: str | None = None
     environment_offline: bool = False
@@ -45,6 +47,10 @@ class SandboxedGymServeConfig(BaseModel):
     policy_base_urls: tuple[str, ...] = ()
     rollout_auth_token: str | None = Field(default=None, repr=False)
     serve_mode: Literal["orchestrator", "host-urls"] = "orchestrator"
+
+    def require_start_window(self) -> None:
+        if self.start_not_after is not None and datetime.now(UTC) > self.start_not_after:
+            raise TimeoutError("Gym host creation blocked by start_not_after")
 
     @field_validator("job_id", mode="before")
     @classmethod

@@ -341,3 +341,17 @@ def test_the_bootstrap_timeout_bounds_the_health_wait_and_not_the_image_pull(
     SandboxedGymOrchestrator().start(cfg, broker=_fake_broker()).shutdown()
 
     assert seen == {"pull": expected_pull_s, "health": expected_health_s}
+
+
+def test_host_creation_rechecks_cutoff_after_broker_start(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    provider = MagicMock(create_host=AsyncMock())
+    monkeypatch.setattr(orchestrator_module, "get_host_provider", lambda *args: provider)
+    injected = _fake_broker()
+    check = MagicMock(side_effect=[None, TimeoutError("start_not_after")])
+    monkeypatch.setattr(SandboxedGymServeConfig, "require_start_window", lambda self: check())
+    with pytest.raises(TimeoutError, match="start_not_after"):
+        SandboxedGymOrchestrator().start(_minimal_cfg(), broker=injected)
+    provider.create_host.assert_not_called()
+    injected.shutdown.assert_called_once()

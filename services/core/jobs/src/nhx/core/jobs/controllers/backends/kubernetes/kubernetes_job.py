@@ -311,6 +311,7 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
         job_spec = client.V1JobSpec(
             template=pod_template,
             backoff_limit=0,  # Don't restart failed jobs
+            pod_replacement_policy=self._execution_profile_config.pod_replacement_policy,
             ttl_seconds_after_finished=self._execution_profile_config.ttl_seconds_after_finished,
         )
 
