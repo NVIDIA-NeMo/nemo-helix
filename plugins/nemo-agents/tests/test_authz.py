@@ -68,9 +68,19 @@ def test_crud_binding_agent_reads_allow_task_service_principals() -> None:
 
 def test_crud_binding_agent_writes_stay_principal_only() -> None:
     contrib = _contribution()
-    for path, method in ((f"{_BASE}/agents", "post"), (f"{_BASE}/agents/{{name}}", "delete")):
+    for path, method in (
+        (f"{_BASE}/agents", "post"),
+        (f"{_BASE}/agents/{{name}}", "patch"),
+        (f"{_BASE}/agents/{{name}}", "delete"),
+    ):
         binding = contrib.endpoints[path][method]
         assert binding.callers == ["principal"], (path, method)
+
+
+def test_crud_binding_agent_update() -> None:
+    binding = _contribution().endpoints[f"{_BASE}/agents/{{name}}"]["patch"]
+    assert binding.permissions == ["agents.agents.read", "agents.agents.update"]
+    assert binding.scopes == ["agents:write", "platform:write"]
 
 
 def test_skill_bindings() -> None:

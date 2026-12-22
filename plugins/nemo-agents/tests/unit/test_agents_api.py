@@ -12,14 +12,16 @@ would: ``/apis/agents``.  This means full URLs match production paths.
 
 from __future__ import annotations
 
+import copy
 from datetime import datetime, timezone
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from nemo_agents_plugin.agent_config_formats import validate_agent_config
 from nemo_agents_plugin.api.v2 import agents as agents_router_module
 from nemo_agents_plugin.api.v2.dependencies import get_entity_client, get_files_client
 from nemo_agents_plugin.entities import (
@@ -29,6 +31,7 @@ from nemo_agents_plugin.entities import (
     AgentDeployment,
     DeploymentStatus,
 )
+from nemo_helix_plugin.agents.types import PluginManagedAgentSpec
 from nemo_helix_plugin.client.errors import BadRequestError, InternalServerError, NotFoundError, PermissionDeniedError
 from nemo_helix_plugin.entity_client import (
     NemoEntityConflictError,
@@ -675,6 +678,175 @@ def _make_deployment(
     status: DeploymentStatus = "running",
 ) -> AgentDeployment:
     return AgentDeployment(name=name, workspace=workspace, agent=agent, status=status)
+
+
+class TestUpdateAgent:
+    URL = "/apis/agents/v2/workspaces/default/agents/fabric-agent"
+
+    @pytest.fixture
+    def agent(self, mock_entity_client: AsyncMock) -> Agent:
+        agent = _make_agent(
+            "fabric-agent",
+            description="original",
+            config=validate_agent_config(NEMO_AGENTS_SPEC_CONFIG_FORMAT, _fabric_agent_config()),
+            config_format=NEMO_AGENTS_SPEC_CONFIG_FORMAT,
+        )
+        mock_entity_client.get = AsyncMock(return_value=agent)
+        mock_entity_client.update = AsyncMock(side_effect=lambda entity: entity)
+        return agent
+
+    def test_updates_model_and_system_prompt_only(
+        self, client: TestClient, mock_entity_client: AsyncMock, agent: Agent
+    ) -> None:
+        resp = client.patch(
+            self.URL,
+            json={
+                "config": {
+                    "models": {"default": {"model": "default/new-model"}},
+                    "instructions": {"system": {"content": "Be brief."}},
+                }
+            },
+        )
+
+        assert resp.status_code == 200
+        saved: Agent = mock_entity_client.update.call_args.args[0]
+        assert saved.id == agent.id
+        assert saved.description == "original"
+        expected = copy.deepcopy(agent.config)
+        expected["models"]["default"]["model"] = "default/new-model"
+        expected["instructions"] = {"system": {"content": "Be brief.", "mode": "replace"}}
+        assert saved.config == expected
+        assert resp.json()["config"] == expected
+
+    def test_null_removes_a_config_key(self, client: TestClient, mock_entity_client: AsyncMock, agent: Agent) -> None:
+        agent.config["instructions"] = {"system": {"content": "Be brief.", "mode": "replace"}}
+
+        resp = client.patch(self.URL, json={"config": {"instructions": None}})
+
+        assert resp.status_code == 200
+        assert "instructions" not in mock_entity_client.update.call_args.args[0].config
+
+    def test_replaces_metadata_and_clears_nullable_fields(
+        self, client: TestClient, mock_entity_client: AsyncMock, agent: Agent
+    ) -> None:
+        agent.labels = {"team": "support"}
+        agent.default_input = "hello"
+
+        resp = client.patch(self.URL, json={"description": "new", "labels": {"tier": "gold"}, "default_input": None})
+
+        assert resp.status_code == 200
+        saved: Agent = mock_entity_client.update.call_args.args[0]
+        assert (saved.description, saved.labels, saved.default_input) == ("new", {"tier": "gold"}, None)
+        assert saved.config == agent.config
+
+    @pytest.mark.parametrize(
+        ("body", "status", "detail"),
+        [
+            pytest.param({"config": {"default_harness": "missing"}}, 400, "default_harness must", id="invalid-config"),
+            pytest.param({"config": {"bogus": 1}}, 400, "Invalid agent config", id="unknown-config-key"),
+            pytest.param(
+                {"config": {"config_format": NAT_WORKFLOW_CONFIG_FORMAT}}, 400, "cannot be changed", id="format"
+            ),
+            pytest.param({"context_schema": {"type": "objekt"}}, 400, "not a valid JSON Schema", id="bad-schema"),
+            pytest.param({"context_schema": {"type": "object"}}, 400, "does not read", id="context-unaware-harness"),
+            pytest.param({"post_run_actions": ["acme.missing"]}, 400, "acme.missing", id="unknown-action"),
+            pytest.param({"name": "renamed"}, 422, "extra_forbidden", id="rename"),
+            pytest.param({"config": None}, 422, "dict_type", id="null-config"),
+        ],
+    )
+    def test_rejects_invalid_updates(
+        self,
+        client: TestClient,
+        mock_entity_client: AsyncMock,
+        agent: Agent,
+        body: dict[str, Any],
+        status: int,
+        detail: str,
+    ) -> None:
+        resp = client.patch(self.URL, json=body)
+
+        assert resp.status_code == status
+        assert detail in resp.text
+        mock_entity_client.update.assert_not_called()
+
+    def test_config_change_rechecks_the_stored_context_schema(
+        self, client: TestClient, mock_entity_client: AsyncMock, agent: Agent
+    ) -> None:
+        agent.context_schema = {"type": "object"}
+
+        resp = client.patch(self.URL, json={"config": {"harnesses": {"hermes": {"kind": "hermes"}}}})
+
+        assert resp.status_code == 400
+        assert "does not read" in resp.json()["detail"]
+        mock_entity_client.update.assert_not_called()
+
+    def test_plugin_managed_agent_rejects_derived_fields(
+        self, client: TestClient, mock_entity_client: AsyncMock, agent: Agent
+    ) -> None:
+        agent.plugin_managed_agent = PluginManagedAgentSpec(type="acme.analyst")
+
+        resp = client.patch(self.URL, json={"config": {"models": None}})
+
+        assert resp.status_code == 400
+        assert "plugin-managed" in resp.json()["detail"]
+        mock_entity_client.update.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("error", "status"),
+        [
+            pytest.param(NemoEntityNotFoundError("gone"), 404, id="deleted"),
+            pytest.param(NemoEntityConflictError("changed"), 409, id="concurrent-update"),
+            pytest.param(RuntimeError("db down"), 500, id="server-error"),
+        ],
+    )
+    def test_store_errors(
+        self, client: TestClient, mock_entity_client: AsyncMock, agent: Agent, error: Exception, status: int
+    ) -> None:
+        mock_entity_client.update = AsyncMock(side_effect=error)
+
+        assert client.patch(self.URL, json={"description": "new"}).status_code == status
+
+    def test_redeploy_in_progress_returns_409(
+        self, client: TestClient, mock_entity_client: AsyncMock, agent: Agent, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        lock = AsyncMock(side_effect=HTTPException(status_code=409, detail="A redeploy is already in progress"))
+        monkeypatch.setattr(agents_router_module, "require_redeploy_lock", lock)
+
+        assert client.patch(self.URL, json={"description": "new"}).status_code == 409
+        mock_entity_client.update.assert_not_called()
+
+    def test_redeploy_starting_during_validation_returns_409(
+        self,
+        client: TestClient,
+        mock_entity_client: AsyncMock,
+        mock_files_client: AsyncMock,
+        agent: Agent,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        lock = AsyncMock()
+        monkeypatch.setattr(agents_router_module, "require_redeploy_lock", lock)
+
+        def start_redeploy(**_: Any) -> MagicMock:
+            lock.side_effect = HTTPException(status_code=409, detail="A redeploy is already in progress")
+            return MagicMock()
+
+        mock_files_client.get_fileset.side_effect = start_redeploy
+
+        resp = client.patch(self.URL, json={"reference": {"fileset": "default/source"}})
+
+        assert resp.status_code == 409
+        mock_files_client.get_fileset.assert_awaited_once()
+        mock_entity_client.update.assert_not_called()
+
+    def test_replaces_and_clears_reference(
+        self, client: TestClient, mock_entity_client: AsyncMock, agent: Agent
+    ) -> None:
+        for reference, expected in (({"fileset": "source"}, "default/source"), (None, None)):
+            resp = client.patch(self.URL, json={"reference": reference})
+
+            assert resp.status_code == 200, resp.text
+            saved = mock_entity_client.update.call_args.args[0].reference
+            assert (saved.fileset if saved else None) == expected
 
 
 class TestDeleteAgent:

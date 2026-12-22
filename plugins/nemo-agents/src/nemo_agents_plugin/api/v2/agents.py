@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Agent CRUD routes — POST/GET/LIST/DELETE for Agent entities.
+"""Agent CRUD routes — POST/GET/LIST/PATCH/DELETE for Agent entities.
 
 All routes are mounted at ``/apis/agents/v2/workspaces/{workspace}/agents``
 by the platform (``/apis/agents`` prefix from the platform + ``/v2/workspaces/{workspace}``
@@ -43,8 +43,10 @@ from nemo_agents_plugin.schema import (
     AgentFilter,
     AgentPage,
     RegisterAgentRequest,
+    UpdateAgentRequest,
 )
-from nemo_helix_plugin.agents.types import ReferenceConfig
+from nemo_agents_plugin.utils import apply_merge_patch
+from nemo_helix_plugin.agents.types import DERIVED_FROM_TYPE_FIELDS, ReferenceConfig
 from nemo_helix_plugin.agents.validation import resolve_agent_fileset
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
 from nemo_helix_plugin.api.parsed_filter import ParsedFilter, make_filter_dep
@@ -347,6 +349,94 @@ async def _derive_agents(agents: list[Agent]) -> list[Agent]:
         return agents
     # Off the event loop: loading a type may scan installed adapter manifests.
     return await asyncio.to_thread(lambda: [derive_agent(agent) for agent in agents])
+
+
+@router.patch("/agents/{name}", response_model=Agent, tags=["Agents"])
+@scope.write
+@path_rule(
+    callers=[CallerKind.PRINCIPAL],
+    permissions=[AgentPerms.READ, AgentPerms.UPDATE],
+)
+async def update_agent(
+    workspace: str,
+    name: str,
+    body: UpdateAgentRequest,
+    entity_client: NemoEntitiesClient = Depends(get_entity_client),
+    files_client: AsyncFilesClient = Depends(get_files_client),
+) -> Agent:
+    """Update an agent, keeping every field the request omits.
+
+    ``config`` is a JSON merge patch: send only the keys to change, and null to
+    remove one. Other fields are replaced. Existing deployments keep the config
+    they were created with; create a new deployment to apply a change. Execute
+    and package jobs also keep theirs, but optimize jobs read the agent when
+    they start.
+    """
+    try:
+        agent = await entity_client.get(Agent, name=name, workspace=workspace)
+        changes = await _agent_changes(agent, body, files_client)
+        await require_redeploy_lock(entity_client, workspace, name, None)
+        saved = await entity_client.update(agent.model_copy(update=changes))
+    except NemoEntityNotFoundError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Agent '{name}' not found in workspace '{workspace}'.",
+        ) from exc
+    except NemoEntityConflictError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Agent '{name}' was modified by another request in workspace '{workspace}'. "
+                "Refresh the agent and try again."
+            ),
+        ) from exc
+    except NemoEntityValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (HTTPException, *CLIENT_ERRORS):
+        raise
+    except Exception as exc:
+        logger.exception("Failed to update agent '%s'", sanitize_for_log(name))
+        raise HTTPException(status_code=500, detail="Failed to update agent.") from exc
+    return (await _derive_agents([saved]))[0]
+
+
+async def _agent_changes(agent: Agent, body: UpdateAgentRequest, files_client: AsyncFilesClient) -> dict[str, Any]:
+    """Return the validated new value of each field *body* sets."""
+    changes = {field: getattr(body, field) for field in body.model_fields_set}
+    if agent.plugin_managed_agent is not None:
+        derived = sorted(changes.keys() & DERIVED_FROM_TYPE_FIELDS)
+        if derived:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Cannot update {', '.join(derived)}: agent '{agent.name}' is plugin-managed, "
+                    f"and its type {agent.plugin_managed_agent.type!r} supplies these fields."
+                ),
+            )
+    try:
+        if "config" in changes:
+            changes["config"] = _patch_config(agent, body.config)
+        if "post_run_actions" in changes:
+            validate_post_run_action_kinds(body.post_run_actions)
+        if body.context_schema is not None:
+            check_context_schema(body.context_schema)
+        context_schema = changes.get("context_schema", agent.context_schema)
+        if context_schema is not None and changes.keys() & {"config", "context_schema"}:
+            _check_adapter_reads_context(agent.config_format, changes.get("config", agent.config))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if "reference" in changes:
+        changes["reference"] = await _resolve_agent_reference(
+            body.reference, workspace=agent.workspace, files_client=files_client
+        )
+    return changes
+
+
+def _patch_config(agent: Agent, patch: dict[str, Any]) -> dict[str, Any]:
+    config = apply_merge_patch(agent.config, patch)
+    if config.get("config_format", agent.config_format) != agent.config_format:
+        raise ValueError(f"config_format cannot be changed from {agent.config_format!r}; register a new agent instead.")
+    return validate_agent_config(agent.config_format, config)
 
 
 @router.delete("/agents/{name}", status_code=204, tags=["Agents"])
