@@ -94,6 +94,7 @@ from nemo_evals.jobs.gateway_models import (
     sandbox_agent_channel,
     trust_the_gateway_ca,
 )
+from nemo_evals.jobs.gym_credentials import GymGatewayAccess, gym_gateway_access
 from nemo_evals.jobs.gym_sandbox import (
     SandboxUnavailableError,
     has_staged_environment,
@@ -723,6 +724,7 @@ class _AgentEvalJobBase(NemoJob):
         trial_issuer: TrialCredentialIssuer | None = None,
         trial_progress: Callable[[HarborRuntimeConfig], HarborJobScope | None] | None = None,
         gym_progress: RolloutProgress | None = None,
+        gym_gateway: GymGatewayAccess | None = None,
         fabric_progress: TrialProgressListener | None = None,
     ) -> tuple[AgentEvalTarget | None, str | dict[str, Any] | None, RunConfigOnline | RunConfigOnlineModel | None]:
         """Resolve a target spec to ``(runtime target, prompt_template, params)`` for the SDK run config.
@@ -757,7 +759,11 @@ class _AgentEvalJobBase(NemoJob):
             )
             return fabric_runtime, None, None
         if isinstance(target, GymRunnerTarget):
-            return gym_runtime_target(target, ctx, progress=gym_progress), None, None
+            return (
+                gym_runtime_target(target, ctx, progress=gym_progress, gateway=gym_gateway),
+                None,
+                None,
+            )
         if isinstance(target, HarborRunnerTarget):
             target = upgrade_registered_agent_config(target)
             agent_kwargs = dict(target.agent_kwargs)
@@ -878,7 +884,12 @@ class _AgentEvalJobBase(NemoJob):
         run_id = self._run_id() or f"agent-eval-{datetime.now(UTC):%Y%m%d%H%M%S}-{uuid.uuid4().hex[:8]}"
         trial_issuer = _trial_credential_issuer(spec, ctx, platform_client, async_client, run_id)
         trial_counter = TrialCounter(status_details_writer(ctx, async_client))
-        with proxy as fabric_gateway_origin:
+        gym_access = (
+            gym_gateway_access(platform_client, spec.target, run_id=run_id)
+            if isinstance(spec.target, GymRunnerTarget) and spec.target.gateway_model is not None
+            else nullcontext(None)
+        )
+        with proxy as fabric_gateway_origin, gym_access as gym_gateway:
             target, prompt_template, params = self._resolve_target(
                 spec.target,
                 ctx,
@@ -895,6 +906,7 @@ class _AgentEvalJobBase(NemoJob):
                     if isinstance(spec.target, GymRunnerTarget)
                     else None
                 ),
+                gym_gateway=gym_gateway,
                 fabric_progress=trial_counter if isinstance(spec.target, FabricRunnerTarget) else None,
             )
             bundle_dir = ctx.storage.persistent / AGENT_BUNDLE_DIR

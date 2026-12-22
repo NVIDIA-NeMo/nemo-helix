@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext
 from importlib.metadata import version
@@ -54,7 +55,9 @@ from nemo_evals.jobs.agent_spec import (
     Target,
 )
 from nemo_evals.jobs.attempt_tasks import TASKS_DIGEST_KEY, TASKS_FROM_ATTEMPT, TASKS_FROM_KEY, frozen_tasks_digest
+from nemo_evals.jobs.gateway_agents import GATEWAY_PLACEHOLDER_KEY
 from nemo_evals.jobs.gateway_models import TrialRoute
+from nemo_evals.jobs.gym_credentials import GymGatewayAccess
 from nemo_evals.jobs.gym_sandbox import (
     GYM_SANDBOX_PLAN_ENVVAR,
     SandboxPlan,
@@ -584,8 +587,17 @@ def test_cli_agent_evaluate_forwards_result_ignore_patterns(tmp_path: Path, mock
     assert submitted_spec["result_ignore_patterns"] == spec.result_ignore_patterns
 
 
-def _run_sandboxed_gym_job(ctx: JobContext, mocker: MockerFixture) -> Path:
-    """Run a one-task sandboxed Gym job with the host call faked; return the downloaded artifact."""
+def _run_sandboxed_gym_job(
+    ctx: JobContext,
+    mocker: MockerFixture,
+    *,
+    gateway_model: ModelRef | None = None,
+    on_resolve: Callable[[dict[str, Any]], None] | None = None,
+) -> Path:
+    """Run a one-task sandboxed Gym job with the host call faked; return the downloaded artifact.
+
+    ``on_resolve`` sees the keyword arguments the job resolves its target with, while it resolves it.
+    """
 
     async def host(_runner: SandboxedGymAgentTaskRunner, examples: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return [
@@ -600,7 +612,13 @@ def _run_sandboxed_gym_job(ctx: JobContext, mocker: MockerFixture) -> Path:
 
     mocker.patch.object(SandboxedGymAgentTaskRunner, "_collect", autospec=True, side_effect=host)
     runner = SandboxedGymAgentTaskRunner(config=SandboxedGymRuntimeConfig(rollout_url="http://gym-host.example/run"))
-    mocker.patch.object(AgentEvalJob, "_resolve_target", return_value=(runner, None, None))
+
+    def resolve(*_args: object, **kwargs: Any) -> tuple[SandboxedGymAgentTaskRunner, None, None]:
+        if on_resolve is not None:
+            on_resolve(kwargs)
+        return runner, None, None
+
+    mocker.patch.object(AgentEvalJob, "_resolve_target", side_effect=resolve)
     task = ResolvedTask(
         id="task-1",
         spec=ResolvedEvaluatorTaskDefinition(
@@ -614,7 +632,9 @@ def _run_sandboxed_gym_job(ctx: JobContext, mocker: MockerFixture) -> Path:
     spec = AgentEvalSpec(
         tasks=[task],
         target=GymRunnerTarget(
-            source=GymAgentSource(component="simple_agent", config="simple_agent.yaml"), resources_server="mcqa"
+            source=GymAgentSource(component="simple_agent", config="simple_agent.yaml"),
+            resources_server="mcqa",
+            gateway_model=gateway_model,
         ),
     )
     AgentEvalJob().run(spec.model_dump(), ctx=ctx, client=_sync_sdk_with_identity())
@@ -652,6 +672,28 @@ def test_a_gym_job_counts_its_rollouts_in_its_status_details(tmp_path: Path, moc
     progress = resolve.call_args.kwargs["gym_progress"]
     assert isinstance(progress, GymTrialCounter)
     assert progress._reward_key == "reward"
+    assert resolve.call_args.kwargs["gym_gateway"] is None
+
+
+def test_a_gym_gateway_model_job_resolves_its_runner_while_its_key_is_live(
+    tmp_path: Path, mocker: MockerFixture
+) -> None:
+    mocker.patch(
+        "nemo_evals.jobs.gym_credentials.discover_nhx_config", return_value=SimpleNamespace(auth_enabled=False)
+    )
+    seen: dict[str, Any] = {}
+
+    def on_resolve(kwargs: dict[str, Any]) -> None:
+        gateway = kwargs["gym_gateway"]
+        seen["gateway"] = gateway
+        seen["key"] = os.environ.get(gateway.api_key_env)
+
+    _run_sandboxed_gym_job(_job_context(tmp_path), mocker, gateway_model=ModelRef("ws/my-model"), on_resolve=on_resolve)
+
+    gateway = seen["gateway"]
+    assert isinstance(gateway, GymGatewayAccess)
+    assert seen["key"] == GATEWAY_PLACEHOLDER_KEY
+    assert gateway.api_key_env not in os.environ
 
 
 async def test_an_agent_eval_job_counts_its_harbor_trials_without_listing_them(

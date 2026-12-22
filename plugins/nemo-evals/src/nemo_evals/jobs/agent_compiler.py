@@ -34,7 +34,12 @@ from nemo_evals.jobs.environment_stage import EnvironmentStageSpec
 from nemo_evals.jobs.fabric_harness_packages import fabric_harness_requirements
 from nemo_evals.jobs.gateway_models import add_gateway_key_placeholder
 from nemo_evals.jobs.gym_registered_agent_package import GymRegisteredAgentPackageSpec
-from nemo_evals.jobs.gym_sandbox import SandboxPlan, resolve_sandbox_plan, staged_environment_mount_path
+from nemo_evals.jobs.gym_sandbox import (
+    SandboxPlan,
+    SandboxUnavailableError,
+    resolve_sandbox_plan,
+    staged_environment_mount_path,
+)
 from nemo_evals.jobs.secret_env import GYM_SANDBOX_PLAN_ENVVAR, build_task_environment
 from nemo_helix_plugin.jobs.api_factory import (
     ContainerSpec,
@@ -238,12 +243,18 @@ def _sandbox_plan(spec: AgentEvalSpec, *, profile: str | None) -> SandboxPlan | 
     """Resolve the deployment-selected Gym sandbox plan once during compilation."""
     if not isinstance(spec.target, GymRunnerTarget):
         return None
-    return resolve_sandbox_plan(
+    plan = resolve_sandbox_plan(
         config,
         spec.target,
         sandbox_server_protocol=platform_config.sandbox_server_protocol,
         profile=profile,
     )
+    if plan is not None and spec.target.gateway_model is not None:
+        raise SandboxUnavailableError(
+            "`gateway_model` is not yet supported for sandboxed Gym execution; use a colocated execution profile "
+            "or configure `hydra_params` and `env_secrets` directly"
+        )
+    return plan
 
 
 def _environment(spec: AgentEvalSpec, *, sandbox_plan: SandboxPlan | None) -> list[EnvironmentVariable]:

@@ -66,6 +66,10 @@ class _EvalTarget(BaseModel):
         return None
 
 
+#: Gym's policy-server Hydra keys, which ``GymRunnerTarget.gateway_model`` sets.
+GYM_POLICY_HYDRA_KEYS = frozenset({"policy_base_url", "policy_model_name", "policy_api_key"})
+
+
 class ModelTarget(_EvalTarget):
     """Generate trials by calling a Model (OpenAI-compatible) endpoint.
 
@@ -768,6 +772,13 @@ class GymRunnerTarget(_EvalTarget):
         "Requires sandboxed Gym and the deployment's `sandbox_docker_profile`; a deployment without them "
         "refuses the job at submit.",
     )
+    gateway_model: ModelRef | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Platform model or VirtualModel served through the Inference Gateway for Gym's policy server "
+        "(`policy_*`). Configures `policy_base_url`, `policy_model_name`, and a per-job Inference Gateway key "
+        "automatically for colocated Gym runs; does not configure environment-specific judge servers.",
+    )
     hydra_params: GymHydraParams = Field(
         default_factory=dict,
         description=HYDRA_DESCRIPTION,
@@ -867,6 +878,21 @@ class GymRunnerTarget(_EvalTarget):
         overlap = sorted(set(self.env_vars) & set(self.env_secrets))
         if overlap:
             raise ValueError(f"{overlap} appear in both env_vars and env_secrets; name each variable once")
+        return self
+
+    @model_validator(mode="after")
+    def _validate_gateway_model(self) -> Self:
+        if self.gateway_model is None:
+            return self
+        if isinstance(self.source, RegisteredAgentSource):
+            raise ValueError(
+                "`gateway_model` cannot be combined with a registered `agent`; a registered agent uses its own model"
+            )
+        conflicting_hydra = sorted(GYM_POLICY_HYDRA_KEYS & set(self.hydra_params))
+        if conflicting_hydra:
+            raise ValueError(
+                f"{conflicting_hydra} in `hydra_params` conflict with `gateway_model`; remove them when setting `gateway_model`"
+            )
         return self
 
     @property

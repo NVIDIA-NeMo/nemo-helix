@@ -28,13 +28,23 @@ from nemo_agents_plugin.utils import get_base_url, get_internal_base_url
 from nemo_evals.gateway.middleware.closed_book import MIDDLEWARE_NAME as CLOSED_BOOK_MIDDLEWARE
 from nemo_evals.gateway.middleware.closed_book import ends_closed_book
 from nemo_evals.gateway.middleware.trial_recording import MIDDLEWARE_NAME, TrialRecordingConfig
-from nemo_evals.jobs.agent_spec import HarborRunnerTarget, RegisteredAgentSource, registered_agent_config
+from nemo_evals.jobs.agent_spec import (
+    GymRunnerTarget,
+    HarborRunnerTarget,
+    RegisteredAgentSource,
+    registered_agent_config,
+)
 from nemo_evals.jobs.gateway_agents import GATEWAY_PLACEHOLDER_KEY
 from nemo_evals.jobs.metric_resolution import HelixMetricModelResolver
 from nemo_evals.jobs.secret_env import SecretEnvError
 from nemo_evals.jobs.utils import run_with_isolated_async_client
 from nemo_evals.source_authorization import SourceReadAuthorizer, authorize_source_read
-from nemo_helix_plugin.auth import platform_auth_enabled
+from nemo_helix_plugin.auth import (
+    current_auth_context,
+    is_service_identity_id,
+    platform_access_keys_enabled,
+    platform_auth_enabled,
+)
 from nemo_helix_plugin.client.adapter import AsyncHelixClient, client_from_platform
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
 from nemo_helix_plugin.client.errors import NemoClientError, NotFoundError
@@ -63,12 +73,35 @@ async def check_gateway_model(
     async_sdk: AsyncHelixClient | None,
     authorize: SourceReadAuthorizer | None,
 ) -> None:
-    """Refuse a Harbor target whose gateway model is missing, unreadable by the caller, or uncallable.
+    """Refuse a Harbor or Gym target whose gateway model is missing, unreadable by the caller, or uncallable.
 
     Raises:
-        ValueError: No model or VirtualModel has the name, or platform auth is on and the agent has no key for
-            the gateway.
+        ValueError: No model or VirtualModel has the name, or platform auth is on and the target cannot
+            authenticate to the gateway.
     """
+    if isinstance(target, GymRunnerTarget):
+        if target.gateway_model is None:
+            return
+        if platform_auth_enabled():
+            if not platform_access_keys_enabled():
+                raise ValueError(
+                    "platform auth is on, so a Gym `gateway_model` requires Scoped Access Keys: "
+                    "enable `auth.access_keys.enabled` on the platform"
+                )
+            submitter = current_auth_context()
+            if submitter is not None and is_service_identity_id(
+                submitter.principal_on_behalf_of or submitter.principal_id
+            ):
+                raise ValueError(
+                    "a Gym `gateway_model` needs a per-job Scoped Access Key, which service accounts and platform "
+                    "services cannot mint: submit as a user, or set `policy_*` in `hydra_params` and the key in "
+                    "`env_secrets` instead"
+                )
+        if async_sdk is None:
+            raise ValueError("resolving a gateway model requires a platform client")
+        models_client = client_from_platform(async_sdk, AsyncModelsClient)
+        await HelixMetricModelResolver(models_client, authorize=authorize).resolve_model(target.gateway_model)
+        return
     if not isinstance(target, HarborRunnerTarget) or target.gateway_model is None:
         return
     env = target.gateway_agent_env
@@ -137,6 +170,17 @@ def agent_gateway_origin(*, sandboxed: bool, agent_channel: Sequence[str] = ()) 
     return urlunsplit(origin._replace(netloc=netloc))
 
 
+def gateway_model_openai_route(model: ModelRef, *, origin: str) -> tuple[str, str]:
+    """The OpenAI-compatible gateway route serving ``model``, and the model name a request to it sends."""
+    base, adapter = split_adapter_ref(model.root)
+    workspace, name = parse_workspace_name_ref(base, label="Gateway model")
+    if adapter is not None:
+        # An adapter has no route of its own: the gateway reads the composite id from the body and serves it
+        # through its base.
+        return workspace_openai_route_url(base_url=origin, workspace=workspace), model.root
+    return model_entity_route_openai_url(base_url=origin, workspace=workspace, name=name), name
+
+
 def point_agent_at_gateway_model(
     config: HarborRuntimeConfig, target: HarborRunnerTarget, origin: str
 ) -> HarborRuntimeConfig:
@@ -148,14 +192,7 @@ def point_agent_at_gateway_model(
     env = target.gateway_agent_env
     if target.gateway_model is None or env is None:
         return config
-    base, adapter = split_adapter_ref(target.gateway_model.root)
-    workspace, name = parse_workspace_name_ref(base, label="Gateway model")
-    # An adapter has no route of its own: the gateway reads the composite id from the body and serves it through its base.
-    route = (
-        workspace_openai_route_url(base_url=origin, workspace=workspace)
-        if adapter is not None
-        else model_entity_route_openai_url(base_url=origin, workspace=workspace, name=name)
-    ).removesuffix("/v1")
+    route = gateway_model_openai_route(target.gateway_model, origin=origin)[0].removesuffix("/v1")
     env_secrets = config.env_secrets
     if env.api_key_env not in env_secrets:
         env_secrets = {**env_secrets, env.api_key_env: SecretRef(GATEWAY_PLACEHOLDER_KEY)}

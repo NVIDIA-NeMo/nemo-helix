@@ -23,6 +23,7 @@ from starlette.requests import Request
 logger = logging.getLogger(__name__)
 
 _SERVICE_PRINCIPAL_PREFIX = "service:"
+_SERVICE_ACCOUNT_PRINCIPAL_PREFIX = "service-account:"
 
 #: Attributes platform services set on what they create, by service name: ``{service: {name: value}}``.
 ServiceAttributes = dict[str, dict[str, JsonValue]]
@@ -326,6 +327,21 @@ def platform_auth_enabled() -> bool:
         return False
 
 
+def platform_access_keys_enabled() -> bool:
+    """Return whether platform Scoped Access Keys are enabled.
+
+    Returns ``False`` outside the platform process or on config resolution failure,
+    matching :func:`platform_auth_enabled`.
+    """
+    try:
+        from nhx.common.config import get_auth_config
+
+        return bool(get_auth_config().access_keys.enabled)
+    except Exception:
+        logger.debug("Could not resolve auth config; assuming access keys disabled", exc_info=True)
+        return False
+
+
 async def verified_access_key_claims(token: str) -> dict[str, Any] | None:
     """The claims of ``token`` if it is a Scoped Access Key this platform signed and it hasn't expired.
 
@@ -380,13 +396,23 @@ def is_service_principal_id(principal_id: str) -> bool:
     return is_service_principal(principal_id)
 
 
+def is_service_identity_id(principal_id: str) -> bool:
+    """Return True for a Helix service principal or service account, neither of which may mint Scoped Access Keys."""
+    principal = principal_id.strip()
+    if principal.startswith(_SERVICE_ACCOUNT_PRINCIPAL_PREFIX):
+        return bool(principal.removeprefix(_SERVICE_ACCOUNT_PRINCIPAL_PREFIX).strip())
+    return is_service_principal_id(principal)
+
+
 __all__ = [
     "AuthContext",
     "RuntimeAuthClient",
     "current_auth_client",
     "current_auth_context",
     "inference_gateway_credential",
+    "is_service_identity_id",
     "is_service_principal_id",
+    "platform_access_keys_enabled",
     "platform_auth_enabled",
     "verified_access_key_claims",
 ]

@@ -114,7 +114,6 @@ class Sweep:
     pods: dict[str, PodSize]
     steps: tuple[Step, ...]
     image: str | None = None
-    internal_base_url: str | None = None
     mock_prefix: str = _DEFAULT_MOCK_PREFIX
 
     def step(self, step_id: str) -> Step:
@@ -326,7 +325,6 @@ def _load_sweep(path: Path) -> Sweep:
     else:
         payload_bytes = _positive_int(raw.get("payload_bytes"), "payload_bytes")
     image = _text(raw.get("image"), "image") if "image" in raw else None
-    internal_base_url = _text(raw.get("internal_base_url"), "internal_base_url") if "internal_base_url" in raw else None
     mock_prefix = _text(raw.get("mock_prefix"), "mock_prefix") if "mock_prefix" in raw else _DEFAULT_MOCK_PREFIX
     pods_raw = (
         _mapping(raw.get("pods", {}), "pods") if only_gym and "pods" not in raw else _mapping(raw.get("pods"), "pods")
@@ -344,7 +342,6 @@ def _load_sweep(path: Path) -> Sweep:
         pods=pods,
         steps=steps,
         image=image,
-        internal_base_url=internal_base_url,
         mock_prefix=mock_prefix,
     )
 
@@ -377,8 +374,6 @@ def format_catalog(label: str, sweep: Sweep) -> str:
     lines = [label, f"  run_key: {sweep.run_key}"]
     if sweep.image is not None:
         lines.append(f"  image: {sweep.image}")
-    if sweep.internal_base_url is not None:
-        lines.append(f"  internal_base_url: {sweep.internal_base_url}")
     lines.extend(f"  {_step_line(step)}" for step in sweep.steps)
     return "\n".join(lines)
 
