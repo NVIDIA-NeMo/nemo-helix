@@ -355,7 +355,7 @@ async def _derive_agents(agents: list[Agent]) -> list[Agent]:
 @scope.write
 @path_rule(
     callers=[CallerKind.PRINCIPAL],
-    permissions=[AgentPerms.UPDATE],
+    permissions=[AgentPerms.READ, AgentPerms.UPDATE],
 )
 async def update_agent(
     workspace: str,

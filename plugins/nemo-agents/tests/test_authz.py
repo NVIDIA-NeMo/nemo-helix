@@ -79,7 +79,7 @@ def test_crud_binding_agent_writes_stay_principal_only() -> None:
 
 def test_crud_binding_agent_update() -> None:
     binding = _contribution().endpoints[f"{_BASE}/agents/{{name}}"]["patch"]
-    assert binding.permissions == ["agents.agents.update"]
+    assert binding.permissions == ["agents.agents.read", "agents.agents.update"]
     assert binding.scopes == ["agents:write", "platform:write"]
 
 
