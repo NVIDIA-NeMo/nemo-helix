@@ -1,9 +1,22 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import type { Agent } from '@nemo/sdk/generated/agents/schema/Agent';
 import { useModelsListProviders } from '@nemo/sdk/generated/platform/model-providers';
 import { AgentSummaryPanel } from '@studio/routes/agents/AgentDetailRoute/overview/AgentSummaryPanel';
-import { render, screen } from '@studio/tests/util/render';
+import { render, screen, waitFor } from '@studio/tests/util/render';
+import userEvent from '@testing-library/user-event';
+
+const updateAgent = vi.hoisted(() => vi.fn());
+
+vi.mock('@nemo/sdk/generated/agents/agents', async (importOriginal) => {
+  const { useMutation } = await import('@tanstack/react-query');
+  return {
+    ...(await importOriginal<object>()),
+    useAgentsUpdateAgent: ({ mutation }: { mutation: object }) =>
+      useMutation({ ...mutation, mutationFn: updateAgent }),
+  };
+});
 
 vi.mock('@nemo/sdk/generated/platform/model-providers', () => ({
   useModelsListProviders: vi.fn(),
@@ -118,5 +131,54 @@ describe('AgentSummaryPanel', () => {
 
     expect(screen.getByText('openai/gpt-5')).toBeInTheDocument();
     expect(screen.queryByRole('link')).not.toBeInTheDocument();
+  });
+
+  describe('editing', () => {
+    const agent = {
+      id: 'agent-1',
+      name: 'calc',
+      workspace: 'ws',
+      description: 'Old description',
+      config: { models: { default: { provider: 'openai', model: 'gpt-4o' } } },
+    } as unknown as Agent;
+
+    beforeEach(() => {
+      updateAgent.mockReset().mockResolvedValue(agent);
+    });
+
+    it('saves a new description', async () => {
+      const user = userEvent.setup();
+      render(<AgentSummaryPanel workspace="ws" agent={agent} modelNames={['gpt-4o']} />);
+
+      await user.click(screen.getByRole('button', { name: 'Edit description' }));
+      expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+      const input = screen.getByRole('textbox', { name: 'Description' });
+      await user.clear(input);
+      await user.type(input, 'New description');
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+
+      await waitFor(() =>
+        expect(updateAgent.mock.calls[0]?.[0]).toEqual({
+          workspace: 'ws',
+          name: 'calc',
+          data: { description: 'New description' },
+        })
+      );
+      expect(await screen.findByRole('button', { name: 'Edit description' })).toBeInTheDocument();
+    });
+
+    it('keeps the draft open when saving fails', async () => {
+      updateAgent.mockRejectedValue(new Error('nope'));
+      const user = userEvent.setup();
+      render(<AgentSummaryPanel workspace="ws" agent={agent} modelNames={['gpt-4o']} />);
+
+      await user.click(screen.getByRole('button', { name: 'Edit description' }));
+      await user.type(screen.getByRole('textbox', { name: 'Description' }), '!');
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+
+      await waitFor(() => expect(updateAgent).toHaveBeenCalled());
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
+      expect(screen.getByRole('textbox', { name: 'Description' })).toHaveValue('Old description!');
+    });
   });
 });
