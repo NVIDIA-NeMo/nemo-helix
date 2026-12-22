@@ -83,3 +83,23 @@ On x86_64 Linux with glibc, run `bash "$GYM/responses_api_agents/codex_agent/ins
 The host verifies the FileSet and extracts the runtime before Gym starts. For live agents, the provider sends Gym’s repacked archive in 8 MiB parts over the existing broker. Each encoded request fits a 16 MiB body limit. The agent uses `cat`, `sha256sum` and `mv` to publish the archive only after verification. Allow room for both the parts and the assembled archive during staging. The broker defaults and golden profile stay unchanged.
 
 Before enabling live submission, check two simultaneous transfers on the target deployment, including proxy limits, memory, staging time and offline startup.
+
+## Check a live run
+
+Use `--live` only with spending approval, a qualified `deepswe-live` profile and provider, and a live package. The driver checks the provider ID and Hub origin against `DEEPSWE_PROVIDER_ID` and `DEEPSWE_HUB_ORIGIN`. Supply a gateway credential to the driver through `DEEPSWE_GATEWAY_TOKEN` and its workspace Secret name through `DEEPSWE_GATEWAY_SECRET`. Keep the Hub key on the provider. The preflight and the host startup check each send one billable Responses request.
+
+- For a private HTTPS origin, pass `--gateway-ca <public.pem>` alongside `--runtime` when building the live FileSet. The builder accepts one public certificate and includes it in the inventory. Approve the new digest and mount the same certificate for the driver via `SSL_CERT_FILE` and `NHX_CLIENT_SSL_CERT_FILE`. The host uses the packaged certificate. Never include a private key.
+- Mount delivery records at `DEEPSWE_DELIVERIES/<run-id>.json`. An exhausted balance stops the run. A missing or stale snapshot leaves the balance unknown. The shared limit can be spent by a single run. The shared balance feed at `DEEPSWE_BALANCE` and NeMo Shipmate budget alerts are Phase 2 work. The driver emits filtered `deepswe_budget` events on stderr. The first observation and each state change carry the run ID and one of `ok`, `low`, `unknown` or `exhausted`.
+- Read the filtered JSON and JUnit reports in `DEEPSWE_REPORTS/<run-id>/public`. Keep the SDK bundle and private reports restricted. Missing delivery evidence for a scored task fails reconciliation.
+- After a driver failure, retain the original Job and claim. Use `--report-only --run-id <run-id>` with the same approval and report volume for live recovery. Recovery skips both preflight and submission.
+
+### Interrupted live runs
+
+The driver may repeat a registered result GET once after a transport interruption. It checks the remaining deadline again and reads from byte zero. This applies only to the registered SDK bundle. A download retry cannot repeat an evaluation POST, a model request or a probe.
+
+Count every HTTP attempt independently, including retries with the same request ID. A pending receipt stays unknown. A later completion cannot settle it. The driver reports `unresolved_usage` with verified counts if it can reconcile the capture and receipt groups. An inconsistent capture fails with `invalid_model_evidence`. Neither verdict qualifies a run. Keep individual request IDs, response bodies and charges private. Report a rate-based estimate separately from a provider charge.
+
+For a conditional cancellation use `POST /apis/jobs/v2/workspaces/{workspace}/jobs/{job}/cancel-if-current/{expected_attempt_id}` with the original immutable Job ID. On conflict stop and inspect the current attempt. Never fall back to cancellation by name.
+
+
+After publication mark the live claim finished. Keep it through the saved cleanup deadline. A subsequent run may remove the expired claim using its UID. Retain the per-run marker.

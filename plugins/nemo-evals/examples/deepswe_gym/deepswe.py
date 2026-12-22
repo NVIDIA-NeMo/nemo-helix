@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import shutil
+import ssl
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,6 +30,7 @@ from sandboxed_gym.runtime import codex_runtime
 GYM_REVISION = "b4c8b03daf3f531ee0e43ab6bcbbd0306c013e25"
 DATA_REVISION = "435ee89ec2f2e2289f33b0da4f992f0b7b7266b9"
 BUILDER_VERSION = 2
+GATEWAY_CA = "deepswe-gateway-ca.pem"
 WHEEL_NAME = "annotated_types-0.8.0-py3-none-any.whl"
 WHEEL_HASH = "f072f4d804ea359e4eaf198b1af7a8b0943881a87f31bb764f8bf219bb9419e0"
 PILOT = (
@@ -344,7 +346,22 @@ def verify(root, approved, ids):
         raise ValueError("Missing packaged server")
 
 
-def build(gym, source, output, *, wheel, runtime=None, full=False, concurrency=3, budget=DeadlineBudget()):
+def stage_gateway_ca(root: Path, certificate: Path) -> None:
+    """Package one public certificate. Never copy a key or extra PEM material into the FileSet."""
+    text = certificate.read_text(encoding="ascii")
+    der = ssl.PEM_cert_to_DER_cert(text)
+    pem = ssl.DER_cert_to_PEM_cert(der)
+    if text.strip() != pem.strip():
+        raise ValueError("Expected a single PEM certificate")
+    ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cadata=pem)
+    (root / GATEWAY_CA).write_text(pem, encoding="ascii")
+
+
+def build(
+    gym, source, output, *, wheel, runtime=None, gateway_ca=None, full=False, concurrency=3, budget=DeadlineBudget()
+):
+    if gateway_ca is not None and runtime is None:
+        raise ValueError("Gateway CA requires a live package")
     if file_hash(wheel) != WHEEL_HASH:
         raise ValueError("Expected the pinned annotated-types wheel from the host lock")
     rows = _prepared(gym, source, budget)
@@ -356,6 +373,8 @@ def build(gym, source, output, *, wheel, runtime=None, full=False, concurrency=3
     output.mkdir(mode=0o700)
     root = output / "environment"
     package_environment(root, gym, source, ids, concurrency, budget, wheel, runtime=runtime)
+    if gateway_ca is not None:
+        stage_gateway_ca(root, gateway_ca)
     hashes = inventory(root)
     verify(root, hashes, ids)
     record = dict(
@@ -378,6 +397,7 @@ if __name__ == "__main__":
         parser.add_argument(arg, type=Path)
     parser.add_argument("--wheel", type=Path, required=True)
     parser.add_argument("--runtime", type=Path, help="Pinned runtime tree for a live FileSet")
+    parser.add_argument("--gateway-ca", type=Path, help="Optional public PEM certificate for a private gateway")
     parser.add_argument("--full", action="store_true")
     parser.add_argument("--concurrency", type=int, default=3)
     print(build(**vars(parser.parse_args()))["digest"])
