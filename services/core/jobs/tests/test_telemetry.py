@@ -60,7 +60,8 @@ def test_build_job_run_telemetry_uses_stamped_session_id() -> None:
     assert event.event.task_status == "completed"
     assert event.event.duration_sec == 5.0
     assert event.event.plugins == ["data-designer", "safe-synthesizer"]
-    assert event.event.model == "defined"
+    # A model reported by anything but a post-training job is never sent.
+    assert event.event.model == "undefined"
     assert event.event.input_tokens == 12
     assert event.event.output_tokens == 7
     assert event.event.token_counts_source == "job-summary"
@@ -197,6 +198,36 @@ def test_every_job_submitting_plugin_has_a_tool_category(service_name: str, expe
     )
     assert telemetry is not None
     assert telemetry.event.tool_category == expected
+
+
+@pytest.mark.parametrize(
+    ("reported", "expected"),
+    [
+        ("meta-llama/Llama-3.1-8B-Instruct", "meta-llama/Llama-3.1-8B-Instruct"),
+        ("local", "local"),
+        ("/home/someone/models/llama", "local"),
+        ("~/models/llama", "local"),
+        ("./checkpoints/run-1", "local"),
+        ("C:\\models\\llama", "local"),
+        ("https://user:token@example.test/org/model", "other"),
+        ("workspace/team/model", "other"),
+        ("model name with spaces", "other"),
+        (None, "undefined"),
+        ("", "undefined"),
+        ({"name": "x"}, "undefined"),
+    ],
+)
+def test_post_training_job_sends_only_a_public_model_id(reported: object, expected: str) -> None:
+    telemetry = build_job_run_telemetry(
+        source="customization",
+        status="completed",
+        status_details={"model": reported},
+        custom_fields=build_job_telemetry_custom_fields("session-123"),
+        created_at=None,
+        updated_at=None,
+    )
+    assert telemetry is not None
+    assert telemetry.event.model == expected
 
 
 def test_redact_endpoint_strips_query_and_credentials() -> None:
