@@ -542,27 +542,81 @@ async def test_check_counts_a_services_shm_size_against_the_memory_ceiling(clien
     assert "shm_size" in rejected.detail
 
 
+def _on_backend(sandbox_policy: ResolvedHarborSandboxPolicy, **limits: int | None) -> ResolvedHarborSandboxPolicy:
+    """``sandbox_policy`` moved to a sandbox backend with the profile's helper ``limits``; by default, up to four
+    helpers."""
+    return ResolvedHarborSandboxPolicy.model_validate(
+        sandbox_policy.model_dump()
+        | {"connection": None, "egress_verification": None, "backend": "test-backend", "max_helper_services": 4}
+        | limits
+    )
+
+
 @pytest.mark.parametrize(
     "compose",
     [
         "services:\n  db:\n    image: postgres:16\n",
-        "services:\n  main:\n    command: [/app/tests/run.sh]\n",  # main-only: still a compose file to the backend
+        "services:\n  main:\n    environment:\n      MODE: test\n",  # main-only: still a compose file to the backend
     ],
 )
-async def test_a_backend_profile_refuses_every_compose_task_before_any_build(
+async def test_a_backend_profile_without_helpers_refuses_every_compose_task_before_any_build(
     clients, sandbox_policy, compose_task, jobs, compose
 ):
-    """A backend runs single-container tasks only, so any compose file is refused before an image is built."""
+    """Helpers are opt-in: only the profile's operator knows whether the backend runs them."""
     compose_task(compose)
-    on_backend = ResolvedHarborSandboxPolicy.model_validate(
-        sandbox_policy.model_dump() | {"connection": None, "egress_verification": None, "backend": "test-backend"}
-    )
 
-    rejected = await check(clients, on_backend)
+    rejected = await check(clients, _on_backend(sandbox_policy, max_helper_services=None))
 
     assert rejected is not None and rejected.code == "multi_container_not_yet_supported"
-    assert "'test-backend' sandbox backend, which runs single-container tasks only" in rejected.detail
+    assert "doesn't allow helper containers (max_helper_services)" in rejected.detail
     assert not jobs.created
+
+
+async def test_a_backend_profile_passes_a_compose_task_its_helpers_can_run(clients, sandbox_policy, compose_task, jobs):
+    """Helpers' CPU and memory and their healthchecks' timing are the backend's to choose, so dropping them is a
+    notice, not a refusal."""
+    compose_task(
+        "services:\n  db:\n    image: postgres:16\n    mem_limit: 8g\n"
+        "    healthcheck:\n      test: ['CMD', 'pg_isready']\n      retries: 30\n  api:\n    build: ./api\n"
+    )
+
+    result = await check_result(clients, _on_backend(sandbox_policy))
+
+    assert result.error is None
+    assert any("db's CPU and memory settings are not applied" in notice for notice in result.notices)
+    assert any("db's healthcheck runs on the sandbox backend's own schedule" in notice for notice in result.notices)
+    assert not jobs.created
+
+
+async def test_a_backend_profile_refuses_what_its_spec_cannot_carry(clients, sandbox_policy, compose_task):
+    """Each refusal is the mapping's, tested with it; this checks the check reports one."""
+    compose_task("services:\n  main:\n    command: [/app/tests/run.sh]\n")
+
+    rejected = await check(clients, _on_backend(sandbox_policy))
+
+    assert rejected is not None and rejected.code == "invalid_compose_file"
+    assert rejected.detail.startswith("compose_unsupported") and "services.main.command" in rejected.detail
+
+
+async def test_a_backend_profile_refuses_more_helpers_than_it_allows(clients, sandbox_policy, compose_task):
+    compose_task("services:\n  db:\n    image: postgres:16\n  cache:\n    image: redis:7\n")
+
+    rejected = await check(clients, _on_backend(sandbox_policy, max_helper_services=1))
+
+    assert rejected is not None and rejected.code == "resources_exceed_policy"
+    assert "runs 2 compose services besides main" in rejected.detail and "max_helper_services=1" in rejected.detail
+    assert await check(clients, _on_backend(sandbox_policy, max_helper_services=2)) is None
+
+
+async def test_a_backend_profile_refuses_more_shared_memory_than_it_allows(clients, sandbox_policy, compose_task):
+    compose_task("services:\n  db:\n    image: postgres:16\n    shm_size: 1g\n")
+
+    rejected = await check(clients, _on_backend(sandbox_policy, max_helper_shm_mib=512))
+
+    assert rejected is not None and rejected.code == "resources_exceed_policy"
+    assert "db shm_size=1024MiB exceeds" in rejected.detail
+    assert await check(clients, _on_backend(sandbox_policy, max_helper_shm_mib=1024)) is None
+    assert await check(clients, _on_backend(sandbox_policy)) is None, "an unset limit is left to the backend"
 
 
 def _platform_egress(sandbox_policy: ResolvedHarborSandboxPolicy) -> ResolvedHarborSandboxPolicy:
