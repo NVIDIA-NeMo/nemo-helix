@@ -27,8 +27,10 @@ from nhx_evals_sdk.values.common import SecretRef
 #: Step variable carrying the operator's sandbox decision to the job.
 GYM_SANDBOX_PLAN_ENVVAR = "NEMO_EVALS_GYM_SANDBOX_PLAN"
 
-#: Env names a job sets itself, so they cannot be sourced from a secret ref.
-RESERVED_SECRET_ENV_NAMES = frozenset({PERSISTENT_JOB_STORAGE_PATH_ENVVAR, GYM_SANDBOX_PLAN_ENVVAR})
+#: Env names a job sets itself, so they cannot be sourced from a secret ref. ``SSL_CERT_FILE`` names the CA the job
+#: trusts for the platform, which is copied into Harbor and Gym sandboxes: from a secret, a job author would choose
+#: which of the worker's files is copied.
+RESERVED_SECRET_ENV_NAMES = frozenset({PERSISTENT_JOB_STORAGE_PATH_ENVVAR, GYM_SANDBOX_PLAN_ENVVAR, "SSL_CERT_FILE"})
 
 #: Env prefixes that configure the platform or Evals, so they cannot be sourced from a secret ref.
 RESERVED_SECRET_ENV_PREFIXES = (NHX_PREFIX_BASE, EvaluatorConfig.model_config["env_prefix"])

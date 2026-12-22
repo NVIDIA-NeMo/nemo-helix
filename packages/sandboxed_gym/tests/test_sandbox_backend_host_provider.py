@@ -232,6 +232,112 @@ async def test_a_host_that_exits_fails_readiness_with_its_output(
             await provider.wait_ready(handle, timeout_s=60)
 
 
+#: Not a real certificate: the provider only copies the CA into the bundles, so its bytes are all a test can check.
+FAKE_CA = "-----BEGIN CERTIFICATE-----\nMIIBplatformCAforTests\n-----END CERTIFICATE-----\n"
+
+
+@BOTH_ROUTES
+async def test_trusts_the_platforms_ca_when_the_job_does(
+    tmp_path: Path, backend: RecordingBackend, state_dir: Path
+) -> None:
+    """The host's TLS variables name bundles that hold the job's CA, so an agent can call the platform over HTTPS."""
+    ca_file = tmp_path / "job" / "platform-ca.pem"
+    ca_file.parent.mkdir()
+    ca_file.write_text(FAKE_CA)
+    provider = SandboxBackendGymHostProvider(
+        backend="local-test",
+        root_dir=str(tmp_path / "storage"),
+        state_dir=str(state_dir),
+        python=sys.executable,
+        mailbox_wait_s=2.0,
+        trusted_ca_file=str(ca_file),
+    )
+    async with _running_host(provider, _spec(tmp_path)) as handle:
+        await provider.wait_ready(handle, timeout_s=60)
+        reply = await asyncio.to_thread(_post, handle, [{"task": 1}])
+
+    tls = state_dir / "tls"
+    assert reply["ca_bundles"] == {
+        "SSL_CERT_FILE": f"{tls}/ca-bundle.pem",
+        "REQUESTS_CA_BUNDLE": f"{tls}/requests-ca-bundle.pem",
+        "CURL_CA_BUNDLE": f"{tls}/curl-ca-bundle.pem",
+        "NODE_EXTRA_CA_CERTS": f"{tls}/node-extra-ca-certs.pem",
+    }
+    for bundle in reply["ca_bundles"].values():
+        assert Path(bundle).read_text().endswith(FAKE_CA)
+
+
+async def test_only_the_cas_certificates_reach_the_sandbox(
+    tmp_path: Path, backend: RecordingBackend, state_dir: Path
+) -> None:
+    """A private key kept in the same file stays out: the sandbox runs code the platform doesn't control."""
+    key = "-----BEGIN PRIVATE KEY-----\nMIIEnotARealKey\n-----END PRIVATE KEY-----\n"
+    ca_file = tmp_path / "platform-ca.pem"
+    ca_file.write_text(key + FAKE_CA)
+    provider = SandboxBackendGymHostProvider(
+        backend="local-test",
+        root_dir=str(tmp_path / "storage"),
+        state_dir=str(state_dir),
+        python=sys.executable,
+        mailbox_wait_s=2.0,
+        trusted_ca_file=str(ca_file),
+    )
+    async with _running_host(provider, _spec(tmp_path)) as handle:
+        await provider.wait_ready(handle, timeout_s=60)
+
+    assert (state_dir / "tls" / "gateway-ca.pem").read_text() == FAKE_CA
+    for bundle in (state_dir / "tls").iterdir():
+        assert "PRIVATE KEY" not in bundle.read_text()
+
+
+async def test_a_trusted_ca_without_certificates_fails_the_host_and_leaves_no_sandbox(
+    tmp_path: Path, backend: RecordingBackend, state_dir: Path
+) -> None:
+    ca_file = tmp_path / "platform-ca.pem"
+    ca_file.write_text("not a certificate\n")
+    provider = SandboxBackendGymHostProvider(
+        backend="local-test",
+        root_dir=str(tmp_path / "storage"),
+        state_dir=str(state_dir),
+        python=sys.executable,
+        mailbox_wait_s=2.0,
+        trusted_ca_file=str(ca_file),
+    )
+
+    with pytest.raises(GymHostBootstrapFailed, match="no PEM certificate"):
+        await provider.create_host(_spec(tmp_path))
+    assert await backend.list_sandboxes({JOB_ID_METADATA_KEY: "job-1"}) == []
+
+
+@BOTH_ROUTES
+async def test_without_a_trusted_ca_the_host_keeps_its_images_roots(
+    tmp_path: Path, backend: RecordingBackend, state_dir: Path
+) -> None:
+    provider = _provider(tmp_path)
+    async with _running_host(provider, _spec(tmp_path)) as handle:
+        await provider.wait_ready(handle, timeout_s=60)
+
+    assert not (state_dir / "tls").exists()
+    assert not any("with_gateway_ca" in request.command for request in backend.requests)
+
+
+async def test_an_unreadable_trusted_ca_fails_the_host_and_leaves_no_sandbox(
+    tmp_path: Path, backend: RecordingBackend, state_dir: Path
+) -> None:
+    provider = SandboxBackendGymHostProvider(
+        backend="local-test",
+        root_dir=str(tmp_path / "storage"),
+        state_dir=str(state_dir),
+        python=sys.executable,
+        mailbox_wait_s=2.0,
+        trusted_ca_file=str(tmp_path / "missing-ca.pem"),
+    )
+
+    with pytest.raises(GymHostBootstrapFailed, match="couldn't be read"):
+        await provider.create_host(_spec(tmp_path))
+    assert await backend.list_sandboxes({JOB_ID_METADATA_KEY: "job-1"}) == []
+
+
 @BOTH_ROUTES
 async def test_a_job_that_staged_nothing_starts_without_job_storage(
     tmp_path: Path, backend: RecordingBackend, state_dir: Path

@@ -59,6 +59,10 @@ class Handler(BaseHTTPRequestHandler):
                 # A hash, so the secret itself never appears in test output.
                 "secret_sha256": hashlib.sha256(os.environ.get("FAKE_SECRET", "").encode()).hexdigest(),
                 "home": os.environ.get("HOME"),
+                "ca_bundles": {
+                    name: os.environ.get(name)
+                    for name in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS")
+                },
                 "broker": [
                     os.environ.get(name)
                     for name in (
