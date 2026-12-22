@@ -3,6 +3,7 @@
 
 import {
   MODEL_CAPABILITY_OPTIONS,
+  MODEL_EXCLUDED_CAPABILITY_OPTIONS,
   MODEL_INPUT_MODALITY_OPTIONS,
   MODEL_SIZE_OPTIONS,
   type ModelFilterControls,
@@ -136,6 +137,7 @@ describe('ModelDropdown', () => {
       onChange: vi.fn(),
       providerOptions: [{ value: 'default/nvidia-build', label: 'nvidia-build' }],
       capabilityOptions: MODEL_CAPABILITY_OPTIONS,
+      excludedCapabilityOptions: MODEL_EXCLUDED_CAPABILITY_OPTIONS,
       inputModalityOptions: MODEL_INPUT_MODALITY_OPTIONS,
       sizeOptions: MODEL_SIZE_OPTIONS,
       providersLoading: false,
@@ -173,8 +175,51 @@ describe('ModelDropdown', () => {
 
       expect(onChange).toHaveBeenCalledWith({
         capabilities: ['tool_calling'],
+        excludedCapabilities: [],
         inputModalities: ['text', 'image'],
       });
+    });
+
+    it('excludes reasoning models alongside the required features', async () => {
+      const onChange = vi.fn();
+      renderOpen({
+        modelFilters: makeFilters({ values: { capabilities: ['tool_calling'] }, onChange }),
+      });
+
+      fireEvent.click(screen.getByRole('combobox', { name: 'Filter by capability' }));
+      fireEvent.click(await screen.findByRole('option', { name: 'No reasoning' }));
+
+      expect(onChange).toHaveBeenCalledWith({
+        capabilities: ['tool_calling'],
+        excludedCapabilities: ['reasoning'],
+        inputModalities: [],
+      });
+    });
+
+    it('swaps reasoning for no reasoning instead of asking for both', async () => {
+      const onChange = vi.fn();
+      renderOpen({
+        modelFilters: makeFilters({ values: { capabilities: ['reasoning'] }, onChange }),
+      });
+
+      fireEvent.click(screen.getByRole('combobox', { name: 'Filter by capability' }));
+      fireEvent.click(await screen.findByRole('option', { name: 'No reasoning' }));
+
+      expect(onChange).toHaveBeenCalledWith({
+        capabilities: [],
+        excludedCapabilities: ['reasoning'],
+        inputModalities: [],
+      });
+    });
+
+    it('lists the exclusion on the trigger', () => {
+      renderOpen({
+        modelFilters: makeFilters({ values: { excludedCapabilities: ['reasoning'] } }),
+      });
+
+      expect(screen.getByRole('combobox', { name: 'Filter by capability' })).toHaveTextContent(
+        'No reasoning'
+      );
     });
 
     it('lists capability and input picks on the trigger', () => {
