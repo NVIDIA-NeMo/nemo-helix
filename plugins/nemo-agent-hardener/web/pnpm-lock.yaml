@@ -12,14 +12,14 @@ importers:
         specifier: ^4.1.3
         version: 4.1.3(react-hook-form@7.71.2(react@19.2.8))
       '@nvidia/foundations-react-core':
-        specifier: 1.24.0
-        version: 1.24.0(@types/react-dom@19.2.4(@types/react@19.2.18))(@types/react@19.2.18)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
+        specifier: 1.25.0
+        version: 1.25.0(@types/react-dom@19.2.4(@types/react@19.2.18))(@types/react@19.2.18)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
       '@tanstack/react-query':
         specifier: ^5.69.0
         version: 5.101.4(react@19.2.8)
       axios:
         specifier: 1.21.1
-        version: 1.21.1(debug@4.4.3)
+        version: 1.21.1
       lucide-react:
         specifier: ^1.30.0
         version: 1.31.0(react@19.2.8)
@@ -454,8 +454,8 @@ packages:
       '@emnapi/core': ^1.7.1 || ^2.0.0-alpha.4
       '@emnapi/runtime': ^1.7.1 || ^2.0.0-alpha.4
 
-  '@nvidia/foundations-react-core@1.24.0':
-    resolution: {integrity: sha512-C/al3lyvwBJLo0IxUqWu3rRxCO1riNdjf2rZ0LpZiTtGqzlSTzLnF3lpxXP1mbaUBeUASeTt5oasUoBz087wjA==}
+  '@nvidia/foundations-react-core@1.25.0':
+    resolution: {integrity: sha512-FslpEIiCN22DSy3MEnQrpSDZs3B6e3J28lltYrTi9TGuXXd1oNNm5H9ZLZdxhSVSqzavlCRng27F+Y8tJEfy3A==}
     hasBin: true
     peerDependencies:
       react: ^18.0.0 || ^19.0.0
@@ -2756,7 +2756,7 @@ snapshots:
       '@tybys/wasm-util': 0.10.3
     optional: true
 
-  '@nvidia/foundations-react-core@1.24.0(@types/react-dom@19.2.4(@types/react@19.2.18))(@types/react@19.2.18)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)':
+  '@nvidia/foundations-react-core@1.25.0(@types/react-dom@19.2.4(@types/react@19.2.18))(@types/react@19.2.18)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)':
     dependencies:
       '@date-fns/tz': 1.5.0
       '@radix-ui/react-primitive': 2.1.4(@types/react-dom@19.2.4(@types/react@19.2.18))(@types/react@19.2.18)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
@@ -3491,9 +3491,9 @@ snapshots:
 
   asynckit@0.4.0: {}
 
-  axios@1.21.1(debug@4.4.3):
+  axios@1.21.1:
     dependencies:
-      follow-redirects: 1.16.3(debug@4.4.3)
+      follow-redirects: 1.16.3
       form-data: 4.0.6
       https-proxy-agent: 5.0.1
       proxy-from-env: 2.1.0
@@ -3864,9 +3864,7 @@ snapshots:
 
   flatted@3.4.4: {}
 
-  follow-redirects@1.16.3(debug@4.4.3):
-    optionalDependencies:
-      debug: 4.4.3
+  follow-redirects@1.16.3: {}
 
   form-data@4.0.6:
     dependencies:

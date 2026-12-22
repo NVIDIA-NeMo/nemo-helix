@@ -936,7 +936,7 @@ type PrimitivePropsWithRef$1<E extends React$2.ElementType> = React$2.ComponentP
   asChild?: boolean;
 };
 //#endregion
-//#region ../../node_modules/.pnpm/@nvidia+foundations-react-core@1.24.0_@types+react-dom@19.2.3_@types+react@19.2.14__@ty_040bddb4e17ed61660c5529f25531073/node_modules/@nvidia/foundations-react-core/dist/sanitize-href-C-UPtCBA.d.ts
+//#region ../../node_modules/.pnpm/@nvidia+foundations-react-core@1.25.0_@types+react-dom@19.2.3_@types+react@19.2.14__@ty_777390b0bcceab19ab1d4cf177fa68ff/node_modules/@nvidia/foundations-react-core/dist/sanitize-href-C-UPtCBA.d.ts
 /**
  * Common attributes
  * @see {@link https://react.dev/reference/react-dom/components/common}
@@ -1220,7 +1220,7 @@ type SafeHrefProp<T extends {
   href: string;
 };
 //#endregion
-//#region ../../node_modules/.pnpm/@nvidia+foundations-react-core@1.24.0_@types+react-dom@19.2.3_@types+react@19.2.14__@ty_040bddb4e17ed61660c5529f25531073/node_modules/@nvidia/foundations-react-core/dist/index.d.ts
+//#region ../../node_modules/.pnpm/@nvidia+foundations-react-core@1.25.0_@types+react-dom@19.2.3_@types+react@19.2.14__@ty_777390b0bcceab19ab1d4cf177fa68ff/node_modules/@nvidia/foundations-react-core/dist/index.d.ts
 declare const text$1: (props?: ({
   fontFamily?: "sans" | "mono" | null | undefined;
   fontWeight?: "light" | "regular" | "semibold" | "bold" | null | undefined;
@@ -1904,69 +1904,93 @@ interface DividerProps extends DividerElementProps, Pick<PrimitiveComponentProps
   };
 }
 /**
- * A horizontal or vertical line that visually separates groups of content. Use to create breaks between sections, list items, or toolbar regions where a heading or whitespace alone would be too subtle.
- * @param props - {@link DividerProps}
+ * A horizontal or vertical line that separates distinct regions of content.
  *
- * @llm Prefer spacing or a section heading over a Divider inside cards and between form sections — lines there read as visual noise. Reserve Divider for breaks between distinct regions (sidebar sections, list groups, panel areas). For form sections, replace dividers with a `Text kind="title/sm"` heading and spacing.
- * @llm Use `orientation="vertical"` only for toolbars or side-by-side layouts; default to horizontal.
- * @llm Default to `width="small"`; reserve `"medium"` for more visual weight when separating major page sections.
+ * Props: {@link DividerProps}
  *
- * @see {@link Stack}
- * @since 1.0.0
+ * ### When to use
+ *
+ * Use Divider to separate distinct regions, such as navigation groups in a sidebar, when spacing alone doesn't make the boundary clear.
+ * You may not need a Divider when headings and spacing already make each section clear, such as between sections of a form.
+ * Choose {@link Resizable} when people need to drag a boundary to resize adjacent panels.
+ *
+ * ### Usage guidelines
+ *
+ * - Make lines decorative when headings or labels already communicate the grouping, so screen readers don't announce redundant separators.
+ * - Start with the small thickness. Reserve heavier rules for boundaries that need more visual weight.
+ * - The `width` variant controls thickness, not length: medium is 2px and large is 4px. Set the available span through the surrounding layout.
+ * - Give a vertical rule a container with a definite height that doesn't grow across the row.
+ * - Keep text between rules available to screen readers and make the surrounding lines decorative.
+ * - Set `decorative` for ornamental lines; otherwise Divider has separator semantics. Use {@link Stack}'s `slotDivider` to repeat the same separator between items.
  *
  * @example
  * ```tsx
- * <Stack className="w-full" gap="density-lg">
- * 	<Divider />
- * 	<Divider width="medium" />
- * 	<Divider width="large" />
+ * <Stack
+ * 	gap="density-md"
+ * 	style={{ width: "100%" }}
+ * 	slotDivider={<Divider decorative />}
+ * >
+ * 	<Stack gap="density-xs">
+ * 		<Text kind="label/semibold/md">Project resources</Text>
+ * 		<Text>Datasets and training jobs</Text>
+ * 	</Stack>
+ * 	<Stack gap="density-xs">
+ * 		<Text kind="label/semibold/md">Workspace settings</Text>
+ * 		<Text>Members and access</Text>
+ * 	</Stack>
  * </Stack>
  * ```
  *
  * @example
  * ```tsx
  * <Flex align="center" gap="density-lg">
- * 	<Divider />
- * 	<Text kind="label/semibold/md">Text</Text>
- * 	<Divider />
+ * 	<Text>CPU resources</Text>
+ * 	<div style={{ height: "2rem", flex: "none" }}>
+ * 		<Divider decorative orientation="vertical" />
+ * 	</div>
+ * 	<Text>GPU resources</Text>
  * </Flex>
  * ```
  *
  * @example
  * ```tsx
- * <Divider orientation="vertical" />
+ * <Flex align="center" gap="density-lg" style={{ width: "100%" }}>
+ * 	<Divider decorative />
+ * 	<Text style={{ flexShrink: 0 }}>Or use an access token</Text>
+ * 	<Divider decorative />
+ * </Flex>
  * ```
  *
  * @example
- * Use a horizontal divider to reinforce the boundary between adjacent sections when headings alone are not enough.
+ * Use the parts directly when `Divider`'s props don't give you enough control, such as when you need to change the HTML element around the line.
+ * For example, use a list-item wrapper for a divider inside a list.
+ *
+ * A `<ul>` needs `<li>` children.
+ * `DividerRoot asChild` makes the list item the divider's wrapper, while `Divider`'s `asChild` only changes the line.
+ *
+ * The line is decorative in this example: `role="none"` keeps its wrapper out of the list-item count, and `decorative` removes the separator announcement.
  * ```tsx
- * <Stack gap="density-lg">
- * 	<section>
- * 		<h2>Overview</h2>
- * 	</section>
- * 	<Divider paddingY="density-md" />
- * 	<section>
- * 		<h2>Configuration</h2>
- * 	</section>
+ * <Stack asChild gap="density-md" style={{ width: "100%" }}>
+ * 	<ul role="list" aria-label="Supported file formats">
+ * 		<li>
+ * 			<Text>PDF</Text>
+ * 		</li>
+ * 		<li>
+ * 			<Text>DOCX</Text>
+ * 		</li>
+ * 		<DividerRoot asChild paddingY="density-md">
+ * 			<li role="none">
+ * 				<DividerElement decorative />
+ * 			</li>
+ * 		</DividerRoot>
+ * 		<li>
+ * 			<Text>PNG</Text>
+ * 		</li>
+ * 		<li>
+ * 			<Text>JPEG</Text>
+ * 		</li>
+ * 	</ul>
  * </Stack>
- * ```
- *
- * @example
- * ```tsx
- * <DividerRoot paddingY="density-md">
- * 	<DividerElement orientation="horizontal" width="medium" />
- * </DividerRoot>
- * ```
- *
- * @example
- * ```html
- * <div class="nv-divider-root">
- *   <div
- *     class="nv-divider-element nv-divider-element--orientation-horizontal"
- *     role="separator"
- *     aria-orientation="horizontal"
- *   ></div>
- * </div>
  * ```
  */
 declare const Divider: React$2.ForwardRefExoticComponent<Omit<DividerProps, "ref"> & React$2.RefAttributes<HTMLDivElement>>;
