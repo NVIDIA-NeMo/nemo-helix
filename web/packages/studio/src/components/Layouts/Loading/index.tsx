@@ -14,7 +14,13 @@ export const Loading: FC<
 > = ({ size = 'medium', description = 'Loading...', ...spinnerProps }) => {
   return (
     <Stack justify="center" align="center" className="h-full">
-      <Spinner data-testid="spinner" size={size} description={description} {...spinnerProps} />
+      <Spinner
+        data-testid="spinner"
+        size={size}
+        kind="default"
+        slotDescription={description}
+        {...spinnerProps}
+      />
     </Stack>
   );
 };
