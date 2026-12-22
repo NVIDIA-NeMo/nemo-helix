@@ -207,9 +207,11 @@ paths:
 
         remove one. Other fields are replaced. Existing deployments keep the config
 
-        they were created with; create a new deployment to apply a change. Jobs that
+        they were created with; create a new deployment to apply a change. Execute
 
-        have not started yet may run with the updated config.'
+        and package jobs also keep theirs, but optimize jobs read the agent when
+
+        they start.'
       operationId: update_agent_apis_agents_v2_workspaces__workspace__agents__name__patch
       parameters:
       - name: workspace
@@ -6852,12 +6854,14 @@ components:
             Checked when the job is created; set `additionalProperties: false` to
             reject unknown keys. Omit to accept any context. Replaces the stored schema;
             null clears it.'
+          nullable: true
           additionalProperties: true
           type: object
         default_input:
           title: Default Input
           description: Prompt an execute job uses when its request omits `input`.
             Null clears it.
+          nullable: true
           type: string
         post_run_actions:
           items:
@@ -6875,6 +6879,7 @@ components:
           - $ref: '#/components/schemas/ReferenceConfigInput'
           description: Agent source and container references. Replaces the stored
             reference; null clears it.
+          nullable: true
       additionalProperties: false
       type: object
       title: UpdateAgentRequest

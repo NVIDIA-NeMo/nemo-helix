@@ -621,14 +621,21 @@ class UpdateAgentRequest(BaseModel):
         ),
     )
     context_schema: JsonMap | None = Field(
-        default=None, description=f"{CONTEXT_SCHEMA_DESCRIPTION} Replaces the stored schema; null clears it."
+        default=None,
+        json_schema_extra={"nullable": True},
+        description=f"{CONTEXT_SCHEMA_DESCRIPTION} Replaces the stored schema; null clears it.",
     )
-    default_input: str | None = Field(default=None, description=f"{DEFAULT_INPUT_DESCRIPTION} Null clears it.")
+    default_input: str | None = Field(
+        default=None,
+        json_schema_extra={"nullable": True},
+        description=f"{DEFAULT_INPUT_DESCRIPTION} Null clears it.",
+    )
     post_run_actions: PostRunActionKinds = Field(
         default_factory=_default_post_run_actions, description=POST_RUN_ACTIONS_DESCRIPTION
     )
     reference: ReferenceConfig | None = Field(
         default=None,
+        json_schema_extra={"nullable": True},
         description="Agent source and container references. Replaces the stored reference; null clears it.",
     )
 
