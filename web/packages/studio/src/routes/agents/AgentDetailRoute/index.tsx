@@ -28,6 +28,7 @@ import { AgentConfigPanel } from '@studio/routes/agents/AgentDetailRoute/AgentCo
 import { AgentDetailCTAs } from '@studio/routes/agents/AgentDetailRoute/AgentDetailCTAs';
 import { AgentRuntimePanel } from '@studio/routes/agents/AgentDetailRoute/AgentRuntimePanel';
 import { AgentToolsPanel } from '@studio/routes/agents/AgentDetailRoute/AgentToolsPanel';
+import { InsightsHeaderActions } from '@studio/routes/agents/AgentDetailRoute/analysis/InsightsHeaderActions';
 import {
   BuildThenDeploy,
   type PendingImageBuild,
@@ -382,20 +383,28 @@ export const AgentDetailRoute: FC = () => {
             >
               <Cog aria-hidden />
             </Button>
-            <AgentDetailCTAs
-              tab={selectedTab}
-              agentName={agentName}
-              canDeploy={canDeploy}
-              isAgentPending={isAgentPending}
-              canRunEvaluation={canRunEvaluation}
-              isDeploying={isDeploying}
-              canOptimize={!isCreatingOptimization && canDeploy}
-              deployButtonRef={deployButtonRef}
-              onDeploy={onDeploy}
-              onRunEvaluation={runEvaluation}
-              onOptimize={openOptimize}
-              onImportTraces={() => setImportTracesOpen(true)}
-            />
+            {OPTIMIZER_ENABLED && selectedTab === 'insights' && agentName ? (
+              <InsightsHeaderActions
+                key={`${agent?.workspace ?? workspace}/${agent?.name ?? agentName}`}
+                workspace={agent?.workspace ?? workspace}
+                agent={agent?.name ?? agentName}
+              />
+            ) : (
+              <AgentDetailCTAs
+                tab={selectedTab}
+                agentName={agentName}
+                canDeploy={canDeploy}
+                isAgentPending={isAgentPending}
+                canRunEvaluation={canRunEvaluation}
+                isDeploying={isDeploying}
+                canOptimize={!isCreatingOptimization && canDeploy}
+                deployButtonRef={deployButtonRef}
+                onDeploy={onDeploy}
+                onRunEvaluation={runEvaluation}
+                onOptimize={openOptimize}
+                onImportTraces={() => setImportTracesOpen(true)}
+              />
+            )}
           </>
         }
       >

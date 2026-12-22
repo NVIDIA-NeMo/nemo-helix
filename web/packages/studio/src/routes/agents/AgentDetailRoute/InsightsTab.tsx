@@ -2,10 +2,19 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { Agent } from '@nemo/sdk/generated/agents/schema/Agent';
-import { Stack } from '@nvidia/foundations-react-core';
+import { SegmentedControl, Stack } from '@nvidia/foundations-react-core';
+import { useLatestAnalysisRun } from '@studio/api/useLatestAnalysisRun';
 import { InsightsTable } from '@studio/components/InsightsTable';
-import { AnalysisConfigPanel } from '@studio/routes/agents/AgentDetailRoute/analysis/AnalysisConfigPanel';
+import { AnalysisJobsTable } from '@studio/routes/agents/AgentDetailRoute/analysis/AnalysisJobsTable';
+import { InsightsSummaryTiles } from '@studio/routes/agents/AgentDetailRoute/analysis/InsightsSummaryTiles';
+import {
+  InsightsView,
+  isInsightsView,
+  TAB_SEARCH_PARAM,
+  VIEW_SEARCH_PARAM,
+} from '@studio/routes/agents/AgentDetailRoute/tabs';
 import type { FC } from 'react';
+import { useSearchParams } from 'react-router';
 
 interface InsightsTabProps {
   workspace: string;
@@ -13,19 +22,46 @@ interface InsightsTabProps {
   agent?: Agent;
 }
 
-/** Per-agent insights customization: periodic analysis and the model pair it runs with. */
 export const InsightsTab: FC<InsightsTabProps> = ({ workspace, agentName, agent }) => {
   const ws = agent?.workspace ?? workspace;
   const name = agent?.name ?? agentName;
+  const [searchParams, setSearchParams] = useSearchParams();
+  const viewParam = searchParams.get(VIEW_SEARCH_PARAM);
+  const view = isInsightsView(viewParam) ? viewParam : InsightsView.Insights;
+  useLatestAnalysisRun(ws, name);
+
+  if (!name) {
+    return null;
+  }
+
+  // Both tables share the page and sort params.
+  const setView = (next: string) => {
+    setSearchParams(
+      { [TAB_SEARCH_PARAM]: 'insights', [VIEW_SEARCH_PARAM]: next },
+      { replace: true }
+    );
+  };
+
   return (
-    <Stack gap="4" className="h-full w-full">
-      <AnalysisConfigPanel workspace={ws} agent={name} />
-      {name ? (
-        // Fills the height left under the panel; the minimum keeps it usable when the panel is tall.
-        <div className="flex min-h-[360px] min-w-0 flex-1 flex-col">
+    <Stack gap="density-lg" className="h-full w-full">
+      <InsightsSummaryTiles workspace={ws} agent={name} />
+      <SegmentedControl
+        aria-label="Insights view"
+        className="self-start"
+        value={view}
+        onValueChange={setView}
+        items={[
+          { value: InsightsView.Insights, children: 'Insights' },
+          { value: InsightsView.Jobs, children: 'Jobs' },
+        ]}
+      />
+      <Stack className="min-h-[360px] min-w-0 flex-1">
+        {view === InsightsView.Jobs ? (
+          <AnalysisJobsTable workspace={ws} agent={name} />
+        ) : (
           <InsightsTable workspace={ws} agent={name} />
-        </div>
-      ) : null}
+        )}
+      </Stack>
     </Stack>
   );
 };

@@ -20,6 +20,8 @@ const INTENTIONAL_ALIASES: Record<string, string> = {
   // A config and its tests are one thing to the user.
   guardrailChecks: 'guardrails',
   recentJobs: 'jobs',
+  // An Insights analysis run is a platform job.
+  analysisRuns: 'jobs',
   // Files and their containing fileset share the mapped folder glyph.
   filesetFiles: 'filesets',
   // A job's output is read as part of the job.

@@ -77,7 +77,7 @@ const openModal = async ({ productionCache = false } = {}) => {
     routes: [{ path: ROUTES.workspace.agentDetail, element: <AgentDetailRoute /> }],
     ...(productionCache ? { testProviderOptions: { queryClientConfig } } : {}),
   });
-  await user.click(await screen.findByRole('button', { name: 'Run analysis now' }));
+  await user.click(await screen.findByRole('button', { name: 'Get Insights' }));
   const dialog = within(await screen.findByRole('dialog'));
   return { user, dialog };
 };
@@ -95,7 +95,7 @@ const submit = async (
   user: ReturnType<typeof userEvent.setup>,
   dialog: ReturnType<typeof within>
 ) => {
-  const button = dialog.getByRole('button', { name: 'Run insight analysis' });
+  const button = dialog.getByRole('button', { name: 'Get Insights' });
   await waitFor(() => expect(button).toBeEnabled());
   await user.click(button);
   await waitFor(() => expect(requests).toHaveLength(1));
@@ -111,9 +111,7 @@ describe('Run analysis modal', () => {
   it('opens with blank model pickers that name the stored models and no Ethos control', async () => {
     const { dialog } = await openModal();
 
-    await waitFor(() =>
-      expect(dialog.getByRole('button', { name: 'Run insight analysis' })).toBeEnabled()
-    );
+    await waitFor(() => expect(dialog.getByRole('button', { name: 'Get Insights' })).toBeEnabled());
     expect(dialog.getByLabelText('Default model')).toHaveValue('');
     expect(dialog.getByLabelText('Default model')).toHaveAttribute(
       'placeholder',
@@ -125,16 +123,15 @@ describe('Run analysis modal', () => {
     expect(dialog.queryByText(/ETHOS\.md/)).not.toBeInTheDocument();
   });
 
-  it('defaults to the full trace history', async () => {
+  it('defaults to the last two weeks', async () => {
     const { user, dialog } = await openModal();
 
     expect(dialog.getByRole('combobox', { name: 'Traces to analyze' })).toHaveTextContent(
-      'All history'
+      'Last 2 weeks'
     );
-    expect(dialog.getByText("Analyzes the agent's full trace history.")).toBeInTheDocument();
     const body = await submit(user, dialog);
 
-    expect(body).not.toHaveProperty('since');
+    expectAbout(body.since, Date.now() - 14 * DAY_MS);
     expect(body).toMatchObject({
       agent: 'react-agent',
       default_model: mockAnalysisConfig.default_model,
@@ -172,7 +169,7 @@ describe('Run analysis modal', () => {
         'The last periodic analysis time could not be read. Pick another range.'
       )
     ).toBeInTheDocument();
-    expect(dialog.getByRole('button', { name: 'Run insight analysis' })).toBeDisabled();
+    expect(dialog.getByRole('button', { name: 'Get Insights' })).toBeDisabled();
   });
 
   it('hides a cached cursor until the reopened modal refetches it', async () => {
@@ -204,7 +201,7 @@ describe('Run analysis modal', () => {
         }
       )
     );
-    await user.click(screen.getByRole('button', { name: 'Run analysis now' }));
+    await user.click(screen.getByRole('button', { name: 'Get Insights' }));
     const reopened = within(await screen.findByRole('dialog'));
     await user.click(reopened.getByRole('combobox', { name: 'Traces to analyze' }));
     await screen.findByRole('option', { name: 'Last 24 hours' });
@@ -248,28 +245,56 @@ describe('Run analysis modal', () => {
     expectAbout(body.since, Date.now() - 7 * DAY_MS);
   });
 
-  it('sends a custom lower bound read in local time', async () => {
+  it('sends no lower bound for All history', async () => {
     const { user, dialog } = await openModal();
 
-    await pickPreset(user, dialog, 'Custom');
-    const input = dialog.getByLabelText('Analyze traces since', { selector: 'input' });
-    await user.clear(input);
-    await user.type(input, '2026-10-01T08:30');
+    await pickPreset(user, dialog, 'All history');
+    expect(dialog.getByText("Analyzes the agent's full trace history.")).toBeInTheDocument();
     const body = await submit(user, dialog);
 
-    expect(body.since).toBe(new Date('2026-10-01T08:30').toISOString());
+    expect(body).not.toHaveProperty('since');
   });
 
-  it('refuses a custom lower bound in the future', async () => {
+  it('sends a month back for Last month', async () => {
+    const { user, dialog } = await openModal();
+
+    await pickPreset(user, dialog, 'Last month');
+    const body = await submit(user, dialog);
+
+    const monthAgo = new Date();
+    monthAgo.setMonth(monthAgo.getMonth() - 1);
+    expectAbout(body.since, monthAgo.getTime());
+  });
+
+  it('sends local midnight of a picked custom date', async () => {
     const { user, dialog } = await openModal();
 
     await pickPreset(user, dialog, 'Custom');
-    const input = dialog.getByLabelText('Analyze traces since', { selector: 'input' });
-    await user.clear(input);
-    await user.type(input, `${new Date().getFullYear() + 1}-01-01T00:00`);
+    expect(dialog.getByText('Pick a date on or before today.')).toBeInTheDocument();
+    expect(dialog.getByRole('button', { name: 'Get Insights' })).toBeDisabled();
 
-    expect(dialog.getByText('Enter a date and time in the past.')).toBeInTheDocument();
-    expect(dialog.getByRole('button', { name: 'Run insight analysis' })).toBeDisabled();
+    await user.type(
+      dialog.getByLabelText('Analyze traces since', { selector: 'input[type="text"]' }),
+      '2026-10-01'
+    );
+    await user.tab();
+    const body = await submit(user, dialog);
+
+    expect(body.since).toBe(new Date(2026, 9, 1).toISOString());
+  });
+
+  it('refuses a custom date after today', async () => {
+    const { user, dialog } = await openModal();
+
+    await pickPreset(user, dialog, 'Custom');
+    await user.type(
+      dialog.getByLabelText('Analyze traces since', { selector: 'input[type="text"]' }),
+      `${new Date().getFullYear() + 1}-01-01`
+    );
+    await user.tab();
+
+    expect(dialog.getByText('Pick a date on or before today.')).toBeInTheDocument();
+    expect(dialog.getByRole('button', { name: 'Get Insights' })).toBeDisabled();
   });
 
   it('explains why it cannot run when the stored config has no fast model', async () => {
@@ -283,7 +308,7 @@ describe('Run analysis modal', () => {
     expect(
       dialog.getByText('The analysis config has no stored fast model. Pick one for this run.')
     ).toBeInTheDocument();
-    expect(dialog.getByRole('button', { name: 'Run insight analysis' })).toBeDisabled();
+    expect(dialog.getByRole('button', { name: 'Get Insights' })).toBeDisabled();
 
     await user.type(dialog.getByLabelText('Fast model'), 'default/override-model');
     const body = await submit(user, dialog);
@@ -300,7 +325,6 @@ describe('Run analysis modal', () => {
     expect(body.default_model).toBe('default/override-model');
     expect(body.fast_model).toBe(mockAnalysisConfig.fast_model);
     expect(configWrites).toEqual([]);
-    expect(screen.getAllByText(mockAnalysisConfig.default_model).length).toBeGreaterThan(0);
   });
 
   it('returns an overridden model to the stored default with Use default', async () => {
@@ -325,7 +349,7 @@ describe('Run analysis modal', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
 
     server.use(agentEvaluationsHandler('react-agent', ['baseline-3']));
-    await user.click(screen.getByRole('button', { name: 'Run analysis now' }));
+    await user.click(screen.getByRole('button', { name: 'Get Insights' }));
     const reopened = within(await screen.findByRole('dialog'));
 
     await waitFor(() =>
@@ -344,6 +368,37 @@ describe('Run analysis modal', () => {
     const body = await submit(user, dialog);
 
     expect(body.evaluation_id).toBe('baseline-2');
+  });
+
+  it('runs an agent with no config once both models are picked, saving them with periodic analysis off', async () => {
+    const configUrl = mockApiUrl(getCompassGetAnalysisConfigQueryKey, ':workspace', ':agent');
+    const savedPair = { default_model: 'default/first-slow', fast_model: 'default/first-fast' };
+    server.use(
+      http.get(configUrl, () => HttpResponse.json({ detail: 'Not found' }, { status: 404 })),
+      http.post(`${configUrl}/enable`, () =>
+        HttpResponse.json({ ...mockAnalysisConfig, ...savedPair, enabled: true })
+      ),
+      http.post(`${configUrl}/disable`, () =>
+        HttpResponse.json({ ...mockAnalysisConfig, ...savedPair, enabled: false })
+      )
+    );
+    const { user, dialog } = await openModal();
+
+    expect(
+      dialog.getByText(
+        `Pick the models Compass uses for "react-agent". They're saved to the agent's insights settings.`
+      )
+    ).toBeInTheDocument();
+    expect(dialog.getByRole('button', { name: 'Get Insights' })).toBeDisabled();
+
+    await user.type(dialog.getByLabelText('Default model'), savedPair.default_model);
+    expect(dialog.getByRole('button', { name: 'Get Insights' })).toBeDisabled();
+    await user.type(dialog.getByLabelText('Fast model'), savedPair.fast_model);
+    const body = await submit(user, dialog);
+
+    expect(body.default_model).toBe(savedPair.default_model);
+    expect(body.fast_model).toBe(savedPair.fast_model);
+    expect(configWrites.map((write) => write.split('/').pop())).toEqual(['enable', 'disable']);
   });
 
   it('closes after the run is queued', async () => {

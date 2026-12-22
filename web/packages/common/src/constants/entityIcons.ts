@@ -98,6 +98,7 @@ export const ENTITY_ICONS = {
 
   // Observability
   optimizerInsights: Lightbulb,
+  analysisRuns: ListCheckmark,
   telemetryTraces: ChartTree,
   insightTraces: ChartTree,
   telemetrySpans: ListBullet,
