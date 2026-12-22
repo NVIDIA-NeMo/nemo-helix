@@ -10,6 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 # Gym and OmegaConf are supplied by the image only.
+from nemo_gym.client.server_client import BaseServerConfig, ServerClient  # ty: ignore[unresolved-import]
 from nemo_gym.rollouts.rollout_collection import (  # ty: ignore[unresolved-import]
     RolloutCollectionConfig,
     RolloutCollectionHelper,
@@ -108,7 +109,107 @@ def check_records(records):
             assert not record.get("_ng_omitted_rollout") and record["_ng_failure_response_body"] == "detail"
 
 
+async def check_single_delivery(root):
+    """A recorded /run whose reply is lost after acceptance runs once, through Gym's real HTTP client."""
+    accepted = []
+
+    async def agent(reader, writer):
+        head = await reader.readuntil(b"\r\n\r\n")
+        length = next(int(line[15:]) for line in head.split(b"\r\n") if line.lower().startswith(b"content-length:"))
+        index = json.loads(await reader.readexactly(length))["_ng_task_index"]
+        accepted.append(index)
+        # Answer a replay too, so the count below reports it instead of a timeout.
+        if index == 1 or accepted.count(index) > 1:
+            body = json.dumps({"response": {"output": []}, "reward": 1.0}).encode()
+            writer.write(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n"
+                b"Content-Length: %d\r\n\r\n%s" % (len(body), body)
+            )
+            await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(agent, "127.0.0.1", 0)
+    address = {"host": "127.0.0.1", "port": server.sockets[0].getsockname()[1]}
+
+    class LiveCollector(RolloutCollectionHelper):
+        def setup_server_client(self, head_server_config=None):
+            live = {"env": {"environment_servers": {"legacy_agent": address}}}
+            return ServerClient(
+                head_server_config=BaseServerConfig(**address),
+                global_config_dict=OmegaConf.merge(Transport.global_config_dict, live),
+            )
+
+    os.environ.update(NHX_GYM_RECORD_ROLLOUTS="1", NHX_WORK_PATH=str(root))
+    try:
+        async with server, asyncio.timeout(30):
+            (lost,), (completed,) = [
+                await host._collect_rollout_results(
+                    [{**example(0), "_ng_task_index": index, "_ng_rollout_index": 0}],
+                    None,
+                    LiveCollector(),
+                    route_failures_to_sidecar=True,
+                )
+                for index in range(2)
+            ]
+    finally:
+        del os.environ["NHX_GYM_RECORD_ROLLOUTS"], os.environ["NHX_WORK_PATH"]
+    assert accepted == [0, 1], f"/run was replayed: {accepted}"
+    for source in (lost, lost["_nhx_collector_record"]):
+        assert source["_ng_failure_record"]["delivery"] == "possibly_delivered" and "reward" not in source, source
+    # The worker reuses a slot only when these match.
+    for key in ("_ng_task_index", "_ng_rollout_index", "_ng_rollout_id", "reward"):
+        assert completed[key] == completed["_nhx_collector_record"][key], (key, completed)
+
+
+async def check_failure_reports(root):
+    """Gym saves report fields set directly on a result unchecked, so the host must mark the invalid ones."""
+    event = {"event_id": "a", "boundary": "agent", "failure_kind": "agent_run_error"}
+    zero = {
+        "_ng_failure_class": "agent_run_error",
+        "_ng_failure_terminal": True,
+        "_ng_failure_counts_as_zero": True,
+        "response": {"output": []},
+        "reward": 0.0,
+    }
+    success = {"response": {"output": []}, "reward": 1.0}
+    cases = [
+        (zero, False),
+        (zero | {"_ng_failure_id": "a", "_ng_failure_events": {"a": event}}, False),
+        (zero | {"_ng_failure_id": "missing"}, True),
+        (zero | {"_ng_failure_id": "missing", "_ng_failure_events": {}}, True),
+        (zero | {"_ng_failure_events": {"a": {"unknown": 1}}}, True),
+        (zero | {"_ng_failure_events": {"a": event | {"cause_id": "missing"}}}, True),
+        (success | {"_ng_failure_events": {"a": event}}, False),
+        (success | {"_ng_failure_events": {"a": {"unknown": 1}}}, True),
+    ]
+
+    class ReportTransport(Transport):
+        async def post(self, *, json, **kwargs):
+            return Response(cases[json["_ng_task_index"]][0])
+
+    class ReportCollector(RolloutCollectionHelper):
+        def setup_server_client(self, head_server_config=None):
+            return ReportTransport()
+
+    os.environ.update(NHX_GYM_RECORD_ROLLOUTS="1", NHX_WORK_PATH=str(root))
+    try:
+        for index, (reply, invalid) in enumerate(cases):
+            (result,) = await host._collect_rollout_results(
+                [{**example(0), "_ng_task_index": index, "_ng_rollout_index": 0}],
+                None,
+                ReportCollector(),
+                route_failures_to_sidecar=True,
+            )
+            record = result["_nhx_collector_record"]
+            assert record.get("_ng_failure_events_omitted", False) is invalid, (reply, record)
+            assert record.get("_ng_failure_counts_as_zero") is reply.get("_ng_failure_counts_as_zero"), record
+    finally:
+        del os.environ["NHX_GYM_RECORD_ROLLOUTS"], os.environ["NHX_WORK_PATH"]
+
+
 async def main(root):
+    await check_single_delivery(root / "single_delivery")
+    await check_failure_reports(root / "failure_reports")
     collector = Collector()
     rows = [example(i) for i in range(len(CASES))]
     for task in collector.run_outcomes(collector.preprocess_examples(rows)):
