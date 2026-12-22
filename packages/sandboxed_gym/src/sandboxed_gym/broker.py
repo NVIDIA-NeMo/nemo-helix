@@ -16,7 +16,7 @@ from urllib.parse import urlparse
 
 from sandboxed_gym.backends.registry import build_backend
 from sandboxed_gym.config import BrokerEndpoint, EpisodeBrokerConfig
-from sandboxed_gym.http_app import begin_shutdown, build_broker_app, close_all_episodes
+from sandboxed_gym.http_app import EpisodeObserver, begin_shutdown, build_broker_app, close_all_episodes
 from sandboxed_gym.netutil import (
     DEFAULT_BROKER_PORT_RANGE_HIGH,
     DEFAULT_BROKER_PORT_RANGE_LOW,
@@ -39,7 +39,10 @@ class EpisodeBrokerServer:
     has one. HTTP runs on a background thread with its own asyncio loop.
     """
 
-    def __init__(self, config: EpisodeBrokerConfig | dict[str, Any]) -> None:
+    def __init__(
+        self, config: EpisodeBrokerConfig | dict[str, Any], *, observer: EpisodeObserver | None = None
+    ) -> None:
+        self._observer = observer
         self._config = config if isinstance(config, EpisodeBrokerConfig) else EpisodeBrokerConfig.model_validate(config)
         self._endpoint: BrokerEndpoint | None = None
         self._app = None
@@ -103,7 +106,7 @@ class EpisodeBrokerServer:
         self._socket, bind_port = self._reserve_socket()
         url, host, port = self._resolve_advertise(bind_port)
 
-        self._app = build_broker_app(backend=backend, config=self._config, token=token)
+        self._app = build_broker_app(backend=backend, config=self._config, token=token, observer=self._observer)
         server = uvicorn.Server(config=uvicorn.Config(self._app, host="0.0.0.0", port=bind_port, access_log=False))
         self._server = server
 
