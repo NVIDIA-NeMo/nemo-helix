@@ -58,6 +58,7 @@ async def member_mutation_client(mock_dispatcher) -> AsyncIterator[tuple[AsyncCl
     "method,suffix,body",
     [
         ("POST", "/cancel", None),
+        ("POST", "/cancel-if-current/attempt-1", None),
         ("POST", "/pause", None),
         ("POST", "/resume", None),
         ("PATCH", "/control", {}),

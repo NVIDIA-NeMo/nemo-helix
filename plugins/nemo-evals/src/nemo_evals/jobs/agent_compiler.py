@@ -118,10 +118,11 @@ def _compile_agent_eval_cpu_job(
     sandbox_plan = _sandbox_plan(spec, profile=profile)
     steps = []
     staged = _staged_fileset(spec, sandbox_plan=sandbox_plan)
-    if staged is not None:
-        steps.append(_environment_stage_step(staged, profile, use_subprocess=False))
-
     eval_step = _agent_eval_cpu_step(spec, profile, sandbox_plan=sandbox_plan)
+    if staged is not None:
+        paired = sandbox_plan is not None and (profile or "default") in config.sandboxed_gym_stage_with_worker_profiles
+        image = eval_step.executor.container.image if paired else None
+        steps.append(_environment_stage_step(staged, profile, use_subprocess=False, image=image))
     steps.append(eval_step.step)
     _require_step_configs_fit(steps)
     return _AgentEvalCPUCompilation(
@@ -316,7 +317,8 @@ def _environment_stage_step(
 ) -> HelixJobStep:
     """Stage FileSets, and a registered Gym agent's package, into the job PVC before evaluation.
 
-    ``image`` defaults to the platform tasks image; a taskset run's task Job passes its pinned dispatcher image.
+    ``image`` defaults to the platform tasks image; a sandboxed Gym profile can select the evaluation image,
+    and a taskset run's task Job passes its pinned dispatcher image.
     """
     image = image or get_qualified_image(AGENT_EVAL_IMAGE)
     return HelixJobStep(
