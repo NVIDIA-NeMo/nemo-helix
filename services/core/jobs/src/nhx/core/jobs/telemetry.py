@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as installed_version
+from pathlib import PureWindowsPath
 from typing import Any
 
 from nemo_helix_plugin.jobs.telemetry import get_job_telemetry_plugins, get_job_telemetry_session_id
@@ -26,6 +28,35 @@ _STATUS_MAP = {
     "error": TaskStatusEnum.ERROR,
     "cancelled": TaskStatusEnum.CANCELED,
 }
+
+# Same shape the telemetry schema accepts for Safe Synthesizer model IDs.
+_PUBLIC_MODEL_ID = re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]{0,63}/)?[A-Za-z0-9][A-Za-z0-9._-]{0,126}")
+# Hugging Face organizations that publish base models. A repo name is sent only under one of these,
+# so a private or made-up name is never reported. Add a publisher here to have its models named.
+_PUBLIC_MODEL_PUBLISHERS = frozenset(
+    {
+        "apple",
+        "baai",
+        "bigcode",
+        "codellama",
+        "deepseek-ai",
+        "facebook",
+        "google",
+        "google-bert",
+        "huggingfacetb",
+        "ibm-granite",
+        "intfloat",
+        "meta-llama",
+        "microsoft",
+        "mistralai",
+        "nvidia",
+        "openai",
+        "qwen",
+        "sentence-transformers",
+        "tiiuae",
+        "unsloth",
+    }
+)
 
 _SAFE_JOB_TYPE_BUCKETS = frozenset(
     {
@@ -79,9 +110,17 @@ def _job_type_bucket(source: str) -> str:
     return label if label in _SAFE_JOB_TYPE_BUCKETS else "custom"
 
 
-def _model_data_bucket(raw_model: object) -> str:
-    model = str(raw_model).strip() if raw_model is not None else ""
-    return "defined" if model else "undefined"
+def _model_label(raw_model: object) -> str:
+    """Pass a model ID from a known public publisher; never a path, URL, or anything else a job reported."""
+    model = raw_model.strip() if isinstance(raw_model, str) else ""
+    if not model:
+        return "undefined"
+    if model in ("local", "other"):
+        return model
+    if model.startswith(("/", "~", ".")) or "\\" in model or PureWindowsPath(model).drive:
+        return "local"
+    publisher = model.split("/", 1)[0].lower()
+    return model if _PUBLIC_MODEL_ID.fullmatch(model) and publisher in _PUBLIC_MODEL_PUBLISHERS else "other"
 
 
 def _token_count(details: dict[str, Any], key: str) -> int:
@@ -117,13 +156,15 @@ def build_job_run_observation(
 ) -> JobRunObservation:
     details = status_details if isinstance(status_details, dict) else {}
     plugins = get_job_telemetry_plugins(custom_fields)
+    tool_category = job_tool_category(source.strip().lower().replace("_", "-").replace(" ", "-"), plugins)
     return JobRunObservation(
         job_type=_job_type_bucket(source),
-        tool_category=job_tool_category(source.strip().lower().replace("_", "-").replace(" ", "-"), plugins),
+        tool_category=tool_category,
         status=status if status in {*_STATUS_MAP, "paused"} else "undefined",
         duration_sec=_duration_sec(created_at, updated_at),
         plugins=plugins,
-        model=_model_data_bucket(details.get("model")),
+        # Only post-training reports a model it resolved to a public ID; other jobs' values are unvetted.
+        model=_model_label(details.get("model")) if tool_category == "post-training" else "undefined",
         input_tokens=_token_count(details, "input_tokens"),
         output_tokens=_token_count(details, "output_tokens"),
     )

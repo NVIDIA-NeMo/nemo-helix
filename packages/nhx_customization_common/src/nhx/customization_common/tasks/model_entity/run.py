@@ -25,6 +25,7 @@ from nemo_helix_plugin.client.errors import (
 from nemo_helix_plugin.deployment import DeploymentParams, is_unbound_deployment_config
 from nemo_helix_plugin.entity_naming import NAME_MAX_LENGTH
 from nemo_helix_plugin.files.client import FilesClient
+from nemo_helix_plugin.files.storage_config import HuggingfaceStorageConfig, NGCStorageConfig
 from nemo_helix_plugin.jobs.client import JobsClient
 from nemo_helix_plugin.models.client import ModelsClient
 from nemo_helix_plugin.models.types import (
@@ -51,6 +52,7 @@ from nemo_helix_plugin.models.types import (
 from nemo_helix_plugin.models.types import (
     FinetuningType as ModelsFinetuningType,
 )
+from nemo_helix_plugin.refs import parse_entity_ref
 from nhx.common.client_factory import get_task_nemo_client
 from nhx.common.jobs.schemas import HelixJobStatus
 from nhx.customization_common.schemas.model_entity import (
@@ -65,6 +67,7 @@ from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_ex
 
 logger = logging.getLogger(__name__)
 
+_HF_HUB = "https://huggingface.co"
 MAX_RETRIES = 3
 INITIAL_BACKOFF_SECONDS = 1.0
 MAX_BACKOFF_SECONDS = 30.0
@@ -210,6 +213,26 @@ class ModelEntityRunner:
             raise ModelEntityCreationError(f"Model entity {me_workspace}/{me_name} not found") from e
 
         return me
+
+    def telemetry_model(self, config: ModelEntityTaskConfig) -> str | None:
+        """Name the base model for usage telemetry without sending a workspace, entity or private repo name.
+
+        The jobs service sends the repo name only when its publisher is on the public allowlist.
+        """
+        try:
+            base = self.get_model_entity(config.model_entity, config.fileset.workspace or self.job_ctx.workspace)
+            if not base.fileset:
+                return None
+            ref = parse_entity_ref(base.fileset, base.workspace)
+            storage = self.files.get_fileset(workspace=ref.workspace, name=ref.name).data().storage
+        except Exception:
+            logger.debug("Could not resolve the base model for usage telemetry", exc_info=True)
+            return None
+        if not isinstance(storage, (HuggingfaceStorageConfig, NGCStorageConfig)):
+            return "local"
+        if isinstance(storage, NGCStorageConfig) or storage.endpoint != _HF_HUB:
+            return "other"
+        return storage.repo_id
 
     @retry(
         stop=stop_after_attempt(MAX_RETRIES),
@@ -693,7 +716,8 @@ def run(
 
         runner.launch_model(config, deploy_target)
         progress_reporter.update_progress(
-            status=HelixJobStatus.COMPLETED, status_details={"phase": ModelEntityPhase.COMPLETED}
+            status=HelixJobStatus.COMPLETED,
+            status_details={"phase": ModelEntityPhase.COMPLETED, "model": runner.telemetry_model(config)},
         )
         return 0
 

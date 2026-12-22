@@ -10,7 +10,11 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from nemo_helix_plugin.files.storage_config import HuggingfaceStorageConfig, LocalStorageConfig
+from nemo_helix_plugin.schema import SecretRef
 from nhx.common.jobs.schemas import HelixJobStatus
+from nhx.customization_common.schemas.file_io import FileSetRef
+from nhx.customization_common.schemas.model_entity import ModelEntityTaskConfig
 from nhx.customization_common.service.context import NHXJobContext
 
 # The package re-exports the ``run`` function under the module's own name.
@@ -78,3 +82,29 @@ def test_a_failed_registration_never_reports_completed(
 
     assert _run(runner, monkeypatch) == 1
     assert reporter.reports == [(HelixJobStatus.ACTIVE, "registering_model")]
+
+
+@pytest.mark.parametrize(
+    ("storage", "expected"),
+    [
+        (HuggingfaceStorageConfig(repo_id="meta-llama/Llama-3.1-8B-Instruct"), "meta-llama/Llama-3.1-8B-Instruct"),
+        # A gated repo needs a token; the jobs service decides by publisher whether the name is sent.
+        (
+            HuggingfaceStorageConfig(repo_id="meta-llama/Llama-3.1-8B-Instruct", token_secret=SecretRef("hf-token")),
+            "meta-llama/Llama-3.1-8B-Instruct",
+        ),
+        (HuggingfaceStorageConfig(repo_id="acme/mirror", endpoint="https://hf.acme.test"), "other"),
+        (LocalStorageConfig(path="/data/models/llama"), "local"),
+    ],
+)
+def test_telemetry_model_names_only_a_hub_repo(storage: Any, expected: str) -> None:
+    models, files = MagicMock(), MagicMock()
+    models.get_model.return_value.data.return_value = SimpleNamespace(workspace="team-a", fileset="team-a/weights")
+    files.get_fileset.return_value.data.return_value = SimpleNamespace(storage=storage)
+    runner = model_entity_run.ModelEntityRunner(models=models, files=files, job_ctx=MagicMock(workspace="w"))
+    config = ModelEntityTaskConfig(
+        name="tuned", workspace="w", fileset=FileSetRef(name="out"), model_entity="team-a/my-base"
+    )
+
+    assert runner.telemetry_model(config) == expected
+    files.get_fileset.assert_called_once_with(workspace="team-a", name="weights")
