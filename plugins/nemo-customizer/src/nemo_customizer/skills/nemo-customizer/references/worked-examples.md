@@ -26,7 +26,7 @@ End-to-end examples for automodel, unsloth and rl (DPO).
 
 On a ≥48 GB GPU, take batch and learning rate from the LoRA ≤4B **default** row of `references/batch-sizing.md`: `micro` 32, GBS 128, `learning_rate` `1e-4` (high-util: 64 / 256). For **full SFT**, set `"finetuning_type": "all_weights"`, drop `lora`, and take the ≤2B row of § **Full-weight SFT** in the same file.
 
-**Automodel, 4 or more Hopper/Blackwell GPUs (Nemotron LoRA):** `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16` + `tau/commonsense_qa` → CHAT JSONL, fileset `commonsense_qa`, entity `nemotron-3-5-lightning-30b-a3b`, output `nemotron-3-5-lightning-commonsense-qa-lora`, `epochs: 1`. Values come from the Nemotron 3 Nano LoRA recipes in `references/recipes.md` (same architecture):
+**Automodel, 4 or more 80 GB GPUs (Nemotron LoRA):** `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16` + `tau/commonsense_qa` → CHAT JSONL, fileset `commonsense_qa`, entity `nemotron-3-5-lightning-30b-a3b`, output `nemotron-3-5-lightning-commonsense-qa-lora`, `epochs: 1`. Values come from the Nemotron 3 Nano LoRA recipes in `references/recipes.md` (same architecture):
 
 ```json
 {

@@ -319,7 +319,7 @@ class OptimizerSpec(UnslothSchema):
     weight_decay: float = Field(default=0.0, ge=0.0)
     # Unsloth's notebooks default to adamw_8bit (bitsandbytes-backed) — much
     # smaller optimizer state than adamw_torch, which lets users fit larger
-    # adapters on the same GPU. Users on Hopper+ may prefer adamw_torch_fused.
+    # adapters on the same GPU.
     optim: Literal[
         "adamw_torch",
         "adamw_torch_fused",

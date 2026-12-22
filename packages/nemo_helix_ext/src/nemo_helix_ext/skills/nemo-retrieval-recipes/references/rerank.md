@@ -94,12 +94,12 @@ Stage 3 (two-stage):
 nemo evals retrieve-eval --spec '{
   "dataset": "default/<job-fileset>#results/<attempt>/artifacts/eval_beir/**",
   "target": {
-    "embeddings": "default/llama-nemotron-embed-1b-v2",
+    "embeddings": "default/nemotron-3-embed-1b",
     "reranker": "default/llama-nemotron-rerank-1b-v2-tuned",
     "first_stage_k": 100
   },
   "baseline": {
-    "embeddings": "default/llama-nemotron-embed-1b-v2",
+    "embeddings": "default/nemotron-3-embed-1b",
     "reranker": "default/llama-nemotron-rerank-1b-v2",
     "first_stage_k": 100
   },

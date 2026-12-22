@@ -3048,8 +3048,8 @@ components:
       properties:
         attn:
           title: Attn
-          description: Attention kernel. 'te' uses Transformer Engine (Hopper or newer);
-            'sdpa' is the portable PyTorch implementation.
+          description: Attention kernel. 'te' uses Transformer Engine; 'sdpa' is the
+            portable PyTorch implementation.
           type: string
           enum:
           - te
