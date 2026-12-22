@@ -7,9 +7,13 @@ import type { AgentFilter } from '@nemo/sdk/generated/agents/schema';
 import { filesListFilesets } from '@nemo/sdk/generated/platform/files';
 import { jobsListJobs } from '@nemo/sdk/generated/platform/jobs';
 import { modelsListModels } from '@nemo/sdk/generated/platform/models';
+import type { ModelEntity } from '@nemo/sdk/generated/platform/schema';
+import { DEFAULT_CUSTOM_MODELS_FILTER } from '@studio/components/dataViews/CustomModelsDataView/constants';
+import { MODEL_DETAILS_ENABLED } from '@studio/constants/environment';
 import {
   getAgentDetailRoute,
   getBaseModelDetailRoute,
+  getModelDetailRoute,
   getDatasetDetailRoute,
   getFilesetDetailRoute,
   getWorkspaceJobDetailRoute,
@@ -53,6 +57,55 @@ const SORT = '-updated_at';
 // The API's `$like` is a case-insensitive substring match, so the bare term needs no wildcards.
 const nameFilter = (term: string) => (term ? { name: { $like: term } } : undefined);
 
+type ModelsFilter = NonNullable<Parameters<typeof modelsListModels>[1]>['filter'];
+
+// Sent as JSON, like the Fine-tuning table's filter: the default deep-object encoding drops the
+// array indices of `$and`/`$or` and turns `null` into an empty string.
+const toModelsFilter = (filter: object) => JSON.stringify(filter) as unknown as ModelsFilter;
+
+const and = (...conditions: (object | undefined)[]) => {
+  const present = conditions.filter((condition) => condition !== undefined);
+  return present.length === 1 ? present[0] : { $and: present };
+};
+
+/**
+ * A full fine-tune opens under Fine-tuning, and so does each of a model's adapters whose name
+ * matches. LoRA output lives on its base model, so an adapter is only found when the model's own
+ * name matches: the API's name filter doesn't look inside `adapters`.
+ */
+const fineTunedResults = (
+  workspace: string,
+  term: string,
+  model: ModelEntity
+): ResourceResult[] => {
+  const results: ResourceResult[] = [];
+  if (model.base_model) {
+    results.push({
+      id: `resource.model.${model.name}`,
+      name: model.name,
+      path: MODEL_DETAILS_ENABLED
+        ? getModelDetailRoute(workspace, model.name)
+        : getBaseModelDetailRoute(workspace, model.name),
+      updatedAt: model.updated_at,
+    });
+  }
+  const lowerTerm = term.toLowerCase();
+  for (const adapter of model.adapters ?? []) {
+    if (!adapter.name.toLowerCase().includes(lowerTerm)) {
+      continue;
+    }
+    results.push({
+      id: `resource.adapter.${model.name}.${adapter.name}`,
+      name: adapter.name,
+      path: MODEL_DETAILS_ENABLED
+        ? getModelDetailRoute(workspace, model.name, { adapterName: adapter.name })
+        : getBaseModelDetailRoute(workspace, model.name),
+      updatedAt: adapter.updated_at ?? model.updated_at,
+    });
+  }
+  return results;
+};
+
 export const RESOURCE_TYPES: readonly ResourceType[] = [
   {
     key: 'agents',
@@ -83,22 +136,42 @@ export const RESOURCE_TYPES: readonly ResourceType[] = [
   },
   {
     key: 'models',
-    label: 'Models',
+    label: 'Base models',
     noun: 'model',
     icon: ENTITY_ICONS.baseModels,
     search: async (workspace, term, signal) => {
-      const filter = nameFilter(term);
+      // Models with `base_model` are fine-tuning output and are listed under Fine-tuned models.
+      // A base model that merely carries LoRA adapters is still a base model, so it stays here.
+      const filter = and(nameFilter(term), { 'data.base_model': { $eq: null } });
       const { data } = await modelsListModels(
         workspace,
-        { page_size: RESOURCE_SEARCH_LIMIT, sort: SORT, ...(filter ? { filter } : {}) },
+        { page_size: RESOURCE_SEARCH_LIMIT, sort: SORT, filter: toModelsFilter(filter) },
         signal
       );
-      return (data ?? []).map((model) => ({
-        id: `resource.model.${model.name}`,
-        name: model.name,
-        path: getBaseModelDetailRoute(workspace, model.name),
-        updatedAt: model.updated_at,
-      }));
+      return (data ?? [])
+        .filter((model) => !model.base_model)
+        .map((model) => ({
+          id: `resource.model.${model.name}`,
+          name: model.name,
+          path: getBaseModelDetailRoute(workspace, model.name),
+          updatedAt: model.updated_at,
+        }));
+    },
+  },
+  {
+    key: 'fine-tuned',
+    label: 'Fine-tuned models',
+    noun: 'fine-tuned model',
+    icon: ENTITY_ICONS.baseModels,
+    search: async (workspace, term, signal) => {
+      // Same definition of "custom" as the Fine-tuning table.
+      const filter = and(nameFilter(term), DEFAULT_CUSTOM_MODELS_FILTER);
+      const { data } = await modelsListModels(
+        workspace,
+        { page_size: RESOURCE_SEARCH_LIMIT, sort: SORT, filter: toModelsFilter(filter) },
+        signal
+      );
+      return (data ?? []).flatMap((model) => fineTunedResults(workspace, term, model));
     },
   },
   {
