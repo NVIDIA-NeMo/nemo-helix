@@ -815,6 +815,39 @@ class TestUpdateAgent:
         assert client.patch(self.URL, json={"description": "new"}).status_code == 409
         mock_entity_client.update.assert_not_called()
 
+    def test_redeploy_starting_during_validation_returns_409(
+        self,
+        client: TestClient,
+        mock_entity_client: AsyncMock,
+        mock_files_client: AsyncMock,
+        agent: Agent,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        lock = AsyncMock()
+        monkeypatch.setattr(agents_router_module, "require_redeploy_lock", lock)
+
+        def start_redeploy(**_: Any) -> MagicMock:
+            lock.side_effect = HTTPException(status_code=409, detail="A redeploy is already in progress")
+            return MagicMock()
+
+        mock_files_client.get_fileset.side_effect = start_redeploy
+
+        resp = client.patch(self.URL, json={"reference": {"fileset": "default/source"}})
+
+        assert resp.status_code == 409
+        mock_files_client.get_fileset.assert_awaited_once()
+        mock_entity_client.update.assert_not_called()
+
+    def test_replaces_and_clears_reference(
+        self, client: TestClient, mock_entity_client: AsyncMock, agent: Agent
+    ) -> None:
+        for reference, expected in (({"fileset": "source"}, "default/source"), (None, None)):
+            resp = client.patch(self.URL, json={"reference": reference})
+
+            assert resp.status_code == 200, resp.text
+            saved = mock_entity_client.update.call_args.args[0].reference
+            assert (saved.fileset if saved else None) == expected
+
 
 class TestDeleteAgent:
     def test_delete_existing_returns_204(self, client: TestClient, mock_entity_client: AsyncMock) -> None:

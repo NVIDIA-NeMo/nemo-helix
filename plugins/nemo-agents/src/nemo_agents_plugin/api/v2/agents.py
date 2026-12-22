@@ -373,8 +373,8 @@ async def update_agent(
     """
     try:
         agent = await entity_client.get(Agent, name=name, workspace=workspace)
-        await require_redeploy_lock(entity_client, workspace, name, None)
         changes = await _agent_changes(agent, body, files_client)
+        await require_redeploy_lock(entity_client, workspace, name, None)
         saved = await entity_client.update(agent.model_copy(update=changes))
     except NemoEntityNotFoundError as exc:
         raise HTTPException(
