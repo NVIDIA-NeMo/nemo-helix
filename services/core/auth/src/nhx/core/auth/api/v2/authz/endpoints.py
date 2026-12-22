@@ -1,8 +1,9 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Authorization API endpoints using embedded WASM policy evaluation."""
+"""Authorization API endpoints using the selected embedded OPA evaluator."""
 
+import asyncio
 import logging
 import re
 from typing import Any
@@ -127,8 +128,13 @@ async def evaluate_policy(
         account_context = await resolve_authz_account_context(request.input, config)
         enriched_input = {**request.input, **account_context.to_policy_fields()}
 
+        async def decide() -> dict[str, Any]:
+            if config.embedded_pdp_backend == "go-opa":
+                return await asyncio.to_thread(evaluate, entrypoint, enriched_input)
+            return evaluate(entrypoint, enriched_input)
+
         evaluated_version = get_published_policy_version()
-        result = evaluate(entrypoint, enriched_input)
+        result = await decide()
         if config.deny_refresh_enabled and config.bundle_cache_seconds != 0:
             workspace = _denied_workspace(entrypoint, request.input, result)
             if workspace is not None:
@@ -136,7 +142,7 @@ async def evaluate_policy(
                     workspace, min_interval_seconds=config.deny_refresh_min_interval_seconds
                 )
                 if refreshed or get_published_policy_version() != evaluated_version:
-                    result = evaluate(entrypoint, enriched_input)
+                    result = await decide()
         return AuthzResponse(result={**result, **account_context.to_policy_fields()})
 
     except ServicePrincipalNotAllowedError as e:

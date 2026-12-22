@@ -478,6 +478,7 @@ def test_embedded_auth_preflight_invokes_policy_wasm_helper(monkeypatch):
     [
         AuthConfig(enabled=False, policy_decision_point_provider="embedded"),
         AuthConfig(enabled=True, policy_decision_point_provider="opa"),
+        AuthConfig(enabled=True, embedded_pdp_backend="go-opa"),
     ],
 )
 def test_embedded_auth_preflight_skips_when_not_needed(auth_cfg, monkeypatch):

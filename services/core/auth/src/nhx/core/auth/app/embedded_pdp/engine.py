@@ -1,30 +1,26 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""OPA WASM Policy Engine using wasmtime."""
+"""Embedded OPA evaluation (Wasmtime by default)."""
 
 import hashlib
 import json
 import logging
 import threading
+from functools import cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional, cast
 
 from nemo_helix_plugin.authz_format import validate_static_authz_data
+from nhx.core.auth.app.embedded_pdp.contract import ENTRYPOINT_MAP, PolicyEngineError
+from nhx.core.auth.app.embedded_pdp.go_opa import GoPolicyRuntime
 from nhx.core.auth.app.embedded_pdp.policy_wasm import ensure_embedded_policy_wasm
 from nhx.core.auth.app.scope_families import with_scope_families
 from wasmtime import Config, Engine, Func, FuncType, Instance, Limits, Memory, MemoryType, Module, Store, ValType
 
 logger = logging.getLogger(__name__)
 
-# Entrypoint IDs (order of -e flags in: opa build -e authz/allow -e authz/has_permissions -e authz/has_role)
-ENTRYPOINT_MAP = {"allow": 0, "has_permissions": 1, "has_role": 2}
-
 DATA_LOADING_FUEL = 10_000_000_000
-
-
-class PolicyEngineError(Exception):
-    """Error during policy evaluation."""
 
 
 _engine_lock = threading.Lock()
@@ -263,6 +259,10 @@ class _PolicyRuntimeManager:
         """Return whether any policy data has been loaded."""
         return self._data_snapshot()[2]
 
+    def published_version(self) -> int:
+        _, version, loaded = self._data_snapshot()
+        return version if loaded else 0
+
     def published_data(self) -> tuple[Dict[str, Any], int] | None:
         """Return the published document and its version, or None before the first publication."""
         data, data_version, data_loaded = self._data_snapshot()
@@ -270,6 +270,7 @@ class _PolicyRuntimeManager:
 
     def set_data(self, data: Dict[str, Any]) -> None:
         """Set policy data (principals, roles, etc.)."""
+        data = with_scope_families(data)
         validate_static_authz_data(data)
         with self._lock:
             self._data = data
@@ -279,6 +280,7 @@ class _PolicyRuntimeManager:
 
     def set_data_if_version(self, data: Dict[str, Any], expected_version: int) -> bool:
         """Publish ``data`` only if nothing has been published since ``expected_version``."""
+        data = with_scope_families(data)
         validate_static_authz_data(data)
         with self._lock:
             if not self._data_loaded or self._data_version != expected_version:
@@ -311,47 +313,62 @@ class _PolicyRuntimeManager:
 
 
 _policy_runtime = _PolicyRuntimeManager()
+_go_runtime = GoPolicyRuntime()
 
 
-def get_policy() -> OPAPolicy:
-    """Get or create the current thread's policy runtime."""
-    return _policy_runtime.get_policy()
+@cache
+def _active_runtime() -> _PolicyRuntimeManager | GoPolicyRuntime:
+    """Backend selection is a startup setting, not a per-request fallback."""
+    from nhx.common.config import get_service_config
+    from nhx.core.auth.config import AuthServiceConfig
+
+    return _go_runtime if get_service_config(AuthServiceConfig).embedded_pdp_backend == "go-opa" else _policy_runtime
+
+
+def get_policy() -> OPAPolicy | GoPolicyRuntime:
+    """Get the selected embedded policy runtime."""
+    return _active_runtime().get_policy()
 
 
 def set_policy_data(data: Dict[str, Any]) -> None:
     """Set policy data (principals, roles, etc.), deriving ``authz.scope_families`` for scopes.rego."""
-    _policy_runtime.set_data(with_scope_families(data))
+    _active_runtime().set_data(data)
 
 
 def get_published_policy_data() -> tuple[Dict[str, Any], int] | None:
     """Return the process-wide published policy document and its version, or None if none is loaded."""
-    return _policy_runtime.published_data()
+    return _active_runtime().published_data()
 
 
 def get_published_policy_version() -> int:
     """Return the current published policy version, or 0 before the first publication."""
-    published = _policy_runtime.published_data()
-    return published[1] if published is not None else 0
+    return _active_runtime().published_version()
 
 
 def set_policy_data_if_version(data: Dict[str, Any], expected_version: int) -> bool:
     """Like ``set_policy_data``, but only if the published version is still ``expected_version``."""
-    return _policy_runtime.set_data_if_version(with_scope_families(data), expected_version)
+    return _active_runtime().set_data_if_version(data, expected_version)
 
 
 def has_policy_data() -> bool:
     """Return whether the embedded PDP already holds a policy document."""
-    return _policy_runtime.has_data()
+    return _active_runtime().has_data()
 
 
 def reload_policy() -> None:
     """Force each thread to rebuild its policy runtime on next access."""
-    _policy_runtime.reload()
+    _active_runtime().reload()
+
+
+def close_go_policy() -> None:
+    _go_runtime.close()
 
 
 def _reset_policy_state_for_testing() -> None:
     """Reset module policy state between tests."""
     _policy_runtime.reset_for_testing()
+    close_go_policy()
+    _active_runtime.cache_clear()
 
 
 def evaluate(entrypoint: str, input_data: Dict[str, Any]) -> Dict[str, Any]:
@@ -361,6 +378,8 @@ def evaluate(entrypoint: str, input_data: Dict[str, Any]) -> Dict[str, Any]:
 
     try:
         result = get_policy().evaluate(input_data, ENTRYPOINT_MAP[entrypoint])
+    except PolicyEngineError:
+        raise
     except Exception as exc:
         msg = str(exc)
         if "all fuel consumed" in msg:
@@ -382,6 +401,8 @@ def evaluate(entrypoint: str, input_data: Dict[str, Any]) -> Dict[str, Any]:
             "has_role": {"has_role": False},
         }.get(entrypoint, {})
 
+    if not isinstance(result, dict):
+        raise PolicyEngineError(f"Invalid policy decision for {entrypoint}")
     return result
 
 

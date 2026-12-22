@@ -144,8 +144,12 @@ class PyleakMiddleware(BaseHTTPMiddleware):
 
 
 def preflight_embedded_auth_policy_wasm(auth_config) -> None:
-    """Ensure local embedded auth PDP has a loadable policy.wasm before serving traffic."""
-    if not auth_config.enabled or auth_config.policy_decision_point_provider != "embedded":
+    """Prepare the WASM artifact only for the Wasmtime backend; Auth preflights Go OPA at startup."""
+    if (
+        not auth_config.enabled
+        or auth_config.policy_decision_point_provider != "embedded"
+        or getattr(auth_config, "embedded_pdp_backend", "wasmtime") != "wasmtime"
+    ):
         return
 
     try:

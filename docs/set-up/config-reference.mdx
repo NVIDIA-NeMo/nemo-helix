@@ -81,8 +81,10 @@ auth:
   direct_bearer_ingress: false
   # Base URL for the Policy Decision Point (auth service or external OPA). | default: 'http://localhost:8080'
   policy_decision_point_base_url: http://localhost:8080
-  # Policy Decision Point provider: 'embedded' for auth service's built-in WASM engine, 'opa' for external OPA sidecar. | default: 'embedded' | values: 'embedded' | 'opa'
+  # Policy Decision Point provider: 'embedded' for evaluation in the auth service, 'opa' for external OPA sidecar. | default: 'embedded' | values: 'embedded' | 'opa'
   policy_decision_point_provider: embedded
+  # Evaluator for the embedded policy provider. The experimental go-opa backend requires opa-golib-python-bindings==0.5.0 and does not enforce WASM fuel or memory limits. | default: 'wasmtime' | values: 'wasmtime' | 'go-opa'
+  embedded_pdp_backend: wasmtime
   # HTTP timeout in seconds for outbound Policy Decision Point (PDP) requests | default: 5
   policy_decision_point_request_timeout_seconds: 5
   # Default polling interval (seconds) used by AuthClient.wait_role and wait_permissions. Lower values reduce role-propagation wait time at the cost of more PDP requests; tests typically override this to a small value. | default: 1.0

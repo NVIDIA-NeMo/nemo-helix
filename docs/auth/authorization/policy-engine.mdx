@@ -23,7 +23,7 @@ For each request, the authorization middleware:
 
 ## Embedded PDP (Default)
 
-The embedded PDP uses a WASM-compiled Rego policy engine built into the auth service. No external OPA sidecar is required.
+By default the embedded PDP uses a WASM-compiled Rego policy engine built into the auth service. No external OPA sidecar is required.
 
 ### How It Works
 
@@ -42,6 +42,20 @@ auth:
  embedded_pdp_auto_build_wasm: true
  policy_data_refresh_interval: 30 # seconds
 ```
+
+### Experimental Go OPA backend
+
+To evaluate the same packaged Rego modules through upstream Go OPA in the auth process, set `auth.embedded_pdp_backend: go-opa` with `auth.policy_decision_point_provider: embedded`. Install the third-party `opa-golib-python-bindings==0.5.0` wheel alongside `nhx-auth` in every process hosting Auth. For example, from a source checkout with a prepared environment:
+
+```bash
+uv --no-config pip install --python .venv/bin/python --no-deps --only-binary=:all: --require-hashes \
+  -r services/core/auth/requirements-go-opa.txt
+uv run --no-sync nemo services run
+```
+
+The binding is optional and is **not** included in default images. Its published wheels support Python 3.12–3.14 on supported Linux and macOS architectures. Selection is explicit and requires a restart: if the binding or packaged policy cannot be loaded, startup fails instead of falling back. To switch back, set `embedded_pdp_backend: wasmtime` and restart. External OPA and the three HTTP decision entrypoints are unchanged.
+
+Go OPA does not need `policy.wasm`. Auth prepares a fresh native engine for each complete policy-data generation; adding data to an existing Go engine would merge it rather than revoke removed bindings. Workers share the engine, and native calls on it are serialized. There is no WASM-style fuel or linear-memory limit: selecting Go OPA with an explicitly configured `embedded_pdp_cpu_limit` or `embedded_pdp_memory_limit_mb` is rejected. Process/container limits and HTTP timeouts are not equivalent per-decision quotas. Keep Wasmtime if those guarantees are required.
 
 ### PDP URL Format
 
