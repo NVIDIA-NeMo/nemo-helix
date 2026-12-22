@@ -102,8 +102,61 @@ class TestLoadHelixSkills:
     def test_contains_expected_skills(self):
         skills = load_skills()
         # Canonical platform skills must remain present — adding new ones is free.
-        expected = {"inference"}
+        expected = {"inference", "nemo-setup"}
         assert expected <= skills.keys()
+
+    def test_setup_skill_keeps_install_cli_only_and_uses_verified_nemotron_defaults(self):
+        skill = load_skills()["nemo-setup"]
+        normalized = " ".join(skill.content.split())
+
+        assert "Install is CLI-only." in normalized
+        assert 'uv tool install "nemo-helix[all]"' in normalized
+        assert "make bootstrap" in normalized
+        assert "LISTEN_OK" in normalized
+        assert "nvidia-nemotron-3-5-super-vl-120b-a12b" in normalized
+        assert "nvidia-nemotron-3-5-lightning-30b-a3b" in normalized
+        assert '"$NEMO_BIN" setup --auto --no-start-services' in normalized
+        assert "--workspace default" not in normalized
+        assert "write-capable retry" in normalized
+        assert "OTHER_NEMO_SERVICES" in normalized
+        assert "SAVED_DATA_DIR" in skill.content
+        assert "INSECURE_URL_CREDENTIALS" in skill.content
+        assert "-K -" in skill.content
+        assert "--cacert" in normalized
+        assert "client_certificate_authority_from_env" in skill.content
+        assert "display_url" in skill.content
+        assert 'echo "Platform: $NHX_URL"' not in skill.content
+        assert "except FileNotFoundError:" not in skill.content
+
+    def test_onboarding_skills_support_global_cli_installs(self):
+        skills = load_skills()
+        for name in ("nemo-setup", "nemo-skill-selection", "nemo-status", "nemo-try-agent"):
+            content = skills[name].content
+            assert "command -v nemo" in content, f"{name} must support global CLI installs without .venv"
+            assert "os.path.realpath" not in content, f"{name} must resolve symlinks without ambient python3"
+            if name != "nemo-try-agent":
+                assert "CDPATH=" in content, f"{name} must suppress CDPATH when resolving NEMO_BIN_DIR"
+                assert "display_url" in content, f"{name} must redact platform URLs before printing"
+                assert "INSECURE_URL_CREDENTIALS" in content, f"{name} must reject plain-HTTP URL credentials"
+                assert "client_certificate_authority_from_env" in content, (
+                    f"{name} must honor CLI CA bundle precedence for probes"
+                )
+
+    def test_platform_skills_do_not_reference_retired_setup_skill_names_or_steps(self):
+        stale_patterns = (
+            re.compile(r"route(?:[^.\n]*)\bto `setup`"),
+            re.compile(r"`setup`/`nemo-status`"),
+            re.compile(r"`nemo-setup`\s+Step\s+[34]"),
+            re.compile(r"reinstall the four workspace packages"),
+        )
+        offenders: list[str] = []
+        for name, skill in load_skills().items():
+            if skill.source_plugin != "platform":
+                continue
+            for pattern in stale_patterns:
+                if pattern.search(skill.content):
+                    offenders.append(f"{name}: {pattern.pattern}")
+        assert not offenders, f"Found stale setup skill references: {offenders}"
 
     def test_each_skill_has_valid_fields(self):
         for name, skill in load_skills().items():

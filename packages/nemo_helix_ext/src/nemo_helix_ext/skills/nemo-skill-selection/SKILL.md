@@ -4,7 +4,7 @@
 
 name: nemo-skill-selection
 description: Help a user get started with NeMo Helix or choose the next platform workflow when their goal is broad or spans several skills. Use for onboarding, an end-to-end platform walkthrough, or deciding where to start improving an existing agent. Only for NeMo Helix; not for designing a general-purpose request router.
-compatibility: nemo-helix >= 0.1.0; selection plus a host scan on macOS or Linux; works without an installed CLI (selector can pick setup, which then tells the user how to run the CLI install).
+compatibility: nemo-helix >= 0.1.0; selection plus a host scan on macOS or Linux; works without an installed CLI (selector can pick `nemo-setup`, which then tells the user how to run the CLI install).
 maturity: active
 license: Apache-2.0
 user-invocable: true
@@ -36,7 +36,7 @@ Match the user's intent to one downstream skill. Pick exactly one.
 
 | The user says or implies | Hand off to | Why |
 |---|---|---|
-| "set up", "install", "get started", "try NeMo", "first time" | `setup` | Verify the platform is installed and running. If not, the skill tells the user how to run the CLI install (`make bootstrap` + `nemo setup`). Install itself is CLI-only. |
+| "set up", "install", "get started", "try NeMo", "first time" | `nemo-setup` | Verify the platform is installed and running. If not, the skill tells the user how to run the CLI install (`uv tool install "nemo-helix[all]"` or `make bootstrap`) and `nemo setup`. Install itself is CLI-only. |
 | "write agent.yaml", "validate agent.yaml", "choose a harness", "migrate this NAT YAML", "convert to nemo-agents-spec-v1" | `nemo-agent-config` | Author or migrate the Platform-managed machine-readable config without running the full build |
 | "build the agent", "create the agent", "deploy", "implement these requirements" | `nemo-build-agent` | Build from confirmed requirements, default to Platform `agent.yaml`, register, deploy, evaluate, and optionally apply guardrails |
 | "ask my agent", "try the agent", "test it", "invoke this agent.yaml" | `nemo-try-agent` | Invoke a named deployment or run a local agent YAML config once |
@@ -65,34 +65,56 @@ relevant rows as a numbered list.
 Before handing off, find out which platform the CLI points at. `nemo setup` can connect the active context to a remote cluster, so do not assume `localhost:8080`:
 
 ```bash
-# 0. Which platform does the active context use? Honors NHX_BASE_URL and NHX_CURRENT_CONTEXT.
-#    With no config file at the default path, this resolves to http://localhost:8080.
-#    Prints "no-config" only when there is no CLI install, or NHX_CONFIG_FILE names a missing file.
-if [ -x .venv/bin/python ]; then
-  NHX_URL=$(.venv/bin/python -c '
+# 0. Active context (honors NHX_BASE_URL, NHX_CURRENT_CONTEXT, NHX_CLIENT_SSL_CERT_FILE).
+if [ -x .venv/bin/nemo ]; then NEMO_BIN=.venv/bin/nemo
+elif command -v nemo >/dev/null 2>&1; then NEMO_BIN=$(command -v nemo)
+else NEMO_BIN=""; fi
+
+NHX_URL=no-config; NHX_DISPLAY_URL=no-config; NHX_CA=""; LOCAL_PORT=8080
+if [ -n "$NEMO_BIN" ]; then
+  NEMO_REAL=$NEMO_BIN
+  while [ -L "$NEMO_REAL" ]; do
+    link=$(readlink "$NEMO_REAL")
+    case "$link" in /*) NEMO_REAL=$link ;; *) NEMO_REAL="$(dirname "$NEMO_REAL")/$link" ;; esac
+  done
+  NEMO_BIN_DIR=$(CDPATH= cd "$(dirname "$NEMO_REAL")" && pwd -P)
+  NEMO_PY="$NEMO_BIN_DIR/python"; [ -x "$NEMO_PY" ] || NEMO_PY="$NEMO_BIN_DIR/python3"
+  [ -x "$NEMO_PY" ] || { echo "CONFIG_ERROR (no Python for $NEMO_BIN)"; exit 1; }
+  CTX_OUT=$("$NEMO_PY" -c '
+import sys
+from urllib.parse import urlsplit
 from nemo_helix_ext.config.config import get_context
-try:
-    print(str(get_context().cluster.base_url).rstrip("/"))
-except FileNotFoundError:
-    print("no-config")
+from nemo_helix_ext.config.urls import display_url
+from nemo_helix_plugin.client.tls import client_certificate_authority_from_env
+c = get_context().cluster
+u = str(c.base_url).rstrip("/")
+p = urlsplit(u)
+if p.scheme == "http" and (p.username or p.password or p.query):
+    print("INSECURE_URL_CREDENTIALS", file=sys.stderr); sys.exit(2)
+port = p.port or (443 if p.scheme == "https" else 80)
+print(u); print(display_url(u)); print(client_certificate_authority_from_env(c.certificate_authority) or ""); print(port)
 ') || { echo "CONFIG_ERROR (see error above)"; exit 1; }
-else
-  NHX_URL=no-config
+  { IFS= read -r NHX_URL; IFS= read -r NHX_DISPLAY_URL; IFS= read -r NHX_CA; IFS= read -r LOCAL_PORT; } <<EOF
+$CTX_OUT
+EOF
 fi
-echo "$NHX_URL"
+CA_ARGS=(); [ -n "$NHX_CA" ] && CA_ARGS=(--cacert "$NHX_CA")
+echo "$NHX_DISPLAY_URL"
 ```
 
-If this prints `CONFIG_ERROR`, the CLI config exists but the active context cannot be resolved (for example, `NHX_CURRENT_CONTEXT` names a missing context). Stop and show the user the error. Do not fall through to the local scan, and do not route to `setup`; suggest `nemo config view --all-contexts` and `nemo config use-context <name>`.
+Keep this block and the remote/local probe below in one shell call; report only `NHX_DISPLAY_URL` (never raw `NHX_URL`). If `INSECURE_URL_CREDENTIALS` is printed, stop without probing and ask for an HTTPS context.
+
+If this prints `CONFIG_ERROR`, the active context cannot be resolved (or an explicit `NHX_CONFIG_FILE` is missing). Stop and show the user the error. Do not fall through to the local scan, and do not route to `nemo-setup`; suggest `nemo config view --all-contexts` and `nemo config use-context <name>`.
 
 `nemo --help` prints the same information on its first line (`Active context: <name> (workspace: <ws>, platform: <url>)`), and `nemo config view` shows the full active context.
 
 ### Remote platform
 
-If `NHX_URL` is set and its host is not `localhost`, `127.0.0.1`, or `::1`, the user has already run `nemo setup` against a remote cluster. Probe only that URL. Do not use the local port and process scans below, and do not suggest `nemo setup` as an install step.
+If `NHX_URL` is set and its host is not `localhost`, `127.0.0.1`, or `::1`, the user has already run `nemo setup` against a remote cluster. Probe only that URL using `"${CA_ARGS[@]}"`. Do not use the local port and process scans below, and do not suggest `nemo setup` as an install step.
 
 ```bash
-for path in /health/ready /cluster-info; do
-  code=$(curl -sS --connect-timeout 2 --max-time 5 "$NHX_URL$path" -o /dev/null -w "%{http_code}" 2>/dev/null || echo "no-response")
+for path in /health/ready /cluster-info /status; do
+  code=$(printf 'url = "%s"\n' "$NHX_URL$path" | curl -sS --connect-timeout 2 --max-time 5 "${CA_ARGS[@]}" -K - -o /dev/null -w "%{http_code}" 2>/dev/null || echo "no-response")
   echo "$path $code"
 done
 ```
@@ -107,14 +129,13 @@ done
 If `NHX_URL` is local (or `no-config`), run a host-wide platform scan. Three signals, in order — the first one that fires wins:
 
 ```bash
-[ "$NHX_URL" = no-config ] && NHX_URL=http://localhost:8080
-LOCAL_PORT=$(python3 -c 'import sys; from urllib.parse import urlsplit; print(urlsplit(sys.argv[1]).port or 8080)' "$NHX_URL")
+[ "$NHX_URL" = no-config ] && { NHX_URL=http://localhost:8080; LOCAL_PORT=8080; }
 
 # 1. Ground truth: is anything listening on the configured port?
 lsof -iTCP:"$LOCAL_PORT" -sTCP:LISTEN 2>/dev/null
 
 # 2. Functional check: does the platform readiness endpoint answer?
-curl -sS --connect-timeout 2 --max-time 5 "$NHX_URL/health/ready" -o /dev/null -w "%{http_code}\n" 2>/dev/null || echo "no-response"
+printf 'url = "%s"\n' "$NHX_URL/health/ready" | curl -sS --connect-timeout 2 --max-time 5 "${CA_ARGS[@]}" -K - -o /dev/null -w "%{http_code}\n" 2>/dev/null || echo "no-response"
 
 # 3. Conflict check: other platform processes / data dirs / configs on this host?
 ps -eo pid=,user=,comm=,args= 2>/dev/null \
@@ -127,33 +148,33 @@ Interpretation:
 
 | What you observe | Hand off to | Why |
 |---|---|---|
-| (1) returns a listener AND (2) returns `200` | the requested downstream skill | Platform is up and ready. Skip `setup`. |
+| (1) returns a listener AND (2) returns `200` | the requested downstream skill | Platform is up and ready. Skip `nemo-setup`. |
 | (1) returns a listener but (2) returns `no-response` or non-200 | `nemo-status` | Something is bound to the platform port but the platform is not ready. Do not start a second platform. |
 | (1) empty but (3) finds another `nemo services` process OR more than one data dir / config | **stop, do not hand off yet** | Another install on this host, possibly on a different port. Surface only the redacted PID, user, and executable inventory emitted above. Ask whether to tear that one down first, pick a different port + data dir, or abort. Two installs writing to the same `~/.config/nhx/config.yaml` is how users end up with one Studio frontend pointing at the wrong backend. |
-| (1), (2), and (3) all empty | `setup`, after [Starting the platform from a sandboxed agent](#starting-the-platform-from-a-sandboxed-agent) | Clean machine, no platform running. Check whether you can host it before anything runs `nemo setup` or `nemo services run`. |
+| (1), (2), and (3) all empty | `nemo-setup`, after [Starting the platform from a sandboxed agent](#starting-the-platform-from-a-sandboxed-agent) | Clean machine, no platform running. Check whether you can host it before anything runs `nemo setup` or `nemo services run`. |
 
-Read-only callers (this skill, `nemo-status`, the build/try pre-flights) should not trust `nemo services status` or `nemo services ls` as an up-check. Both report stale "running" from a held instance lock after the underlying process has died. The lock reconciles automatically the next time `nemo services run` is invoked, but until that happens, `lsof` is ground truth. (Tracking a CLI-side fix for this so we can drop the workaround from skills.)
+Read-only callers (`nemo-skill-selection`, `nemo-status`, pre-flights) must not trust `nemo services status` or `nemo services ls` as an up-check: both can report stale "running" from a held lock after the process dies. `lsof` is ground truth.
 
 ## Starting the platform from a sandboxed agent
 
-The platform is a long-running server. Coding agents often run shell commands inside a sandbox (for example the macOS Seatbelt sandbox in Claude Code) that denies listening sockets, so `nemo services run` and `nemo setup --start-services` fail there no matter which port you pick. Even where the bind is allowed, a server started from an agent's shell inherits its sandbox and usually dies with the session. Probe before starting anything:
+Coding agents often run inside a sandbox (such as macOS Seatbelt) that denies listening sockets, so `nemo services run` and `nemo setup --start-services` fail on every port. Even when binding works, a server started from an agent shell usually dies with the session. Probe before starting anything:
 
 ```bash
-python3 -c "import socket; s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(1); print('LISTEN_OK')" 2>&1 | tail -1
+"${NEMO_PY:-python3}" -c "import socket; s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(1); print('LISTEN_OK')" 2>&1 | tail -1
 ```
 
-Port 0 can never be taken, so `PermissionError: [Errno 1] Operation not permitted` means this shell may not host the platform. `LISTEN_OK` means it can. Any other output (for example, `python3` not found) is inconclusive; resolve it before deciding. If `nemo services run` already failed with `Not permitted to listen on ...`, the CLI ran this check for you.
+Port 0 is never taken: `PermissionError: [Errno 1] Operation not permitted` means this shell cannot host the platform; `LISTEN_OK` means it can; any other output is inconclusive. If `nemo services run` already failed with `Not permitted to listen on ...`, the CLI ran this check for you.
 
-When the probe confirms a denial, or the user wants the platform to outlive this session, **stop and ask the user** how the platform should be hosted. Do not retry on other ports, do not hunt for a process holding the port, and do not bypass the sandbox on your own. Learn enough about the environment to make the options concrete (OS, whether this is a laptop or a shared server, whether Docker is available, whether a platform already runs elsewhere), then offer:
+On denial, or when the platform must outlive this session, **stop and ask the user** how to host it. Do not retry other ports or bypass the sandbox. Offer:
 
-- **The user starts it in their own terminal.** They run `nemo setup` (first time) or `nemo services start` (later) outside the agent. Continue once `curl -sf http://localhost:8080/health/ready` answers from your shell.
-- **You run it outside the sandbox for this session.** Only if your harness supports it and the user explicitly approves. The server stops when the session ends.
-- **A persistent service.** A user-level service manager (a `systemd --user` unit on Linux, a launchd agent on macOS) or a container the user already runs. Ask which one they use before writing any unit or compose file; it needs the same environment as an interactive start (provider API keys, `NHX_DATA_DIR` if set).
-- **An existing platform elsewhere.** Point `NHX_BASE_URL` at it and skip local startup.
+- **The user's own terminal:** run `nemo setup` (first time) or `nemo services start` (later); continue once `curl -sf http://localhost:8080/health/ready` answers.
+- **Outside the sandbox for this session:** only if your harness supports it and the user approves (stops when the session ends).
+- **A persistent service:** `systemd --user`, launchd, or an existing container (carrying provider API keys and `NHX_DATA_DIR`).
+- **An existing remote platform:** point `NHX_BASE_URL` at it and skip local startup.
 
 ## What to announce
 
-Tell the user, in one sentence, which skill is next and what it will do. For example: "Handing off to `setup` to verify the platform is installed and running. If it isn't, the skill will tell you the CLI command to run; install is a 5-minute shell step that this skill cannot do reliably for you."
+Tell the user, in one sentence, which skill is next and what it will do. For example: "Handing off to `nemo-setup` to verify the platform is installed and running. If it isn't, the skill will tell you the CLI command to run; install is a 5-minute shell step that this skill cannot do reliably for you."
 
 Then hand off. Do not run downstream workflow or state-changing platform commands from this skill.
 
@@ -163,7 +184,7 @@ If the user's intent doesn't fit any row, do not guess. Read out the available s
 
 ```
 NeMo Helix skills I can route to:
-  setup           verify install or get the CLI install command
+  nemo-setup      verify install, start/reconnect local services, or get the CLI install command
   nemo-agent-config  author, validate, or migrate Platform agent.yaml
   nemo-build-agent  build from confirmed requirements, register, deploy, evaluate, and sign off
   nemo-try-agent  invoke a named deployment or local agent YAML config
@@ -217,7 +238,7 @@ Do not proactively suggest Studio as the path for anything a skill already cover
 ## Gotchas
 
 - **One skill at a time.** Do not load more than one downstream skill in the same turn. Each downstream skill is a full procedure with its own context budget.
-- **Install must happen before any skill can do useful work.** Build, try, and status all assume the platform is up. If the user has not run the CLI install (`make bootstrap` + `nemo setup`), the skills cannot work around that; hand them to `setup` for instructions.
+- **Install must happen before any skill can do useful work.** Build, try, and status all assume the platform is up. If the user has not run the CLI install (`uv tool install "nemo-helix[all]"` or `make bootstrap` + `nemo setup`), the skills cannot work around that; hand them to `nemo-setup` for instructions.
 - **A sandboxed shell cannot host the platform.** `Not permitted to listen on ...` from `nemo services run` or `nemo setup` is a sandbox denial, not a port conflict. Follow [Starting the platform from a sandboxed agent](#starting-the-platform-from-a-sandboxed-agent) and ask the user how to host it.
 - **NeMo Helix is the product name.** Capital N, e, M, o, P. Not "nemo" or "Nemo." NAT on first mention is "NVIDIA NeMo Agent Toolkit (NAT)."
 - **Model customization** for chat/SFT/RL goes to the `nemo-customizer` plugin skill when `nemo-customizer-plugin` (and a training backend) are installed. **Embedding and reranking recipes** (domain corpus, retrieval SDG, `bi_encoder` / `cross_encoder`, `retrieve-eval`) go to `nemo-retrieval-recipes`. If those skills are not available, tell the user to enable the plugins and install skills — do not improvise training with an external library.
