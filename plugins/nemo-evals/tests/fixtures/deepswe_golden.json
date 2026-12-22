@@ -1,0 +1,21 @@
+{
+  "_ng_rollout_index": 0,
+  "_ng_task_index": 0,
+  "apply_failed": false,
+  "evaluation_completed": true,
+  "failure_kind": null,
+  "mask_sample": false,
+  "response": {
+    "error": null,
+    "incomplete_details": null,
+    "model": "golden",
+    "object": "response",
+    "output": [],
+    "status": null,
+    "usage": null
+  },
+  "reward": 1.0,
+  "verification_attempts": 1,
+  "verifier_exit_code": 0,
+  "verifier_timeout_s": null
+}

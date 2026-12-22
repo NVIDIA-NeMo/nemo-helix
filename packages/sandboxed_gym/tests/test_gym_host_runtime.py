@@ -3357,3 +3357,14 @@ def test_bootstrap_fails_when_the_jobs_pythonpath_supplies_gym(monkeypatch, tmp_
     error = runtime._BOOTSTRAP_ERROR["error"]
     assert error["code"] == "bootstrap_failed"
     assert "Gym version incompatible" in error["message"]
+
+
+def test_model_free_environment_uses_only_package_servers(tmp_path):
+    package = _load_composition_package(tmp_path, agents=("selected_agent",), resources_servers=("selected_resources",))
+    config = _component_selection(agent_config=None)
+    config["_nhx_model_free"] = True
+    with pytest.raises(RuntimeError, match="model_config"):
+        runtime._compose_gym_config_with_environment_package(config, package)
+    del config[runtime.ENVIRONMENT_COMPONENT_SELECTION_CONFIG_KEY]["model_config"]
+    composed = runtime._compose_gym_config_with_environment_package(config, package)
+    assert composed["config_paths"] == [str(path) for path in package.config_paths]
