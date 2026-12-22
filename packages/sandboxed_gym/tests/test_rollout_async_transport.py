@@ -376,3 +376,17 @@ def test_a_failed_release_does_not_replace_the_chunks_failure(monkeypatch: pytes
 def test_more_chunks_in_flight_than_the_host_keeps_is_refused_up_front() -> None:
     with pytest.raises(ValueError, match="rollout_max_in_flight"):
         _session("http://host/rollouts/run", rollout_max_in_flight=runtime.DEFAULT_MAX_PENDING_ROLLOUTS + 1)
+
+
+@pytest.mark.parametrize("protocol", ["sync", "async"])
+def test_invalid_identity_fails_before_execution(
+    rollout_url: str, helper: _Helper, monkeypatch: pytest.MonkeyPatch, protocol: str
+) -> None:
+    monkeypatch.setenv("NHX_GYM_RECORD_ROLLOUTS", "1")
+    session = _session(rollout_url, rollout_protocol=protocol)
+    # No task or rollout index. A recorded rollout must reject this before dispatch.
+    examples = [{"id": 1}]
+    with pytest.raises(runtime.InvalidRolloutEvidence, match="Host rejected rollout identity"):
+        run_coro_sync(session.arun_rollouts(examples))
+    assert helper.batches == []
+    assert runtime._ASYNC_ROLLOUTS._entries == {}

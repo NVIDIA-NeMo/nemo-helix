@@ -51,6 +51,7 @@ from sandboxed_gym.runtime.gym_host_runtime import (
     UV_OFFLINE_ENV_KEY,
     encode_job_env,
 )
+from sandboxed_gym.runtime.rollout_evidence import InvalidRolloutEvidence
 from sandboxed_gym.serve_config import (
     SandboxedGymServeConfig,
     SandboxedGymSessionDescriptor,
@@ -1024,6 +1025,8 @@ class SandboxedGymSession:
         inside its results answer, classifies it the same way without parsing it a second time.
         """
         if isinstance(decoded, dict) and "error" in decoded:
+            if isinstance(decoded["error"], dict) and decoded["error"].get("code") == "invalid_rollout_evidence":
+                raise InvalidRolloutEvidence("Host rejected rollout identity")
             # A 200 carrying an error: the host had already committed its status line when it
             # failed, so this is the only channel it had left.
             raise RolloutTransportError(
