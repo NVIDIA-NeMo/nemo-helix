@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 import io
 import tarfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Literal
 from unittest.mock import Mock
 
@@ -25,7 +25,7 @@ from nemo_evals.image_builds.models import (
     TaskImageBuildEntity,
     build_job_name,
 )
-from nemo_evals.image_builds.runner import TaskImageBuildSpec, read_task_archive, run_task_image_build
+from nemo_evals.image_builds.runner import TaskImageBuildSpec, _submit, read_task_archive, run_task_image_build
 from nemo_evals.image_builds.runtime import RuntimeBuildRecords
 from nemo_evals.image_builds.service import BuildJob, ImageBuildService
 from nemo_evals.jobs.task_image_build import is_job_for, task_image_build_job_request
@@ -97,6 +97,8 @@ class _Builder:
         self.submits: list[FileSetSource | ImageSource] = []
         #: The platform each submit named, by Builder name.
         self.platforms: dict[str, str | None] = {}
+        #: The labels each submit named, by Builder name.
+        self.labels: dict[str, dict[str, str]] = {}
 
     async def get_image(self, name: str) -> ContainerImage | None:
         context = self.images.get(name)
@@ -114,8 +116,10 @@ class _Builder:
         dockerfile: str | None,
         platform: str | None,
         mounts: Sequence[BuildMount] = (),
+        labels: Mapping[str, str] | None = None,
     ) -> SubmitBuildResponse:
         self.platforms[name] = platform
+        self.labels[name] = dict(labels or {})
         if self.refuse:
             raise PermissionDeniedError(httpx.Response(403, json={"detail": "not allowed to build"}))
         what = source.image if isinstance(source, ImageSource) else source.context_path
@@ -563,6 +567,18 @@ async def test_without_a_platform_builder_builds_for_its_default(
     assert builder.platforms == {
         builder_name(context_digest=image.context_digest or "", dockerfile="Dockerfile"): None for image in build.images
     }
+
+
+async def test_a_compose_services_image_is_submitted_as_a_helper() -> None:
+    """A remote build service skips its main-container checks on a helper's image. ``main`` and a separate verifier
+    submit no labels, so the tests above still find them under the names they had before."""
+    builder = _Builder({"docker.io/library/redis:7": "ready"})
+    image = BuildImage.model_validate({"role": "service/db", "source": "prebuilt", "image": "redis:7"})
+
+    await _submit(builder, image, Mock())
+
+    helper = {"role": "helper"}
+    assert builder.labels == {copy_builder_name("docker.io/library/redis:7", None, helper): helper}
 
 
 async def test_a_dockerfile_pinned_platform_is_built_for(job_runtime, entity_store, store_task, pinned_archive) -> None:

@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from nemo_evals.harbor.compose.models import ComposeError
 from nemo_evals.harbor.compose.parser import parse_compose
-from nemo_evals.image_builds.planning import ImagePlanError, TaskArchive, dockerfile_pin, plan_images
+from nemo_evals.image_builds.planning import ImagePlanError, TaskArchive, builder_labels, dockerfile_pin, plan_images
 
 
 def _archive(*paths: str, compose: str | None = None) -> TaskArchive:
@@ -513,3 +513,16 @@ def test_a_context_digest_is_none_without_the_archive(tmp_path) -> None:
 
     assert archive.context_digest("environment") is not None
     assert replace(archive, path=None).context_digest("environment") is None
+
+
+@pytest.mark.parametrize(
+    ("image_type", "labels"),
+    [
+        ("main", {}),
+        ("verifier", {}),
+        # A service named `verifier` is still a helper: its type is prefixed.
+        ("service/verifier", {"role": "helper"}),
+    ],
+)
+def test_only_a_compose_services_image_is_labelled_a_helper(image_type: str, labels: dict[str, str]) -> None:
+    assert builder_labels(image_type) == labels
