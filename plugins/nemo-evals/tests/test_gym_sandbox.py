@@ -2157,6 +2157,106 @@ def test_model_free_fileset_has_no_model_or_deployment_egress():
         resolve_sandbox_plan(capable_config(sandbox_cluster_capable=False), job)
 
 
+@pytest.mark.parametrize("recording", [True, False])
+async def test_bounded_gym_scores_real_host_reply_only_when_recording(monkeypatch, tmp_path, armed, reaps, recording):
+    import io
+    import json
+
+    import sandboxed_gym
+    from nemo_evals.jobs import gym_sandbox
+    from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
+    from nhx_evals_sdk.agent_eval.runtimes.gym import GymRewardMetric, discover_gym_tasks
+    from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig
+    from sandboxed_gym.runtime.gym_host_runtime import _collect_rollout_results
+
+    dataset = tmp_path / "tasks.jsonl"
+    dataset.write_text(json.dumps({"image": "task-image", "responses_create_params": {"input": "prompt"}}) + "\n")
+    tasks = discover_gym_tasks(dataset, metrics=[GymRewardMetric()])
+    monkeypatch.setenv("NEMO_JOB_TASK", "00000000-0000-4000-8000-000000000002")
+    monkeypatch.setenv("NHX_WORK_PATH", str(tmp_path))
+    monkeypatch.setenv("NHX_GYM_RECORD_ROLLOUTS", "1")
+    health = dict(status="ready", features=["rollout_recording_v1"] if recording else [])
+    monkeypatch.setattr(
+        gym_sandbox.gym_host_models, "open_host", lambda *a, **kw: io.BytesIO(json.dumps(health).encode())
+    )
+    calls = []
+
+    class Helper:
+        def run_examples(self, *, examples, record_sink, **kwargs):
+            async def run(example):
+                result = {
+                    "response": {"output": []},
+                    "reward": 1,
+                    "verification_attempts": 1,
+                    "evaluation_completed": True,
+                }
+                record_sink("rollout", example | result)
+                return example, result
+
+            return [run(examples[0])]
+
+    class Session:
+        def __init__(self, observer):
+            self.observer = observer
+
+        host = SimpleNamespace(health_url="http://host/health")
+        shutdown_complete = True
+
+        def descriptor(self):
+            return SimpleNamespace(rollout_url="http://host", rollout_auth_token=None, headers={})
+
+        async def arun_rollouts(self, examples, **kwargs):
+            calls.append("run")
+            observer = self.observer
+            assert await observer.reserve("v", "task-image") == "verifier"
+            command = "bash /tests/test.sh"
+            await observer.exec_started("v", command)
+            observer.exec_returned("v", command)
+            observer.closed("v")
+            return await _collect_rollout_results(examples, None, Helper())
+
+        def shutdown(self):
+            calls.append("closed")
+
+    class Orchestrator:
+        def start(self, config, broker):
+            return Session(broker._observer)
+
+    monkeypatch.setattr(sandboxed_gym, "SandboxedGymOrchestrator", Orchestrator)
+    limits = dict(
+        host_ttl_s=10440,
+        episode_ttl_s=9000,
+        max_exec_timeout_s=5490,
+        max_request_bytes=42000000,
+        min_dispatch_budget_s=8840,
+    )
+    job = target(
+        concurrency=3, collection_timeout_s=9000, resources_server="deepswe_resources_server", model_type="none"
+    )
+    plan = resolve_sandbox_plan(
+        capable_config(sandboxed_gym_limits={"long": limits}), job, profile="long", sandbox_server_protocol="http"
+    )
+    assert plan
+    runner = SessionBackedGymRunner(target=job, plan=plan, job_id="job", job_uid="uid", attempt_id="attempt")
+    work = tmp_path / "run"
+    evaluation = AgentEvaluator().run(
+        tasks=tasks, target=runner, config=AgentEvalRunConfig(run_id="original", work_dir=work)
+    )
+    if not recording:
+        with pytest.raises(SandboxUnavailableError, match="active rollout recording"):
+            await evaluation
+        assert calls == ["closed"]
+        return
+    result = await evaluation
+    result.persist(work, write_dashboard=False)
+    assert result.scores[0].outputs[0].value == 1
+    audit = json.loads((work / "gym-collection.json").read_bytes())
+    assert audit["rows"][0]["_nhx_collector_record"]["reward"] == 1
+    assert audit["rows"][0]["_nhx_launches"] == {"verifier": "confirmed"}
+    assert audit["teardown"]["episode_counts"] == {"agent": 0, "verifier": 1}
+    assert calls == ["run", "closed"]
+
+
 def test_named_codex_keeps_policy_and_literal_metadata_keys():
     agent = {
         "model_server": {"type": "responses_api_models", "name": "policy_model"},
