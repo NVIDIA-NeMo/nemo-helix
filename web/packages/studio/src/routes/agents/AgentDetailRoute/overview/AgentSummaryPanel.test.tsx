@@ -21,6 +21,14 @@ vi.mock('@nemo/sdk/generated/agents/agents', async (importOriginal) => {
   };
 });
 
+vi.mock('@nemo/common/src/components/ModelSelectV2/WorkspaceModelSelect', () => ({
+  WorkspaceModelSelect: ({
+    onValueChange,
+  }: {
+    onValueChange: (selection: { model: string }) => void;
+  }) => <button onClick={() => onValueChange({ model: 'default/new' })}>Pick new model</button>,
+}));
+
 vi.mock('@nemo/sdk/generated/platform/model-providers', () => ({
   useModelsListProviders: vi.fn(),
 }));
@@ -129,6 +137,13 @@ describe('AgentSummaryPanel', () => {
     expect(screen.queryByRole('link')).not.toBeInTheDocument();
   });
 
+  it('hides the prefix only for a model in the same workspace', () => {
+    render(<AgentSummaryPanel workspace="ws" modelNames={['ws/local', 'default/shared']} />);
+
+    expect(screen.getByText('local')).toBeInTheDocument();
+    expect(screen.getByText('default/shared')).toBeInTheDocument();
+  });
+
   it('shows a provider model id that no provider serves as plain text', () => {
     render(<AgentSummaryPanel workspace="ws" modelNames={['openai/gpt-5']} />);
 
@@ -208,6 +223,38 @@ describe('AgentSummaryPanel', () => {
       expect(screen.getByText('New description')).toBeInTheDocument();
     });
 
+    it('saves a new model as a config patch', async () => {
+      const user = userEvent.setup();
+      render(<AgentSummaryPanel workspace="ws" agent={agent} modelNames={['gpt-4o']} />);
+
+      await user.click(screen.getByRole('button', { name: 'Edit model' }));
+      await user.click(screen.getByRole('button', { name: 'Pick new model' }));
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+
+      await waitFor(() =>
+        expect(updateAgent.mock.calls[0]?.[0]).toEqual({
+          workspace: 'ws',
+          name: 'calc',
+          data: { config: { models: { default: { model: 'default/new' } } } },
+        })
+      );
+    });
+
+    it('saves a model from the same workspace without the workspace prefix', async () => {
+      const user = userEvent.setup();
+      render(<AgentSummaryPanel workspace="default" agent={agent} modelNames={['gpt-4o']} />);
+
+      await user.click(screen.getByRole('button', { name: 'Edit model' }));
+      await user.click(screen.getByRole('button', { name: 'Pick new model' }));
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+
+      await waitFor(() =>
+        expect(updateAgent.mock.calls[0]?.[0].data).toEqual({
+          config: { models: { default: { model: 'new' } } },
+        })
+      );
+    });
+
     it('keeps the draft open when saving fails', async () => {
       updateAgent.mockRejectedValue(new Error('nope'));
       const user = userEvent.setup();
@@ -260,6 +307,19 @@ describe('AgentSummaryPanel', () => {
 
       expect(screen.queryByRole('textbox', { name: 'Description' })).not.toBeInTheDocument();
       expect(screen.getByText('Other description')).toBeInTheDocument();
+    });
+
+    it('does not offer model edits for a plugin-managed agent', () => {
+      render(
+        <AgentSummaryPanel
+          workspace="ws"
+          agent={{ ...agent, plugin_managed_agent: { type: 'compass.analyst' } }}
+          modelNames={['gpt-4o']}
+        />
+      );
+
+      expect(screen.queryByRole('button', { name: 'Edit model' })).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Edit description' })).toBeInTheDocument();
     });
   });
 });
