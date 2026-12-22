@@ -24,6 +24,7 @@ from sandboxed_gym.environment_package import (
 from sandboxed_gym.environment_package import (
     inventory_digest as digest,
 )
+from sandboxed_gym.runtime import codex_runtime
 
 GYM_REVISION = "b4c8b03daf3f531ee0e43ab6bcbbd0306c013e25"
 DATA_REVISION = "435ee89ec2f2e2289f33b0da4f992f0b7b7266b9"
@@ -181,7 +182,82 @@ def _write_yaml(path, data):
     path.write_text(yaml.safe_dump(data))
 
 
-def package_environment(dest, gym, source, ids, concurrency, budget, wheel):
+LIVE_CONFIG = "responses_api_agents/codex_agent/configs/deepswe_codex.yaml"
+# SHA-256 of the ordered binary digests in codex_runtime.FILES. Excludes gzip metadata.
+RUNTIME_PIN = "86c1d00fbdc3f3743042f94ee3ec1153fb18c811dd04b43bb4da36fe2d8ba881"
+
+
+def runtime_digest(root):
+    checksum = hashlib.sha256()
+    for name in codex_runtime.FILES:
+        checksum.update(bytes.fromhex(file_hash(root / name)))
+    return checksum.hexdigest()
+
+
+def _live_environment(dest, runtime, resource, relay, concurrency, budget):
+    if runtime_digest(runtime) != RUNTIME_PIN:
+        raise ValueError("Expected pinned amd64 Node, Codex and ripgrep")
+    archive = dest / codex_runtime.ARCHIVE
+    archive.parent.mkdir()
+    codex_runtime.pack(runtime, archive)
+    model = {"type": "responses_api_models", "name": "policy_model"}
+    resources = {"type": "resources_servers", "name": "deepswe_codex_resources_server"}
+    resource.update(
+        allowed_agents=["codex_agent"],
+        is_verifying_golden_patch=False,
+        # Only the broker can grant a verified destination. Gym would otherwise
+        # synthesize provider_options.network_policy, which the broker rejects.
+        enforce_agent_no_network=False,
+        agent_runtime_path="${oc.env:DEEPSWE_CODEX_RUNTIME}",
+        outcome_policy={"by_stage": {"verification": {"by_failure_kind": {"deepswe:test_deadline": "fail"}}}},
+    )
+    _write_yaml(
+        dest / SERVER_CONFIG,
+        {
+            "sandbox": {"helix_broker": {}},
+            "deepswe_codex_resources_server": {"resources_servers": {"deepswe": resource}},
+        },
+    )
+    agent = dict(
+        entrypoint="app.py",
+        num_workers=1,
+        resources_server=resources,
+        model_server=model,
+        codex_version="0.144.4",
+        sandbox_runtime_dir="/tmp/nemo-gym-deepswe/runtime",
+        concurrency=concurrency,
+        timeout=budget.agent_timeout_s,
+        session_close_timeout_seconds=60,
+        verify_after_agent_error=False,
+        model="gpt-6-luna",
+        reasoning_effort="xhigh",
+        model_server_forwards_reasoning_effort=True,
+        model_context_window=262144,
+        model_auto_compact_token_limit=196608,
+        inherit_sandbox_environment=True,
+        features={"multi_agent": False, "code_mode": False},
+    )
+    relay.update(
+        resources_server=dict(resources), agent_server={"type": "responses_api_agents", "name": "deepswe_codex_agent"}
+    )
+    _write_yaml(
+        dest / LIVE_CONFIG,
+        {
+            "deepswe_codex_agent": {"responses_api_agents": {"codex_agent": agent}},
+            "deepswe_codex_environment_server": {"environment_servers": {"single_agent_turn_legacy": relay}},
+        },
+    )
+    _write_yaml(
+        dest / "nemo-environment.yaml",
+        {
+            "format": "wheels-v1",
+            "metadata": {"name": "deepswe-v1-1-live"},
+            "config_paths": [SERVER_CONFIG, LIVE_CONFIG],
+        },
+    )
+
+
+def package_environment(dest, gym, source, ids, concurrency, budget, wheel, *, runtime=None):
     _validate_ids(ids)
     if not 1 <= concurrency <= len(ids):
         raise ValueError("Concurrency must fit the task set")
@@ -196,10 +272,6 @@ def package_environment(dest, gym, source, ids, concurrency, budget, wheel):
             relative = Path("tasks") / task_id / name
             (dest / relative).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source / relative, dest / relative)
-    for directory, filename in ((AGENT, "golden_agent.py"), (RELAY, "golden_relay.py")):
-        (dest / directory).mkdir(parents=True)
-        shutil.copyfile(Path(__file__).with_name(filename), dest / directory / "app.py")
-        (dest / directory / "requirements.txt").write_text("nemo-gym\n")
     resource = {
         "entrypoint": "app.py",
         "domain": "coding",
@@ -218,15 +290,6 @@ def package_environment(dest, gym, source, ids, concurrency, budget, wheel):
         "clear_verifier_logs": True,
         "inconclusive_verification_retries": 0,
     }
-    _write_yaml(
-        dest / SERVER_CONFIG,
-        {"sandbox": {"helix_broker": {}}, "deepswe_resources_server": {"resources_servers": {"deepswe": resource}}},
-    )
-    agent = {
-        "entrypoint": "app.py",
-        "num_workers": 1,
-        "resources_server": {"type": "resources_servers", "name": "deepswe_resources_server"},
-    }
     relay = {
         "entrypoint": "app.py",
         "num_workers": 1,
@@ -235,6 +298,21 @@ def package_environment(dest, gym, source, ids, concurrency, budget, wheel):
         "cleanup_timeout_seconds": 60,
         "queue_timeout_seconds": 30,
         "max_concurrent_episodes": concurrency,
+    }
+    if runtime is not None:
+        return _live_environment(dest, runtime, resource, relay, concurrency, budget)
+    for directory, filename in ((AGENT, "golden_agent.py"), (RELAY, "golden_relay.py")):
+        (dest / directory).mkdir(parents=True)
+        shutil.copyfile(Path(__file__).with_name(filename), dest / directory / "app.py")
+        (dest / directory / "requirements.txt").write_text("nemo-gym\n")
+    _write_yaml(
+        dest / SERVER_CONFIG,
+        {"sandbox": {"helix_broker": {}}, "deepswe_resources_server": {"resources_servers": {"deepswe": resource}}},
+    )
+    agent = {
+        "entrypoint": "app.py",
+        "num_workers": 1,
+        "resources_server": {"type": "resources_servers", "name": "deepswe_resources_server"},
     }
     _write_yaml(
         dest / AGENT_CONFIG,
@@ -266,7 +344,7 @@ def verify(root, approved, ids):
         raise ValueError("Missing packaged server")
 
 
-def build(gym, source, output, *, wheel, full=False, concurrency=3, budget=DeadlineBudget()):
+def build(gym, source, output, *, wheel, runtime=None, full=False, concurrency=3, budget=DeadlineBudget()):
     if file_hash(wheel) != WHEEL_HASH:
         raise ValueError("Expected the pinned annotated-types wheel from the host lock")
     rows = _prepared(gym, source, budget)
@@ -277,7 +355,7 @@ def build(gym, source, output, *, wheel, full=False, concurrency=3, budget=Deadl
     _, mapping = discover(selected, ids)
     output.mkdir(mode=0o700)
     root = output / "environment"
-    package_environment(root, gym, source, ids, concurrency, budget, wheel)
+    package_environment(root, gym, source, ids, concurrency, budget, wheel, runtime=runtime)
     hashes = inventory(root)
     verify(root, hashes, ids)
     record = dict(
@@ -299,6 +377,7 @@ if __name__ == "__main__":
     for arg in ("gym", "source", "output"):
         parser.add_argument(arg, type=Path)
     parser.add_argument("--wheel", type=Path, required=True)
+    parser.add_argument("--runtime", type=Path, help="Pinned runtime tree for a live FileSet")
     parser.add_argument("--full", action="store_true")
     parser.add_argument("--concurrency", type=int, default=3)
     print(build(**vars(parser.parse_args()))["digest"])
