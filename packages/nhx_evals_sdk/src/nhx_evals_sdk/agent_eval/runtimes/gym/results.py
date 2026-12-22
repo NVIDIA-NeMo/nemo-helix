@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -502,9 +503,13 @@ def capture_filename(record: Mapping[str, Any]) -> str | None:
     task, rollout = record.get(NG_TASK_INDEX), record.get(NG_ROLLOUT_INDEX)
     if not isinstance(task, int) or not isinstance(rollout, int):
         return None
-    rollout_id = f"{task}-{rollout}"
+    rollout_id = record.get("_ng_rollout_id")
+    if rollout_id is None:
+        rollout_id = f"{task}-{rollout}"
+    if not isinstance(rollout_id, str) or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,229}", rollout_id) is None:
+        return None
     attempt = record.get(NG_ATTEMPT_INDEX)
-    if isinstance(attempt, int) and attempt > 0:
+    if type(attempt) is int and 0 < attempt <= 9999:
         rollout_id = f"{rollout_id}-a{attempt}"
     return f"{rollout_id}.capture.jsonl"
 

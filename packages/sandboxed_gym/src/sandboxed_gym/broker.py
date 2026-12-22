@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 from sandboxed_gym.backends.registry import build_backend
 from sandboxed_gym.config import BrokerEndpoint, EpisodeBrokerConfig
 from sandboxed_gym.http_app import EpisodeObserver, begin_shutdown, build_broker_app, close_all_episodes
+from sandboxed_gym.model_routes import ModelRoutes
 from sandboxed_gym.netutil import (
     DEFAULT_BROKER_PORT_RANGE_HIGH,
     DEFAULT_BROKER_PORT_RANGE_LOW,
@@ -44,6 +45,7 @@ class EpisodeBrokerServer:
     ) -> None:
         self._observer = observer
         self._config = config if isinstance(config, EpisodeBrokerConfig) else EpisodeBrokerConfig.model_validate(config)
+        self.model_routes = ModelRoutes() if self._config.private_model_routes else None
         self._endpoint: BrokerEndpoint | None = None
         self._app = None
         self._server = None
@@ -102,11 +104,19 @@ class EpisodeBrokerServer:
         import uvicorn
 
         backend = build_backend(self._config)
+        if self.model_routes is not None:
+            from sandboxed_gym.backends.opensandbox import OpenSandboxEpisodeBackend
+
+            if not isinstance(backend, OpenSandboxEpisodeBackend):
+                raise ValueError("Private model routes require OpenSandbox")
+            backend.model_routes = self.model_routes
         token = secrets.token_urlsafe(32)
         self._socket, bind_port = self._reserve_socket()
         url, host, port = self._resolve_advertise(bind_port)
 
-        self._app = build_broker_app(backend=backend, config=self._config, token=token, observer=self._observer)
+        self._app = build_broker_app(
+            backend=backend, config=self._config, token=token, observer=self._observer, model_routes=self.model_routes
+        )
         server = uvicorn.Server(config=uvicorn.Config(self._app, host="0.0.0.0", port=bind_port, access_log=False))
         self._server = server
 

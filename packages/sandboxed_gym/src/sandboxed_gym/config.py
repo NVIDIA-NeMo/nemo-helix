@@ -48,6 +48,7 @@ class EpisodeBrokerConfig(BaseModel):
 
     backend: Literal["opensandbox", "memory"] = "opensandbox"
     backend_options: dict[str, Any] = Field(default_factory=dict)
+    private_model_routes: bool = False
     # Second key required to select the in-memory backend, which provisions nothing real.
     allow_insecure_memory_backend: bool = False
 

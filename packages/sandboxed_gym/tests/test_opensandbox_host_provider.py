@@ -345,3 +345,12 @@ def test_configured_gym_revision_is_checked_at_readiness(monkeypatch, actual):
     else:
         with pytest.raises(GymHostBootstrapFailed, match="Gym revision"):
             asyncio.run(provider.wait_ready(_handle(), timeout_s=30))
+
+
+def test_host_rejects_reserved_labels_and_stamps_its_job_and_role(provider):
+    labels = provider._to_sandbox_spec(_spec()).metadata
+    assert labels["nemo-rl-job-id"] == "job-1"
+    assert labels["nemo-rl-sandbox-role"] == "host"
+    for key in ["nemo-rl-job-id", "nemo-rl-sandbox-role", "nhx.nvidia.com/managed_by"]:
+        with pytest.raises(ValueError, match="reserved"):
+            provider._to_sandbox_spec(_spec().model_copy(update={"labels": {key: "forged"}}))
