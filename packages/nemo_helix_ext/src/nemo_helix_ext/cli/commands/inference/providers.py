@@ -5,10 +5,10 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Literal, cast
+from typing import Annotated, Any, Literal, cast
 
 import typer
-from nemo_helix_plugin.models.backends import ModelProviderBackendType
+from nemo_helix_plugin.models.backends import ModelProviderBackendType, is_aws_backend_type
 from nemo_helix_plugin.models.client import ModelsClient
 from nemo_helix_plugin.models.types import (
     CreateModelProviderRequest,
@@ -55,6 +55,11 @@ from nemo_helix_ext.cli.core.types import (
 app = create_typer_app(name="providers", help="Manage providers")
 
 ProviderStatusValue = Literal["UNKNOWN", "CREATED", "PENDING", "READY", "ERROR", "DELETING", "DELETED", "LOST"]
+
+
+def _requires_host_url(input_payload: dict[str, Any]) -> bool:
+    """Only a generic HTTP provider given as flat fields takes ``host_url`` at the top level."""
+    return input_payload.get("backend_config") is None and not is_aws_backend_type(input_payload.get("backend_type"))
 
 
 @app.command("create")
@@ -170,7 +175,7 @@ def create_providers(
 ) -> None:
     """Create a new model provider.
 
-    [bold red]Required fields:[/] name and either host_url or backend_config
+    [bold red]Required fields:[/] name; generic_http also requires host_url or backend_config.host_url
 
     [green]Examples:[/]
     nemo inference providers create <name> --input-file config.json
@@ -220,7 +225,7 @@ def create_providers(
         input_payload["exist_ok"] = exist_ok
     validate_required_fields(
         input_payload,
-        ["name"] if input_payload.get("backend_config") is not None else ["host_url", "name"],
+        ["host_url", "name"] if _requires_host_url(input_payload) else ["name"],
         "inference providers create",
         {
             "host_url": "The network endpoint URL for the model provider (required)",
@@ -492,7 +497,7 @@ def update_providers(
 ) -> None:
     """Create or update a model provider.
 
-    [bold red]Required fields:[/] host_url or backend_config
+    [bold red]Required fields:[/] generic_http requires host_url or backend_config.host_url; AWS derives its endpoint
 
     [green]Examples:[/]
     nemo inference providers update <name> --input-file config.json
@@ -538,7 +543,7 @@ def update_providers(
         input_payload["status_message"] = status_message
     validate_required_fields(
         input_payload,
-        [] if input_payload.get("backend_config") is not None else ["host_url"],
+        ["host_url"] if _requires_host_url(input_payload) else [],
         "inference providers update",
         {
             "host_url": "The network endpoint URL for the model provider (required)",

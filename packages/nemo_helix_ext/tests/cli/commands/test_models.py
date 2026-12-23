@@ -675,3 +675,28 @@ def test_code_output_for_nested_adapter_update() -> None:
         'client.update_model_adapter(model_name="llama", adapter="lora-1", body=UpdateAdapterRequest(enabled=True))'
         in (result.stdout)
     )
+
+
+def test_bedrock_provider_code_output_compiles_with_global_profiles() -> None:
+    recorder = Recorder([])
+    runner, state = make_runner(recorder)
+    result = runner.invoke(
+        app,
+        [
+            "inference",
+            "providers",
+            "create",
+            "bedrock",
+            "--backend-type",
+            "aws_bedrock_runtime",
+            "--backend-config",
+            '{"model_discovery": {"global_profiles": true}}',
+            "-f",
+            "code",
+        ],
+        obj=state,
+    )
+    assert result.exit_code == 0, result.output
+    assert "global_profiles=True" in result.stdout
+    compile(result.stdout, "<bedrock-provider-code>", "exec")
+    assert recorder.requests == []
