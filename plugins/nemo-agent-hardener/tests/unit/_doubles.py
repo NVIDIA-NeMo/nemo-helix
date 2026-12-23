@@ -81,6 +81,7 @@ class SecretsStore:
         return AsyncNemoClient(
             base_url="http://platform",
             http_client=httpx.AsyncClient(transport=httpx.MockTransport(self._handle), base_url="http://platform"),
+            owns_http_client=True,
         )
 
     def _handle(self, request: httpx.Request) -> httpx.Response:

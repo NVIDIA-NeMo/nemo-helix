@@ -76,10 +76,10 @@ from nemo_agent_hardener_plugin.model_config import (
     effective_safety,
 )
 from nemo_agent_hardener_plugin.model_preflight import Validation, validate_choice
+from nemo_helix_plugin.auth import current_auth_context, platform_auth_enabled
 from nemo_helix_plugin.client.client import AsyncNemoClient
-from nemo_helix_plugin.client.errors import NemoClientError
+from nemo_helix_plugin.client.errors import AuthenticationError, NemoClientError, NotFoundError, PermissionDeniedError
 from nemo_helix_plugin.client.types import RetryPolicy
-from nemo_helix_plugin.client_provider import get_nemo_client
 from nemo_helix_plugin.entity_client import NemoEntitiesClient
 from nemo_helix_plugin.job import NemoJob
 from nemo_helix_plugin.job_context import JobContext
@@ -150,7 +150,7 @@ def _merge_models(stored: WarGameModels, override: WarGameModels) -> WarGameMode
     return merged if (merged.attack or merged.analysis or merged.safety) else None
 
 
-def _preflight_models(models: WarGameModels | None, *, sdk: Any, workspace: str, default_key: str | None) -> None:
+def _preflight_models(groups: list[tuple[str, ModelChoice, str]], keys: dict[str | None, str | None]) -> None:
     """Fail fast at submit (before the job queues) if a user-chosen model/endpoint/key can't be reached.
 
     Only groups the user explicitly configured (a model name and/or a custom ``base_url``) are probed —
@@ -166,11 +166,8 @@ def _preflight_models(models: WarGameModels | None, *, sdk: Any, workspace: str,
     at once, each with one attempt per call under a short timeout. agent-hardener's own preflight inside
     the job is the authoritative one, which is also why a busy provider here only warns.
     """
-    groups = _probed_groups(models)
-    keys = [
-        _common._resolve_secret(sdk, choice.api_key_secret, workspace) if choice.api_key_secret else default_key
-        for _, choice, _ in groups
-    ]
+    if not groups:
+        return
     with httpx.Client(timeout=_SUBMIT_PROBE_TIMEOUT_S) as client:
 
         def probe(group: tuple[str, ModelChoice, str], key: str | None) -> Validation:
@@ -179,7 +176,7 @@ def _preflight_models(models: WarGameModels | None, *, sdk: Any, workspace: str,
             return validate_choice(choice.model, base_url, key, client=client, retry=_SUBMIT_PROBE_RETRY)
 
         with ThreadPoolExecutor(max_workers=max(len(groups), 1)) as pool:
-            verdicts = list(pool.map(probe, groups, keys))
+            verdicts = list(pool.map(probe, groups, (keys[choice.api_key_secret or None] for _, choice, _ in groups)))
     for (label, choice, _), verdict in zip(groups, verdicts, strict=True):
         if verdict.ok:
             continue
@@ -205,35 +202,26 @@ def _probed_groups(models: WarGameModels | None) -> list[tuple[str, ModelChoice,
     ]
 
 
-def _preflight_models_at_submit(models: WarGameModels | None, workspace: str) -> None:
-    """Probe the run's models from the API server, with the key the job resolves the same way."""
-    if not _probed_groups(models):
-        return
-    client = get_nemo_client(as_service="agent-hardener", internal=True)
-    _preflight_models(
-        models,
-        sdk=client,
-        workspace=workspace,
-        default_key=_common.resolve_model_key(client, None, workspace=workspace),
-    )
-
-
 async def _reject_bad_inputs(
     war_game: WarGameSpec,
     manifest: AgentHardenerManifest | None,
     *,
     executor: ExecutorSpec,
     workspace: str,
-    async_sdk: object,
+    async_client: AsyncNemoClient,
 ) -> None:
     """Reject at submit what the job would otherwise fail on after queuing: missing secrets, unusable models.
 
     A Secrets store that cannot be read is a 503 to retry, not a rejected request.
     """
     try:
-        await _check_inputs(war_game, manifest, executor=executor, workspace=workspace, async_sdk=async_sdk)
+        await _check_inputs(war_game, manifest, executor=executor, workspace=workspace, async_client=async_client)
+    except (AuthenticationError, PermissionDeniedError) as exc:
+        raise PermissionError("The caller cannot read a required war-game Secret.") from exc
+    except NotFoundError as exc:
+        raise HelixJobCompilationError("A model API key Secret no longer exists.") from exc
     except NemoClientError as exc:
-        logger.warning("could not read the Secrets store while checking a war-game submit", exc_info=True)
+        logger.warning("could not read the Secrets store while checking a war-game submit (%s)", type(exc).__name__)
         raise HelixJobDependencyUnavailableError(
             "The Secrets store could not be read to check this war-game's secrets. Retry shortly."
         ) from exc
@@ -245,19 +233,19 @@ async def _check_inputs(
     *,
     executor: ExecutorSpec,
     workspace: str,
-    async_sdk: object,
+    async_client: AsyncNemoClient,
 ) -> None:
     """Checks, cheapest first: every Secrets-store ref the run reads exists; on a host job, every victim secret
     the manifest declares has a source; and every user-chosen model answers with its key.
     """
     models = _merge_models(manifest.models if manifest else WarGameModels(), war_game.models or WarGameModels())
     try:
-        _common.require_own_endpoint_keys(models)
+        _common.require_own_endpoint_keys(models, workspace=workspace)
     except AgentHardenerRunError as exc:
         raise _compilation_error(exc) from exc
     refs = {**manifest.deployed_secret_refs, **manifest.secret_refs} if manifest else {}
     refs |= _common.model_key_refs(models)
-    if refs and (missing := await _common.missing_secret_refs(cast(AsyncNemoClient, async_sdk), refs, workspace)):
+    if refs and (missing := await _common.missing_secret_refs(async_client, refs, workspace)):
         raise HelixJobCompilationError(_common.missing_secret_refs_message(missing))
 
     # A container job's environment is the task pod's, which this server cannot see; the job checks it there.
@@ -265,7 +253,7 @@ async def _check_inputs(
         unprovided = await _common.unprovided_host_secrets(
             manifest,
             AgentHardenerConfig.get(),
-            cast(AsyncNemoClient, async_sdk),
+            async_client,
             workspace=workspace,
             env_file=war_game.env_file,
             models=models,
@@ -273,8 +261,14 @@ async def _check_inputs(
         if unprovided:
             raise _compilation_error(_common.missing_victim_secrets_error(unprovided))
 
+    groups = _probed_groups(models)
+    if not groups:
+        return
+    keys = await _common.resolve_probe_model_keys(
+        async_client, {choice.api_key_secret or None for _, choice, _ in groups}, workspace=workspace
+    )
     try:
-        await asyncio.to_thread(_preflight_models_at_submit, models, workspace)
+        await asyncio.to_thread(_preflight_models, groups, keys)
     except AgentHardenerRunError as exc:
         raise _compilation_error(exc) from exc
 
@@ -352,7 +346,7 @@ class AgentHardenerRunJob(NemoJob):
         spec: BaseModel,  # WarGameSpec
         entity_client: object,
         job_name: str | None,
-        async_sdk: object,
+        async_sdk: AsyncNemoClient,
         profile: str | None = None,
         options: dict | None = None,
     ) -> HelixJobSpec:
@@ -371,10 +365,15 @@ class AgentHardenerRunJob(NemoJob):
             else None
         )
         _common.require_victim_image(executor, step="war-game", manifest=manifest)
-        await _reject_bad_inputs(war_game, manifest, executor=executor, workspace=workspace, async_sdk=async_sdk)
+        await _reject_bad_inputs(war_game, manifest, executor=executor, workspace=workspace, async_client=async_sdk)
         secret_refs, pinned = await _step_secrets(
             manifest, war_game.models or WarGameModels(), workspace=workspace, async_sdk=async_sdk
         )
+
+        if secret_refs and platform_auth_enabled():
+            caller = current_auth_context()
+            if caller is not None and _common.is_delegated_workload(caller):
+                raise PermissionError("A workload cannot submit a war-game that needs Secret grants.")
 
         # Pre-create the run record now (a Studio war-game submits a manifest_id + service driver) so the UI
         # can open its live view immediately; the worker reuses this record via `run_name` in the step config.

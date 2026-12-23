@@ -18,6 +18,7 @@ from nemo_agent_hardener_plugin.jobs import synth_benign as synth_module
 from nemo_agent_hardener_plugin.jobs import victim_context as victim_context_module
 from nemo_agent_hardener_plugin.jobs.errors import AgentHardenerRunError
 from nemo_helix_plugin.agent_hardener.types import ModelChoice, WarGameModels
+from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.jobs import executor as executor_module
 from nemo_helix_plugin.jobs.exceptions import HelixJobCompilationError
 from nemo_helix_plugin.jobs.execution_profiles import (
@@ -62,10 +63,12 @@ def _env(step: Any) -> dict[str, str]:
 
 @pytest.mark.usefixtures("api_config")
 @pytest.mark.parametrize("execution_profiles", [CPU_ONLY])
-async def test_war_game_runs_in_the_task_image_without_a_subprocess_profile() -> None:
+async def test_war_game_runs_in_the_task_image_without_a_subprocess_profile(
+    empty_secrets_client: AsyncNemoClient,
+) -> None:
     spec = run_module.WarGameSpec(config="agent-hardener.yaml")
     job_spec = await run_module.AgentHardenerRunJob.compile(
-        workspace="default", spec=spec, entity_client=None, job_name=None, async_sdk=None
+        workspace="default", spec=spec, entity_client=None, job_name=None, async_sdk=empty_secrets_client
     )
 
     (step,) = list(job_spec["steps"])
@@ -77,10 +80,12 @@ async def test_war_game_runs_in_the_task_image_without_a_subprocess_profile() ->
 
 @pytest.mark.usefixtures("api_config")
 @pytest.mark.parametrize("execution_profiles", [CPU_ONLY])
-async def test_container_step_carries_the_config_the_task_pod_cannot_read() -> None:
+async def test_container_step_carries_the_config_the_task_pod_cannot_read(
+    empty_secrets_client: AsyncNemoClient,
+) -> None:
     spec = run_module.WarGameSpec(config="agent-hardener.yaml")
     job_spec = await run_module.AgentHardenerRunJob.compile(
-        workspace="default", spec=spec, entity_client=None, job_name=None, async_sdk=None
+        workspace="default", spec=spec, entity_client=None, job_name=None, async_sdk=empty_secrets_client
     )
 
     (step,) = list(job_spec["steps"])
@@ -112,7 +117,7 @@ class _ManifestWithSecrets:
 @pytest.mark.parametrize("execution_profiles", [CPU_ONLY])
 @pytest.mark.parametrize("inference_key_exists", [True, False])
 async def test_a_jobs_step_declares_every_secret_its_task_reads(
-    inference_key_exists: bool, monkeypatch: pytest.MonkeyPatch
+    inference_key_exists: bool, monkeypatch: pytest.MonkeyPatch, empty_secrets_client: AsyncNemoClient
 ) -> None:
     """The step's token can read only the Secrets it declares, so each one the task reads must be listed.
 
@@ -134,7 +139,11 @@ async def test_a_jobs_step_declares_every_secret_its_task_reads(
     synth = synth_module.SynthBenignSpec(manifest_id="m1")
 
     war_game_spec = await run_module.AgentHardenerRunJob.compile(
-        workspace="default", spec=war_game, entity_client=_ManifestWithSecrets(), job_name=None, async_sdk=object()
+        workspace="default",
+        spec=war_game,
+        entity_client=_ManifestWithSecrets(),
+        job_name=None,
+        async_sdk=empty_secrets_client,
     )
     synth_spec = await synth_module.AgentHardenerSynthBenignJob.compile(
         workspace="default", spec=synth, entity_client=_ManifestWithSecrets(), job_name=None, async_sdk=object()
@@ -145,7 +154,9 @@ async def test_a_jobs_step_declares_every_secret_its_task_reads(
 
 
 @pytest.mark.parametrize("execution_profiles", [CPU_ONLY])
-async def test_container_jobs_are_refused_until_enabled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_container_jobs_are_refused_until_enabled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, empty_secrets_client: AsyncNemoClient
+) -> None:
     monkeypatch.setattr(_common.AgentHardenerConfig, "get", lambda: _config(tmp_path))
 
     async def _fail(*_a: Any, **_k: Any) -> Any:
@@ -158,7 +169,7 @@ async def test_container_jobs_are_refused_until_enabled(tmp_path: Path, monkeypa
             spec=spec,
             entity_client=SimpleNamespace(get=_fail, create=_fail),
             job_name="job-1",
-            async_sdk=None,
+            async_sdk=empty_secrets_client,
         )
 
 
@@ -177,13 +188,13 @@ async def test_synth_runs_in_the_task_image_without_a_subprocess_profile() -> No
 
 @pytest.mark.usefixtures("api_config")
 @pytest.mark.parametrize("execution_profiles", [CPU_ONLY])
-async def test_a_container_war_game_needs_the_manifests_victim_image() -> None:
+async def test_a_container_war_game_needs_the_manifests_victim_image(empty_secrets_client: AsyncNemoClient) -> None:
     entities = _manifests("")
     spec = run_module.WarGameSpec(manifest_id="m1", driver="service")
 
     with pytest.raises(HelixJobCompilationError, match="needs a victim image"):
         await run_module.AgentHardenerRunJob.compile(
-            workspace="default", spec=spec, entity_client=entities, job_name="job-1", async_sdk=None
+            workspace="default", spec=spec, entity_client=entities, job_name="job-1", async_sdk=empty_secrets_client
         )
     assert entities.created == []
 
@@ -221,12 +232,14 @@ async def test_a_host_job_builds_the_victim_without_an_image() -> None:
     assert step["executor"]["provider"] == "subprocess"
 
 
-async def test_subprocess_step_forwards_the_hosts_openshell_env(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_subprocess_step_forwards_the_hosts_openshell_env(
+    monkeypatch: pytest.MonkeyPatch, empty_secrets_client: AsyncNemoClient
+) -> None:
     monkeypatch.setenv("HOME", "/home/op")
     monkeypatch.setenv("DOCKER_HOST", "unix:///run/docker.sock")
     spec = run_module.WarGameSpec(config="agent-hardener.yaml")
     job_spec = await run_module.AgentHardenerRunJob.compile(
-        workspace="default", spec=spec, entity_client=None, job_name=None, async_sdk=None
+        workspace="default", spec=spec, entity_client=None, job_name=None, async_sdk=empty_secrets_client
     )
 
     (step,) = list(job_spec["steps"])
@@ -235,7 +248,7 @@ async def test_subprocess_step_forwards_the_hosts_openshell_env(monkeypatch: pyt
 
 
 @pytest.mark.parametrize("execution_profiles", [[SubprocessJobExecutionProfile(profile="other")]])
-async def test_no_matching_profile_fails_before_precreating_a_run() -> None:
+async def test_no_matching_profile_fails_before_precreating_a_run(empty_secrets_client: AsyncNemoClient) -> None:
     async def _fail(*_a: Any, **_k: Any) -> Any:
         pytest.fail("an unschedulable war-game must not leave a run record behind")
 
@@ -246,7 +259,7 @@ async def test_no_matching_profile_fails_before_precreating_a_run() -> None:
             spec=spec,
             entity_client=SimpleNamespace(get=_fail, create=_fail),
             job_name="job-1",
-            async_sdk=None,
+            async_sdk=empty_secrets_client,
         )
 
 
@@ -502,7 +515,9 @@ async def test_a_platform_that_cannot_run_war_games_asks_for_no_image(
 
 @pytest.mark.usefixtures("api_config")
 @pytest.mark.parametrize("execution_profiles", [CPU_ONLY])
-async def test_a_jobs_step_pins_the_models_and_secrets_it_was_granted(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_jobs_step_pins_the_models_and_secrets_it_was_granted(
+    monkeypatch: pytest.MonkeyPatch, empty_secrets_client: AsyncNemoClient
+) -> None:
     """A manifest edited while the job is queued must not make it read a Secret its grant does not cover."""
 
     async def none_missing(_client: Any, _refs: dict[str, str], _workspace: str) -> list[str]:
@@ -513,7 +528,11 @@ async def test_a_jobs_step_pins_the_models_and_secrets_it_was_granted(monkeypatc
         manifest_id="m1", models=WarGameModels(analysis=ModelChoice(api_key_secret="analysis-key"))
     )
     war_game_spec = await run_module.AgentHardenerRunJob.compile(
-        workspace="default", spec=war_game, entity_client=_ManifestWithSecrets(), job_name=None, async_sdk=object()
+        workspace="default",
+        spec=war_game,
+        entity_client=_ManifestWithSecrets(),
+        job_name=None,
+        async_sdk=empty_secrets_client,
     )
     synth_spec = await synth_module.AgentHardenerSynthBenignJob.compile(
         workspace="default",
