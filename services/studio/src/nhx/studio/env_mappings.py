@@ -183,6 +183,11 @@ ENV_MAPPINGS: list[EnvMapping] = [
         default="true",
     ),
     EnvMapping(
+        key="VITE_FF_PERSONA_TEST_SETS_ENABLED",
+        config_path="studio.feature_flags.persona_test_sets_enabled",
+        default="false",
+    ),
+    EnvMapping(
         key="VITE_FF_TASKSETS_ENABLED",
         config_path="studio.feature_flags.tasksets_enabled",
         default="false",
