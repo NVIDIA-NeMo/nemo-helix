@@ -1,0 +1,42 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Rebuilds main's CPU images once a week, right after nhx-python-base moves to a new week of Debian packages
+# (NHX_OS_PACKAGES_WEEK in docker-bake.hcl), and writes the registry cache. Without it, the first builds of the week
+# re-run the OS package upgrade and every layer built on it until a main push writes the new cache.
+
+name: Refresh image cache
+
+on:
+  schedule:
+    - cron: "15 8 * * 0"  # Sunday 08:15 UTC: after the 08:00 UTC week start, before the 10:00 UTC nightly e2e build
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-images:
+    name: Build ${{ matrix.family }} images
+    # Only main and release branches write the cache (see .github/actions/bake-cache-branch).
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        family: [api, tasks, build-tools, gym-host]
+    uses: ./.github/workflows/build-cpu-smoke-images.yaml
+    with:
+      family: ${{ matrix.family }}
+      source_sha: ${{ github.sha }}
+      checkout_ref: ${{ github.sha }}
+      write_cache: true
+      # Builds the same image groups as CI on main, so every image's cache is refreshed. Pushes main's head-SHA
+      # tags again, as the nightly e2e workflow does.
+      publish: true
