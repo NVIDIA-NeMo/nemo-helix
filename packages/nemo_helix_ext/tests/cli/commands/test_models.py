@@ -10,6 +10,7 @@ string, and JSON body the command sends.
 
 from __future__ import annotations
 
+import ast
 import json
 from dataclasses import dataclass, field
 
@@ -699,4 +700,41 @@ def test_bedrock_provider_code_output_compiles_with_global_profiles() -> None:
     assert result.exit_code == 0, result.output
     assert "global_profiles=True" in result.stdout
     compile(result.stdout, "<bedrock-provider-code>", "exec")
+    assert recorder.requests == []
+
+
+def test_mantle_provider_code_output_uses_correct_config_class() -> None:
+    recorder = Recorder([])
+    runner, state = make_runner(recorder)
+    result = runner.invoke(
+        app,
+        [
+            "inference",
+            "providers",
+            "create",
+            "mantle",
+            "--backend-type",
+            "aws_bedrock_mantle",
+            "--backend-config",
+            '{"region":"us-east-1", "endpoint_url":"https://private.example"}',
+            "-f",
+            "code",
+        ],
+        obj=state,
+    )
+    assert result.exit_code == 0, result.output
+    tree = ast.parse(result.stdout)
+    configs = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "BedrockMantleBackendConfig"
+    ]
+    assert len(configs) == 1
+    assert {keyword.arg: ast.literal_eval(keyword.value) for keyword in configs[0].keywords} == {
+        "region": "us-east-1",
+        "endpoint_url": "https://private.example",
+    }
+    compile(tree, "<mantle-provider-code>", "exec")
     assert recorder.requests == []
