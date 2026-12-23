@@ -43,8 +43,12 @@ from nemo_deployments_plugin.backends.workload_identity import (
     workload_identity_requested,
 )
 from nemo_deployments_plugin.constants import MANAGED_BY_LABEL
-from nemo_deployments_plugin.entities import Container, DeploymentConfig
-from nemo_deployments_plugin.secrets import SecretResolutionError, resolve_deployment_config_secrets
+from nemo_deployments_plugin.entities import Container, Deployment, DeploymentConfig
+from nemo_deployments_plugin.secrets import (
+    SecretResolutionError,
+    has_secret_references,
+    resolve_deployment_config_secrets,
+)
 from nemo_deployments_plugin.types import Endpoint
 from nemo_helix_plugin.auth import AuthContext, platform_auth_enabled
 from nemo_helix_plugin.entities.client import AsyncEntitiesClient
@@ -67,6 +71,8 @@ _OPENSANDBOX_INSTALL_HINT = (
     "The 'opensandbox' package is required for OpenSandboxDeploymentBackend. "
     'Install it with: uv pip install "opensandbox>=1.2.0"'
 )
+
+_DEPLOYMENT_ID_KEY = "nemo.nvidia.com/deployment-id"
 
 SERVE_COMMAND_KEY = "nemo.nvidia.com/serve-command"
 SERVE_READY_KEY = "nemo.nvidia.com/serve-ready"
@@ -149,6 +155,21 @@ class OpenSandboxDeploymentBackend(DeploymentBackend):
                 sandboxes = await self._sandboxes(client, workspace, name)
                 if live := _live(sandboxes):
                     return await self._status(client, workspace, name, live)
+                if platform_auth_enabled() and has_secret_references(config):
+                    try:
+                        deployment = await self._entities.get(Deployment, name, workspace=workspace)
+                        if deployment.deployment_config != config_name:
+                            return _failed("Deployment config changed before sandbox allocation")
+                        await resolve_deployment_config_secrets(
+                            self._nemo_client, config, auth_context=deployment.auth_context
+                        )
+                    except NemoEntityNotFoundError:
+                        return _failed("Deployment disappeared before sandbox allocation")
+                    except SecretResolutionError as exc:
+                        return _failed(str(exc))
+                    metadata[_DEPLOYMENT_ID_KEY] = deployment.id
+                else:
+                    metadata.pop(_DEPLOYMENT_ID_KEY, None)
                 # Drift recovery: a failed sandbox is replaced, not restarted.
                 for sandbox in sandboxes:
                     await client.delete_sandbox(sandbox.id)
@@ -202,12 +223,21 @@ class OpenSandboxDeploymentBackend(DeploymentBackend):
         except NemoEntityNotFoundError:
             return _failed(f"DeploymentConfig '{config_name}' not found in workspace '{workspace}'")
         container = config.containers[0]
-        execd = await client.execd(sandbox.id, self._execd_token(workspace, name))
-
         command_id = metadata.get(SERVE_COMMAND_KEY)
         if command_id is None:
-            return await self._launch(client, execd, sandbox.id, config)
+            auth_context = None
+            if platform_auth_enabled() and has_secret_references(config):
+                try:
+                    deployment = await self._entities.get(Deployment, name, workspace=workspace)
+                except NemoEntityNotFoundError:
+                    return _failed("Deployment disappeared before the serve command launched")
+                if deployment.id != metadata.get(_DEPLOYMENT_ID_KEY) or deployment.deployment_config != config_name:
+                    return _failed("Sandbox belongs to another deployment generation")
+                auth_context = deployment.auth_context
+            execd = await client.execd(sandbox.id, self._execd_token(workspace, name))
+            return await self._launch(client, execd, sandbox.id, config, auth_context=auth_context)
 
+        execd = await client.execd(sandbox.id, self._execd_token(workspace, name))
         try:
             status = await execd.commands.get_command_status(command_id)
         except SandboxApiException as exc:
@@ -238,11 +268,17 @@ class OpenSandboxDeploymentBackend(DeploymentBackend):
         )
 
     async def _launch(
-        self, client: OpenSandboxClient, execd: Execd, sandbox_id: str, config: DeploymentConfig
+        self,
+        client: OpenSandboxClient,
+        execd: Execd,
+        sandbox_id: str,
+        config: DeploymentConfig,
+        *,
+        auth_context: AuthContext | None,
     ) -> BackendStatusUpdate:
         """Deliver the config files and start the serve command, recording its id on the sandbox."""
         try:
-            resolved = await resolve_deployment_config_secrets(self._nemo_client, config)
+            resolved = await resolve_deployment_config_secrets(self._nemo_client, config, auth_context=auth_context)
         except SecretResolutionError as exc:
             return _failed(str(exc))
         container = resolved.containers[0]

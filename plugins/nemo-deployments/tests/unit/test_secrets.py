@@ -15,7 +15,9 @@ from nemo_deployments_plugin.secrets import (
     resolve_deployment_config_secrets,
     resolve_deployment_secret_env,
 )
-from nemo_helix_plugin.client.errors import NemoClientError, NotFoundError
+from nemo_helix_plugin.auth import AuthContext
+from nemo_helix_plugin.client.client import AsyncNemoClient
+from nemo_helix_plugin.client.errors import NotFoundError
 
 
 def _config(secret_ref: SecretRef, *, env_name: str = "NGC_API_KEY") -> DeploymentConfig:
@@ -131,24 +133,94 @@ async def test_resolve_deployment_config_secrets_omits_unresolved_ngc_key(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status", [403, 503])
+@pytest.mark.parametrize("workload_exchange", [False, True], ids=["trusted-headers", "workload-exchange"])
+@pytest.mark.parametrize("creator_id", ["creator@example.com", "service-account:creator"])
 async def test_secret_access_error_does_not_fall_back_to_process_environment(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, status: int, workload_exchange: bool, creator_id: str
 ) -> None:
     config = _config(SecretRef(workspace="system", name="ngc-api-key"))
-    secrets = AsyncMock()
-    secrets.access_secret.side_effect = NemoClientError("access denied")
     monkeypatch.setenv("NGC_API_KEY", "must-not-be-used")
-    platform = SimpleNamespace(
-        ngc_api_key_secret="system/ngc-api-key",
-        ngc_api_key_env_var="NGC_API_KEY",
+    creator = AuthContext(
+        principal_id="service:submitter",
+        principal_on_behalf_of=creator_id,
+        principal_on_behalf_of_groups=["secret-readers"],
+        principal_on_behalf_of_account_id="account-creator",
     )
+    runtime_auth = SimpleNamespace(enabled=True, oidc=SimpleNamespace(workload=object() if workload_exchange else None))
+    calls = 0
 
+    def serve(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        assert request.url.path == "/apis/secrets/v2/workspaces/system/secrets/ngc-api-key/access"
+        if workload_exchange:
+            assert request.headers["Authorization"] == "Bearer synthetic-deployments-token"
+            assert "X-NHX-Principal-Id" not in request.headers
+        else:
+            assert request.headers["X-NHX-Principal-Id"] == "service:deployments"
+            assert request.headers["X-NHX-Principal-On-Behalf-Of"] == creator_id
+            assert request.headers["X-NHX-Principal-On-Behalf-Of-Groups"] == "secret-readers"
+            assert request.headers["X-NHX-Subject-Account-Id"] == "account-creator"
+            assert "Authorization" not in request.headers
+        if calls == 1:
+            return httpx.Response(
+                200, json={"id": None, "name": "ngc-api-key", "workspace": "system", "value": "from-platform"}
+            )
+        return httpx.Response(status, json={"detail": "synthetic error"})
+
+    async with AsyncNemoClient(base_url="https://platform.example") as controller_client:
+        with (
+            patch("nhx.common.platform_client_context.get_auth_config", return_value=runtime_auth),
+            patch("nemo_deployments_plugin.secrets.platform_auth_enabled", return_value=True),
+            patch(
+                "nhx.common.client_factory._async_nemo_http_client",
+                side_effect=lambda *args, **kwargs: httpx.AsyncClient(transport=httpx.MockTransport(serve)),
+            ),
+            patch(
+                "nhx.common.auth.workload_tokens.issue_service_workload_access_token_async",
+                return_value="synthetic-deployments-token",
+            ) as mint,
+        ):
+            resolved = await resolve_deployment_config_secrets(controller_client, config, auth_context=creator)
+            assert resolved.containers[0].env[0].value == "from-platform"
+            with pytest.raises(SecretResolutionError, match="access failed"):
+                await resolve_deployment_secret_env(controller_client, config, auth_context=creator)
+
+        assert config.containers[0].env[0].secret_ref == SecretRef(workspace="system", name="ngc-api-key")
+        if workload_exchange:
+            assert mint.await_count >= 2
+            for call in mint.await_args_list:
+                assert call.kwargs["service_name"] == "deployments"
+                subject = call.kwargs["on_behalf_of"]
+                assert subject.id == creator_id
+                assert subject.groups == ["secret-readers"]
+                assert subject.account_id == "account-creator"
+        else:
+            mint.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "creator",
+    [
+        None,
+        AuthContext(principal_id="service:jobs"),
+        AuthContext(principal_id="workload", principal_on_behalf_of="user"),
+    ],
+)
+async def test_secret_fetch_rejects_missing_creator_or_unforwardable_workload_grants(
+    creator: AuthContext | None,
+) -> None:
+    config = _config(SecretRef(workspace="system", name="ngc-api-key"))
     with (
-        patch("nemo_deployments_plugin.secrets.AsyncSecretsClient.from_client", return_value=secrets),
-        patch("nemo_deployments_plugin.secrets.get_platform_config", return_value=platform),
-        pytest.raises(SecretResolutionError, match="access failed"),
+        patch("nemo_deployments_plugin.secrets.platform_auth_enabled", return_value=True),
+        patch("nemo_deployments_plugin.secrets.get_async_nemo_client") as scoped_client,
+        patch("nemo_deployments_plugin.secrets.AsyncSecretsClient.from_client") as secret_client,
+        pytest.raises(SecretResolutionError, match="requires a captured|cannot forward"),
     ):
-        await resolve_deployment_config_secrets(MagicMock(), config)
+        await resolve_deployment_secret_env(MagicMock(), config, auth_context=creator)
+    scoped_client.assert_not_called()
+    secret_client.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -256,8 +328,14 @@ async def test_resolve_deployment_secret_env_empty_when_no_secret_refs() -> None
         workspace="default",
         containers=[Container(name="server", image="busybox", env=[EnvVar(name="PLAIN", value="v")])],
     )
-    secret_env = await resolve_deployment_secret_env(MagicMock(), config)
+    with (
+        patch("nemo_deployments_plugin.secrets.platform_auth_enabled", return_value=True),
+        patch("nemo_deployments_plugin.secrets.get_async_nemo_client") as scoped_client,
+    ):
+        secret_env = await resolve_deployment_secret_env(MagicMock(), config)
+        assert await resolve_deployment_config_secrets(MagicMock(), config) == config
     assert secret_env == {}
+    scoped_client.assert_not_called()
 
 
 @pytest.mark.asyncio
