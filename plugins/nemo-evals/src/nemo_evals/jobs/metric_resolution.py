@@ -125,7 +125,8 @@ def _calls_platform_unkeyed(endpoint: Model | AgentBase) -> bool:
     prefixes = (
         (_GATEWAY_PATH_PREFIX, _AGENTS_PATH_PREFIX) if isinstance(endpoint, AgentBase) else (_GATEWAY_PATH_PREFIX,)
     )
-    return endpoint.api_key_secret is None and urlsplit(endpoint.url).path.startswith(prefixes)
+    has_agent_auth = isinstance(endpoint, AgentBase) and (endpoint.oauth2 is not None or bool(endpoint.secret_headers))
+    return endpoint.api_key_secret is None and not has_agent_auth and urlsplit(endpoint.url).path.startswith(prefixes)
 
 
 def calls_platform_agent_route(agent: AgentBase) -> bool:

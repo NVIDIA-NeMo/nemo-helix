@@ -4771,6 +4771,34 @@ components:
       - updated_at
       - -updated_at
       title: AgentEvaluateJobsSortField
+    AgentOAuth2ClientCredentials:
+      properties:
+        token_url:
+          type: string
+          title: Token Url
+          description: OAuth2 token endpoint URL (must use https).
+        client_id_secret:
+          allOf:
+          - $ref: '#/components/schemas/SecretRef'
+          description: 'Secret reference containing the OAuth2 client ID. Format:
+            workspace/secret_name or secret_name.'
+        client_secret_secret:
+          allOf:
+          - $ref: '#/components/schemas/SecretRef'
+          description: 'Secret reference containing the OAuth2 client secret. Format:
+            workspace/secret_name or secret_name.'
+        scope:
+          title: Scope
+          description: Optional OAuth2 scope string requested during token exchange.
+          type: string
+      additionalProperties: false
+      type: object
+      required:
+      - token_url
+      - client_id_secret
+      - client_secret_secret
+      title: AgentOAuth2ClientCredentials
+      description: OAuth2 client_credentials configuration for agent endpoints.
     AgentOutput:
       properties:
         output_text:
@@ -6267,6 +6295,24 @@ components:
           - $ref: '#/components/schemas/SecretRef'
           description: 'API key secret reference for the agent. Format: workspace/secret_name
             or secret_name within the job workspace.'
+        headers:
+          additionalProperties:
+            type: string
+          type: object
+          title: Headers
+          description: Static non-secret HTTP headers sent on every agent request.
+        secret_headers:
+          additionalProperties:
+            $ref: '#/components/schemas/SecretRef'
+          type: object
+          title: Secret Headers
+          description: HTTP headers whose values are resolved from local environment
+            variables or platform secrets.
+        oauth2:
+          allOf:
+          - $ref: '#/components/schemas/AgentOAuth2ClientCredentials'
+          description: OAuth2 client_credentials configuration used to mint and refresh
+            Bearer tokens.
         format:
           type: string
           const: generic
@@ -8543,6 +8589,24 @@ components:
           - $ref: '#/components/schemas/SecretRef'
           description: 'API key secret reference for the agent. Format: workspace/secret_name
             or secret_name within the job workspace.'
+        headers:
+          additionalProperties:
+            type: string
+          type: object
+          title: Headers
+          description: Static non-secret HTTP headers sent on every agent request.
+        secret_headers:
+          additionalProperties:
+            $ref: '#/components/schemas/SecretRef'
+          type: object
+          title: Secret Headers
+          description: HTTP headers whose values are resolved from local environment
+            variables or platform secrets.
+        oauth2:
+          allOf:
+          - $ref: '#/components/schemas/AgentOAuth2ClientCredentials'
+          description: OAuth2 client_credentials configuration used to mint and refresh
+            Bearer tokens.
         format:
           type: string
           const: nemo_agent_toolkit

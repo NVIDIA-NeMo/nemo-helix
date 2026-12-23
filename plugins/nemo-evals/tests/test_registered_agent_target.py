@@ -1070,6 +1070,34 @@ def test_fabric_env_secrets_reach_the_job_environment_through_the_compiler() -> 
     assert list(_secret_refs(spec)) == [("CALC_TOKEN", "dev/calc-token")]
 
 
+def test_agent_target_secret_headers_and_oauth2_reach_the_job_environment() -> None:
+    spec = _spec(
+        {
+            "kind": "agent",
+            "agent": {
+                "format": "generic",
+                "name": "tcca",
+                "url": "https://tcca.prd.astra.nvidia.com/invoke",
+                "headers": {"X-Auth-Mode": "service_account"},
+                "secret_headers": {"X-LLM-Api-Key": "pg-user-key"},
+                "oauth2": {
+                    "token_url": "https://auth.ssa.nvidia.com/token",
+                    "client_id_secret": "pg-ssa-id",
+                    "client_secret_secret": "pg-ssa-secret",
+                    "scope": "tcca-prd-invoke",
+                },
+                "body": {"instruction": "{{ instruction }}", "task_id": "{{ task_id }}"},
+                "response_path": "$.output_text",
+            },
+        }
+    )
+    assert list(_secret_refs(spec)) == [
+        ("pg_user_key", "pg-user-key"),
+        ("pg_ssa_id", "pg-ssa-id"),
+        ("pg_ssa_secret", "pg-ssa-secret"),
+    ]
+
+
 def test_a_resolved_agent_with_files_adds_a_staging_step_before_the_evaluation() -> None:
     spec = _spec(_resolved_target_with_files())
     job = compile_agent_eval_job(spec, use_subprocess=True)

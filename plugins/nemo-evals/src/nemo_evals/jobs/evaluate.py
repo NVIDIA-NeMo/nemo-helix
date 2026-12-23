@@ -301,12 +301,11 @@ def evaluate_secret_refs(spec: EvaluateSpec) -> Iterator[tuple[str, str]]:
         for env_name, secret_ref in bundle.secrets.items():
             yield env_name, secret_ref.root
 
-    if (
-        isinstance(spec.target, (Model, AgentBase))
-        and spec.target.api_key_secret is not None
-        and spec.target.api_key_env
-    ):
+    if isinstance(spec.target, Model) and spec.target.api_key_secret is not None and spec.target.api_key_env:
         yield spec.target.api_key_env, spec.target.api_key_secret.root
+    elif isinstance(spec.target, AgentBase):
+        for env_name, secret_ref in spec.target.iter_secret_refs():
+            yield env_name, secret_ref.root
 
 
 class _EvaluateJobBase(NemoJob):
