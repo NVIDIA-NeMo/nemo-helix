@@ -625,6 +625,19 @@ class AccessKeyConfig(_NestedAuthConfig):
         return self
 
 
+class AuthListenerPorts(_NestedAuthConfig):
+    """Actual local API socket ports, not Service/Ingress frontend ports."""
+
+    http: int = Field(ge=1, le=65535, description="Restricted legacy HTTP listener port.")
+    https: int = Field(ge=1, le=65535, description="Internal bearer-only HTTPS listener port.")
+
+    @model_validator(mode="after")
+    def require_distinct_ports(self) -> Self:
+        if self.http == self.https:
+            raise ValueError("HTTP and HTTPS listener ports must be distinct")
+        return self
+
+
 class AuthConfig(create_service_config_class("auth")):  # ty: ignore[unsupported-base]
     """
     Shared authorization configuration read from the 'auth' key in config.yaml.
@@ -643,6 +656,11 @@ class AuthConfig(create_service_config_class("auth")):  # ty: ignore[unsupported
     enabled: bool = Field(
         default=False,
         description="Master switch for authorization. If False, all requests are allowed.",
+    )
+
+    listener_ports: AuthListenerPorts | None = Field(
+        default=None,
+        description="Enforce bearer-only authentication on the internal HTTPS API listener while retaining the configured HTTP policy. Matches the server's local socket; does not open listeners or terminate TLS.",
     )
 
     direct_bearer_ingress: bool = Field(
@@ -715,6 +733,8 @@ class AuthConfig(create_service_config_class("auth")):  # ty: ignore[unsupported
 
     @model_validator(mode="after")
     def validate_direct_bearer_ingress(self) -> Self:
+        if self.listener_ports is not None and (not self.enabled or self.allow_unsigned_jwt or not self.oidc.enabled):
+            raise ValueError("auth.listener_ports requires enabled auth and signed OIDC token validation")
         if self.direct_bearer_ingress:
             if not self.enabled or self.allow_unsigned_jwt or not self.oidc.enabled or self.oidc.workload is None:
                 raise ValueError(

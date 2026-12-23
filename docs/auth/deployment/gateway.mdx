@@ -62,6 +62,46 @@ This mode does not terminate TLS or protect a standalone plugin listener.
 Configure transport security separately. WebSockets are not supported. Keep a
 gateway for deployments that depend on custom auth callouts or IdP routing.
 
+## Separate internal HTTPS and legacy HTTP listeners
+
+If the API monolith is served on two **distinct local socket ports**, set the
+following in platform config to give the internal listener a bearer-only policy:
+
+```yaml
+auth:
+  listener_ports:
+    http: 8080
+    https: 8443
+```
+
+These are the API process's local ports, not public Ingress or Kubernetes Service
+ports. This option enforces authentication policy; it **does not bind a second
+socket, terminate TLS, or issue a certificate**. Provision and verify those
+separately. Do not use this mode with an ingress that sends both traffic classes
+to one backend port. `Host`, `Forwarded`, and `X-Forwarded-Proto` do not select
+which policy applies. Missing or unrecognized socket ports are denied on the
+API. The internal API must be mounted at the root (no ASGI `root_path`).
+
+- **Internal HTTPS:** protected API routes require exactly one bearer in the
+  `Authorization` header. Helix validates it before the normal PDP decision. The
+  listener rejects reserved `X-NHX-*` headers (including underscore variants),
+  apart from the advisory `X-NHX-Internal` logging marker, which it discards.
+  Cookies and `x-api-key` are not forwarded or used for authentication.
+  Discovery, JWKS, `/status`, and live/ready probes allow GET/HEAD without a
+  bearer; `POST /apis/auth/token` verifies its own subject credential. Studio,
+  browser session routes, gateway callouts, and WebSockets are not served here.
+- **Legacy HTTP:** keep the existing policy. Trusted identity headers are used
+  only where that policy already permits them; this setting never enables them.
+  Restrict who can connect to this port. If `auth.direct_bearer_ingress` is also
+  enabled, its existing protections and Studio cookie handling still apply on
+  the browser-facing backend, behind a TLS-terminating ingress. They do not
+  enable cookie authentication on the internal HTTPS port.
+
+Configuring split listeners requires `auth.enabled` and signed OIDC validation.
+If internal services (including the PDP client) call the HTTPS port, configure
+them to send signed bearer credentials rather than trusted identity headers.
+Leave `listener_ports` unset to retain single-listener behavior.
+
 ## Gateway Bearer-Auth Callout
 
 Send the original `Authorization` header to the auth callout. On supported Inference Gateway routes, a client can also send its credential in `x-api-key`. Include that header in the callout request when a client uses it.
