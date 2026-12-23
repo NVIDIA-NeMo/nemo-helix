@@ -146,3 +146,26 @@ export const UnmatchedNames: Story = {
     />
   ),
 };
+
+/** A shell call renders its command and output, or error lines when it failed, in a terminal. */
+export const ShellCommands: Story = {
+  render: () => (
+    <Stack gap="density-lg">
+      <ToolCallStep
+        toolName="Bash"
+        args={{ command: 'ls -la packages', description: 'List workspace packages' }}
+        result={
+          'total 0\ndrwxr-xr-x  8 dev  staff  256 Dec 22 10:12 .\ndrwxr-xr-x 14 dev  staff  448 Dec 22 10:12 ..\ndrwxr-xr-x  6 dev  staff  192 Dec 22 10:12 common\ndrwxr-xr-x  5 dev  staff  160 Dec 22 10:12 sdk\ndrwxr-xr-x  7 dev  staff  224 Dec 22 10:12 studio\n'
+        }
+      />
+      <ToolCallStep
+        toolName="Bash"
+        args={{ command: 'pnpm --filter nemo-studio-ui test', description: 'Run Studio tests' }}
+        isError
+        result={
+          'FAIL src/routes/agents/AgentDetailRoute/AgentToolsPanel.test.tsx\nError: expected "Running" to be in the document\nexit code 1\n'
+        }
+      />
+    </Stack>
+  ),
+};
