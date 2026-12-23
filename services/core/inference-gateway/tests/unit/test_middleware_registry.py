@@ -20,6 +20,7 @@ from nemo_helix_plugin.inference_middleware_models import (
     VirtualModel,
     VirtualModelInferenceConfig,
 )
+from nemo_helix_plugin.models.types import ModelProvider
 from nhx.core.inference_gateway.api.middleware_registry import (
     InferenceMiddlewareCacheAccessorImpl,
     MiddlewareConfigRef,
@@ -83,17 +84,17 @@ def _make_mock_plugin() -> NemoInferenceMiddleware:
 
 
 def _make_model_provider_info(workspace: str, name: str, host_url: str = "http://nim.svc") -> ModelProviderInfo:
-    provider = MagicMock()
-    provider.workspace = workspace
-    provider.name = name
-    provider.host_url = host_url
-    provider.api_key_secret_name = None
-    provider.auth_header_format = None
-    provider.calls_back_as_caller = False
-    provider.default_extra_body = {}
-    provider.required_extra_body = {}
-    provider.default_extra_headers = {}
-    provider.required_extra_headers = {}
+    provider = ModelProvider(
+        workspace=workspace,
+        name=name,
+        host_url=host_url,
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
+        default_extra_body={},
+        required_extra_body={},
+        default_extra_headers={},
+        required_extra_headers={},
+    )
     return ModelProviderInfo(model_provider=provider)
 
 
@@ -109,9 +110,13 @@ class TestInferenceMiddlewareCacheAccessorImpl:
             _virtual_model_cache=virtual_model_cache or VirtualModelCache(),
         )
 
-    def test_get_model_providers_for_model_returns_providers(self):
+    @pytest.mark.parametrize("nested", [False, True])
+    def test_get_model_providers_for_model_returns_providers(self, nested):
         model_cache = ModelCache()
         provider_info = _make_model_provider_info("ws", "my-provider")
+        if nested:
+            provider_info.model_provider.backend_config = provider_info.model_provider.http_config
+            provider_info.model_provider.host_url = None
         entity_info = ModelEntityInfo(workspace="ws", name="llama-3b")
         entity_info.model_providers.append(("llama-3b-v1", provider_info))
         model_cache.model_entity_info_map[("ws", "llama-3b")] = entity_info
@@ -120,6 +125,10 @@ class TestInferenceMiddlewareCacheAccessorImpl:
         providers = accessor.get_model_providers_for_model("ws/llama-3b")
         assert len(providers) == 1
         assert providers[0].name == "my-provider"
+        assert providers[0].host_url == "http://nim.svc"
+        assert accessor.get_model_entity("ws/llama-3b").providers[0].host_url == "http://nim.svc"
+        if nested:
+            assert provider_info.model_provider.host_url is None
 
     def test_get_model_providers_for_model_missing_returns_empty(self):
         accessor = self._make_accessor()

@@ -731,6 +731,9 @@ def _update_provider(
         fields["required_extra_headers"] = None
     if default_extra_headers:
         fields["default_extra_headers"] = default_extra_headers
+    fields["backend_config"] = {
+        key: fields.pop(key) for key in ("host_url", "api_key_secret_name", "auth_header_format") if key in fields
+    }
     provider_type = _provider_type_for_connection(name, host_url)
     try:
         clients.models.upsert_provider(name=name, body=UpsertModelProviderRequest(**fields), workspace=workspace)
