@@ -507,6 +507,18 @@ class OIDCConfig(_NestedAuthConfig):
     )
 
 
+class PluginRequestSigningConfig(_NestedAuthConfig):
+    """Optional, independent signer for managed plugin requests. Never distribute its private key with workload credentials."""
+
+    key_id: str = Field(default="nhx-plugin-requests", min_length=1)
+    private_key_file: str | None = Field(
+        default=None, description="Dedicated RSA private PEM mounted only in the Plugins gateway process."
+    )
+    public_key_file: str | None = Field(
+        default=None, description="Corresponding RSA public PEM mounted in Auth for publication in its JWKS."
+    )
+
+
 class TokenSigningConfig(_NestedAuthConfig):
     """Shared NeMo auth-service token signing configuration."""
 
@@ -703,6 +715,7 @@ class AuthConfig(create_service_config_class("auth")):  # ty: ignore[unsupported
         description="OIDC configuration for native token validation.",
     )
 
+    plugin_request_signing: PluginRequestSigningConfig = Field(default_factory=PluginRequestSigningConfig)
     token_signing: TokenSigningConfig = Field(
         default_factory=TokenSigningConfig,
         description="Shared token signing configuration for NeMo Helix-minted JWTs.",
