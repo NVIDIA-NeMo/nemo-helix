@@ -163,17 +163,52 @@ def _validate_aggregation(params: dict[str, Any]) -> dict[str, Any]:
 GymHydraParams = Annotated[dict[str, Any], AfterValidator(_validate_aggregation)]
 
 
+def validate_gym_model_selection(
+    model_type: str, hydra_params: Mapping[str, Any], env_vars: Mapping[str, str], env_secrets: Mapping[str, Any]
+) -> None:
+    """Keep the colocated SDK and sandboxed evaluator on the same model-free contract."""
+    if "_nhx_model_free" in hydra_params:
+        raise ValueError("_nhx_model_free is reserved for the evaluator")
+    if model_type != "none":
+        return
+
+    model_settings = {
+        "policy_base_url",
+        "policy_api_key",
+        "policy_model_name",
+        "policy_model",
+        "model_server",
+        "model_type",
+        "model_name",
+        "model",
+        "model_url",
+        "openai_api_key",
+        "openai_base_url",
+        "responses_api_models",
+        "config_paths",
+    }
+
+    def check(params: Mapping[str, Any]) -> None:
+        for key, value in params.items():
+            if model_settings.intersection(key.split(".")):
+                raise ValueError(f"model_type='none' conflicts with Gym setting {key!r}")
+            if isinstance(value, Mapping):
+                check(value)
+
+    check(hydra_params)
+    for name in (*env_vars, *env_secrets):
+        if name.lower().removeprefix("nemo_gym_") in model_settings:
+            raise ValueError(f"model_type='none' conflicts with environment setting {name!r}")
+
+
 def selection_args(config: GymRuntimeConfig, work_dir: Path) -> list[str]:
     """The environment/agent/model selection passed to Gym.
 
     Validation and startup use the same selection. Collection also gets the bound head port.
     """
-    selection = [
-        "--config",
-        config.agent_config,
-        "--model-type",
-        config.model_type,
-    ]
+    selection = ["--config", config.agent_config]
+    if config.model_type != "none":
+        selection.extend(["--model-type", config.model_type])
     if config.resources_server is not None:
         selection.extend(["--resources-server", config.resources_server])
     if config.resources_server is not None and config.bind_resources_server:
@@ -240,7 +275,8 @@ class GymRuntimeConfig(BaseModel):
     )
     model_type: str = Field(
         default="inference_provider",
-        description="Model-type config (--model-type). `inference_provider` speaks OpenAI-compatible chat; "
+        pattern=r"^\S+$",
+        description="Use `none` for a model-free agent. `inference_provider` speaks OpenAI-compatible chat. "
         "`openai_model` uses the OpenAI Responses API (500s against chat-only endpoints).",
     )
     bind_resources_server: bool = Field(
@@ -302,6 +338,7 @@ class GymRuntimeConfig(BaseModel):
 
     @model_validator(mode="after")
     def _no_variable_is_both_plaintext_and_a_secret(self) -> Self:
+        validate_gym_model_selection(self.model_type, self.hydra_params, self.env_vars, self.env_secrets)
         overlap = sorted(set(self.env_vars) & set(self.env_secrets))
         if overlap:
             raise ValueError(
