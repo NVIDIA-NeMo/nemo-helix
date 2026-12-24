@@ -68,8 +68,12 @@ async def test_private_installation_lifecycle(client: AsyncClient, monkeypatch: 
 
         registry = InstallationRegistry(entities)  # read persisted state, not an in-process cache
         assert await registry.get("phoenix") == result
-        assert not (await registry.set_enabled("phoenix", False)).enabled
-        assert await registry.set_enabled("phoenix", True) == result
+        disabled = await registry.set_enabled("phoenix", False, result.revision)
+        assert not disabled.enabled
+        with pytest.raises(ConsentMismatch):
+            await registry.set_enabled("phoenix", True, result.revision)
+        result = await registry.set_enabled("phoenix", True, disabled.revision)
+        assert result.enabled
         path = f"/apis/entities/v2/workspaces/system/entities/{PLUGIN_INSTALLATION_ENTITY_TYPE}"
         raw = (await client.get(path + "/phoenix")).raise_for_status().json()
         assert raw["data"]["approved_by"] == "reviewer" and "private-literal" in str(raw["data"]["snapshot"])
@@ -84,6 +88,10 @@ async def test_private_installation_lifecycle(client: AsyncClient, monkeypatch: 
             assert response.status_code == 403 and "private-literal" not in response.text
         assert (await client.delete(path + "/phoenix")).status_code == 403
         auth.resolved_bearer_token = token
-        await registry.remove("phoenix")
+        await registry.remove("phoenix", result.revision)
         with pytest.raises(NemoEntityNotFoundError):
             await registry.get("phoenix")
+        replacement = await registry.register(DOCUMENT, approved_sha256=digest, approved_by="reviewer")
+        with pytest.raises(ConsentMismatch):
+            await registry.remove("phoenix", result.revision)
+        assert await registry.get("phoenix") == replacement

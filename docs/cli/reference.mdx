@@ -1319,6 +1319,12 @@ nemo plugins [OPTIONS] [COMMAND] [ARGS]...
 **Commands:**
 
 * `list`: List installed plugins.
+* `preview`: Review a managed manifest from an approved publisher and...
+* `install`: Register the approved snapshot.
+* `get`: Show the redacted server-side installation record.
+* `enable`: Mark a registered plugin enabled (intent, not readiness).
+* `disable`: Mark a registered plugin disabled.
+* `uninstall`: Remove a registry record by name.
 
 #### nemo plugins list
 
@@ -1349,6 +1355,155 @@ nemo plugins list [OPTIONS]
 * `--no-truncate`: Don't truncate long values in table/markdown/csv output.
 * `--output-columns, -c`: Columns to display: 'default', 'all', or comma-separated names. Only affects table/csv/markdown formats.
 * `--stream`: Emit newline-delimited JSON, one record per line. Requires JSON or raw output.
+
+#### nemo plugins preview
+
+Review a managed manifest from an approved publisher and print its consent digest.
+
+**Usage:**
+
+```shell
+nemo plugins preview [OPTIONS] URL
+```
+
+**Arguments:**
+
+* `<URL>`
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Output Options:**
+
+* `--output-format, --output, -f <CHOICE>`: Output format for an entity. [possible values: json, yaml, raw, code]
+
+#### nemo plugins install
+
+Register the approved snapshot. Does not start a workload.
+
+**Usage:**
+
+```shell
+nemo plugins install [OPTIONS] URL
+```
+
+**Arguments:**
+
+* `<URL>`
+
+**Options:**
+
+* `--manifest-sha256`: Consent digest from plugins preview.
+* `--yes`: Explicitly consent to this reviewed manifest.
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Output Options:**
+
+* `--output-format, --output, -f <CHOICE>`: Output format for an entity. [possible values: json, yaml, raw, code]
+
+#### nemo plugins get
+
+Show the redacted server-side installation record.
+
+**Usage:**
+
+```shell
+nemo plugins get [OPTIONS] NAME
+```
+
+**Arguments:**
+
+* `<NAME>`
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Output Options:**
+
+* `--output-format, --output, -f <CHOICE>`: Output format for an entity. [possible values: json, yaml, raw, code]
+
+#### nemo plugins enable
+
+Mark a registered plugin enabled (intent, not readiness).
+
+**Usage:**
+
+```shell
+nemo plugins enable [OPTIONS] NAME
+```
+
+**Arguments:**
+
+* `<NAME>`
+
+**Options:**
+
+* `--if-revision`: Revision from the inspected installation (plugins get).
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Output Options:**
+
+* `--output-format, --output, -f <CHOICE>`: Output format for an entity. [possible values: json, yaml, raw, code]
+
+#### nemo plugins disable
+
+Mark a registered plugin disabled.
+
+**Usage:**
+
+```shell
+nemo plugins disable [OPTIONS] NAME
+```
+
+**Arguments:**
+
+* `<NAME>`
+
+**Options:**
+
+* `--if-revision`: Revision from the inspected installation (plugins get).
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Output Options:**
+
+* `--output-format, --output, -f <CHOICE>`: Output format for an entity. [possible values: json, yaml, raw, code]
+
+#### nemo plugins uninstall
+
+Remove a registry record by name.
+
+**Usage:**
+
+```shell
+nemo plugins uninstall [OPTIONS] NAME
+```
+
+**Arguments:**
+
+* `<NAME>`
+
+**Options:**
+
+* `--if-revision`: Revision from the inspected installation (plugins get).
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Output Options:**
+
+* `--output-format, --output, -f <CHOICE>`: Output format for an entity. [possible values: json, yaml, raw, code]
 
 ## Core plugins
 

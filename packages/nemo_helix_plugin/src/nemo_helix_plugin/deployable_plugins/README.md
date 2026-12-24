@@ -33,3 +33,23 @@ Display the **preview**, not the authored manifest. It shows environment names a
 `permissions` defaults to empty: no callbacks. When permissions are requested, `callback_workspaces` defaults to `all`, which includes **current and future non-system workspaces**. This is only a ceiling: a callback still requires the invoking user's authority in the invocation workspace and the approved operation. Use an explicit list to restrict the ceiling; `[]` permits none. Preview shows the effective policy, and changing it changes the consent digest.
 
 Version 3 is intentionally distinct from the prototype's external-URL v1 and narrower-default v2. Neither is accepted or automatically upgraded. Migrate and review explicitly: replace remote routes with component targets and specify `callback_workspaces: []` if the old empty scope must stay closed. This SDK contract does not implement authorization or UI deployment.
+
+## Register a manifest (metadata only)
+
+Run the `plugins`, `entities` and `auth` services with signed human authentication and service workload tokens enabled. Configure `plugins.manifest_origins` (or `NEMO_PLUGINS_MANIFEST_ORIGINS`, a JSON array) on the platform with the exact HTTPS origins of trusted manifest publishers. An empty list denies downloads. Only use trusted publishers: the allowlist covers the **entire origin**, not a path. Explicit HTTP loopback origins are supported for local development. The server does not follow redirects or send the human's credentials to the publisher.
+
+Using a CLI context authenticated as a human `HelixAdmin`:
+
+```bash
+nemo plugins preview https://publisher.example/plugin.yaml -f json
+# Inspect the redacted manifest, permissions and workspace scope before consenting.
+nemo plugins install https://publisher.example/plugin.yaml --manifest-sha256 "$REVIEWED_DIGEST" --yes
+nemo plugins get example -f json
+nemo plugins disable example --if-revision <revision-from-get>
+nemo plugins enable example --if-revision <revision-from-disable>
+nemo plugins uninstall example --if-revision <revision-from-enable>
+```
+
+Enable, disable and uninstall require the revision of the record the admin inspected. A replacement with the same name and even the same manifest has a different revision. If a mutation conflicts, get the current record and review it again. Registry writes are single-attempt in the typed SDK and CLI. If a response is lost, the server may already have committed the operation. Inspect the registration and coordinate with other operators before taking a new decision; do not blindly retry an install, enable/disable or uninstall by name. Custom HTTP clients and proxies must likewise not replay these mutations.
+
+Install re-fetches the manifest and rejects changed consent; repeat preview rather than silently accepting a new digest. Enable/disable records intent only, not readiness. None of these commands builds an image, starts a workload, grants permissions or serves a UI. Manifests requiring UI deployment can be previewed but not installed. `plugins list` still discovers local Python entry points; `plugins get` reads a server registration.
