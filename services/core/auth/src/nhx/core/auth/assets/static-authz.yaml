@@ -2514,6 +2514,18 @@ authz:
         scopes:
         - jobs:write
         - platform:write
+    /apis/jobs/v2/workspaces/{workspace}/jobs/{job}/cancel-if-current/{expected_attempt_id}:
+      post:
+        direct:
+          actor_perms:
+          - jobs.cancel
+        delegated:
+          actor_perms: []
+          subject_perms:
+          - jobs.cancel
+        scopes:
+        - jobs:write
+        - platform:write
     /apis/jobs/v2/workspaces/{workspace}/jobs/{name}/logs:
       get:
         direct:
