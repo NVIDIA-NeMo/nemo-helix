@@ -689,3 +689,117 @@ def test_a_bug_in_this_process_is_not_disguised_as_a_transport_failure(
 
     with pytest.raises(AttributeError, match="no such method"):
         _session().run_rollouts([{"id": 1}])
+
+
+def _single_slot_session(**settings):
+    return _session(rollout_chunk_size=1, rollout_max_attempts=1, rollout_admission_window_s=160, **settings)
+
+
+@pytest.mark.parametrize("delivery", ["possibly_delivered", "delivered", None, "not_sent"])
+def test_slot_reuse_requires_confirmed_completion_or_not_sent(monkeypatch, delivery):
+    session = _single_slot_session(rollout_max_in_flight=1)
+    seen = []
+
+    def post(chunk):
+        seen.append(chunk[0]["id"])
+        record = {"delivery": delivery} if delivery else {}
+        return [{"_ng_failure_class": "transport", "_ng_failure_record": record, "capture": "private"}]
+
+    monkeypatch.setattr(session, "_post_chunk", post)
+    examples = [{"id": 0}, {"id": 1}]
+    if delivery == "not_sent":
+        assert len(session.run_rollouts(examples)) == 2
+        assert seen == [0, 1]
+    else:
+        assert all(row["_ng_omitted"] for row in session.run_rollouts(examples)[1:])
+        assert seen == [0]
+
+
+@pytest.mark.parametrize("recorded", [False, True])
+def test_single_slot_refills_only_on_collector_evidence(monkeypatch, recorded):
+    """Without the collector record, a successful reply cannot prove the slot is free (dev-blue gym-skills)."""
+    session = _single_slot_session(rollout_max_in_flight=1)
+    seen = []
+
+    def post(chunk):
+        seen.append(chunk[0]["id"])
+        row = {"id": chunk[0]["id"], "reward": 1.0}
+        return [{**row, "_nhx_collector_record": row} if recorded else row]
+
+    monkeypatch.setattr(session, "_post_chunk", post)
+    examples = [{"id": index} for index in range(4)]
+    if recorded:
+        assert len(session.run_rollouts(examples)) == 4
+        assert seen == [0, 1, 2, 3]
+    else:
+        assert all(row["_ng_omitted"] for row in session.run_rollouts(examples)[1:])
+        assert seen == [0]
+
+
+def test_rollout_slots_refill_one_at_a_time_and_retire_after_lost_reply(monkeypatch):
+    session = _single_slot_session(rollout_max_in_flight=3)
+    overlap = threading.Barrier(3, timeout=5)
+    fourth = threading.Event()
+    completed = []
+
+    def post(chunk):
+        index = chunk[0]["id"]
+        if index < 3:
+            overlap.wait()
+        if index == 0:
+            raise RolloutTransportError("reply lost", retryable=True, origin="proxy")
+        if index == 1:
+            assert fourth.wait(5)
+        if index == 3:
+            fourth.set()
+        return [{"id": index, "_nhx_collector_record": {"reward": 1}}]
+
+    async def report(rows):
+        completed.extend(row["id"] for row in rows)
+
+    monkeypatch.setattr(session, "_post_chunk", post)
+    rows = run_coro_sync(session.arun_rollouts([{"id": i} for i in range(5)], on_results=report))
+    assert len(rows) == 5
+    assert sum(r.get("_ng_failure_class") == "unconfirmed_collection" for r in rows) == 1
+    assert sorted(completed) == [1, 2, 3, 4]
+
+
+def test_rollout_slots_recheck_time_before_each_admission(monkeypatch):
+    session = _single_slot_session(rollout_max_in_flight=1)
+    now = [0]
+    seen = []
+
+    def post(chunk):
+        seen.append(chunk[0]["id"])
+        now[0] += 161
+        return [{"reward": 1, "_nhx_collector_record": {"reward": 1}}]
+
+    monkeypatch.setattr(session, "_post_chunk", post)
+    monkeypatch.setattr(session, "_clock", lambda: now[0])
+    rows = session.run_rollouts([{"id": 0}, {"id": 1}])
+    assert rows[1]["_ng_omitted"] and rows[1]["_ng_failure_class"] == "skipped"
+    assert seen == [0]
+
+
+@pytest.mark.parametrize("count, slots", [(3, 3), (113, 8)])
+def test_transport_failure_preserves_siblings_without_replay(monkeypatch, count, slots):
+    session = _single_slot_session(rollout_max_in_flight=slots)
+    inputs = [{"_ng_task_index": i, "_ng_rollout_index": 0, "_ng_rollout_id": f"r{i}"} for i in range(count)]
+    seen = []
+
+    def post(chunk):
+        (row,) = chunk
+        i = row["_ng_task_index"]
+        seen.append(i)
+        if i == 1:
+            raise RolloutTransportError("lost", retryable=True, origin="proxy")
+        return [dict(row, reward=i % 2, _nhx_collector_record={"reward": i % 2})]
+
+    monkeypatch.setattr(session, "_post_chunk", post)
+    rows = session.run_rollouts(inputs)
+    assert sorted(seen) == list(range(count))
+    assert len(rows) == count
+    assert [row for row in rows if "reward" not in row] == [dict(inputs[1], _ng_failure_class="unconfirmed_collection")]
+    monkeypatch.setattr(session, "_post_chunk", lambda chunk: [dict(chunk[0], _ng_task_index=False)])
+    with pytest.raises(ValueError, match="identity"):
+        session.run_rollouts(inputs[:1])

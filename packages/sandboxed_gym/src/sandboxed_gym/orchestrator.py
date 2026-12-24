@@ -37,6 +37,7 @@ from sandboxed_gym.host.models import (
     render_host_error,
 )
 from sandboxed_gym.host.provider import SandboxedGymHostProvider, get_host_provider
+from sandboxed_gym.rollout_events import reliable_rollout_events
 from sandboxed_gym.run_sync import run_coro_sync
 from sandboxed_gym.runtime.agent_bundle import AGENT_EXECUTABLE_ENV_KEY
 from sandboxed_gym.runtime.container_engine import STORAGE_DISCARD_ENV, STORAGE_SIZE_ENV
@@ -402,6 +403,46 @@ def build_gym_host_spec(
     )
 
 
+def _unscored(example: dict[str, Any], reason: str) -> dict[str, Any]:
+    """Carry only the dispatched identity. A lost reply gives no evidence of execution."""
+    row = {k: example[k] for k in ("_ng_task_index", "_ng_rollout_index", "_ng_rollout_id") if k in example}
+    row["_ng_failure_class"] = reason
+    if reason == "skipped":
+        row["_ng_omitted"] = True
+    return row
+
+
+def _check_reply(example: dict[str, Any], results: list[Any]) -> None:
+    if len(results) != 1 or not isinstance(results[0], dict):
+        raise ValueError("Expected one result per bounded rollout")
+    for key in ("_ng_task_index", "_ng_rollout_index", "_ng_rollout_id"):
+        if key in example and (type(results[0].get(key)) is not type(example[key]) or results[0][key] != example[key]):
+            raise ValueError("Conflicting rollout identity")
+
+
+def _can_refill(results: list[Any]) -> bool:
+    """An outer HTTP success can still describe a disconnected inner request."""
+    if len(results) != 1 or not isinstance(results[0], dict):
+        return False
+    row = results[0]
+    merged = row.get("_nhx_collector_record")
+    failed = False
+    not_sent = False
+    for source in (row, merged):
+        if source is None:
+            continue
+        if not isinstance(source, dict) or not reliable_rollout_events(source) or source.get("mask_sample") is True:
+            return False
+        if source.get("_ng_failure_class") is not None:
+            failed = True
+        record = source.get("_ng_failure_record")
+        if record is not None:
+            if not isinstance(record, dict) or record.get("delivery") != "not_sent":
+                return False
+            not_sent = True
+    return not_sent or (not failed and isinstance(merged, dict) and merged.get("reward") is not None)
+
+
 class SandboxedGymSession:
     """Live broker + host session. ``arun_rollouts`` / ``run_rollouts`` return raw Gym host results."""
 
@@ -426,6 +467,7 @@ class SandboxedGymSession:
         self._rollout_timeout_s = float(cfg.sandbox.rollout_timeout_s)
         self._max_request_bytes = cfg.sandbox.max_request_bytes
         self._max_response_bytes = cfg.sandbox.max_response_bytes
+        self._clock = time.monotonic
         self._chunk_size = cfg.sandbox.rollout_chunk_size
         self._max_in_flight = cfg.sandbox.rollout_max_in_flight
         self._max_attempts = cfg.sandbox.rollout_max_attempts
@@ -498,9 +540,14 @@ class SandboxedGymSession:
         return await self._post_all_chunks(examples, on_results)
 
     async def _post_all_chunks(
-        self, examples: list[dict[str, Any]], on_results: Callable[[list[Any]], Awaitable[None]] | None = None
+        self,
+        examples: list[dict[str, Any]],
+        on_results: Callable[[list[Any]], Awaitable[None]] | None = None,
     ) -> list[Any]:
         chunks = [examples[start : start + self._chunk_size] for start in range(0, len(examples), self._chunk_size)]
+        window = self.cfg.sandbox.rollout_admission_window_s
+        if window is not None:
+            return await self._run_slots(chunks, on_results, self._clock() + window)
         semaphore = asyncio.Semaphore(self._max_in_flight)
         # return_exceptions so one chunk failing does not leave the others running detached.
         parts = await asyncio.gather(
@@ -529,7 +576,53 @@ class SandboxedGymSession:
                 retryable=False,
                 origin=getattr(failures[0], "origin", "proxy"),
             ) from failures[0]
-        return [result for part in parts for result in part]  # ty: ignore[not-iterable]
+        return [item for part in parts if not isinstance(part, BaseException) for item in part[0]]
+
+    async def _run_slots(
+        self,
+        chunks: list[list[dict[str, Any]]],
+        on_results: Callable[[list[Any]], Awaitable[None]] | None,
+        cutoff: float,
+    ) -> list[Any]:
+        """One coroutine owns each slot. A lost reply retires that coroutine permanently."""
+        if self._chunk_size != 1 or self._max_attempts != 1:
+            raise ValueError("Bounded rollout admission requires one row and one attempt per POST")
+        pending = iter(enumerate(chunks))
+        semaphore = asyncio.Semaphore(self._max_in_flight)
+        rows: list[Any] = []
+        stopped = False
+
+        async def worker() -> None:
+            nonlocal stopped
+            while not stopped and self._clock() < cutoff:
+                item = next(pending, None)
+                if item is None:
+                    return
+                index, chunk = item
+                try:
+                    results, refill = await self._post_chunk_with_retries(
+                        index, chunk, len(chunks), semaphore, on_results
+                    )
+                except RolloutTransportError:
+                    # The host can still be running this task. Never resend it or refill this slot.
+                    rows.append(_unscored(chunk[0], "unconfirmed_collection"))
+                    return
+                except Exception:
+                    stopped = True
+                    raise
+                rows.extend(results)
+                if not refill:
+                    return
+
+        outcomes = await asyncio.gather(
+            *(worker() for _ in range(min(self._max_in_flight, len(chunks)))), return_exceptions=True
+        )
+        for outcome in outcomes:
+            if isinstance(outcome, BaseException):
+                raise outcome
+        # Preserve the SDK's one-trial-per-input contract when the window or slots run out.
+        rows.extend(_unscored(chunk[0], "skipped") for _, chunk in pending)
+        return rows
 
     async def _post_chunk_with_retries(
         self,
@@ -538,7 +631,7 @@ class SandboxedGymSession:
         total: int,
         semaphore: asyncio.Semaphore,
         on_results: Callable[[list[Any]], Awaitable[None]] | None = None,
-    ) -> list[Any]:
+    ) -> tuple[list[Any], bool]:
         label = f"chunk {index + 1}/{total}"
         # One id for every attempt at this chunk: with the async protocol, a resend under the same id is the
         # same batch on the host rather than a second run of it.
@@ -548,12 +641,16 @@ class SandboxedGymSession:
         # rollout_max_in_flight allows.
         async with semaphore:
             results = await self._attempt_chunk(label, chunk, request_id)
+        bounded = self.cfg.sandbox.rollout_admission_window_s is not None
+        if bounded:
+            _check_reply(chunk[0], results)
+        refill = bounded and _can_refill(results)
         if on_results is not None:
             try:
                 await on_results(results)
             except Exception:
                 LOGGER.warning("rollout %s: could not report its results' progress", label, exc_info=True)
-        return results
+        return results, refill
 
     async def _attempt_chunk(self, label: str, chunk: list[dict[str, Any]], request_id: str) -> list[Any]:
         """Send one chunk, retrying what's retryable up to ``rollout_max_attempts`` times."""
