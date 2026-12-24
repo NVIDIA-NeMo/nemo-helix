@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from unittest.mock import patch
+from uuid import uuid4
 
 import pytest
 from backends.docker.docker_helpers import lora_config, sample_config
@@ -14,8 +15,10 @@ from nemo_deployments_plugin.backends.docker.containers import (
     build_docker_plan,
     validate_config_for_docker,
 )
-from nemo_deployments_plugin.entities import Container, ContainerPort, DeploymentConfig
+from nemo_deployments_plugin.deployment_auth import resolve_deployment_auth_config
+from nemo_deployments_plugin.entities import Container, ContainerPort, DeploymentConfig, WorkloadIdentitySpec
 from nemo_helix_plugin.auth import AuthContext
+from nemo_helix_plugin.deployable_plugins.workload import API_WORKLOAD_KIND, REGISTRY_PRINCIPAL, api_name
 
 _AUTH_PROXY_MOD = "nemo_deployments_plugin.auth_proxy"
 
@@ -51,6 +54,31 @@ def test_auth_proxy_injected_as_docker_sidecar_when_auth_on(exchange: bool) -> N
     assert env["NHX_BASE_URL"] == "http://host.docker.internal:8080"
     # Sidecar must not declare ports (shares netns).
     assert proxy.ports == []
+
+
+def test_credentialless_plugin_mode_is_restricted_to_the_registry() -> None:
+    installation = uuid4()
+    cfg = DeploymentConfig(
+        workspace="system",
+        name=api_name(installation),
+        containers=[Container(name="api", image="example/phoenix")],
+        workload_identity=WorkloadIdentitySpec(
+            enabled=False, workload_kind=API_WORKLOAD_KIND, workload_id=str(installation)
+        ),
+    )
+    with (
+        patch(f"{_AUTH_PROXY_MOD}.platform_auth_enabled", return_value=True),
+        patch("nemo_deployments_plugin.deployment_auth.platform_auth_enabled", return_value=True),
+    ):
+        resolved = resolve_deployment_auth_config(cfg, allow_plugin_api=True)
+        assert not resolved.auth_proxy_sidecar and resolved.workload_identity and not resolved.workload_identity.enabled
+        plan = build_docker_plan(cfg, auth_context=AuthContext(principal_id=REGISTRY_PRINCIPAL))
+        assert not plan.sidecars and not plan.init_containers
+        for actor, obo in [("human", None), (REGISTRY_PRINCIPAL, "human")]:
+            with pytest.raises(ValueError, match="registry-owned"):
+                build_docker_plan(cfg, auth_context=AuthContext(principal_id=actor, principal_on_behalf_of=obo))
+        with pytest.raises(ValueError, match="Docker executor"):
+            resolve_deployment_auth_config(cfg)
 
 
 def test_auth_proxy_not_injected_when_auth_off() -> None:

@@ -28,6 +28,7 @@ from nemo_helix_plugin.api.response_policy import PolicyRoutes
 from nemo_helix_plugin.auth import current_auth_context
 from nemo_helix_plugin.auth.access import AuthContextResponsePolicy
 from nemo_helix_plugin.authz import CallerKind, path_rule
+from nemo_helix_plugin.deployable_plugins.workload import API_WORKLOAD_KIND, REGISTRY_PRINCIPAL, matches_api
 from nemo_helix_plugin.entity_client import (
     NemoEntitiesClient,
     NemoEntityConflictError,
@@ -87,12 +88,25 @@ async def create_deployment(
 ) -> Deployment:
     config_workspace, config_name = _parse_deployment_config_ref(body.deployment_config, workspace)
     try:
-        await entity_client.get(DeploymentConfig, name=config_name, workspace=config_workspace)
+        config = await entity_client.get(DeploymentConfig, name=config_name, workspace=config_workspace)
     except NemoEntityNotFoundError as exc:
         raise HTTPException(
             status_code=404,
             detail=(f"DeploymentConfig '{config_name}' not found in workspace '{config_workspace}'."),
         ) from exc
+
+    identity = config.workload_identity
+    if identity and identity.workload_kind == API_WORKLOAD_KIND:
+        creator = current_auth_context()
+        if (
+            not creator
+            or creator.principal_id != REGISTRY_PRINCIPAL
+            or creator.principal_on_behalf_of
+            or workspace != config_workspace
+            or body.name != config_name
+            or not matches_api(workspace, body.name, identity.workload_id)
+        ):
+            raise HTTPException(403, "Only the plugin registry may launch this API config")
 
     prereq_names = prerequisite_names(body.prerequisites, workspace)
     try:
