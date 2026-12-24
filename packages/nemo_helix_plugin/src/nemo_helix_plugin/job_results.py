@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Protocol
 
 from nemo_helix_plugin.client.client import NemoClient
+from nemo_helix_plugin.client.types import RetryPolicy
 from nemo_helix_plugin.files.client import FilesClient
 from nemo_helix_plugin.jobs.client import JobsClient
 from nemo_helix_plugin.jobs.constants import NEMO_JOB_ARTIFACT_BASE_PATH_ENVVAR, NEMO_JOB_FILESET_ENVVAR
@@ -63,6 +64,7 @@ class _ResultManager(Protocol):
         ignore_patterns: list[str] | str | None = None,
         *,
         stage: bool = False,
+        require_new: bool = False,
     ) -> HelixJobResultResponse: ...
 
 
@@ -240,6 +242,10 @@ class HelixJobResults(JobResults):
         fileset_name: str,
         artifact_base_path: str | None = None,
     ) -> None:
+        self._client = client
+        self._attempt_id = attempt_id
+        self._fileset_name = fileset_name
+        self._artifact_base_path = artifact_base_path
         self._manager: _ResultManager
         self._configure_manager(
             job_name=job_name,
@@ -249,6 +255,44 @@ class HelixJobResults(JobResults):
             fileset_name=fileset_name,
             artifact_base_path=artifact_base_path,
         )
+
+    def save_once(self, name: str, local_path: Path) -> ResultRef:
+        """Publish one frozen file without resending either write.
+
+        The caller must reserve a unique name before calling, including across concurrent
+        writers. After an uncertain reply, only an identical registered file counts.
+        """
+        from nemo_helix_plugin.client.errors import NemoClientError
+
+        client = self._client.with_retry(RetryPolicy(max_retries=0))
+        jobs = JobsClient.from_client(client)
+        manager = result_manager_factory(
+            job_id=self._job_name,
+            workspace=self._workspace,
+            attempt_id=self._attempt_id,
+            files_client=FilesClient.from_client(client),
+            jobs_client=jobs,
+            fileset_name=self._fileset_name,
+            artifact_base_path=self._artifact_base_path,
+        )
+        if not local_path.is_file():
+            raise ValueError("save_once requires a file")
+        try:
+            record = manager.create_result(result_name=name, artifact_local_path=local_path, require_new=True)
+        except NemoClientError:
+            try:
+                record = jobs.get_job_result(workspace=self._workspace, job=self._job_name, name=name).data()
+                if (
+                    record.attempt_id != self._attempt_id
+                    or jobs.download_job_result(workspace=self._workspace, job=self._job_name, name=name).read()
+                    != local_path.read_bytes()
+                ):
+                    raise RuntimeError("unconfirmed result registration")
+            except NemoClientError:
+                raise RuntimeError("unconfirmed result registration") from None
+        if record.attempt_id != self._attempt_id or record.name != name or record.workspace != self._workspace:
+            raise RuntimeError("unconfirmed result registration")
+        return ResultRef(name=name, artifact_url=record.artifact_url)
 
     def _configure_manager(
         self,

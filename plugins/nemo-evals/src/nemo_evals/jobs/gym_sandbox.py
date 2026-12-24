@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import importlib.util
+import json
 import math
 import os
 import posixpath
@@ -39,6 +40,7 @@ from nemo_evals.jobs.gym_environment_package import (
 )
 from nemo_evals.jobs.secret_env import GYM_SANDBOX_PLAN_ENVVAR, JobEnvSecretSource
 from nemo_evals.sandbox_quantity import host_disk_request_gib, quantity_bytes
+from nemo_helix_plugin.job_context import JobContext
 from nemo_helix_plugin.jobs.constants import NEMO_JOB_UID_ENVVAR
 from nemo_helix_plugin.jobs.exceptions import HelixJobCompilationError
 from nemo_helix_plugin.jobs.execution_profiles import (
@@ -270,6 +272,7 @@ class SandboxPlan(BaseModel):
     approved_images: tuple[str, ...] = ()
     # Left out of the serialized plan while at their defaults (see `serialized`), so a worker from before they
     # existed still accepts a plan that does not use them.
+    checkpoint_rollouts: bool = False
     container_storage_bytes: int | None = Field(default=None, gt=0)
     container_storage_discard: bool = False
     job_mount_root: str = Field(default=DEFAULT_SANDBOX_JOB_MOUNT_ROOT, pattern=r"^/")
@@ -280,6 +283,7 @@ class SandboxPlan(BaseModel):
         at_default = {
             name
             for name, is_default in (
+                ("checkpoint_rollouts", not self.checkpoint_rollouts),
                 ("container_storage_bytes", self.container_storage_bytes is None),
                 ("container_storage_discard", not self.container_storage_discard),
                 ("job_mount_root", self.job_mount_root == DEFAULT_SANDBOX_JOB_MOUNT_ROOT),
@@ -355,7 +359,14 @@ def resolve_sandbox_plan(
         except ValueError as exc:
             setting = "`sandbox_docker_profile.resources`" if docker else "`sandbox_resources`"
             raise SandboxUnavailableError(f"{setting}: {exc}") from None
+    checkpoint_rollouts = (profile or "default") in config.sandboxed_gym_checkpoint_profiles
+    if checkpoint_rollouts:
+        if target.num_repeats != 1 or rollout_parallelism(target.concurrency)[0] != 1:
+            raise SandboxUnavailableError("Gym checkpoints require num_repeats=1 and one example per request")
+        if target.reward_key != "reward" or target.scoring != "gym":
+            raise SandboxUnavailableError('Gym checkpoints require reward_key="reward" and scoring="gym"')
     return SandboxPlan(
+        checkpoint_rollouts=checkpoint_rollouts,
         host_provider=config.sandbox_host_provider,
         runtime_image=runtime_image,
         job_storage_pvc_claim=config.sandbox_job_storage_pvc_claim,
@@ -670,6 +681,19 @@ def serve_config(
     }
 
 
+def _require_rollout_recording(host: gym_host_models.GymHostHandle) -> None:
+    """A matching Gym revision alone does not guarantee active collector recording."""
+    message = "Gym checkpoints require active rollout recording. Upgrade the Gym host image and enable recording."
+    try:
+        with gym_host_models.open_host(host, host.health_url, timeout=30) as response:
+            health = json.load(response)
+    except (OSError, ValueError) as exc:
+        raise SandboxUnavailableError(f"Could not verify Gym host health. {message}") from exc
+    features = health.get("features") if isinstance(health, dict) else None
+    if not isinstance(features, list) or "rollout_recording_v1" not in features or health.get("status") != "ready":
+        raise SandboxUnavailableError(message)
+
+
 class SessionBackedGymRunner:
     """Provisions a sandboxed Gym host for the duration of one ``run_tasks`` and collects from it.
 
@@ -693,6 +717,7 @@ class SessionBackedGymRunner:
         workspace: str = "default",
         persistent_storage_path: Path | None = None,
         progress: RolloutProgress | None = None,
+        checkpoint_context: JobContext | None = None,
     ) -> None:
         """Keep the resolved plan and the job's storage identity for ``run_tasks``.
 
@@ -720,6 +745,7 @@ class SessionBackedGymRunner:
         self._workspace = workspace
         self._persistent_storage_path = persistent_storage_path
         self._progress = progress
+        self._checkpoint_context = checkpoint_context
         self._delegate: Any | None = None
         self._rollout_settings: dict[str, Any] = {}
 
@@ -773,6 +799,14 @@ class SessionBackedGymRunner:
         from sandboxed_gym.job_reaper import reap_job_sandboxes
 
         reject_reward_views(tasks, self._target.scoring)
+        checkpoint = None
+        if self._plan.checkpoint_rollouts:
+            from nemo_evals.jobs.gym_checkpoints import CheckpointWriter, require_checkpoint_metrics
+
+            require_checkpoint_metrics(tasks)
+            if self._checkpoint_context is None or config is None or not config.run_id:
+                raise SandboxUnavailableError("Gym checkpoints require a job context and SDK run ID")
+            checkpoint = CheckpointWriter.from_job(self._checkpoint_context, config.run_id, tasks)
 
         payload = serve_config(
             self._target,
@@ -818,6 +852,10 @@ class SessionBackedGymRunner:
         session = await asyncio.to_thread(orchestrator.start, serve)
         try:
             descriptor = session.descriptor()
+            collect = session.arun_rollouts
+            if checkpoint is not None:
+                await asyncio.to_thread(_require_rollout_recording, session.host)
+                collect = functools.partial(collect, checkpoint=checkpoint)
             self._delegate = SandboxedGymAgentTaskRunner(
                 config=SandboxedGymRuntimeConfig(
                     rollout_url=descriptor.rollout_url,
@@ -830,9 +868,7 @@ class SessionBackedGymRunner:
                 ),
                 collect=functools.partial(
                     collect_reporting,
-                    functools.partial(
-                        collect_within, session.arun_rollouts, timeout_s=self._target.collection_timeout_s
-                    ),
+                    functools.partial(collect_within, collect, timeout_s=self._target.collection_timeout_s),
                     progress=self._progress,
                 ),
             )
