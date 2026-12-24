@@ -781,6 +781,7 @@ class SessionBackedGymRunner:
         workspace: str = "default",
         persistent_storage_path: Path | None = None,
         progress: RolloutProgress | None = None,
+        attempt_id: str | None = None,
     ) -> None:
         """Keep the resolved plan and the job's storage identity for ``run_tasks``.
 
@@ -808,6 +809,7 @@ class SessionBackedGymRunner:
         self._workspace = workspace
         self._persistent_storage_path = persistent_storage_path
         self._progress = progress
+        self._attempt_id = attempt_id
         self._delegate: Any | None = None
         self._rollout_settings: dict[str, Any] = {}
 
@@ -910,7 +912,21 @@ class SessionBackedGymRunner:
         )
         orchestrator = SandboxedGymOrchestrator()
         # `start` provisions a host and blocks on its readiness probe, so it runs off the event loop.
-        session = await asyncio.to_thread(orchestrator.start, serve)
+        launches = None
+        evidence = []
+        if self._plan.record_rollouts and self._target.resources_server == "deepswe_resources_server":
+            from nemo_evals.jobs.gym_launches import Launches
+            from nemo_helix_plugin.jobs.constants import NEMO_JOB_TASK_ENVVAR
+            from sandboxed_gym.broker import EpisodeBrokerServer
+
+            pod_uid = os.environ.get(NEMO_JOB_TASK_ENVVAR)
+            if not pod_uid or not self._attempt_id or config is None or not config.run_id or not config.work_dir:
+                raise SandboxUnavailableError("Missing Gym attempt, worker or bundle directory")
+            launches = Launches(tasks, live=self._target.model_type != "none")
+            broker = EpisodeBrokerServer(serve.broker_config(), observer=launches)
+            session = await asyncio.to_thread(orchestrator.start, serve, broker=broker)
+        else:
+            session = await asyncio.to_thread(orchestrator.start, serve)
         try:
             descriptor = session.descriptor()
             if self._plan.record_rollouts:
@@ -921,6 +937,10 @@ class SessionBackedGymRunner:
                 if not self._plan.record_rollouts:
                     return rows
                 projected = scoring_rows(rows, len(examples))
+                if launches is not None:
+                    from nemo_evals.jobs.gym_rollouts import audit_row
+
+                    evidence.extend(audit_row(row) for row in rows)
                 return projected
 
             self._delegate = SandboxedGymAgentTaskRunner(
@@ -939,9 +959,28 @@ class SessionBackedGymRunner:
                     progress=self._progress,
                 ),
             )
-            return await self._delegate.run_tasks(tasks, config)
+            trials = await self._delegate.run_tasks(tasks, config)
         finally:
             await asyncio.to_thread(session.shutdown)
+        if launches is not None:
+            launches.attach(evidence)
+            audit = dict(
+                job_id=self._sandbox_id,
+                attempt_id=self._attempt_id,
+                pod_uid=pod_uid,
+                run_id=config.run_id,
+                task_ids=[task.id for task in tasks],
+                rows=evidence,
+                teardown=dict(
+                    host_closed=session.shutdown_complete,
+                    episodes_closed=launches.all_closed(),
+                    episode_counts=launches.counts(),
+                ),
+            )
+            # The existing SDK bundle is the only publication boundary.
+            path = Path(config.work_dir) / "gym-collection.json"
+            path.write_text(json.dumps(audit, allow_nan=False))
+        return trials
 
 
 async def collect_reporting(

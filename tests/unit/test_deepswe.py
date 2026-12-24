@@ -136,3 +136,164 @@ def test_golden_submission(package):
     assert request.spec["target"]["bind_resources_server"] is False
     assert request.spec["target"]["env_secrets"] == {}
     assert request.spec["target"]["environment"] == "deepswe-e2e/env"
+
+
+@pytest.fixture
+def golden_smoke(monkeypatch, tmp_path):
+    """Keep the real request, observation, bundle reconciliation and verdict logic."""
+    import hashlib
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from deepswe_gym import driver, execution, reconcile
+
+    rows = [row(i) for i in ds.PILOT]
+    tasks, mapping = ds.discover(rows, ds.PILOT)
+    approval = tmp_path / "approval.json"
+    approval.write_text(json.dumps(dict(rows=rows, mapping=mapping, files={}, digest=ds.digest({}), concurrency=3)))
+    sha = hashlib.sha256(approval.read_bytes()).hexdigest()
+    workspace = driver.WORKSPACE
+    client = Mock()
+    client.require_workspace.return_value = workspace
+    jobs = Mock()
+    jobs.with_options.return_value = jobs.with_retry.return_value = jobs
+    for module in (execution, driver, reconcile):
+        monkeypatch.setattr(module, "JobsClient", Mock(from_client=Mock(return_value=jobs)))
+    files = Mock()
+    files.with_options.return_value = files
+    monkeypatch.setattr(execution, "FilesClient", Mock(from_client=Mock(return_value=files)))
+    refs = [SimpleNamespace(root=f"{workspace}/{task.id}#{'a' * 64}") for task in tasks]
+    monkeypatch.setattr(execution, "approved_refs", Mock(return_value=refs))
+    parent = SimpleNamespace(
+        id="job",
+        attempt_id="attempt",
+        status="completed",
+        name="deepswe-smoke",
+        custom_fields=dict(deepswe_run="smoke"),
+        workspace=workspace,
+        output_location="output-smoke",
+        spec=dict(
+            target=dict(
+                model_type="none",
+                environment=workspace + "/deepswe-env-" + sha[:16],
+                env_vars=dict(NHX_GYM_ENVIRONMENT_SHA256=ds.digest({})),
+                num_repeats=1,
+                concurrency=3,
+                start_not_after="2026-01-01T00:00:00Z",
+            )
+        ),
+    )
+    submit = Mock(return_value=parent)
+    monkeypatch.setattr(execution, "submit_once", submit)
+    jobs.get_job.return_value.data.return_value = parent
+    attempt = SimpleNamespace(workspace=workspace, job="job", id="attempt", seq=0, is_current=True, status="completed")
+    jobs.get_job_attempt.return_value.data.return_value = attempt
+    jobs.list_attempt_steps.return_value.page.return_value.items = [
+        SimpleNamespace(job_id="job", attempt_id="attempt", name=name, status="completed")
+        for name in ("stage-environment", "agent-evaluate")
+    ]
+    recovered = Mock(
+        task_ids=[t.id for t in tasks],
+        rows={
+            i: dict(
+                _nhx_launches=dict(verifier="confirmed"),
+                _nhx_episode_ids=dict(verifier=str(i)),
+                reward=1,
+                response=dict(output=[]),
+                evaluation_completed=True,
+                verification_attempts=1,
+                _nhx_collector_record=dict(reward=1),
+            )
+            for i in range(3)
+        },
+        teardown=dict(host_closed=True, episodes_closed=True, episode_counts=dict(agent=0, verifier=3)),
+    )
+    reader = Mock(side_effect=lambda *args: (recovered.rows, dict.fromkeys(recovered.task_ids, 1), recovered.teardown))
+    monkeypatch.setattr(reconcile, "read_bundle", reader)
+    recovered.reader = reader
+
+    def run(**kwargs):
+        return execution.run_golden(client, approval, sha, "smoke", "deepswe-golden", tmp_path, **kwargs)
+
+    return SimpleNamespace(
+        run=run, submit=submit, files=files, jobs=jobs, attempt=attempt, parent=parent, recovered=recovered
+    )
+
+
+def test_direct_golden_uses_one_bounded_submission_and_private_output(golden_smoke):
+    smoke = golden_smoke
+    result = smoke.run()
+    assert result["trial_count"] == result["conclusive"] == result["solved"] == 3
+    smoke.files.create_fileset.assert_called_once()
+    smoke.submit.assert_called_once()
+    body = smoke.submit.call_args.args[2]
+    assert body.output_location == smoke.files.create_fileset.call_args.kwargs["body"].name == "output-smoke"
+    assert body.spec["target"]["start_not_after"]
+    assert body.spec["target"]["model_type"] == "none"
+    assert body.spec["tasks"] == [f"deepswe-e2e/{i}#{'a' * 64}" for i in smoke.recovered.task_ids]
+    smoke.recovered.reader.assert_called_once()
+
+
+@pytest.mark.parametrize("gap", ["no_rows", "missing_row", "teardown", "host", "launch", "usage", "rerun", "model"])
+def test_three_sdk_passes_cannot_hide_missing_golden_evidence(golden_smoke, gap):
+    smoke = golden_smoke
+    evidence = smoke.recovered
+    if gap == "no_rows":
+        evidence.rows.clear()
+    elif gap == "missing_row":
+        del evidence.rows[1]
+    elif gap == "teardown":
+        evidence.teardown = None
+    elif gap == "host":
+        evidence.teardown["host_closed"] = False
+    elif gap == "launch":
+        evidence.rows[0]["_nhx_launches"]["verifier"] = "unknown"
+    elif gap == "usage":
+        evidence.rows[1]["response"]["usage"] = {"total_tokens": 1}
+    elif gap == "rerun":
+        smoke.attempt.seq = 1
+    else:
+        smoke.parent.spec["target"]["model_type"] = "openai_model"
+    with pytest.raises(ValueError):
+        smoke.run()
+    smoke.submit.assert_called_once()
+
+
+def test_golden_report_check_never_submits_or_cancels(golden_smoke, tmp_path):
+    import json
+
+    report = tmp_path / "report.json"
+    saved = dict(
+        workspace="deepswe-e2e",
+        run_id="smoke",
+        verdict="complete",
+        expected=3,
+        conclusive=3,
+        solved=3,
+        job_id="job",
+        attempt_id="attempt",
+    )
+    report.write_text(json.dumps(saved))
+    assert golden_smoke.run(report=report)["solved"] == 3
+    report.write_text(json.dumps(saved | {"attempt_id": "other"}))
+    with pytest.raises(ValueError, match="identity changed"):
+        golden_smoke.run(report=report)
+    golden_smoke.files.create_fileset.assert_not_called()
+    golden_smoke.submit.assert_not_called()
+    golden_smoke.jobs.cancel_job.assert_not_called()
+
+
+def test_submission_uses_approved_order_even_when_store_sorts_members():
+    from types import SimpleNamespace
+
+    from deepswe_gym import submit
+    from nemo_evals.api.schemas import TaskRef
+
+    tasks, _ = ds.discover([row("a"), row("b")], ("a", "b"))
+    refs = [TaskRef(f"deepswe-e2e/{task.id}#{'0' * 64}") for task in tasks]
+    received = SimpleNamespace(tasks=list(reversed(refs)))
+    assert submit.ordered_refs(received, tasks) == refs
+    received.tasks.pop()
+    with pytest.raises(ValueError):
+        submit.ordered_refs(received, tasks)

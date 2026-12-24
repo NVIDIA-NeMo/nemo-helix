@@ -98,3 +98,66 @@ def scoring_rows(rows, count):
     if len(seen) != count:
         raise ValueError("Missing rollout identity")
     return results
+
+
+def _call_summary(call):
+    # Retain only the fields used by the delivery audit. The SDK already stores full captures.
+    result = {k: call[k] for k in ("model_call_id", "model_ref", "model_operations") if k in call}
+    for key in ("request", "response"):
+        message = call.get(key)
+        if message:
+            result[key] = {
+                "model": message.get("model"),
+                "reasoning": {"effort": (message.get("reasoning") or {}).get("effort")},
+            }
+    return result
+
+
+def audit_row(row):
+    """Keep the evidence needed to check the SDK's verdict without copying model payloads."""
+    keys = (
+        "_ng_task_index",
+        "_ng_rollout_index",
+        "_ng_rollout_id",
+        "_ng_failure_class",
+        "_ng_failure_record",
+        "_ng_failure_events",
+        "_ng_failure_events_omitted",
+        "_ng_failure_id",
+        "_ng_omitted",
+        "reward",
+        "mask_sample",
+        "replayed_saved_patch",
+        "inconclusive_attempts",
+        "evaluation_completed",
+        "verification_attempts",
+        "agent_error",
+        "agent_failed",
+        "verifier_timeout_s",
+        "failure_kind",
+        "verifier_error",
+    )
+    result = {k: row[k] for k in keys if k in row}
+    response = row.get("response")
+    if isinstance(response, dict):
+        result["response"] = {
+            "status": response.get("status"),
+            "usage": response.get("usage"),
+            "output": [] if response.get("output") == [] else None,
+        }
+    merged = row.get(COLLECTOR_RECORD)
+    if merged is not None:
+        collector = {k: merged[k] for k in keys if k in merged}
+        capture = merged.get("ng_model_call_capture")
+        if capture:
+            collector["ng_model_call_capture"] = {
+                "rollout_id": capture["rollout_id"],
+                "gaps": bool(capture.get("gaps")),
+                "calls": [{"payload_ref": c.get("payload_ref")} for c in capture["calls"]],
+            }
+        result[COLLECTOR_RECORD] = collector
+    if "_nhx_startup_probe" in row:
+        result["_nhx_startup_probe"] = row["_nhx_startup_probe"]
+    if "_nhx_model_calls" in row:
+        result["_nhx_model_calls"] = [_call_summary(c) for c in row["_nhx_model_calls"]]
+    return result
