@@ -64,7 +64,7 @@ from nhx.core.jobs.controllers.backends.base import (
     staleness_error_message,
     step_ttl_seconds_active,
 )
-from nhx.core.jobs.controllers.backends.exceptions import SchedulingDeferred
+from nhx.core.jobs.controllers.backends.exceptions import FailedToScheduleError, SchedulingDeferred
 from nhx.core.jobs.controllers.backends.kubernetes.common import (
     OWNER_ID_LABEL,
     UNSTARTED_PAUSE_MESSAGE,
@@ -233,6 +233,9 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
         Service so the pods can reach the leader (index 0) by name.
         """
 
+        network = step.step_spec.network if step.step_spec else None
+        if network and network.gym_agent_to_host and not self._execution_profile_config.step_network_policies_enabled:
+            raise FailedToScheduleError("Gym host ingress requires step_network_policies_enabled")
         job_name = name_for_step(step)
         multi_node = num_nodes > 1
         # Pod hostnames are <job name>-<index>, and a hostname is a DNS label.

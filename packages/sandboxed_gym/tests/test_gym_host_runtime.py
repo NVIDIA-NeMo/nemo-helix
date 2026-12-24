@@ -3156,6 +3156,7 @@ async def test_capture_lookup_uses_dispatched_attempt_and_strips_producer_calls(
             "response": {"output": str(i)},
             "reward": i,
             "_ng_task_index": 1 - i,
+            "_ng_rollout_id": f"{1 - i}-0",
             "_ng_rollout_index": 8,
             "_ng_attempt_index": 9,
             "_nhx_model_calls": [{"fake": True}],
@@ -3482,3 +3483,58 @@ async def test_single_delivery_collector_correlates_before_capture(tmp_path, mod
     with pytest.raises(ValueError, match="duplicate"):
         await run(1)
     assert helper.posts == 2
+
+
+@pytest.mark.parametrize("value", ["../outside", "/absolute", "bad/id", ".", "", 14, "x" * 231])
+def test_private_capture_rejects_unsafe_ids(value):
+    assert runtime._capture_filename({"_ng_task_index": 1, "_ng_rollout_index": 0, "_ng_rollout_id": value}) is None
+
+
+def test_private_capture_uses_explicit_rollout_and_attempt():
+    row = {"_ng_task_index": 1, "_ng_rollout_index": 0, "_ng_rollout_id": "ab" * 16, "_ng_attempt_index": 2}
+    assert runtime._capture_filename(runtime._with_row_identity({}, row)) == "ab" * 16 + "-a2.capture.jsonl"
+
+
+def test_model_gate_stays_in_the_image_checkout_only(monkeypatch, tmp_path):
+    model = tmp_path / "responses_api_models" / "openai_model"
+    model.mkdir(parents=True)
+    (model / "app.py").write_text("# built-in")
+    monkeypatch.setattr(runtime, "_image_gym_search_root", lambda: str(tmp_path))
+    cfg: dict[str, Any] = {"default_host": "127.0.0.1"}
+    runtime._install_private_model(cfg)
+    assert cfg["default_host"] == "127.0.0.1"
+    assert not (model / "nhx_model.py").exists()
+    cfg["_nhx_private_model"] = True
+    runtime._install_private_model(cfg)
+    assert (model / "app.py").read_text() == "# built-in"
+    assert "ModelGate" in (model / "nhx_model.py").read_text()
+    assert "_nhx_private_model" not in cfg
+    assert "default_host" not in cfg
+    settings = cfg["policy_model"]["responses_api_models"]["openai_model"]
+    assert settings["entrypoint"] == "nhx_model.py" and settings["port"] == 21001
+    assert cfg["use_absolute_ip"] and cfg["absolute_ip_server_types"] == ["responses_api_models"]
+
+
+def test_private_model_from_wheel_only_image(monkeypatch, tmp_path):
+    model = Path("responses_api_models/openai_model")
+    source = tmp_path / "site-packages" / model
+    source.mkdir(parents=True)
+    (source / "app.py").write_text("# pinned")
+    monkeypatch.setenv(runtime.IMAGE_GYM_SRC_ENV_KEY, str(tmp_path / "absent"))
+    monkeypatch.setattr(runtime, "python_install_path", lambda name: str(tmp_path / "site-packages"))
+    cfg = {"_nhx_private_model": True}
+    runtime._prepare_private_model_checkout(cfg, None)
+    runtime._install_private_model(cfg)
+    checkout = Path(os.environ[runtime.IMAGE_GYM_SRC_ENV_KEY])
+    assert (checkout / model / "app.py").read_text() == "# pinned"
+    assert (checkout / model / "nhx_model.py").exists()
+    assert not (source / "nhx_model.py").exists()
+
+
+def test_private_model_prevents_package_overlay(tmp_path):
+    package = tmp_path / "package"
+    _write_manifest(package, format="native-v1", config_paths=["responses_api_models/openai_model/configs/task.yaml"])
+    loaded = load_environment_package(package)
+    runtime._prepare_private_model_checkout({}, loaded)
+    with pytest.raises(runtime.EnvironmentPackageError, match="must come from the host image"):
+        runtime._prepare_private_model_checkout({"_nhx_private_model": True}, loaded)
