@@ -55,6 +55,7 @@ from nemo_helix_plugin.jobs.api_factory import (
     HelixJobResultRoute,
     JobRouteOption,
     NamedJobFilter,
+    ProfileAuthorizer,
     ServiceAttributesProvider,
     SpecStorer,
     _submit_control_kwargs,
@@ -74,6 +75,7 @@ def add_job_routes(
     *,
     service_name: str | None = None,
     route_options: list[JobRouteOption] | None = None,
+    authorize_profile: ProfileAuthorizer | None = None,
     job_result_routes: list[HelixJobResultRoute] | None = None,
     generate_job_name: "Callable[..., str] | None" = None,
     default_profile: str = "default",
@@ -102,6 +104,7 @@ def add_job_routes(
             underscores to hyphens (e.g. ``my_plugin.jobs.widget`` →
             ``"my-plugin"``). The factory uses this in OpenAPI schema names
             and error messages.
+        authorize_profile: Access check for the selected profile on create and dry run.
         route_options: Which :class:`JobRouteOption` routes to enable.
             Defaults to ``[JobRouteOption.CORE]`` inside the factory.
         get_job_filter: Optional collection check for a single job on GET, before parsing the stored spec.
@@ -163,6 +166,7 @@ def add_job_routes(
         input_to_output=input_to_output,
         platform_job_config_compiler=_adapt_compile(job_cls, default_profile),
         route_options=route_options,
+        authorize_profile=authorize_profile,
         job_result_routes=job_result_routes,
         generate_job_name=generate_job_name,
         authz=authz,
