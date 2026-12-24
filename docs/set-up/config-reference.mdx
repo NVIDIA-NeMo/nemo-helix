@@ -868,6 +868,8 @@ Configuration for the Secrets service.
 
 ```yaml wordWrap
 secrets:
+  # Workspace reserved for credentials owned by the OpenShell driver. | default: 'openshell-internal'
+  openshell_owned_workspace: openshell-internal
   # Encryption configuration for the Secrets service.
   encryption:
     # The type of encryption key used to encrypt/decrypt secrets. | default: ''

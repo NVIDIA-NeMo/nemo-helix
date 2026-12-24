@@ -6,6 +6,7 @@
 from typing import Literal
 
 from fastapi import HTTPException, status
+from nemo_helix_plugin.secrets.owned import OWNED_CREDENTIAL_ENTITY_TYPE
 from nhx.common.api.filter import FilterOperation, LogicalOperation
 from nhx.common.auth import ALL_WORKSPACES
 from nhx.common.auth.client import AuthClient
@@ -22,6 +23,10 @@ async def require_control_entity_access(
     entity_type: str,
     operation: EntityOperation,
 ) -> None:
+    if entity_type == OWNED_CREDENTIAL_ENTITY_TYPE:
+        if auth_client.principal.id != "service:secrets" or auth_client.principal.on_behalf_of is not None:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+        return
     if entity_type not in CONTROL_ENTITY_TYPES or not auth_client.auth_enabled:
         return
     permissions = {
@@ -50,6 +55,9 @@ async def get_control_entity_list_workspaces(
     accessible_workspaces: set[str] | None,
 ) -> set[str] | None:
     """Restrict control collections to real workspaces with the caller's IAM grant."""
+    if entity_type == OWNED_CREDENTIAL_ENTITY_TYPE:
+        await require_control_entity_access(auth_client, ALL_WORKSPACES, entity_type, "list")
+        return accessible_workspaces
     if entity_type not in CONTROL_ENTITY_TYPES or not auth_client.auth_enabled:
         return accessible_workspaces
 

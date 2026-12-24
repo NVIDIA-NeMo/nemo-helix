@@ -22,6 +22,7 @@ import grpc
 import httpx
 from nemo_helix_plugin.client.tls import httpx_tls_config_from_env
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
+from nemo_helix_plugin.secrets.owned import DRIVER_PRINCIPAL
 
 from .delegated_access import DelegatedAccessExchange
 from .owned import OwnedCredentials
@@ -161,16 +162,23 @@ async def serve(args: argparse.Namespace) -> None:
     registry = BindingRegistry(args.state_path, tickets)
     await asyncio.to_thread(registry.require_owned_workspace, args.owned_secrets_workspace)
     auth = None
-    if not args.auth_disabled:
+    if args.helix_token_file is not None:
         auth = FileTokenProvider(args.helix_token_file)
         await auth.get_access_token_async()
     # Proof exchanges go out on their own client so they never carry the driver's token.
     async with (
-        AsyncSecretsClient(base_url=args.helix_url, auth=auth) as secrets_client,
+        AsyncSecretsClient(
+            base_url=args.helix_url,
+            auth=auth,
+            default_headers={"X-NHX-Principal-Id": DRIVER_PRINCIPAL} if args.trusted_headers else None,
+        ) as secrets_client,
         httpx.AsyncClient(**httpx_tls_config_from_env()) as exchange_client,
     ):
         workspace = await ensure_owned_workspace(
-            secrets_client, auth_enabled=not args.auth_disabled, workspace=args.owned_secrets_workspace
+            secrets_client,
+            auth_enabled=not args.auth_disabled,
+            trusted_headers=args.trusted_headers,
+            workspace=args.owned_secrets_workspace,
         )
         owned = OwnedCredentials(registry, secrets_client, workspace)
         driver = CredentialDriver(
@@ -213,6 +221,9 @@ def main() -> None:
     )
     auth = parser.add_mutually_exclusive_group(required=True)
     auth.add_argument("--helix-token-file", type=Path)
+    auth.add_argument(
+        "--trusted-headers", action="store_true", help="Connect directly to a trusted-header Helix service network."
+    )
     auth.add_argument(
         "--auth-disabled", action="store_true", help="Connect to a Helix installation with auth disabled."
     )

@@ -23,6 +23,7 @@ from nemo_helix_plugin.iam.types import AuthzRequest
 from nemo_helix_plugin.jobs.client import AsyncJobsClient
 from nemo_helix_plugin.openshell.types import PLATFORM_ACCESS_EXPIRY_MARGIN_SECONDS, GatewayWorkload
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
+from nemo_helix_plugin.secrets.owned import AsyncOpenShellSecretsClient, OpenShellBindingRead
 from openshell._proto import credential_driver_pb2 as driver_pb
 from openshell._proto import credential_driver_pb2_grpc as driver_grpc  # ty: ignore[unresolved-import]
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
@@ -155,6 +156,7 @@ class CredentialDriver(driver_grpc.CredentialDriverServicer):
             raise ValueError("Credential cache lifetime must be between 1 and 3600 seconds.")
         self.registry = registry
         self.secrets_client = secrets_client
+        self.openshell_secrets_client = AsyncOpenShellSecretsClient.from_client(secrets_client)
         self.cache_lifetime = cache_lifetime
         self.auth_enabled = auth_enabled
         self.clock = clock
@@ -318,6 +320,8 @@ class CredentialDriver(driver_grpc.CredentialDriverServicer):
             else:
                 claims = self.registry.tickets.verify(request.value)
                 self._require_auth_mode(claims.principal_id)
+                if self.auth_enabled and claims.workload is None:
+                    raise RegistrationDenied("An authenticated binding requires a live workload.")
                 if claims.workload_proof is not None:
                     # Fail provisioning rather than the workload's first Helix call.
                     if self.delegated_access is None:
@@ -388,30 +392,37 @@ class CredentialDriver(driver_grpc.CredentialDriverServicer):
                 secret_workspace, secret_name = binding.claims.secret_workspace, binding.claims.secret_name
                 if secret_workspace is None or secret_name is None:
                     raise RegistrationDenied("Credential binding names no secret.")
-                # The bearer token authenticates the driver. The signed creator
-                # is checked explicitly by the PDP, never through identity headers.
                 async with asyncio.timeout(15):
                     await self._require_active_workload(binding.claims.workload)
                     await self._require_creator_access(binding.claims.principal_id, secret_workspace)
-                    response = await self.secrets_client.access_secret(
-                        workspace=secret_workspace,
-                        name=secret_name,
-                    )
+                    if self.auth_enabled:
+                        response = await self.openshell_secrets_client.access_bound_secret(
+                            body=OpenShellBindingRead(gateway=self.registry.tickets.gateway_id, ticket=binding.ticket)
+                        )
+                    else:
+                        response = await self.secrets_client.access_secret(workspace=secret_workspace, name=secret_name)
                 secret = response.data()
                 if (secret.workspace, secret.name) != (secret_workspace, secret_name):
                     raise RegistrationDenied("Secret response scope mismatch.")
                 results.append({"request_id": item.request_id, "value": secret.value})
-            # A revoke/expiry while the remote read was pending must win.
+            # Check revocation and expiry after the last remote authorization check in the batch.
+            owned_handles: list[tuple[ProviderOwner, str]] = []
             for item, result, binding, deadline in zip(requests, results, bindings, deadlines, strict=True):
                 if binding is None:
                     owner = ProviderOwner.model_validate(item.model_dump(include=ProviderOwner.model_fields.keys()))
-                    await asyncio.to_thread(self._owned_credentials().validate, owner, item.handle.identifier())
+                    owned_handles.append((owner, item.handle.identifier()))
                     continue
-                await asyncio.to_thread(self.registry.resolve, binding.owner, binding.handle)
                 async with asyncio.timeout(15):
                     await self._require_active_workload(binding.claims.workload)
+                    if binding.claims.secret_workspace is not None:
+                        await self._require_creator_access(binding.claims.principal_id, binding.claims.secret_workspace)
                 assert deadline is not None
                 result["expiration_time"] = datetime.fromtimestamp(deadline, tz=timezone.utc).isoformat()
+            await asyncio.to_thread(
+                self.registry.recheck_resolutions,
+                [binding for binding in bindings if binding is not None],
+                owned_handles,
+            )
             if any(deadline <= int(self.clock()) for deadline in deadlines if deadline is not None):
                 raise RegistrationDenied("Credential resolution exceeded its cache lifetime.")
             return wire.message("ResolveCredentialsResponse", {"credentials": results})
