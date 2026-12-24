@@ -75,6 +75,7 @@ from sandboxed_gym.runtime.agent_bundle import (
     activate_agent_executable,
 )
 from sandboxed_gym.runtime.container_engine import prepare_container_engine
+from sandboxed_gym.runtime.rollout_evidence import InvalidRolloutEvidence, RolloutEvidence, normalize
 
 GYM_GLOBAL_CONFIG_ENV_KEY = "NHX_GYM_GLOBAL_CONFIG"
 HOST_OVERRIDES_ENV_KEY = "NHX_GYM_HOST_OVERRIDES"
@@ -1599,6 +1600,7 @@ async def _collect_rollout_results(
     # Newer Gym exposes preprocessing separately from its low-level dispatcher.
     # It stamps the task/rollout IDs required by legacy environment adapters.
     # Published Gym 0.5.0 lacks this API, so keep its existing dispatch path.
+    evidence = RolloutEvidence(examples) if os.environ.get("NHX_GYM_RECORD_ROLLOUTS") == "1" else None
     preprocess = getattr(rollout_helper, "preprocess_examples", None)
     if callable(preprocess):
         # Gym numbers rollouts from 0 on every call, and each chunk of a batch is its own call, so keep the
@@ -1613,10 +1615,16 @@ async def _collect_rollout_results(
     # Gym's own switch (in Gym 0.7.0): a failed agent `/run` resolves to a failure row rather than raising, which
     # would end every rollout still in flight and lose the batch. Passed only when on, so the call is
     # unchanged for a host that leaves it off.
-    options = {"route_failures_to_sidecar": True} if route_failures_to_sidecar else {}
+    options: dict[str, Any] = {"route_failures_to_sidecar": True} if route_failures_to_sidecar else {}
+    if evidence:
+        options.update(evidence.options())
     for task in rollout_helper.run_examples(examples=examples, head_server_config=head_server_config, **options):
         row, nemo_gym_result = await task
-        flat = route_failures_to_sidecar and not _native_task(row)
+        # Recording already validates replies and returns typed failures with collector identity.
+        if evidence:
+            nemo_gym_result = normalize(row, nemo_gym_result)
+            evidence.check({**evidence.identity, **nemo_gym_result})
+        flat = evidence is None and route_failures_to_sidecar and not _native_task(row)
         result = _flat_result(row, nemo_gym_result) if flat else nemo_gym_result
         if not isinstance(result, dict):
             results.append(result)
@@ -1625,7 +1633,13 @@ async def _collect_rollout_results(
         # Only host reads count against the capture budget. Never trust a producer's transport field.
         if MODEL_CALLS_RESULT_KEY in result:
             result = {key: value for key, value in result.items() if key != MODEL_CALLS_RESULT_KEY}
-        if capture_dir is not None and isinstance(nemo_gym_result, dict) and not (flat and result.get("_ng_omitted")):
+        if evidence:
+            evidence.attach(row, result)
+        if (
+            capture_dir is not None
+            and isinstance(nemo_gym_result, dict)
+            and not ((flat or evidence) and result.get("_ng_omitted"))
+        ):
             calls, spent = _read_capture(capture_dir, result, budget=remaining)
             if calls:
                 remaining -= spent
@@ -1899,6 +1913,8 @@ class AsyncRollouts:
         else:
             try:
                 results = entry.future.result()
+            except InvalidRolloutEvidence:
+                body = _error_bytes("invalid_rollout_evidence", "Collector rejected the rollout identity")
             except Exception as exc:
                 # The batch itself failed: return the failure as its result, as /rollouts/run does in its body.
                 detail = "".join(traceback.format_exception(exc, limit=_TRACEBACK_FRAMES))
@@ -1963,7 +1979,10 @@ class Handler(BaseHTTPRequestHandler):
         elif not _host_ready():
             self._send_json(503, {"status": "starting"})
         else:
-            health: dict[str, Any] = {"status": "ready", "features": [AGENT_BUNDLE_FEATURE, ASYNC_ROLLOUTS_FEATURE]}
+            features = [AGENT_BUNDLE_FEATURE, ASYNC_ROLLOUTS_FEATURE]
+            if os.environ.get("NHX_GYM_RECORD_ROLLOUTS") == "1":
+                features.append("rollout_recording_v1")
+            health: dict[str, Any] = {"status": "ready", "features": features}
             if _IMAGE_GYM_REVISION:
                 health["gym_revision"] = _IMAGE_GYM_REVISION
             self._send_json(200, health)
@@ -2109,6 +2128,8 @@ class Handler(BaseHTTPRequestHandler):
 
             try:
                 results = future.result()
+            except InvalidRolloutEvidence:
+                return self._error_body("invalid_rollout_evidence", "Collector rejected the rollout identity")
             except Exception as exc:
                 # Returned to the caller: this process's stdout never reaches the job.
                 detail = traceback.format_exc(limit=_TRACEBACK_FRAMES)
