@@ -145,7 +145,7 @@ const mockHelix = ({
     config?: { models?: { default?: { model?: string } } };
     labels?: Record<string, string>;
   }[] = [];
-  const filesets: { storage?: unknown }[] = [];
+  const filesets: { storage?: unknown; custom_fields?: unknown }[] = [];
   const deleted: string[] = [];
   const deployments: { agent?: string; deployment_mode?: string }[] = [];
   const providerLookups: string[] = [];
@@ -166,7 +166,7 @@ const mockHelix = ({
       return HttpResponse.json({ name: 'deleted' });
     }),
     http.post(FILESETS_URL, async ({ request }) => {
-      const body = (await request.json()) as { storage?: unknown };
+      const body = (await request.json()) as { storage?: unknown; custom_fields?: unknown };
       filesets.push(body);
       return HttpResponse.json(body);
     }),
@@ -961,11 +961,11 @@ describe('NewAgentModal Git import', () => {
       type: 'git',
       url: 'git@gitlab.example.com:acme/agents.git',
       revision: 'v2',
-      path: 'calc',
       ssh_key_secret: 'huggingface-token',
       known_hosts: HOST_KEY_LINE,
     });
     expect(created[0]?.labels).toEqual({ [AGENT_SOURCE_LABEL_KEY]: AgentSource.Git });
+    expect(filesets[0]?.custom_fields).toEqual({ agent_spec_dir: 'calc' });
   });
 
   it('keeps Register disabled while the host key is being looked up', async () => {
@@ -1633,6 +1633,41 @@ describe('NewAgentModal Git import', () => {
 
     await waitFor(() => expect(created).toHaveLength(1));
     expect(filesets.at(-1)?.storage).toMatchObject({ revision: 'main', path: 'agents/support' });
+    expect(downloads).toEqual(['agents/support/support.yaml']);
+  });
+
+  it('roots an SSH fileset at the repository and looks for agents only under the given directory', async () => {
+    const user = userEvent.setup();
+    const { created, filesets } = mockHelix();
+    mockHostKeys();
+    const { downloads } = serveRepository(
+      { ...AGENT_DIRECTORIES_REPO, 'agent.yaml': FABRIC_YAML },
+      filesets
+    );
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitTab(dialog);
+    await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git@main#agents');
+    await trustHost(dialog, user);
+    await chooseKey(dialog, user);
+    await registerEnabled(dialog);
+    await submit(dialog, user);
+
+    expect(
+      await within(dialog).findByText(/There is no agent config at the root of .*#agents\./)
+    ).toBeInTheDocument();
+    expect(downloads).not.toContain('agent.yaml');
+    await user.click(within(dialog).getByRole('combobox', { name: 'Agent directory' }));
+    await user.click(await screen.findByRole('option', { name: 'agents/support' }));
+    await registerEnabled(dialog);
+
+    downloads.length = 0;
+    await submit(dialog, user);
+
+    await waitFor(() => expect(created).toHaveLength(1));
+    expect(filesets.at(-1)?.storage).not.toHaveProperty('path');
+    expect(filesets.at(-1)?.custom_fields).toEqual({ agent_spec_dir: 'agents/support' });
     expect(downloads).toEqual(['agents/support/support.yaml']);
   });
 

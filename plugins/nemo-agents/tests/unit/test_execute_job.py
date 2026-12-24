@@ -3156,6 +3156,7 @@ def test_run_stages_ethos_skills_before_invoke_and_keeps_workdir(
         workspace: str,
         fileset_name: str,
         local_path: Path,
+        agent_config: dict[str, Any],
     ) -> None:
         assert workspace == "default"
         requested.append(fileset_name)
@@ -3235,6 +3236,7 @@ def test_run_keeps_workdir_when_workspace_is_the_fabric_base(ctx: JobContext, mo
         workspace: str,
         fileset_name: str,
         local_path: Path,
+        agent_config: dict[str, Any],
     ) -> None:
         del workspace, fileset_name
         _write_probe_skill(local_path)
