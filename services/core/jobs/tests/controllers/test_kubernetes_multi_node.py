@@ -148,13 +148,19 @@ def test_the_preemptibility_label_follows_whether_the_step_can_pause(
         assert labels.get("kai.scheduler/preemptibility") == expected
 
 
-def test_a_job_that_asks_for_no_gpus_gets_none(kai_backend, test_step_pending):
-    kai_backend.schedule(_provider(num_gpus=0), test_step_pending)
+@pytest.mark.parametrize("num_gpus", [0, 2])
+def test_indexed_job_sets_gpu_limit_only_for_positive_counts(kai_backend, test_step_pending, num_gpus):
+    kai_backend.schedule(_provider(num_gpus=num_gpus), test_step_pending)
 
-    task = next(
-        c for c in _created_job(kai_backend).spec.template.spec.containers if c.name == NEMO_JOB_TASK_CONTAINER_NAME
-    )
-    assert int(task.resources.limits.get("nvidia.com/gpu", 0)) == 0
+    spec = _created_job(kai_backend).spec
+    assert spec.completion_mode == "Indexed"
+    assert spec.completions == spec.parallelism == NODES
+    task = next(c for c in spec.template.spec.containers if c.name == NEMO_JOB_TASK_CONTAINER_NAME)
+    limits = task.resources.limits or {}
+    if num_gpus == 0:
+        assert "nvidia.com/gpu" not in limits
+    else:
+        assert int(limits["nvidia.com/gpu"]) == num_gpus
 
 
 def test_job_name_must_leave_room_for_the_pod_index(kai_backend, test_step_pending):
