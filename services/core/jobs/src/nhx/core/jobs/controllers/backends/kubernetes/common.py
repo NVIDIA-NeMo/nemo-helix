@@ -216,7 +216,7 @@ def build_resource_requirements(
         dump.pop("num_gpus", None)
         resources_dict.update(dump)
 
-    if num_gpus is not None:
+    if num_gpus is not None and num_gpus > 0:
         limits = resources_dict.get("limits", {})
         limits["nvidia.com/gpu"] = num_gpus
         resources_dict["limits"] = limits
