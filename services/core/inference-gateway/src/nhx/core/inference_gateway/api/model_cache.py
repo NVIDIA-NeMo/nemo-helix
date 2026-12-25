@@ -33,6 +33,9 @@ logger = logging.getLogger(__name__)
 SECRET_REFRESH_FAILURE_BACKOFF_SEC = 60
 """Minimum time between secret fetch attempts for a provider whose last attempt failed."""
 
+MAX_REFRESH_RETRY_DELAY_SEC = 30
+"""Longest pause between cache refresh attempts while refreshes keep failing."""
+
 
 class ModelProviderRefreshError(Exception):
     """Exception raised when refreshing model provider information fails."""
@@ -473,28 +476,28 @@ async def refresh_model_cache_task(
     model_provider_getter: Callable[[], Awaitable[list[ModelProvider]]],
     client: AsyncNemoClient,
     sleep_duration_s: int,
-    max_consecutive_failures: int = 10,
     model_entity_getter: Callable[[], Awaitable[list[ModelEntity]]] | None = None,
     virtual_model_cache: VirtualModelCache | None = None,
     middleware_registry: MiddlewareRegistry | None = None,
 ) -> None:
     """Background task to periodically refresh the model provider cache.
 
+    Runs until cancelled. Nothing restarts this task, so a failed refresh never ends it: the
+    pause doubles after each consecutive failure, up to MAX_REFRESH_RETRY_DELAY_SEC (or
+    sleep_duration_s, if longer), and returns to sleep_duration_s after a success.
+
     Args:
         model_cache: The cache to refresh
         model_provider_getter: Function to fetch model providers
         client: Platform client used to read secrets and list VirtualModels
         sleep_duration_s: Interval between refresh attempts in seconds
-        max_consecutive_failures: Maximum number of consecutive failures before raising an exception
-
-    Raises:
-        ModelProviderRefreshError: If max_consecutive_failures is exceeded
     """
     logger.info(f"Starting model provider cache refresh task (interval: {sleep_duration_s}s)")
     consecutive_failures = 0
+    delay = sleep_duration_s
 
     while True:
-        await _async_pause(sleep_duration_s)
+        await _async_pause(delay)
         logger.debug("Starting model provider cache refresh cycle")
         try:
             await refresh_model_cache(
@@ -505,20 +508,16 @@ async def refresh_model_cache_task(
                 virtual_model_cache=virtual_model_cache,
                 middleware_registry=middleware_registry,
             )
-            logger.debug("Model provider cache refresh completed successfully")
-            # Reset failure counter on success
-            consecutive_failures = 0
-        except Exception as e:
+        except Exception:
             consecutive_failures += 1
+            delay = max(sleep_duration_s, min(delay * 2, MAX_REFRESH_RETRY_DELAY_SEC))
             logger.exception(
                 f"Error trying to refresh model provider cache "
-                f"(consecutive failures: {consecutive_failures}/{max_consecutive_failures})"
+                f"(consecutive failures: {consecutive_failures}); serving cached entries, retrying in {delay}s"
             )
-
-            if consecutive_failures >= max_consecutive_failures:
-                error_msg = (
-                    f"Model provider cache refresh failed {consecutive_failures} consecutive times. "
-                    f"Models API appears to be persistently unavailable."
-                )
-                logger.error(error_msg)
-                raise ModelProviderRefreshError(error_msg) from e
+        else:
+            logger.debug("Model provider cache refresh completed successfully")
+            if consecutive_failures:
+                logger.info(f"Model provider cache refresh recovered after {consecutive_failures} failed attempts")
+            consecutive_failures = 0
+            delay = sleep_duration_s

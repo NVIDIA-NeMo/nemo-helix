@@ -162,72 +162,33 @@ async def test_refresh_model_cache_task(mocker, model_cache: ModelCache, mock_cl
 
 
 @pytest.mark.asyncio
-async def test_refresh_model_cache_task_max_consecutive_failures(mocker, model_cache: ModelCache, mock_client):
-    """Test that refresh_model_cache_task raises an exception after max_consecutive_failures."""
-    mock_logger = Mock()
-    mocker.patch.object(model_cache_module, "logger", mock_logger)
-
-    # Mock sleep to return immediately
-    mock_pause = AsyncMock(return_value=None)
+async def test_refresh_model_cache_task_recovers_after_long_outage(mocker, model_cache: ModelCache, mock_client):
+    """The task outlives any number of failures, backs off up to the cap, and resets after a success."""
+    failures = 12
+    mock_pause = AsyncMock(side_effect=[None] * (failures + 1) + [Exception("Break loop")])
     mocker.patch.object(model_cache_module, "_async_pause", mock_pause)
+    mock_getter = AsyncMock(side_effect=[Exception("API Error")] * failures + [await async_new_model_providers()])
 
-    # Create a getter that always fails
-    mock_getter = AsyncMock(side_effect=Exception("API Error"))
+    with pytest.raises(Exception, match="Break loop"):
+        await refresh_model_cache_task(model_cache, mock_getter, client=mock_client, sleep_duration_s=3)
 
-    # Test with max_consecutive_failures=3 for faster testing
-    with pytest.raises(ModelProviderRefreshError) as exc_info:
-        await refresh_model_cache_task(
-            model_cache, mock_getter, client=mock_client, sleep_duration_s=0, max_consecutive_failures=3
-        )
-
-    # Verify the error message mentions consecutive failures
-    assert "failed 3 consecutive times" in str(exc_info.value)
-    assert "persistently unavailable" in str(exc_info.value)
-
-    # Verify we logged errors - note that each failure logs twice:
-    # once in refresh_model_cache and once in refresh_model_cache_task
-    assert mock_logger.exception.call_count == 6  # 3 failures * 2 logs per failure
-    assert mock_logger.error.call_count == 1
+    assert model_cache.get_from_provider("default", "new")
+    delays = [call.args[0] for call in mock_pause.call_args_list]
+    assert delays == [3, 6, 12, 24] + [30] * 9 + [3]
 
 
 @pytest.mark.asyncio
-async def test_refresh_model_cache_task_failure_counter_resets(mocker, model_cache: ModelCache, mock_client):
-    """Test that the failure counter resets after a successful refresh."""
-    mock_logger = Mock()
-    mocker.patch.object(model_cache_module, "logger", mock_logger)
-
-    # Mock sleep - we'll let it run 6 times before breaking
-    mock_pause = AsyncMock(side_effect=[None, None, None, None, None, None, Exception("Break loop")])
+async def test_refresh_model_cache_task_backoff_never_shortens_interval(mocker, model_cache: ModelCache, mock_client):
+    """An interval above the retry cap is kept while refreshes fail."""
+    mock_pause = AsyncMock(side_effect=[None, None, Exception("Break loop")])
     mocker.patch.object(model_cache_module, "_async_pause", mock_pause)
 
-    # Create a getter that fails twice, succeeds once, fails twice again, then succeeds
-    # This ensures we never hit max_consecutive_failures because success resets the counter
-    mock_getter = AsyncMock(
-        side_effect=[
-            Exception("API Error 1"),
-            Exception("API Error 2"),
-            await async_new_model_providers(),  # Success - resets counter
-            Exception("API Error 3"),
-            Exception("API Error 4"),
-            await async_new_model_providers(),  # Success - resets counter again
-        ]
-    )
-
-    # Test with max_consecutive_failures=3, but we never hit it because of successes
     with pytest.raises(Exception, match="Break loop"):
         await refresh_model_cache_task(
-            model_cache, mock_getter, client=mock_client, sleep_duration_s=0, max_consecutive_failures=3
+            model_cache, AsyncMock(side_effect=Exception("API Error")), client=mock_client, sleep_duration_s=120
         )
 
-    # Should have completed without hitting max_consecutive_failures
-    # We should see 4 error logs (2 failures + 2 failures), but each failure logs twice:
-    # once in refresh_model_cache and once in refresh_model_cache_task
-    assert mock_logger.exception.call_count == 8  # 4 failures * 2 logs per failure
-    # The logger.error call happens only when we hit max_consecutive_failures, which shouldn't happen
-    assert mock_logger.error.call_count == 0
-
-    # Verify the cache was updated with the successful refreshes
-    assert model_cache.get_from_provider("default", "new")
+    assert [call.args[0] for call in mock_pause.call_args_list] == [120, 120, 120]
 
 
 def test_get_from_model_entity(model_cache: ModelCache):
