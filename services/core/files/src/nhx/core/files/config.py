@@ -11,9 +11,7 @@ from nhx.common.config import (
     create_service_config_class,
     get_service_config,
 )
-from nhx.common.files.storage_config import S3StorageConfig
-from nhx.core.files.app.backends.factory import StorageConfigField
-from nhx.core.files.app.backends.local import LocalStorageConfig
+from nhx.common.files.storage_config import LocalStorageConfig, S3StorageConfig
 from pydantic import Field, model_validator
 
 
@@ -25,8 +23,10 @@ class FilesConfig(create_service_config_class("files")):  # type: ignore
     Environment variables use the NHX_FILES_ prefix.
     """
 
-    default_storage_config: StorageConfigField = Field(
-        default_factory=lambda: LocalStorageConfig(path="/data/files_storage")
+    default_storage_config: LocalStorageConfig | S3StorageConfig = Field(
+        default_factory=lambda: LocalStorageConfig(path="/data/files_storage"),
+        discriminator="type",
+        description="Writable storage for new filesets and the external file cache. Use local or S3 storage.",
     )
 
     retained_bytes_mode: Literal["off", "aggregate", "per-job"] = Field(
@@ -40,14 +40,6 @@ class FilesConfig(create_service_config_class("files")):  # type: ignore
         ge=1,
         description="Seconds to wait after each retained-byte inventory scan finishes before starting the next.",
     )
-
-    @model_validator(mode="after")
-    def validate_retained_bytes_storage(self) -> "FilesConfig":
-        if self.retained_bytes_mode != "off" and not isinstance(
-            self.default_storage_config, (LocalStorageConfig, S3StorageConfig)
-        ):
-            raise ValueError("Retained-byte inventory requires local or S3 default storage")
-        return self
 
     allowed_external_hosts: str = Field(
         default="https://api.ngc.nvidia.com,https://huggingface.co,https://api.github.com",

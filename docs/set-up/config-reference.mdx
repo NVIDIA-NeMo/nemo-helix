@@ -243,6 +243,7 @@ Configuration for the Files Service.
 
 ```yaml wordWrap
 files:
+  # Writable storage for new filesets and the external file cache. Use local or S3 storage.
   default_storage_config:
     # Chunk size in bytes for reading/streaming files. Larger chunks reduce async overhead but increase memory per concurrent download. Default: 1MB. | default: 1048576
     read_chunk_size: 1048576

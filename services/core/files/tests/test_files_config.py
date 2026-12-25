@@ -6,6 +6,19 @@
 import pytest
 from nhx.common.config import Configuration
 from nhx.core.files.config import FilesConfig
+from pydantic import ValidationError
+
+
+def test_github_cannot_be_the_service_default() -> None:
+    settings = {"files": {"default_storage_config": {"type": "github", "owner": "example", "repo": "data"}}}
+
+    with pytest.raises(ValidationError) as exc_info:
+        Configuration.global_settings_to_service_config(settings, FilesConfig)
+
+    error = exc_info.value.errors()[0]
+    assert error["loc"] == ("default_storage_config",)
+    assert error["type"] == "union_tag_invalid"
+    assert "local" in error["msg"] and "s3" in error["msg"]
 
 
 class TestFilesConfigAllowedExternalHosts:
@@ -61,8 +74,6 @@ class TestFilesConfigAllowedExternalHosts:
 
     def test_allowed_external_hosts_invalid_url_raises(self) -> None:
         """Test that invalid URL in allowed_external_hosts raises during validation."""
-        from pydantic import ValidationError
-
         with pytest.raises(ValidationError, match="IPv4 or IPv6"):
             FilesConfig(allowed_external_hosts="https://valid.com,http://[zzz]")
 
@@ -112,8 +123,6 @@ class TestFilesConfigHuggingFaceRetries:
 
     def test_hf_retry_invalid_values_raise(self) -> None:
         """Test invalid Hugging Face retry values fail validation."""
-        from pydantic import ValidationError
-
         with pytest.raises(ValidationError):
             FilesConfig(hf_retry_attempts=0)
 
