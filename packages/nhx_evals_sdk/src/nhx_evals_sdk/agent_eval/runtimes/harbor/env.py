@@ -36,6 +36,32 @@ def harbor_env_templates(env_secrets: Mapping[str, SecretRef], source: EnvSecret
     return {name: "${" + var + "}" for name, var in env_secret_vars(env_secrets, source).items()}
 
 
+def validate_harbor_agent_kwargs(
+    agent_kwargs: Mapping[str, object], *, agent_name: str | None, agent_import_path: str | None, has_mcp_servers: bool
+) -> None:
+    """Reject arguments Harbor already supplies to its agent factory, without printing values."""
+    # Harbor also accepts module:Class in the name field, except for its acp: registry shorthand.
+    acp_shorthand = agent_name is not None and agent_name.startswith("acp:")
+    imported = agent_import_path is not None or (agent_name is not None and ":" in agent_name and not acp_shorthand)
+    reserved = {
+        "extra_env": "Use env_vars for literal settings and env_secrets for credentials",
+        "model_name": "Use agent_model_name or " + ("source.model_name" if imported else "source.model.name"),
+        "logs_dir": "Harbor chooses a log directory for each trial",
+        "cls": "Harbor binds the factory class automatically",
+    }
+    if has_mcp_servers:
+        reserved["mcp_servers"] = "Declare servers only in mcp_servers or source.mcp_servers"
+    if imported:
+        reserved["import_path"] = "Use agent_import_path or source.import_path"
+    else:
+        reserved["name"] = "Use agent_name or source.name"
+        if acp_shorthand:
+            reserved["registry_spec"] = "Specify the registry entry after acp: in agent_name or source.name"
+    for key, hint in reserved.items():
+        if key in agent_kwargs:
+            raise ValueError(f"agent_kwargs.{key} conflicts with an argument supplied by Harbor. {hint}.")
+
+
 def validate_harbor_env(env_vars: Mapping[str, str], env_secrets: Mapping[str, object]) -> None:
     """Refuse ``env_vars`` Harbor would mishandle; shared by the SDK config, the job target and the run.
 
