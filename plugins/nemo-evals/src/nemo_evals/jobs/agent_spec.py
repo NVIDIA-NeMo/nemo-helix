@@ -1251,6 +1251,7 @@ class AgentEvalInputSpec(_AgentEvalSpecCommon):
                 agent_name=self.target.agent_name,
                 agent_import_path=self.target.agent_import_path,
                 has_mcp_servers=bool(self.target.mcp_servers),
+                registered_agent=isinstance(self.target.source, RegisteredAgentSource),
             )
         return self
 

@@ -1256,6 +1256,20 @@ def test_harbor_rejects_colliding_kwargs_on_submit_but_can_read_old_jobs() -> No
     assert AgentEvalOutputSpec(target=target, task_count=1).target == target
 
 
+@pytest.mark.parametrize(
+    ("key", "advice"),
+    [
+        ("model_name", "configure the model on the registered agent"),
+        ("import_path", r"select the registered agent in source\.agent"),
+    ],
+)
+def test_harbor_registered_agent_conflicts_name_a_setting_the_caller_can_use(key: str, advice: str) -> None:
+    target = HarborRunnerTarget(source=RegisteredAgentSource(agent="default/reviewer"), agent_kwargs={key: "other"})
+    with pytest.raises(ValidationError, match=rf"agent_kwargs\.{key}.*{advice}") as error:
+        AgentEvalInputSpec(tasks=TasksetRef("default/suite"), target=target)
+    assert "source.model_name" not in str(error.value)
+
+
 def test_stored_acp_job_keeps_the_registry_entry_from_its_name_on_retry(tmp_path: Path) -> None:
     target = HarborRunnerTarget(
         source=HarborBuiltinAgentSource(name="acp:example"), agent_kwargs={"registry_spec": "ignored", "debug": True}

@@ -37,9 +37,17 @@ def harbor_env_templates(env_secrets: Mapping[str, SecretRef], source: EnvSecret
 
 
 def validate_harbor_agent_kwargs(
-    agent_kwargs: Mapping[str, object], *, agent_name: str | None, agent_import_path: str | None, has_mcp_servers: bool
+    agent_kwargs: Mapping[str, object],
+    *,
+    agent_name: str | None,
+    agent_import_path: str | None,
+    has_mcp_servers: bool,
+    registered_agent: bool = False,
 ) -> None:
-    """Reject arguments Harbor already supplies to its agent factory, without printing values."""
+    """Reject arguments Harbor already supplies to its agent factory, without printing values.
+
+    A registered agent also has an import path, but callers can't set it or the model on the run.
+    """
     # Harbor also accepts module:Class in the name field, except for its acp: registry shorthand.
     acp_shorthand = agent_name is not None and agent_name.startswith("acp:")
     imported = agent_import_path is not None or (agent_name is not None and ":" in agent_name and not acp_shorthand)
@@ -57,6 +65,9 @@ def validate_harbor_agent_kwargs(
         reserved["name"] = "Use agent_name or source.name"
         if acp_shorthand:
             reserved["registry_spec"] = "Specify the registry entry after acp: in agent_name or source.name"
+    if registered_agent:
+        reserved["model_name"] = "Remove it and configure the model on the registered agent"
+        reserved["import_path"] = "Remove it and select the registered agent in source.agent"
     for key, hint in reserved.items():
         if key in agent_kwargs:
             raise ValueError(f"agent_kwargs.{key} conflicts with an argument supplied by Harbor. {hint}.")
