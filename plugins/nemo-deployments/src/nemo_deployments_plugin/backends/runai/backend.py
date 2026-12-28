@@ -33,6 +33,18 @@ def runai_workload_name(workspace: str, name: str) -> str:
     return k8s_safe_name(f"dep-{workspace}-{name}", max_length=50, hash_input=lb.deployment_key(workspace, name))
 
 
+def without_platform_auth(config: DeploymentConfig) -> DeploymentConfig:
+    """The config without what platform auth stamps onto every deployment.
+
+    Run:ai cannot run an auth proxy sidecar or workload identity, and authenticates callers itself
+    (`authorization_type`), so only an explicit request for them is rejected. Jobs, which run on the Kubernetes
+    backend, never go through this: it needs both.
+    """
+    return config.model_copy(
+        update={"auth_proxy_sidecar": False, "auth_proxy_sidecar_identity": None, "workload_identity": None}
+    )
+
+
 def knative_endpoints(ksvc: m.KnativeService, *, external: bool) -> list[Endpoint]:
     """Endpoints as reported by Knative: the cluster-local address first, then the external URL when requested."""
     local, url = ksvc.local_url, ksvc.external_url
@@ -88,16 +100,6 @@ class RunaiDeploymentBackend(K8sDeploymentBackend):
         if not {"client-id", "client-secret"} <= data.keys():
             raise RunaiConfigError(f"Secret '{cfg.credentials_secret}' needs keys client-id and client-secret")
         return data["client-id"], data["client-secret"]
-
-    async def _load_deployment_config(self, workspace: str, config_name: str) -> DeploymentConfig:
-        config = await super()._load_deployment_config(workspace, config_name)
-        if platform_auth_enabled():
-            # Platform auth stamps an auth proxy sidecar and workload identity onto every config. Run:ai cannot run
-            # them and authenticates callers itself (`authorization_type`), so only an explicit request is rejected.
-            config = config.model_copy(
-                update={"auth_proxy_sidecar": False, "auth_proxy_sidecar_identity": None, "workload_identity": None}
-            )
-        return config
 
     def _runai(self) -> RunaiClient:
         if self._runai_client is None:
@@ -170,6 +172,8 @@ class RunaiDeploymentBackend(K8sDeploymentBackend):
                 backend_config=backend_config,
                 auth_context=auth_context,
             )
+        if platform_auth_enabled():
+            config = without_platform_auth(config)
         workload_name = runai_workload_name(workspace, name)
         try:
             secret_env = await resolve_deployment_secret_env(self._nemo_client, config)

@@ -15,6 +15,7 @@ from nemo_deployments_plugin.backends.k8s.backend import K8sDeploymentBackend
 from nemo_deployments_plugin.backends.runai import backend as be
 from nemo_deployments_plugin.backends.runai import models as m
 from nemo_deployments_plugin.backends.runai.client import RunaiApiError
+from nemo_deployments_plugin.backends.runai.compiler import RunaiConfigError
 
 WORKLOAD = be.runai_workload_name("default", "dep1")
 LOCAL = f"http://{WORKLOAD}.{NS}.svc.cluster.local"
@@ -102,9 +103,30 @@ async def test_platform_auth_overlay_does_not_block_runai(backend: be.RunaiDeplo
         patch("nemo_deployments_plugin.deployment_auth.platform_auth_enabled", return_value=True),
         patch.object(be, "platform_auth_enabled", return_value=True),
     ):
-        config = await be.RunaiDeploymentBackend._load_deployment_config(backend, "default", "cfg")
-    assert (config.auth_proxy_sidecar, config.workload_identity) == (False, None)
-    assert compile_dict(config)  # compiles: the stamped sidecar is not reported as unsupported
+        stamped = await K8sDeploymentBackend._load_deployment_config(backend, "default", "cfg")
+        assert (stamped.auth_proxy_sidecar, stamped.workload_identity) != (False, None)
+        with pytest.raises(RunaiConfigError, match="auth proxy sidecar"):
+            compile_dict(stamped)
+        backend._load_deployment_config = AsyncMock(return_value=stamped)  # type: ignore[method-assign]
+        assert (await _create(backend)).status == "STARTING"  # the stamped sidecar is not reported as unsupported
+    runai.create_inference.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("restart_policy", ["Never", "OnFailure"])
+async def test_jobs_keep_the_kubernetes_backend_and_its_platform_auth(
+    backend: be.RunaiDeploymentBackend, runai: AsyncMock, restart_policy: str
+) -> None:
+    backend._load_deployment_config = AsyncMock(return_value=make_config(restart_policy))  # type: ignore[method-assign]
+    with (
+        patch("nemo_deployments_plugin.backends.runai.backend.platform_auth_enabled", return_value=True),
+        patch.object(K8sDeploymentBackend, "create_deployment", AsyncMock(return_value="k8s")) as k8s_create,
+        patch.object(be, "without_platform_auth") as strip,
+    ):
+        assert await _create(backend) == "k8s"
+    k8s_create.assert_awaited_once()
+    strip.assert_not_called()  # whatever the Kubernetes backend loads keeps its auth proxy and workload identity
+    runai.create_inference.assert_not_awaited()
 
 
 @pytest.mark.asyncio
