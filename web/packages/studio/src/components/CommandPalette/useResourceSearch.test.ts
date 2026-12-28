@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { modelsListAdapters } from '@nemo/sdk/generated/platform/adapters';
 import { modelsListModels } from '@nemo/sdk/generated/platform/models';
 import { RESOURCE_TYPES } from '@studio/components/CommandPalette/useResourceSearch';
-import { DEFAULT_CUSTOM_MODELS_FILTER } from '@studio/components/dataViews/CustomModelsDataView/constants';
 
 const env = vi.hoisted(() => ({ detailsEnabled: true }));
 
@@ -19,15 +19,28 @@ vi.mock('@nemo/sdk/generated/platform/models', async (importOriginal) => ({
   modelsListModels: vi.fn(),
 }));
 
+vi.mock('@nemo/sdk/generated/platform/adapters', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@nemo/sdk/generated/platform/adapters')>()),
+  modelsListAdapters: vi.fn(),
+}));
+
 const signal = new AbortController().signal;
 const find = (key: string) => RESOURCE_TYPES.find((type) => type.key === key)!;
 const respond = (data: unknown[]) =>
   vi.mocked(modelsListModels).mockResolvedValue({ data } as never);
+const respondAdapters = (data: unknown[]) =>
+  vi.mocked(modelsListAdapters).mockResolvedValue({ data } as never);
+// Model filters go out as JSON, since the query serializer mangles `$and`, `$or` and `null`.
+const sentParams = () => {
+  const params = vi.mocked(modelsListModels).mock.calls[0][1]!;
+  return { ...params, filter: JSON.parse(params.filter as unknown as string) };
+};
 
 describe('model resource search', () => {
   beforeEach(() => {
     env.detailsEnabled = true;
     vi.mocked(modelsListModels).mockReset();
+    vi.mocked(modelsListAdapters).mockReset();
   });
 
   it('links base models to the catalog, including ones that carry adapters', async () => {
@@ -37,38 +50,66 @@ describe('model resource search', () => {
     ]);
     const results = await find('models').search('default', 'l', signal);
     expect(results.map((r) => r.path)).toEqual(['/workspaces/default/base-models/llama']);
-    const params = vi.mocked(modelsListModels).mock.calls[0][1]!;
-    expect(params.page_size).toBe(20);
-    expect(JSON.parse(params.filter as unknown as string)).toEqual({
-      $and: [{ name: { $like: 'l' } }, { 'data.base_model': { $eq: null } }],
+    expect(sentParams()).toMatchObject({
+      page_size: 20,
+      filter: { $and: [{ name: { $like: 'l' } }, { 'data.base_model': { $eq: null } }] },
     });
   });
 
-  it('links full fine-tunes and matching adapters under Fine-tuning', async () => {
-    respond([
-      { name: 'tuned', base_model: 'default/llama', adapters: [{ name: 'a1' }, { name: 'zzz' }] },
-      { name: 'llama-x', adapters: [{ name: 'a2' }] },
+  it('finds full fine-tunes and adapters by their own names, newest first', async () => {
+    respond([{ name: 'tuned-a', base_model: 'default/llama', updated_at: '2026-12-02T00:00:00Z' }]);
+    respondAdapters([
+      { name: 'lora-a', model: 'default/llama', updated_at: '2026-12-03T00:00:00Z' },
+      { name: 'shared-a', model: 'team/mistral', updated_at: '2026-12-01T00:00:00Z' },
+      { name: 'orphan-a', updated_at: '2026-12-04T00:00:00Z' },
     ]);
     const results = await find('fine-tuned').search('default', 'a', signal);
     expect(results.map((r) => r.path)).toEqual([
-      '/workspaces/default/fine-tune/models/tuned',
-      '/workspaces/default/fine-tune/models/tuned/adapters/a1',
-      '/workspaces/default/fine-tune/models/llama-x/adapters/a2',
+      '/workspaces/default/fine-tune/models/llama/adapters/lora-a',
+      '/workspaces/default/fine-tune/models/tuned-a',
+      '/workspaces/team/fine-tune/models/mistral/adapters/shared-a',
     ]);
-    const params = vi.mocked(modelsListModels).mock.calls[0][1]!;
-    expect(params.page_size).toBe(20);
-    expect(JSON.parse(params.filter as unknown as string)).toEqual({
-      $and: [{ name: { $like: 'a' } }, DEFAULT_CUSTOM_MODELS_FILTER],
+    expect(sentParams()).toMatchObject({
+      page_size: 20,
+      filter: { $and: [{ name: { $like: 'a' } }, { 'data.base_model': { $not: { $eq: null } } }] },
+    });
+    expect(vi.mocked(modelsListAdapters).mock.calls[0][1]).toEqual({
+      page_size: 20,
+      sort: '-updated_at',
+      filter: { name: { $like: 'a' } },
     });
   });
 
-  it('falls back to the catalog URL when model details are off', async () => {
+  it('keeps the newest 20 across both lists', async () => {
+    const at = (day: number) => `2026-11-${String(day).padStart(2, '0')}T00:00:00Z`;
+    respond(
+      Array.from({ length: 15 }, (_, i) => ({
+        name: `m${i}`,
+        base_model: 'default/llama',
+        updated_at: at(i * 2 + 1),
+      }))
+    );
+    respondAdapters(
+      Array.from({ length: 15 }, (_, i) => ({
+        name: `a${i}`,
+        model: 'default/llama',
+        updated_at: at(i * 2 + 2),
+      }))
+    );
+    const results = await find('fine-tuned').search('default', '', signal);
+    expect(results).toHaveLength(20);
+    expect(results[0].name).toBe('a14');
+    expect(results.at(-1)!.name).toBe('m5');
+  });
+
+  it('falls back to the Fine-tuning side panel when model details are off', async () => {
     env.detailsEnabled = false;
-    respond([{ name: 'tuned', base_model: 'default/llama', adapters: [{ name: 'a1' }] }]);
+    respond([{ name: 'tuned', base_model: 'default/llama' }]);
+    respondAdapters([{ name: 'a1', model: 'team/llama' }]);
     const results = await find('fine-tuned').search('default', '', signal);
     expect(results.map((r) => r.path)).toEqual([
-      '/workspaces/default/base-models/tuned',
-      '/workspaces/default/base-models/tuned',
+      '/workspaces/default/fine-tune/models/tuned/details',
+      '/workspaces/team/fine-tune/models/llama/adapters/a1/details',
     ]);
   });
 });
