@@ -21,7 +21,6 @@ describe('toTaskUsageRows', () => {
       revisionsFailed: false,
     });
     expect(row).toMatchObject({
-      memberRef: 'sort#bbb',
       pinnedDigest: 'bbb',
       pinnedRevision: 2,
       latestRevision: 3,

@@ -7,7 +7,6 @@ import { ErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { KeyValueGrid } from '@nemo/common/src/components/KeyValueGrid';
 import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
-import { useQueryParams } from '@nemo/common/src/hooks/useQueryParams';
 import { useEvalsGetTaskset } from '@nemo/sdk/generated/evals/evals-plugin-tasksets-routes';
 import { Anchor, Block, Flex, PageHeader, Stack, Tabs } from '@nvidia/foundations-react-core';
 import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
@@ -16,9 +15,7 @@ import { Loading } from '@studio/components/Layouts/Loading';
 import { ROUTE_PARAMS } from '@studio/constants/routes';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
-import { QUERY_PARAMETERS } from '@studio/routes/constants';
 import { parseFilesRef, tagNames } from '@studio/routes/evaluation/tasksets/helpers';
-import { TaskDetailDrawer } from '@studio/routes/evaluation/tasksets/TaskDetailDrawer';
 import { TasksetActionsMenu } from '@studio/routes/evaluation/tasksets/TasksetActions';
 import { TasksetActionModals } from '@studio/routes/evaluation/tasksets/TasksetActions/TasksetActionModals';
 import { RevisionHistory } from '@studio/routes/evaluation/tasksets/TasksetDetailRoute/RevisionHistory';
@@ -42,7 +39,6 @@ export const TasksetDetailRoute: FC = () => {
   const { tasksetName } = useRequiredPathParams([ROUTE_PARAMS.tasksetName]);
   const { [ROUTE_PARAMS.tasksetTab]: tabParam } = useParams();
   const tab = tabParam ?? TASKSET_DETAIL_TABS[0].value;
-  const { getQueryParam, setQueryParam } = useQueryParams();
   const navigate = useNavigate();
   const [actionRequest, setActionRequest] = useState<TasksetActionRequest>();
 
@@ -73,7 +69,7 @@ export const TasksetDetailRoute: FC = () => {
       title: `Go to ${label} tab`,
       keywords: [tasksetName, 'tab'],
       enabled: !!taskset && value !== tab,
-      perform: () => navigate(getTasksetDetailRoute(workspace, tasksetName, { tab: value })),
+      perform: () => navigate(getTasksetDetailRoute(workspace, tasksetName, value)),
     })),
   ]);
 
@@ -140,16 +136,13 @@ export const TasksetDetailRoute: FC = () => {
           items={TASKSET_DETAIL_TABS.map(({ value, label }) => ({
             value,
             children: label,
-            href: getTasksetDetailRoute(workspace, tasksetName, { tab: value }),
+            href: getTasksetDetailRoute(workspace, tasksetName, value),
           }))}
           renderLink={(item) => <Link to={item.href ?? ''}>{item.children}</Link>}
         />
         {tab === 'tasks' && (
           <Block className="flex min-h-0 flex-1 flex-col">
-            <TaskTable
-              taskset={taskset}
-              onTaskClick={(row) => setQueryParam(QUERY_PARAMETERS.task, row.ref)}
-            />
+            <TaskTable taskset={taskset} />
           </Block>
         )}
         {tab === 'revisions' && (
@@ -158,11 +151,6 @@ export const TasksetDetailRoute: FC = () => {
           </Block>
         )}
       </Stack>
-      <TaskDetailDrawer
-        taskRef={getQueryParam(QUERY_PARAMETERS.task) || undefined}
-        workspace={taskset.workspace}
-        onClose={() => setQueryParam(QUERY_PARAMETERS.task, '')}
-      />
       <TasksetActionModals
         request={actionRequest}
         onClose={() => setActionRequest(undefined)}

@@ -46,7 +46,6 @@ export function toTaskUsageRows({
     const pinnedDigest = parseTaskRef(memberRef, taskset.workspace).version;
     return {
       ...taskset,
-      memberRef,
       pinnedDigest,
       pinnedRevision: pinnedDigest ? ordinals.get(pinnedDigest) : undefined,
       latestRevision: latest?.revision,

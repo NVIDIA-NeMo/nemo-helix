@@ -37,6 +37,7 @@ const renderDetail = (path = '/workspaces/default/evaluation/tasksets/sort-suite
       { path: ROUTES.workspace.tasksetDetail, element: <TasksetDetailRoute /> },
       { path: ROUTES.workspace.tasksetDetailTab, element: <TasksetDetailRoute /> },
       { path: ROUTES.workspace.tasksets, element: <div>tasksets list</div> },
+      { path: ROUTES.workspace.taskDetail, element: <div>task page</div> },
     ],
   });
 
@@ -59,32 +60,14 @@ describe('TasksetDetailRoute', () => {
     expect(await within(stableRow).findByText('Not found')).toBeInTheDocument();
   });
 
-  it('opens a Harbor task with its instruction, environment, and tests', async () => {
-    renderDetail();
-    await userEvent.click(await screen.findByText('sort-ints'));
-    const drawer = await screen.findByRole('dialog');
-    expect(await within(drawer).findByText(/Sort the integers in input.txt/)).toBeInTheDocument();
-    expect(within(drawer).getByText('python:3.12-slim')).toBeInTheDocument();
-    expect(within(drawer).getByText('timeout_sec')).toBeInTheDocument();
-    expect(
-      within(drawer).getByRole('link', { name: 'default/sort-suite-files#tasks/sort-ints.tar.gz' })
-    ).toBeInTheDocument();
-    expect(within(drawer).getByText('Harbor reward')).toBeInTheDocument();
-    expect(within(drawer).getByRole('link', { name: /view task/i })).toHaveAttribute(
-      'href',
-      '/workspaces/default/evaluation/tasks/sort-ints'
-    );
-  });
-
-  it('opens an inline task from a deep link with its inputs and reference', async () => {
-    renderDetail('/workspaces/default/evaluation/tasksets/sort-suite?task=default%2Fsort-strings');
-    const drawer = await screen.findByRole('dialog');
-    expect(
-      await within(drawer).findByText('Sort a list of strings case-insensitively')
-    ).toBeInTheDocument();
-    expect(within(drawer).getByText('Inputs')).toBeInTheDocument();
-    expect(within(drawer).getByText('Reference')).toBeInTheDocument();
-  });
+  it.each(['sort-ints', 'sort-strings'])(
+    'links the %s row to its task detail page',
+    async (name) => {
+      renderDetail();
+      await userEvent.click(await screen.findByText(name));
+      expect(await screen.findByText('task page')).toBeInTheDocument();
+    }
+  );
 
   it('flags only the rows of a failed batch, keeping the rest resolved', async () => {
     server.use(
@@ -111,15 +94,6 @@ describe('TasksetDetailRoute', () => {
     expect(await within(intsRow).findByText('Harbor')).toBeInTheDocument();
     const smokeRow = screen.getByRole('row', { name: /staging\/smoke/ });
     expect(await within(smokeRow).findByText('Failed to load')).toBeInTheDocument();
-  });
-
-  it('opens a pinned ref at its pinned revision, not the latest', async () => {
-    renderDetail(
-      '/workspaces/default/evaluation/tasksets/sort-suite?task=default%2Fsort-ints%23v1'
-    );
-    const drawer = await screen.findByRole('dialog');
-    expect(await within(drawer).findByText('r1')).toBeInTheDocument();
-    expect(within(drawer).getByText(/Sort the integers in input.txt/)).toBeInTheDocument();
   });
 
   it('shows revision history with the tags on each revision', async () => {

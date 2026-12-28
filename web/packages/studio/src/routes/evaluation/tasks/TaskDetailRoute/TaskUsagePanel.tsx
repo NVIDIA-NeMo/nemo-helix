@@ -59,9 +59,7 @@ export const TaskUsagePanel: FC<TaskUsagePanelProps> = ({ task, onViewAll }) => 
           kind="tertiary"
           size="small"
           type="button"
-          onClick={() =>
-            navigate(getTasksetDetailRoute(row.workspace, row.name, { task: row.memberRef }))
-          }
+          onClick={() => navigate(getTasksetDetailRoute(row.workspace, row.name))}
           className="w-full justify-start px-4 py-3.5 text-left"
         >
           <Flex align="center" justify="between" gap="density-md" className="w-full">
