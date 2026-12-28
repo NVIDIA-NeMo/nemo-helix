@@ -68,6 +68,43 @@ from nhx_evals_sdk.values.common import SecretRef
 logger = logging.getLogger(__name__)
 
 
+async def _resolve_gateway_model(
+    model: ModelRef, *, async_sdk: AsyncHelixClient | None, authorize: SourceReadAuthorizer | None
+) -> AsyncHelixClient:
+    """Resolve ``model`` through the platform client, returning ``async_sdk`` once verified."""
+    if async_sdk is None:
+        raise ValueError("resolving a gateway model requires a platform client")
+    models_client = client_from_platform(async_sdk, AsyncModelsClient)
+    await HelixMetricModelResolver(models_client, authorize=authorize).resolve_model(model)
+    return async_sdk
+
+
+async def _check_gym_gateway_model(
+    model: ModelRef, *, async_sdk: AsyncHelixClient | None, authorize: SourceReadAuthorizer | None
+) -> None:
+    if split_adapter_ref(model.root)[1] is not None:
+        raise ValueError(
+            f"a Gym `gateway_model` can't name a LoRA adapter ({model.root}): the job's gateway key "
+            "may call only the VirtualModels it lists, and the gateway refuses an adapter requested through one. "
+            "To evaluate an adapter, set `policy_*` in `hydra_params` and the key in `env_secrets` instead"
+        )
+    if platform_auth_enabled():
+        if not platform_access_keys_enabled():
+            raise ValueError(
+                "platform auth is on, so a Gym `gateway_model` requires Scoped Access Keys: "
+                "enable `auth.access_keys.enabled` on the platform"
+            )
+        submitter = current_auth_context()
+        if submitter is not None and is_service_identity_id(submitter.principal_on_behalf_of or submitter.principal_id):
+            raise ValueError(
+                "a Gym `gateway_model` needs a per-job Scoped Access Key, which service accounts and platform "
+                "services cannot mint: submit as a user, or set `policy_*` in `hydra_params` and the key in "
+                "`env_secrets` instead"
+            )
+    sdk = await _resolve_gateway_model(model, async_sdk=async_sdk, authorize=authorize)
+    await _require_pinned_virtual_model(model, async_sdk=sdk, authorize=authorize)
+
+
 async def check_gateway_model(
     target: object,
     *,
@@ -81,34 +118,8 @@ async def check_gateway_model(
             authenticate to the gateway. For Gym, also an adapter, or a VirtualModel that pins no model.
     """
     if isinstance(target, GymRunnerTarget):
-        if target.gateway_model is None:
-            return
-        if split_adapter_ref(target.gateway_model.root)[1] is not None:
-            raise ValueError(
-                f"a Gym `gateway_model` can't name a LoRA adapter ({target.gateway_model.root}): the job's gateway key "
-                "may call only the VirtualModels it lists, and the gateway refuses an adapter requested through one. "
-                "To evaluate an adapter, set `policy_*` in `hydra_params` and the key in `env_secrets` instead"
-            )
-        if platform_auth_enabled():
-            if not platform_access_keys_enabled():
-                raise ValueError(
-                    "platform auth is on, so a Gym `gateway_model` requires Scoped Access Keys: "
-                    "enable `auth.access_keys.enabled` on the platform"
-                )
-            submitter = current_auth_context()
-            if submitter is not None and is_service_identity_id(
-                submitter.principal_on_behalf_of or submitter.principal_id
-            ):
-                raise ValueError(
-                    "a Gym `gateway_model` needs a per-job Scoped Access Key, which service accounts and platform "
-                    "services cannot mint: submit as a user, or set `policy_*` in `hydra_params` and the key in "
-                    "`env_secrets` instead"
-                )
-        if async_sdk is None:
-            raise ValueError("resolving a gateway model requires a platform client")
-        models_client = client_from_platform(async_sdk, AsyncModelsClient)
-        await HelixMetricModelResolver(models_client, authorize=authorize).resolve_model(target.gateway_model)
-        await _require_pinned_virtual_model(target.gateway_model, async_sdk=async_sdk, authorize=authorize)
+        if target.gateway_model is not None:
+            await _check_gym_gateway_model(target.gateway_model, async_sdk=async_sdk, authorize=authorize)
         return
     if not isinstance(target, HarborRunnerTarget) or target.gateway_model is None:
         return
@@ -119,10 +130,7 @@ async def check_gateway_model(
             f"platform auth is on, so the agent needs a key to call the Inference Gateway: put a Helix access key "
             f"scoped to `inference` in env_secrets under {env.api_key_env}"
         )
-    if async_sdk is None:
-        raise ValueError("resolving a gateway model requires a platform client")
-    models_client = client_from_platform(async_sdk, AsyncModelsClient)
-    await HelixMetricModelResolver(models_client, authorize=authorize).resolve_model(target.gateway_model)
+    await _resolve_gateway_model(target.gateway_model, async_sdk=async_sdk, authorize=authorize)
 
 
 #: The sandbox environment setting (OpenSandbox or backend) that lists the hosts a no-network sandbox may still reach.

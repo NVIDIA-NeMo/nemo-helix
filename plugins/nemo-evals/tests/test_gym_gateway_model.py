@@ -39,6 +39,7 @@ from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
 from nemo_helix_plugin.client.errors import NotFoundError
 from nemo_helix_plugin.client.oidc import decode_jwt_claims
 from nemo_helix_plugin.job_context import JobContext, StoragePaths
+from nemo_helix_plugin.job_results import LocalJobResults
 from nemo_helix_plugin.jobs.exceptions import HelixJobCompilationError
 from nemo_helix_plugin.virtual_models.client import AsyncVirtualModelsClient
 from nhx_evals_sdk.agent_eval.runtimes.gym import GymRuntimeConfig
@@ -72,7 +73,7 @@ def _job_context(tmp_path: Path) -> JobContext:
     return JobContext(
         workspace="ws",
         storage=StoragePaths(ephemeral=tmp_path, persistent=tmp_path),
-        results=SimpleNamespace(),  # ty: ignore[invalid-argument-type]
+        results=LocalJobResults(tmp_path),
     )
 
 
