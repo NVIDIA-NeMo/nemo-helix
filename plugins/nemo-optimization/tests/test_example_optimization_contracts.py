@@ -22,6 +22,7 @@ from nemo_optimization.fabric import FabricOptimizeError, build_optimize_payload
 from nemo_optimization.fabric_evaluator import _build_metrics, build_agent_eval_tasks
 from nemo_optimization.optimize_cli import register_prepare_fileset_command
 from nemo_optimization.search_space import parse_numeric_search_space
+from nhx_evals_sdk.metrics.tunable_rag_evaluator import TunableRagEvaluatorMetric
 from typer.testing import CliRunner
 
 _ROOT = Path(__file__).resolve().parents[3]
@@ -79,6 +80,9 @@ def test_supported_example_parses_targets_real_fields_and_emits_its_objectives(
     judge = payload["eval"]["evaluators"]["accuracy"]["llm_name"]
     assert payload["models"][judge]["model"]
     metrics = _build_metrics(payload, payload["eval"])
+    (judge_metric,) = [metric for metric in metrics if isinstance(metric, TunableRagEvaluatorMetric)]
+    assert judge_metric.inference is not None
+    assert judge_metric.inference.max_tokens == 512
     emitted = {spec.name for metric in metrics for spec in metric.output_spec()}
     objectives = {item["evaluator_name"] for item in payload["optimizer"]["eval_metrics"].values()}
     assert objectives == {"average_score"}

@@ -25,6 +25,7 @@ def test_named_model_extensions_are_flattened(stored_agent: dict[str, Any], exte
     judge = stored_agent["models"]["judge"]
     if extensions is not None:
         judge["extensions"] = extensions
+    judge["settings"] = {"timeout_s": 30}
     del judge["api_key_env"]
 
     package = _to_fabric_agent_package(stored_agent, label="stored-agent")
@@ -43,7 +44,7 @@ def test_named_model_extensions_are_flattened(stored_agent: dict[str, Any], exte
 def test_named_model_legacy_base_url_is_normalized(stored_agent: dict[str, Any]) -> None:
     judge = stored_agent["models"]["judge"]
     base_url = judge.pop("base_url")
-    judge["settings"]["base_url"] = base_url
+    judge["settings"] = {"base_url": base_url, "timeout_s": 30}
 
     package = _to_fabric_agent_package(stored_agent, label="stored-agent")
 
