@@ -18,6 +18,15 @@ clickhouse:
       cpu: 500m
       memory: 1Gi
 
+# The colocated Gym smoke evaluations must fit beside the platform on a single
+# GitHub-hosted kind node. Keep the production profile's limits and memory/disk
+# budget; lower only its CPU reservation (production requests two full cores).
+evals:
+  gymProfile:
+    resources:
+      requests:
+        cpu: 500m
+
 core:
   storage:
     accessModes:
