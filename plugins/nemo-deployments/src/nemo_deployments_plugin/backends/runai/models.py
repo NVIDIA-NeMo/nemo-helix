@@ -34,6 +34,11 @@ class Label(_Model):
     value: str
 
 
+class Annotation(_Model):
+    name: str
+    value: str
+
+
 class ServingPort(_Model):
     protocol: str
     container: int
@@ -117,7 +122,6 @@ class Security(_Model):
     uid_gid_source: str
     run_as_uid: int
     run_as_gid: int | None = None
-    supplemental_groups: str | None = None
 
 
 class InferenceSpec(_Model):
@@ -128,6 +132,7 @@ class InferenceSpec(_Model):
     preemptibility: str | None = None
     priority_class: str | None = None
     labels: list[Label] = Field(default_factory=list)
+    annotations: list[Annotation] = Field(default_factory=list)
     environment_variables: list[EnvVar] = Field(default_factory=list)
     storage: Storage | None = None
     command: str | None = None

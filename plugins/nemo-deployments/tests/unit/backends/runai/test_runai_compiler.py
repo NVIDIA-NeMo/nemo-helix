@@ -12,9 +12,22 @@ def test_compile_vllm_spec() -> None:
     config = make_config()
     config.containers[0].env.append(SECRET_ENV)
     config.containers[0].readiness_probe = ent.Probe(httpGet=ent.HTTPGetAction(path="/health", port="http"))
-    k8s = ent.K8sDeploymentConfig(securityContext=ent.PodSecurityContext(runAsUser=2000, runAsGroup=0, fsGroup=3000))
+    k8s = ent.K8sDeploymentConfig(securityContext=ent.PodSecurityContext(runAsUser=2000, runAsGroup=0))
     gpu = {"key": "gpu", "operator": "Exists", "effect": "NoSchedule"}
-    spec = compile_dict(config, k8s, access="external", preemptibility="preemptible", priority_class="low")
+    k8s.pod_annotations = {"team": "mine", "shared": "entity"}
+    spec = compile_dict(
+        config,
+        k8s,
+        access="external",
+        preemptibility="preemptible",
+        priority_class="low",
+        default_pod_annotations={"shared": "executor", "mesh": "on"},
+    )
+    assert spec["annotations"] == [  # the deployment's override the executor's
+        {"name": "mesh", "value": "on"},
+        {"name": "shared", "value": "entity"},
+        {"name": "team", "value": "mine"},
+    ]
 
     assert (spec["command"], spec["args"]) == ("vllm serve", "/models/qwen --served-model-name 'my model'")
     assert spec["environmentVariables"] == [{"name": "NGC", "secret": {"name": "sec", "key": "NGC"}}]
@@ -26,7 +39,7 @@ def test_compile_vllm_spec() -> None:
     }
     assert (spec["preemptibility"], spec["priorityClass"]) == ("preemptible", "low")
     assert [(p["path"], p["existingPvc"], p["readOnly"]) for p in spec["storage"]["pvc"]] == [("/models", True, True)]
-    assert spec["security"] == {"uidGidSource": "custom", "runAsUid": 2000, "runAsGid": 0, "supplementalGroups": "3000"}
+    assert spec["security"] == {"uidGidSource": "custom", "runAsUid": 2000, "runAsGid": 0}
     assert spec["probes"]["readiness"]["handler"]["httpGet"]["port"] == 8000  # named port resolved
     assert [t["key"] for t in compile_dict(config, default_tolerations=[gpu])["tolerations"]] == ["gpu"]
     own = ent.K8sDeploymentConfig(tolerations=[ent.Toleration(key="mine", operator="Exists")])
@@ -37,11 +50,20 @@ def _no_port(c: ent.DeploymentConfig) -> None:
     c.containers[0].ports = []
 
 
+def _liveness(c: ent.DeploymentConfig) -> None:
+    c.containers[0].liveness_probe = ent.Probe(httpGet=ent.HTTPGetAction(path="/health", port=8000))
+
+
+def _extra_resource(c: ent.DeploymentConfig) -> None:
+    c.containers[0].resources.limits["ephemeral-storage"] = "10Gi"
+
+
 def _bad_probe(c: ent.DeploymentConfig) -> None:
     c.containers[0].readiness_probe = ent.Probe(httpGet=ent.HTTPGetAction(port="metrics"))
 
 
-FS_GROUP_ONLY = ent.K8sDeploymentConfig(securityContext=ent.PodSecurityContext(fsGroup=1))
+FS_GROUP = ent.K8sDeploymentConfig(securityContext=ent.PodSecurityContext(runAsUser=1, fsGroup=1))
+GROUP_ONLY = ent.K8sDeploymentConfig(securityContext=ent.PodSecurityContext(runAsGroup=1))
 
 
 @pytest.mark.parametrize(
@@ -53,9 +75,19 @@ FS_GROUP_ONLY = ent.K8sDeploymentConfig(securityContext=ent.PodSecurityContext(f
         (lambda c: c.containers[0].env.append(ent.EnvVar(name="X", secretRef=SECRET_ENV.secret_ref)), None, {}, "'X'"),
         (lambda c: setattr(c.containers[0].volume_mounts[0], "sub_path", "x"), None, {}, "subPath"),
         (_bad_probe, None, {}, "'metrics'"),
+        (_liveness, None, {}, "liveness probe"),
+        (_extra_resource, None, {}, "resources ephemeral-storage"),
+        (
+            lambda c: c.containers[0].ports.append(ent.ContainerPort(name="m", containerPort=9000)),
+            None,
+            {},
+            "more than one container port",
+        ),
+        (lambda c: setattr(c.containers[0].ports[0], "protocol", "UDP"), None, {}, "non-TCP"),
         (None, None, {"default_node_selector": {"gpu": "l4"}}, "executor default nodeSelector"),
         (None, None, {"base_url": "http://runai.test"}, "https"),
-        (None, FS_GROUP_ONLY, {}, "without runAsUser"),
+        (None, FS_GROUP, {}, "fsGroup"),
+        (None, GROUP_ONLY, {}, "runAsGroup without runAsUser"),
     ],
 )
 def test_compile_rejects_what_it_cannot_honor(change: Any, k8s: Any, executor: dict, message: str) -> None:

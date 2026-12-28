@@ -20,6 +20,9 @@ def _cores(quantity: str) -> float:
     return int(quantity[:-1]) / 1000 if quantity.endswith("m") else float(quantity)
 
 
+SUPPORTED_RESOURCES = {"cpu", "memory", "nvidia.com/gpu"}
+
+
 def _validate(config: DeploymentConfig, k8s: K8sDeploymentConfig | None, executor: RunaiExecutorConfig) -> None:
     sc = k8s.security_context if k8s else None
     unsupported = {
@@ -27,18 +30,24 @@ def _validate(config: DeploymentConfig, k8s: K8sDeploymentConfig | None, executo
         "init containers": bool(config.init_containers),
         "the auth proxy sidecar": config.auth_proxy_sidecar,
         "workload identity": bool(config.workload_identity and config.workload_identity.enabled),
+        "more than one container port": any(len(c.ports) > 1 for c in config.containers),
+        "non-TCP container ports": any(p.protocol != "TCP" for c in config.containers for p in c.ports),
+        "a liveness probe": any(c.liveness_probe for c in config.containers),
         "gateway providers": bool(config.gateway_providers),
         "config files": bool(config.config_files),
         "executor default nodeSelector, affinity or topologySpreadConstraints": bool(
             executor.default_node_selector or executor.default_affinity or executor.default_topology_spread_constraints
         ),
-        "a securityContext without runAsUser": bool(
-            sc and sc.run_as_user is None and (sc.run_as_group is not None or sc.fs_group is not None)
-        ),
+        "securityContext fsGroup (Run:ai cannot change volume ownership)": bool(sc and sc.fs_group is not None),
+        "a securityContext runAsGroup without runAsUser": bool(sc and sc.run_as_user is None and sc.run_as_group),
         "k8s nodeSelector, affinity, topologySpreadConstraints or serviceAccount": bool(
             k8s and (k8s.node_selector or k8s.affinity or k8s.topology_spread_constraints or k8s.service_account)
         ),
     }
+    if extra := sorted(
+        {key for c in config.containers for key in (*c.resources.requests, *c.resources.limits)} - SUPPORTED_RESOURCES
+    ):
+        unsupported[f"resources {', '.join(extra)}"] = True
     if reasons := [reason for reason, present in unsupported.items() if present]:
         raise RunaiConfigError(f"DeploymentConfig '{config.name}' is unsupported on Run:ai: {', '.join(reasons)}")
 
@@ -79,6 +88,12 @@ def compile_inference_spec(
         preemptibility=executor.preemptibility,
         priority_class=executor.priority_class,
         labels=[m.Label(name=key, value=value) for key, value in sorted(labels.items())],
+        annotations=[
+            m.Annotation(name=key, value=value)
+            for key, value in sorted(
+                {**executor.default_pod_annotations, **(k8s.pod_annotations if k8s else {})}.items()
+            )
+        ],
         command=shlex.join(container.command) if container.command else None,
         args=shlex.join(container.args) if container.args else None,
         image_pull_secrets=[m.PullSecret(name=s.name, user_credential=False) for s in executor.image_pull_secrets],
@@ -124,7 +139,6 @@ def compile_inference_spec(
             uid_gid_source="custom",
             run_as_uid=security.run_as_user,
             run_as_gid=security.run_as_group,
-            supplemental_groups=str(security.fs_group) if security.fs_group is not None else None,
         )
     return spec
 
