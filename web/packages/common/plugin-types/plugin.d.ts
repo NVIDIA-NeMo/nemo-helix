@@ -10546,6 +10546,7 @@ interface StudioDataViewToolbarProps<DataType = unknown> {
    * Use this to inject view-specific controls such as a sort dropdown.
    */
   slotEnd?: ReactNode;
+  showLayoutToggle?: boolean;
 }
 /**
  * Toolbar for StudioDataView-style views. Renders the search bar, filter toggle button,
@@ -10554,7 +10555,7 @@ interface StudioDataViewToolbarProps<DataType = unknown> {
  * Exported so it can be used in non-table views (e.g. card grids) that wrap their content
  * in a headless `DataView.Root` for filter state management.
  */
-export declare function StudioDataViewToolbar<DataType = unknown>({ searchField, showFilters, onToggleFilters, renderBulkActions, searchBarProps, slotStart, slotEnd }: StudioDataViewToolbarProps<DataType>): import("react/jsx-runtime").JSX.Element | null;
+export declare function StudioDataViewToolbar<DataType = unknown>({ searchField, showFilters, onToggleFilters, renderBulkActions, searchBarProps, slotStart, slotEnd, showLayoutToggle }: StudioDataViewToolbarProps<DataType>): import("react/jsx-runtime").JSX.Element | null;
 //#endregion
 //#region src/components/DataView/StudioDataView.d.ts
 export declare const ROW_SELECTION_COLUMN_SIZE = 50;
@@ -10621,6 +10622,8 @@ interface Props$4<DataType> {
    */
   toolbarSlotEnd?: ReactNode;
   tabs?: StudioDataViewTab[];
+  cardView?: boolean;
+  renderCard?: (row: Row<DataType>) => ReactNode;
   /**
    * Ref attached to the scrollable container that wraps custom `children`.
    * Pass this to a virtualizer so it can observe the scroll position.
@@ -10633,7 +10636,7 @@ interface Props$4<DataType> {
     DataViewSearchBar?: ComponentProps<typeof SearchBar>;
   };
 }
-export declare const StudioDataView: <DataType>({ attributes, children, makeColumns, dataViewState, onRowClick, getRowHref, maxTwoLines, renderBulkActions, scrollContainerRef, searchField, toolbarSlotStart, toolbarSlotEnd, tabs }: Props$4<DataType>) => import("react/jsx-runtime").JSX.Element;
+export declare const StudioDataView: <DataType>({ attributes, children, makeColumns, dataViewState, onRowClick, getRowHref, maxTwoLines, renderBulkActions, scrollContainerRef, searchField, toolbarSlotStart, toolbarSlotEnd, tabs, cardView, renderCard }: Props$4<DataType>) => import("react/jsx-runtime").JSX.Element;
 //#endregion
 //#region src/api/filesets/filesetPages.d.ts
 type ListFilesets = (workspace: string, params?: FilesListFilesetsParams, signal?: AbortSignal) => Promise<FilesetOutputsPage>;

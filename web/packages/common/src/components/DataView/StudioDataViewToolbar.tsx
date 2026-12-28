@@ -5,6 +5,7 @@ import { FilterPanelToggle } from '@nemo/common/src/components/DataView/FilterPa
 import * as DataView from '@nemo/common/src/components/DataView/internal';
 import { useInnerDataViewContext } from '@nemo/common/src/components/DataView/internal';
 import { StudioAppliedFilters } from '@nemo/common/src/components/DataView/StudioAppliedFilters';
+import { StudioDataViewLayoutToggle } from '@nemo/common/src/components/DataView/StudioDataViewLayoutToggle';
 import type { ComponentProps, ReactNode } from 'react';
 
 export interface StudioDataViewToolbarProps<DataType = unknown> {
@@ -23,6 +24,7 @@ export interface StudioDataViewToolbarProps<DataType = unknown> {
    * Use this to inject view-specific controls such as a sort dropdown.
    */
   slotEnd?: ReactNode;
+  showLayoutToggle?: boolean;
 }
 
 /**
@@ -40,13 +42,21 @@ export function StudioDataViewToolbar<DataType = unknown>({
   searchBarProps,
   slotStart,
   slotEnd,
+  showLayoutToggle,
 }: StudioDataViewToolbarProps<DataType>) {
   const { table } = useInnerDataViewContext();
   const hasFilterableColumns = table.getAllLeafColumns().some((col) => col.getCanFilter());
   const hasSelectedRows = table.getSelectedRowModel().flatRows.length > 0;
   const hostsBulkActions = Boolean(renderBulkActions) && hasSelectedRows;
 
-  if (!searchField && !hasFilterableColumns && !hostsBulkActions && !slotStart && !slotEnd) {
+  if (
+    !searchField &&
+    !hasFilterableColumns &&
+    !hostsBulkActions &&
+    !slotStart &&
+    !slotEnd &&
+    !showLayoutToggle
+  ) {
     return null;
   }
 
@@ -75,6 +85,7 @@ export function StudioDataViewToolbar<DataType = unknown>({
         )}
         <FilterPanelToggle showFilters={showFilters} onToggle={onToggleFilters} />
         {slotEnd}
+        {showLayoutToggle && <StudioDataViewLayoutToggle className="ml-auto" />}
       </DataView.Toolbar>
       <StudioAppliedFilters />
     </>

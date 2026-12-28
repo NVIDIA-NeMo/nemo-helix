@@ -10,6 +10,8 @@ const INTERACTIVE_ELEMENT_SELECTOR =
 
 const KEYBOARD_TARGET_SELECTOR = '[data-row-click]';
 
+const ROW_ELEMENT_SELECTOR = 'tr[data-index], [data-card-index]';
+
 type MakeColumns<T> = ComponentProps<typeof DataView.Root<T>>['makeColumns'];
 
 export type RowClickHandler<DataType> = (
@@ -21,22 +23,12 @@ export type RowClickHandler<DataType> = (
 /** The in-app path a row opens, or `undefined` when the row opens no page. */
 export type RowHrefGetter<DataType> = (row: DataType) => string | undefined;
 
-function findRowFromEvent(
-  target: EventTarget | null
-): { tr: HTMLTableRowElement; index: number } | null {
+function findRowFromEvent(target: EventTarget | null): HTMLElement | null {
   const el = target as HTMLElement | null;
   if (!el) {
     return null;
   }
-  const tr = el.closest('tr[data-index]') as HTMLTableRowElement | null;
-  if (!tr) {
-    return null;
-  }
-  const index = parseInt(tr.getAttribute('data-index')!, 10);
-  if (isNaN(index)) {
-    return null;
-  }
-  return { tr, index };
+  return el.closest<HTMLElement>(ROW_ELEMENT_SELECTOR);
 }
 
 function isInteractiveElement(target: EventTarget | null): boolean {
@@ -54,10 +46,11 @@ function isInteractiveElement(target: EventTarget | null): boolean {
  */
 function resolveRowData<T>(
   data: T[],
-  tr: HTMLTableRowElement
+  rowElement: HTMLElement
 ): { item: T; index: number } | undefined {
-  const target = tr.querySelector<HTMLElement>(KEYBOARD_TARGET_SELECTOR);
-  const rawIndex = target?.getAttribute('data-row-index');
+  const target = rowElement.querySelector<HTMLElement>(KEYBOARD_TARGET_SELECTOR);
+  const rawIndex =
+    target?.getAttribute('data-row-index') ?? rowElement.getAttribute('data-card-index');
   if (rawIndex == null) {
     return undefined;
   }
@@ -84,7 +77,7 @@ function resolveRowData<T>(
  *
  * Also carries data attributes for sub-row resolution during event-delegated clicks.
  */
-function RowKeyboardTarget({
+export function RowKeyboardTarget({
   onActivate,
   dataIndex,
   subIndex,
@@ -132,18 +125,18 @@ export function useRowClick<DataType>(
   getRowHref?: RowHrefGetter<DataType>
 ) {
   // Pointer moves within a row fire many events; prefetch once per row entered.
-  const lastPrefetchedRow = useRef<HTMLTableRowElement | null>(null);
+  const lastPrefetchedRow = useRef<HTMLElement | null>(null);
   const prefetchRow = useCallback(
     (e: React.SyntheticEvent) => {
       if (!getRowHref) {
         return;
       }
       const row = findRowFromEvent(e.target);
-      if (!row || row.tr === lastPrefetchedRow.current) {
+      if (!row || row === lastPrefetchedRow.current) {
         return;
       }
-      lastPrefetchedRow.current = row.tr;
-      const resolved = resolveRowData(data, row.tr);
+      lastPrefetchedRow.current = row;
+      const resolved = resolveRowData(data, row);
       const href = resolved && getRowHref(resolved.item);
       if (href) {
         // A path can carry a query or hash; the router matches the pathname alone.
@@ -168,12 +161,12 @@ export function useRowClick<DataType>(
       if (isInteractiveElement(e.target)) {
         return;
       }
-      const row = findRowFromEvent(e.target);
-      if (!row) {
+      const rowElement = findRowFromEvent(e.target);
+      if (!rowElement) {
         return;
       }
 
-      const resolved = resolveRowData(data, row.tr);
+      const resolved = resolveRowData(data, rowElement);
       if (resolved) {
         onRowClick(resolved.item, resolved.index, e);
       }
