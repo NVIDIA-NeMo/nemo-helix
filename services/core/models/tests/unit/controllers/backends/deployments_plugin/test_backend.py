@@ -380,25 +380,24 @@ async def test_pending_timeout_escalates_stuck_deployment() -> None:
     assert result.error_details["timeout_seconds"] == 60
 
 
-def _entry(status: str, seconds_ago: int) -> SimpleNamespace:
-    return SimpleNamespace(status=status, timestamp=datetime.now(timezone.utc) - timedelta(seconds=seconds_ago))
-
-
 @pytest.mark.parametrize(
     ("status", "history", "expected"),
     [
         # Left READY 10s ago: the wait restarts, whatever the deployment's age.
-        ("PENDING", [_entry("PENDING", 7200), _entry("READY", 3600), _entry("PENDING", 10)], "PENDING"),
+        ("PENDING", [("PENDING", 7200), ("READY", 3600), ("PENDING", 10)], "PENDING"),
         # Still PENDING from 90s ago (differing messages leave several adjacent PENDING entries).
-        ("PENDING", [_entry("READY", 3600), _entry("PENDING", 90), _entry("PENDING", 30)], "ERROR"),
+        ("PENDING", [("READY", 3600), ("PENDING", 90), ("PENDING", 30)], "ERROR"),
         # First poll after a READY deployment degrades: not yet recorded as PENDING.
-        ("READY", [_entry("PENDING", 7200), _entry("READY", 3600)], "PENDING"),
+        ("READY", [("PENDING", 7200), ("READY", 3600)], "PENDING"),
     ],
 )
 @pytest.mark.asyncio
 async def test_pending_timeout_counts_from_when_the_deployment_left_ready(
-    status: str, history: list[SimpleNamespace], expected: str
+    status: str, history: list[tuple[str, int]], expected: str
 ) -> None:
+    # Ages are seconds before now, resolved here: at collection time a slow run would age the entries.
+    now = datetime.now(timezone.utc)
+    entries = [SimpleNamespace(status=s, timestamp=now - timedelta(seconds=ago)) for s, ago in history]
     client = _client_mock()
     get_dep, get_vol = _get_router(
         {
@@ -417,8 +416,8 @@ async def test_pending_timeout_counts_from_when_the_deployment_left_ready(
                 name="my-dep",
                 workspace="default",
                 status=status,
-                status_history=history,
-                created_at=datetime.now(timezone.utc) - timedelta(hours=3),
+                status_history=entries,
+                created_at=now - timedelta(hours=3),
             )
         )
     )
