@@ -71,4 +71,25 @@ describe('ScoreModal', () => {
       );
     });
   });
+
+  it('adds and removes rubric items but keeps at least two', async () => {
+    const user = userEvent.setup();
+    renderScoreModal();
+
+    expect(screen.getByRole('button', { name: 'Remove row 1' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Remove row 2' })).toBeDisabled();
+
+    await user.type(screen.getByRole('textbox', { name: 'Label 1' }), 'first');
+    await user.type(screen.getByRole('textbox', { name: 'Label 2' }), 'second');
+    await user.click(screen.getByRole('button', { name: 'Add Item' }));
+
+    await user.type(screen.getByRole('textbox', { name: 'Label 3' }), 'third');
+
+    await user.click(screen.getByRole('button', { name: 'Remove row 1' }));
+
+    expect(screen.getByRole('textbox', { name: 'Label 1' })).toHaveValue('second');
+    expect(screen.getByRole('textbox', { name: 'Label 2' })).toHaveValue('third');
+    expect(screen.queryByRole('textbox', { name: 'Label 3' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Remove row 1' })).toBeDisabled();
+  });
 });

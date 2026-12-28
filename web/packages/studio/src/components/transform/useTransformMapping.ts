@@ -1,6 +1,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import {
+  createKeyValueRow,
+  type KeyValueRow,
+} from '@nemo/common/src/components/KeyValueRowsEditor/createKeyValueRow';
 import { isMappingDraftDirty } from '@studio/components/transform/draft';
 import {
   CUSTOM_FORMAT_ID,
@@ -19,8 +23,6 @@ import {
 } from '@studio/components/transform/template';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
-const BLANK_ROW: CustomTemplateRow = { key: '', value: '' };
-
 export interface TransformMapping {
   format: OutputFormat;
   isCustom: boolean;
@@ -29,8 +31,8 @@ export interface TransformMapping {
   setMapping: (path: string, value: string) => void;
   rawPaths: ReadonlySet<string>;
   toggleRaw: (path: string) => void;
-  customRows: CustomTemplateRow[];
-  setCustomRows: (rows: CustomTemplateRow[]) => void;
+  customRows: KeyValueRow[];
+  setCustomRows: (rows: KeyValueRow[]) => void;
   /** Source columns the mapping was built against. */
   columns: readonly string[];
   /** The finished `schema_transform` template. */
@@ -54,13 +56,10 @@ interface Options {
 
 /**
  * The custom grid starts as a passthrough of the source columns, so renaming or
- * dropping a couple of fields is an edit rather than a from-scratch schema. The
- * trailing blank row is what `CustomTemplateRows` appends to.
+ * dropping a couple of fields is an edit rather than a from-scratch schema.
  */
 const baselineCustomRows = (isCustom: boolean, columns: readonly string[]): CustomTemplateRow[] =>
-  isCustom
-    ? [...columns.map((column) => ({ key: column, value: columnReference(column) })), BLANK_ROW]
-    : [BLANK_ROW];
+  isCustom ? columns.map((column) => ({ key: column, value: columnReference(column) })) : [];
 
 /**
  * Owns the field mapping shared by every transform surface: the chosen output
@@ -72,7 +71,7 @@ export const useTransformMapping = ({ columns, onFormatChange }: Options): Trans
   const [formatId, setFormatId] = useState(OUTPUT_FORMATS[0].id);
   const [mappings, setMappings] = useState<Record<string, string>>({});
   const [rawPaths, setRawPaths] = useState<ReadonlySet<string>>(new Set());
-  const [customRows, setCustomRows] = useState<CustomTemplateRow[]>([BLANK_ROW]);
+  const [customRows, setCustomRows] = useState<KeyValueRow[]>([]);
 
   const format = findOutputFormat(formatId) ?? OUTPUT_FORMATS[0];
   const isCustom = format.id === CUSTOM_FORMAT_ID;
@@ -83,7 +82,11 @@ export const useTransformMapping = ({ columns, onFormatChange }: Options): Trans
   useEffect(() => {
     setMappings(autoMapFields(format, columns, generatedIdColumn));
     setRawPaths(new Set());
-    setCustomRows(baselineCustomRows(format.id === CUSTOM_FORMAT_ID, columns));
+    setCustomRows(
+      baselineCustomRows(format.id === CUSTOM_FORMAT_ID, columns).map(({ key, value }) =>
+        createKeyValueRow(key, value)
+      )
+    );
     // `columnsKey` stands in for `columns`, which is a new array on every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [format, columnsKey]);

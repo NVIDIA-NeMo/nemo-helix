@@ -198,8 +198,8 @@ describe('createDeploymentWizardSchema', () => {
     const result = createDeploymentWizardSchema.safeParse({
       ...validNgc,
       additionalEnvs: [
-        { key: 'FOO', value: '1' },
-        { key: 'FOO', value: '2' },
+        { id: '1', key: 'FOO', value: '1' },
+        { id: '2', key: 'FOO', value: '2' },
       ],
     });
     expect(result.success).toBe(false);

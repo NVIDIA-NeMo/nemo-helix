@@ -73,8 +73,9 @@ export function sourceSupportsEngineChoice(source: WizardFormValues['source']): 
 }
 
 const additionalEnvRowSchema = z.object({
+  id: z.string(),
   key: z.string(),
-  value: z.string().optional(),
+  value: z.string(),
 });
 
 /**
@@ -220,7 +221,7 @@ export const defaultWizardValues = (): WizardFormValues => ({
 
 /** Build API `additional_envs` from form rows; omits blank keys and all-blank rows. */
 export function additionalEnvsFormToApi(
-  rows: WizardFormValues['additionalEnvs']
+  rows: readonly { key: string; value?: string }[]
 ): Record<string, string> | undefined {
   const out: Record<string, string> = {};
   for (const row of rows) {
