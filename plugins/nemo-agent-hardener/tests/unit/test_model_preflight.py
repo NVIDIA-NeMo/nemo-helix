@@ -252,7 +252,7 @@ def test_preflight_raises_model_unavailable_with_list(monkeypatch: pytest.Monkey
     )
     models = WarGameModels(analysis=ModelChoice(model="typo", base_url="https://x/v1"))
     with pytest.raises(AgentHardenerRunError) as exc:
-        run_module._preflight_models(models, sdk=None, workspace="default", default_key="k")
+        run_module._preflight_models(run_module._probed_groups(models), {None: "k"})
     assert exc.value.category == CATEGORY_MODEL_UNAVAILABLE
     assert "real/a" in str(exc.value)
 
@@ -270,7 +270,7 @@ def test_the_submit_probe_is_bounded_one_attempt_per_group_and_groups_at_once(
 
     monkeypatch.setattr(run_module, "validate_choice", probe)
     models = WarGameModels(attack=ModelChoice(model="a"), analysis=ModelChoice(model="b"))
-    run_module._preflight_models(models, sdk=None, workspace="default", default_key="k")
+    run_module._preflight_models(run_module._probed_groups(models), {None: "k"})
     assert retries == [0, 0]
 
 
@@ -282,7 +282,7 @@ def test_preflight_skips_default_only_groups(monkeypatch: pytest.MonkeyPatch) ->
         "validate_choice",
         lambda *a, **k: called.__setitem__("n", called["n"] + 1) or SimpleNamespace(ok=True),
     )
-    run_module._preflight_models(WarGameModels(), sdk=None, workspace="default", default_key="k")
+    run_module._preflight_models(run_module._probed_groups(WarGameModels()), {})
     assert called["n"] == 0
 
 

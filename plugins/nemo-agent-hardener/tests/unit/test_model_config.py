@@ -148,7 +148,7 @@ def test_preflight_probes_the_safety_group(monkeypatch: Any) -> None:
     models = WarGameModels(safety=ModelChoice(model="bad/model"))
 
     with pytest.raises(AgentHardenerRunError, match="safety model"):
-        run_module._preflight_models(models, sdk=None, workspace="default", default_key="k")
+        run_module._preflight_models(run_module._probed_groups(models), {None: "k"})
 
     assert probed == [("bad/model", SAFETY_DEFAULT_BASE_URL)]
 
@@ -162,13 +162,12 @@ def test_preflight_probes_safety_where_the_judge_will_go(monkeypatch: Any) -> No
         return SimpleNamespace(ok=True)
 
     monkeypatch.setattr(run_module, "validate_choice", _validate)
-    monkeypatch.setattr(run_module._common, "_resolve_secret", lambda _sdk, name, _ws: f"value-of-{name}")
     models = WarGameModels(
         analysis=ModelChoice(base_url="http://10.0.0.9/v1", api_key_secret="analysis-key"),
         safety=ModelChoice(model="guard/model"),
     )
 
-    run_module._preflight_models(models, sdk=None, workspace="default", default_key="k")
+    run_module._preflight_models(run_module._probed_groups(models), {"analysis-key": "value-of-analysis-key"})
 
     assert ("guard/model", "http://10.0.0.9/v1", "value-of-analysis-key") in probed
 
@@ -186,7 +185,7 @@ def test_preflight_checks_the_built_in_judge_when_only_its_endpoint_is_set(monke
     monkeypatch.setattr(run_module, "validate_choice", _validate)
     models = WarGameModels(safety=ModelChoice(base_url="http://10.0.0.5/v1"))
 
-    run_module._preflight_models(models, sdk=None, workspace="default", default_key="k")
+    run_module._preflight_models(run_module._probed_groups(models), {None: "k"})
 
     assert probed == [(SAFETY_DEFAULT_MODEL, "http://10.0.0.5/v1")]
 

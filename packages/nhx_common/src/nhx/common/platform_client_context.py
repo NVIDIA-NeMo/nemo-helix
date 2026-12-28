@@ -323,7 +323,11 @@ def current_principal_auth_headers() -> dict[str, str]:
         if auth_client.bearer_token:
             return {AUTHORIZATION_HEADER: f"Bearer {auth_client.bearer_token}"}
         return {}
-    return auth_client.principal.get_headers()
+    headers = auth_client.principal.get_headers()
+    # Principal identity alone loses the restrictions on the original request.
+    if auth_client.config.enabled and auth_client.scopes:
+        headers["X-NHX-Scopes"] = " ".join(auth_client.scopes)
+    return headers
 
 
 def _has_authorization_header(headers: Mapping[str, str]) -> bool:
