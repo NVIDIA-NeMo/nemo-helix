@@ -165,8 +165,6 @@ def gym_runtime_target(
     # cannot re-derive it, because none of those variables are set here.
     plan = sandbox_plan_from_environment()
     if plan is not None:
-        if target.gateway_model is not None:
-            raise SandboxUnavailableError("`gateway_model` is not yet supported for sandboxed Gym execution")
         return SessionBackedGymRunner(
             target=target,
             plan=plan,

@@ -27,7 +27,8 @@ from nemo_evals.cli import EvaluatorPluginCLI
 from nemo_evals.config import EvaluatorConfig
 from nemo_evals.filesets import FilesetRef
 from nemo_evals.gateway.policy import ModelAccess, ModelPolicy
-from nemo_evals.jobs import agent_evaluate, run_outcome
+from nemo_evals.gateway.tokens import TrialClaims
+from nemo_evals.jobs import agent_evaluate, gateway_models, run_outcome
 from nemo_evals.jobs.agent_compiler import _environment
 from nemo_evals.jobs.agent_evaluate import (
     AGENT_BUNDLE_DIR,
@@ -55,7 +56,6 @@ from nemo_evals.jobs.agent_spec import (
     Target,
 )
 from nemo_evals.jobs.attempt_tasks import TASKS_DIGEST_KEY, TASKS_FROM_ATTEMPT, TASKS_FROM_KEY, frozen_tasks_digest
-from nemo_evals.jobs.gateway_agents import GATEWAY_PLACEHOLDER_KEY
 from nemo_evals.jobs.gateway_models import TrialRoute
 from nemo_evals.jobs.gym_credentials import GymGatewayAccess
 from nemo_evals.jobs.gym_sandbox import (
@@ -81,6 +81,7 @@ from nemo_helix_plugin.client import auth_proxy_server
 from nemo_helix_plugin.client.auth import StaticToken
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
 from nemo_helix_plugin.client.errors import InternalServerError, NemoResponseValidationError, NemoTransportError
+from nemo_helix_plugin.client.oidc import decode_jwt_claims
 from nemo_helix_plugin.commands import add_job_commands
 from nemo_helix_plugin.files.types import FilesetPurpose
 from nemo_helix_plugin.intake.client import AsyncIntakeClient
@@ -681,6 +682,9 @@ def test_a_gym_gateway_model_job_resolves_its_runner_while_its_key_is_live(
     mocker.patch(
         "nemo_evals.jobs.gym_credentials.discover_nhx_config", return_value=SimpleNamespace(auth_enabled=False)
     )
+    mocker.patch.object(
+        gateway_models, "check_trial_route", return_value=TrialRoute(closed_book=False, records_calls=False)
+    )
     seen: dict[str, Any] = {}
 
     def on_resolve(kwargs: dict[str, Any]) -> None:
@@ -692,7 +696,10 @@ def test_a_gym_gateway_model_job_resolves_its_runner_while_its_key_is_live(
 
     gateway = seen["gateway"]
     assert isinstance(gateway, GymGatewayAccess)
-    assert seen["key"] == GATEWAY_PLACEHOLDER_KEY
+    claims = TrialClaims.from_token_claims(decode_jwt_claims(seen["key"]))
+    assert claims is not None
+    assert claims.models == ("ws/my-model",)
+    assert claims.model_access is ModelAccess.OPEN
     assert gateway.api_key_env not in os.environ
 
 
@@ -3302,7 +3309,7 @@ def test_a_trials_policy_is_closed_exactly_when_the_run_is_labelled_closed_book(
 ) -> None:
     """Closed-book is the run's choice: the same closed-book capable models serve open runs too."""
     monkeypatch.setattr(
-        agent_evaluate, "check_trial_route", lambda _client, model: TrialRoute(closed_book=True, records_calls=True)
+        gateway_models, "check_trial_route", lambda _client, model: TrialRoute(closed_book=True, records_calls=True)
     )
 
     issuer = _issuer(_registered_target(closed_book=closed_book))
@@ -3318,7 +3325,7 @@ def test_a_closed_book_run_that_can_reach_a_model_that_cant_keep_it_closed_is_re
 ) -> None:
     capable = {"ws/cb": True, "ws/cb-harness": False}
     monkeypatch.setattr(
-        agent_evaluate,
+        gateway_models,
         "check_trial_route",
         lambda _client, model: TrialRoute(closed_book=capable[model.root], records_calls=True),
     )
@@ -3331,7 +3338,7 @@ def test_a_trial_may_also_call_the_models_its_routers_call_back(monkeypatch: pyt
     """A router behind a listed VirtualModel calls its targets as the trial, so the trial's list must include them."""
     callbacks = {"ws/cb": ("ws/strong", "ws/judge")}
     monkeypatch.setattr(
-        agent_evaluate,
+        gateway_models,
         "check_trial_route",
         lambda _client, model: TrialRoute(
             closed_book=True, records_calls=True, routes_to=callbacks.get(model.root, ())
@@ -3347,7 +3354,7 @@ def test_a_trial_may_call_what_its_routers_routers_call_back_too(monkeypatch: py
     """The submit check follows routers through any depth; the trial's list must reach as far, or its calls are refused."""
     callbacks = {"ws/cb": ("ws/router",), "ws/router": ("ws/strong", "ws/cb")}
     monkeypatch.setattr(
-        agent_evaluate,
+        gateway_models,
         "check_trial_route",
         lambda _client, model: TrialRoute(
             closed_book=True, records_calls=True, routes_to=callbacks.get(model.root, ())
@@ -3432,7 +3439,7 @@ def test_a_registered_agents_traces_are_superseded_only_when_the_gateway_records
 ) -> None:
     """A superseded trace stops counting usage the gateway reports, so a call the gateway never saw would be lost."""
     monkeypatch.setattr(
-        agent_evaluate,
+        gateway_models,
         "check_trial_route",
         lambda _client, model: TrialRoute(closed_book=False, records_calls=model.root in recording),
     )
@@ -3462,7 +3469,7 @@ def test_trials_of_an_agent_whose_models_cannot_all_be_named_get_an_open_policy_
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setattr(
-        agent_evaluate,
+        gateway_models,
         "check_trial_route",
         lambda *_: TrialRoute(closed_book=True, records_calls=True),
     )

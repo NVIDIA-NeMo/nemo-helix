@@ -13,27 +13,34 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
+from nemo_evals.gateway.keys import ACCESS_KEY_SCOPE
+from nemo_evals.gateway.policy import ModelAccess, ModelPolicy
+from nemo_evals.gateway.tokens import TOKEN_LIFETIME_SEC, TrialClaims
+from nemo_evals.intake.mapping import session_id_for
 from nemo_evals.jobs import gym_submission
 from nemo_evals.jobs.agent_compiler import _sandbox_plan
 from nemo_evals.jobs.agent_spec import GYM_POLICY_HYDRA_KEYS, GymAgentSource, GymRunnerTarget, RegisteredAgentSource
-from nemo_evals.jobs.gateway_agents import GATEWAY_PLACEHOLDER_KEY
-from nemo_evals.jobs.gateway_models import check_gateway_model, gateway_model_openai_route
-from nemo_evals.jobs.gym_credentials import (
-    ACCESS_KEY_SCOPE,
-    API_KEY_ENV_PREFIX,
-    KEY_LIFETIME_MARGIN_SEC,
-    UNBOUNDED_RUN_KEY_LIFETIME_SEC,
-    GymGatewayAccess,
-    colocated_gym_gateway_origin,
-    gym_gateway_access,
-    gym_policy_params_for_gateway_model,
-    key_lifetime_seconds,
+from nemo_evals.jobs.gateway_models import (
+    check_gateway_model,
+    colocated_gateway_origin,
+    gateway_model_openai_route,
 )
-from nemo_evals.jobs.gym_sandbox import SandboxUnavailableError
+from nemo_evals.jobs.gym_credentials import (
+    API_KEY_ENV_PREFIX,
+    GYM_JOB_TRIAL,
+    GymGatewayAccess,
+    colocated_gym_gateway,
+    gym_gateway_key,
+    gym_job_claims,
+    gym_policy_params_for_gateway_model,
+)
 from nemo_helix_plugin.auth import is_service_identity_id
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
+from nemo_helix_plugin.client.errors import NotFoundError
+from nemo_helix_plugin.client.oidc import decode_jwt_claims
 from nemo_helix_plugin.job_context import JobContext, StoragePaths
 from nemo_helix_plugin.jobs.exceptions import HelixJobCompilationError
+from nemo_helix_plugin.virtual_models.client import AsyncVirtualModelsClient
 from nhx_evals_sdk.agent_eval.runtimes.gym import GymRuntimeConfig
 from nhx_evals_sdk.values import ModelRef
 
@@ -43,6 +50,13 @@ _GATEWAY_MODELS = "nemo_evals.jobs.gateway_models"
 _GATEWAY_MODEL = ModelRef("ws/my-model")
 _ORIGIN = "http://nemo-helix-api:8080"
 _ACCESS = GymGatewayAccess(origin=_ORIGIN, api_key_env=f"{API_KEY_ENV_PREFIX}test")
+_CLAIMS = gym_job_claims(
+    run_id="run-1",
+    intake_workspace="ws",
+    job_attempt_id="attempt-1",
+    evaluation=None,
+    policy=ModelPolicy(model_access=ModelAccess.OPEN, models=("ws/my-model",)),
+)
 
 
 def _gym_target(**overrides: object) -> GymRunnerTarget:
@@ -66,19 +80,32 @@ def _api_key_envs() -> set[str]:
     return {name for name in os.environ if name.startswith(API_KEY_ENV_PREFIX)}
 
 
-@pytest.fixture
-def nemo_client() -> MagicMock:
-    client = MagicMock(spec=NemoClient)
-    client.base_url = _ORIGIN
-    return client
+def _virtual_models(answer: object) -> MagicMock:
+    """A VirtualModels client whose lookup returns a VirtualModel shaped like ``answer``, or raises it."""
+    virtual_models = MagicMock()
+    if isinstance(answer, BaseException):
+        virtual_models.get_virtual_model = AsyncMock(side_effect=answer)
+    else:
+        virtual_models.get_virtual_model = AsyncMock(return_value=MagicMock(data=MagicMock(return_value=answer)))
+    return virtual_models
 
 
 @pytest.fixture
-def resolver() -> Generator[MagicMock]:
+def virtual_model() -> dict[str, object]:
+    """What the gateway model's VirtualModel lookup answers; a test may replace ``answer``."""
+    return {"answer": SimpleNamespace(default_model_entity="ws/my-model")}
+
+
+@pytest.fixture
+def resolver(virtual_model: dict[str, object]) -> Generator[MagicMock]:
     resolver = MagicMock()
     resolver.resolve_model = AsyncMock()
+
+    def client_from_platform(_sdk: object, client_cls: type) -> MagicMock:
+        return _virtual_models(virtual_model["answer"]) if client_cls is AsyncVirtualModelsClient else MagicMock()
+
     with (
-        patch(f"{_GATEWAY_MODELS}.client_from_platform", return_value=MagicMock()),
+        patch(f"{_GATEWAY_MODELS}.client_from_platform", side_effect=client_from_platform),
         patch(f"{_GATEWAY_MODELS}.HelixMetricModelResolver", return_value=resolver),
     ):
         yield resolver
@@ -133,16 +160,6 @@ def test_sandbox_plan_rejects_gateway_model_as_a_compilation_error() -> None:
         _sandbox_plan(spec, profile="default")
 
 
-def test_sandboxed_runtime_refuses_gateway_model(tmp_path: Path) -> None:
-    with (
-        patch.object(gym_submission, "sandbox_plan_from_environment", return_value=MagicMock()),
-        pytest.raises(SandboxUnavailableError, match="gateway_model"),
-    ):
-        gym_submission.gym_runtime_target(
-            _gym_target(gateway_model=_GATEWAY_MODEL), _job_context(tmp_path), gateway=_ACCESS
-        )
-
-
 @pytest.mark.asyncio
 async def test_check_gateway_model_gym_requires_access_keys_when_auth_enabled() -> None:
     with _platform_auth(keys_enabled=False), pytest.raises(ValueError, match="auth.access_keys.enabled"):
@@ -182,6 +199,40 @@ async def test_check_gateway_model_gym_allows_auth_disabled(resolver: MagicMock)
     resolver.resolve_model.assert_awaited_once_with(_GATEWAY_MODEL)
 
 
+@pytest.mark.asyncio
+async def test_check_gateway_model_gym_refuses_an_adapter(resolver: MagicMock) -> None:
+    """A key limited to listed VirtualModels can't call an adapter, so the job would fail on its first call."""
+    target = _gym_target(gateway_model=ModelRef("ws/base&adapters/ws/lora"))
+    with (
+        patch(f"{_GATEWAY_MODELS}.platform_auth_enabled", return_value=False),
+        pytest.raises(ValueError, match="can't name a LoRA adapter"),
+    ):
+        await check_gateway_model(target, async_sdk=MagicMock(), authorize=None)
+    resolver.resolve_model.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_check_gateway_model_gym_refuses_a_virtual_model_that_pins_no_model(
+    resolver: MagicMock, virtual_model: dict[str, object]
+) -> None:
+    virtual_model["answer"] = SimpleNamespace(default_model_entity=None)
+    with (
+        patch(f"{_GATEWAY_MODELS}.platform_auth_enabled", return_value=False),
+        pytest.raises(ValueError, match="sets no `default_model_entity`"),
+    ):
+        await check_gateway_model(_gym_target(gateway_model=_GATEWAY_MODEL), async_sdk=MagicMock(), authorize=None)
+
+
+@pytest.mark.asyncio
+async def test_check_gateway_model_gym_leaves_a_virtual_model_not_found_yet_to_the_gateway(
+    resolver: MagicMock, virtual_model: dict[str, object]
+) -> None:
+    virtual_model["answer"] = NotFoundError(httpx.Response(404))
+    with patch(f"{_GATEWAY_MODELS}.platform_auth_enabled", return_value=False):
+        await check_gateway_model(_gym_target(gateway_model=_GATEWAY_MODEL), async_sdk=MagicMock(), authorize=None)
+    resolver.resolve_model.assert_awaited_once_with(_GATEWAY_MODEL)
+
+
 @pytest.mark.parametrize(
     ("principal", "expected"),
     [
@@ -195,15 +246,15 @@ def test_is_service_identity_id(principal: str, expected: bool) -> None:
     assert is_service_identity_id(principal) is expected
 
 
-def test_colocated_gym_gateway_origin_prefers_internal_and_preserves_localhost(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_colocated_gateway_origin_prefers_internal_and_preserves_localhost(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("NEMO_INTERNAL_BASE_URL", raising=False)
     monkeypatch.delenv("NHX_INTERNAL_BASE_URL", raising=False)
     client = MagicMock(spec=NemoClient)
     client.base_url = "http://localhost:8080/"
-    assert colocated_gym_gateway_origin(client) == "http://localhost:8080"
+    assert colocated_gateway_origin(client) == "http://localhost:8080"
 
     monkeypatch.setenv("NHX_INTERNAL_BASE_URL", f"{_ORIGIN}/")
-    assert colocated_gym_gateway_origin(client) == _ORIGIN
+    assert colocated_gateway_origin(client) == _ORIGIN
 
 
 @pytest.mark.parametrize(
@@ -225,12 +276,6 @@ def test_gateway_model_openai_route_and_gym_policy_params(model: str, route: str
         "policy_model_name": model_name,
         "policy_api_key": f"${{oc.env:{_ACCESS.api_key_env}}}",
     }
-
-
-def test_key_lifetime_covers_bounded_run_and_defaults_for_unbounded_run() -> None:
-    bounded = _gym_target(startup_timeout_s=600, collection_timeout_s=1800.5, shutdown_grace_s=30)
-    assert key_lifetime_seconds(bounded) == 600 + 1801 + 60 + KEY_LIFETIME_MARGIN_SEC
-    assert key_lifetime_seconds(_gym_target()) == UNBOUNDED_RUN_KEY_LIFETIME_SEC
 
 
 def _colocated_runtime_config(
@@ -259,46 +304,8 @@ def test_gym_runtime_target_requires_gateway_access_for_gateway_model(tmp_path: 
         _colocated_runtime_config(_gym_target(gateway_model=_GATEWAY_MODEL), tmp_path, gateway=None)
 
 
-def test_gym_gateway_access_auth_disabled_uses_placeholder(nemo_client: MagicMock) -> None:
-    with _auth(enabled=False), patch(f"{_CREDENTIALS}._create_key_sync") as create_mock:
-        with gym_gateway_access(nemo_client, _gym_target(), run_id="run-1") as access:
-            assert access.origin == _ORIGIN
-            assert os.environ[access.api_key_env] == GATEWAY_PLACEHOLDER_KEY
-        assert access.api_key_env not in os.environ
-        create_mock.assert_not_called()
-
-
-def test_gym_gateway_access_uses_a_distinct_variable_per_job(nemo_client: MagicMock) -> None:
-    with (
-        _auth(enabled=False),
-        gym_gateway_access(nemo_client, _gym_target(), run_id="run-1") as first,
-        gym_gateway_access(nemo_client, _gym_target(), run_id="run-2") as second,
-    ):
-        assert first.api_key_env != second.api_key_env
-        assert {first.api_key_env, second.api_key_env} <= _api_key_envs()
-    assert not _api_key_envs()
-
-
-def test_gym_gateway_access_mints_and_revokes(nemo_client: MagicMock) -> None:
-    target = _gym_target(collection_timeout_s=600)
-    with (
-        _auth(enabled=True),
-        patch(f"{_CREDENTIALS}._create_key_sync", return_value=("jti-1", "tok-1")) as create_mock,
-        patch(f"{_CREDENTIALS}._revoke_key_sync") as revoke_mock,
-    ):
-        with gym_gateway_access(nemo_client, target, run_id="run-1") as access:
-            assert os.environ[access.api_key_env] == "tok-1"
-        assert access.api_key_env not in os.environ
-        body = create_mock.call_args.args[1]
-        assert body.scope == [ACCESS_KEY_SCOPE]
-        assert body.expires_in_seconds == key_lifetime_seconds(target)
-        revoke_mock.assert_called_once_with(nemo_client, "jti-1")
-
-
-def test_gym_gateway_access_async_client_mints_and_revokes_over_http() -> None:
-    seen: list[httpx.Request] = []
-
-    def platform(request: httpx.Request) -> httpx.Response:
+def _platform(seen: list[httpx.Request], *, revoke_status: int = 200) -> httpx.MockTransport:
+    def answer(request: httpx.Request) -> httpx.Response:
         seen.append(request)
         if request.method == "POST" and request.url.path == _ACCESS_KEYS:
             return httpx.Response(
@@ -316,35 +323,74 @@ def test_gym_gateway_access_async_client_mints_and_revokes_over_http() -> None:
                 },
             )
         if request.method == "DELETE" and request.url.path == f"{_ACCESS_KEYS}/ak_1":
-            return httpx.Response(200, json={"jti": "ak_1", "revoked": True})
+            return httpx.Response(revoke_status, json={"jti": "ak_1", "revoked": revoke_status == 200})
         return httpx.Response(500, json={"detail": "unexpected"})
 
+    return httpx.MockTransport(answer)
+
+
+def _over(transport: httpx.MockTransport) -> AbstractContextManager[object]:
+    return patch(
+        f"{_CREDENTIALS}.loop_local_http_client",
+        side_effect=lambda _client, **_: httpx.AsyncClient(transport=transport),
+    )
+
+
+def test_gym_job_claims_name_the_jobs_session_and_its_models() -> None:
+    assert _CLAIMS.session == session_id_for("run-1", GYM_JOB_TRIAL)
+    assert _CLAIMS.intake_workspace == "ws"
+    assert _CLAIMS.job_attempt_id == "attempt-1"
+    assert _CLAIMS.model_access is ModelAccess.OPEN
+    assert _CLAIMS.models == ("ws/my-model",)
+
+
+def test_gym_gateway_key_with_auth_off_is_an_unsigned_token_with_the_jobs_claims() -> None:
+    """The gateway holds an auth-off call to a recording VirtualModel to the claims; a bare placeholder gets a 401."""
+    seen: list[httpx.Request] = []
     client = AsyncNemoClient(base_url="http://platform.test")
-    with (
-        _auth(enabled=True),
-        patch(
-            f"{_CREDENTIALS}._loop_local_http_client",
-            side_effect=lambda _client: httpx.AsyncClient(transport=httpx.MockTransport(platform)),
-        ),
-    ):
-        with gym_gateway_access(client, _gym_target(), run_id="run-3") as access:
-            assert os.environ[access.api_key_env] == "minted-token"
-    assert access.api_key_env not in os.environ
+    with _auth(enabled=False), _over(_platform(seen)), gym_gateway_key(client, _CLAIMS, run_id="run-1") as token:
+        assert TrialClaims.from_token_claims(decode_jwt_claims(token)) == _CLAIMS
+    assert seen == []
+
+
+def test_gym_gateway_key_mints_a_key_with_the_jobs_claims_and_revokes_it() -> None:
+    seen: list[httpx.Request] = []
+    client = AsyncNemoClient(base_url="http://platform.test")
+    with _auth(enabled=True), _over(_platform(seen)), gym_gateway_key(client, _CLAIMS, run_id="run-3") as token:
+        assert token == "minted-token"
     minted = json.loads(seen[0].content)
     assert minted["scope"] == [ACCESS_KEY_SCOPE]
     assert minted["name"] == "nemo-evals-gym run-3"
-    assert minted["expires_in_seconds"] == UNBOUNDED_RUN_KEY_LIFETIME_SEC
+    assert minted["expires_in_seconds"] == TOKEN_LIFETIME_SEC
+    assert minted["service_attributes"] == _CLAIMS.service_attributes()
     assert [(r.method, r.url.path) for r in seen] == [("POST", _ACCESS_KEYS), ("DELETE", f"{_ACCESS_KEYS}/ak_1")]
 
 
-def test_gym_gateway_access_cleans_up_on_sigterm_when_revoke_fails(nemo_client: MagicMock) -> None:
+def test_gym_gateway_key_revokes_on_sigterm_and_survives_a_failed_revoke() -> None:
+    seen: list[httpx.Request] = []
+    client = AsyncNemoClient(base_url="http://platform.test")
     with (
         _auth(enabled=True),
-        patch(f"{_CREDENTIALS}._create_key_sync", return_value=("jti-2", "tok-2")),
-        patch(f"{_CREDENTIALS}._revoke_key_sync", side_effect=RuntimeError("network down")) as revoke_mock,
+        _over(_platform(seen, revoke_status=503)),
         pytest.raises(SystemExit),
-        gym_gateway_access(nemo_client, _gym_target(), run_id="run-2"),
+        gym_gateway_key(client, _CLAIMS, run_id="run-2"),
     ):
         raise SystemExit(143)
+    assert [(r.method, r.url.path) for r in seen] == [("POST", _ACCESS_KEYS), ("DELETE", f"{_ACCESS_KEYS}/ak_1")]
+
+
+def test_colocated_gym_gateway_exposes_the_token_in_a_variable_per_job() -> None:
+    with (
+        colocated_gym_gateway("tok-1", origin=_ORIGIN) as first,
+        colocated_gym_gateway("tok-2", origin=_ORIGIN) as second,
+    ):
+        assert first.origin == _ORIGIN
+        assert first.api_key_env != second.api_key_env
+        assert (os.environ[first.api_key_env], os.environ[second.api_key_env]) == ("tok-1", "tok-2")
     assert not _api_key_envs()
-    revoke_mock.assert_called_once_with(nemo_client, "jti-2")
+
+
+def test_colocated_gym_gateway_removes_the_token_when_the_job_fails() -> None:
+    with pytest.raises(RuntimeError), colocated_gym_gateway("tok-1", origin=_ORIGIN):
+        raise RuntimeError("gym failed")
+    assert not _api_key_envs()

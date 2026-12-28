@@ -8,7 +8,7 @@ from __future__ import annotations
 import ipaddress
 import logging
 import os
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any, NamedTuple
 from urllib.parse import urlsplit, urlunsplit
 
@@ -28,6 +28,7 @@ from nemo_agents_plugin.utils import get_base_url, get_internal_base_url
 from nemo_evals.gateway.middleware.closed_book import MIDDLEWARE_NAME as CLOSED_BOOK_MIDDLEWARE
 from nemo_evals.gateway.middleware.closed_book import ends_closed_book
 from nemo_evals.gateway.middleware.trial_recording import MIDDLEWARE_NAME, TrialRecordingConfig
+from nemo_evals.gateway.policy import ModelAccess, ModelPolicy
 from nemo_evals.jobs.agent_spec import (
     GymRunnerTarget,
     HarborRunnerTarget,
@@ -77,11 +78,17 @@ async def check_gateway_model(
 
     Raises:
         ValueError: No model or VirtualModel has the name, or platform auth is on and the target cannot
-            authenticate to the gateway.
+            authenticate to the gateway. For Gym, also an adapter, or a VirtualModel that pins no model.
     """
     if isinstance(target, GymRunnerTarget):
         if target.gateway_model is None:
             return
+        if split_adapter_ref(target.gateway_model.root)[1] is not None:
+            raise ValueError(
+                f"a Gym `gateway_model` can't name a LoRA adapter ({target.gateway_model.root}): the job's gateway key "
+                "may call only the VirtualModels it lists, and the gateway refuses an adapter requested through one. "
+                "To evaluate an adapter, set `policy_*` in `hydra_params` and the key in `env_secrets` instead"
+            )
         if platform_auth_enabled():
             if not platform_access_keys_enabled():
                 raise ValueError(
@@ -101,6 +108,7 @@ async def check_gateway_model(
             raise ValueError("resolving a gateway model requires a platform client")
         models_client = client_from_platform(async_sdk, AsyncModelsClient)
         await HelixMetricModelResolver(models_client, authorize=authorize).resolve_model(target.gateway_model)
+        await _require_pinned_virtual_model(target.gateway_model, async_sdk=async_sdk, authorize=authorize)
         return
     if not isinstance(target, HarborRunnerTarget) or target.gateway_model is None:
         return
@@ -168,6 +176,12 @@ def agent_gateway_origin(*, sandboxed: bool, agent_channel: Sequence[str] = ()) 
         )
     netloc = name if origin.port is None else f"{name}:{origin.port}"
     return urlunsplit(origin._replace(netloc=netloc))
+
+
+def colocated_gateway_origin(platform_client: NemoClient | AsyncNemoClient) -> str:
+    """The platform origin a process running inside the job, such as a colocated Gym subprocess, reaches."""
+    internal = get_internal_base_url()
+    return (internal or str(platform_client.base_url)).rstrip("/")
 
 
 def gateway_model_openai_route(model: ModelRef, *, origin: str) -> tuple[str, str]:
@@ -436,6 +450,32 @@ async def _require_closed_book_model(
     return list(routes_to(virtual_model))
 
 
+async def _require_pinned_virtual_model(
+    model: ModelRef, *, async_sdk: AsyncHelixClient, authorize: SourceReadAuthorizer | None
+) -> None:
+    """Refuse ``model`` when its VirtualModel lets the caller name the model it serves.
+
+    A key limited to listed VirtualModels may call only pinned ones; the gateway refuses the rest. A model's own
+    autoprovisioned VirtualModel is pinned. One not found yet is left to the gateway, as its model already resolved.
+    """
+    workspace, name = parse_workspace_name_ref(model.root, label="Gateway model")
+    await authorize_source_read(authorize, "virtual_model", workspace, name)
+    try:
+        virtual_model = (
+            await client_from_platform(async_sdk, AsyncVirtualModelsClient).get_virtual_model(
+                name=name, workspace=workspace
+            )
+        ).data()
+    except NotFoundError:
+        return
+    if not virtual_model.default_model_entity:
+        raise ValueError(
+            f"a Gym `gateway_model` must be a VirtualModel that pins its model, and {model.root} sets no "
+            "`default_model_entity`: the job's gateway key may call only pinned VirtualModels. Set its "
+            "`default_model_entity`, or name a model whose own route serves it"
+        )
+
+
 def gateway_model_id(model: ModelRef) -> str:
     """``workspace/name`` of the model a gateway model reference names, as the gateway identifies it; an adapter's base."""
     workspace, name = parse_workspace_name_ref(split_adapter_ref(model.root)[0], label="Gateway model")
@@ -581,3 +621,81 @@ def check_trial_route(client: NemoClient | AsyncNemoClient, gateway_model: Model
         records_calls=any(call.name == MIDDLEWARE_NAME for call in virtual_model.response_middleware),
         routes_to=routes_to(virtual_model),
     )
+
+
+class GatewayModelPolicy(NamedTuple):
+    """The model policy an evals credential carries, and whether the gateway records every call it allows."""
+
+    policy: ModelPolicy
+    records_calls: bool
+
+
+def gateway_model_policy(
+    client: NemoClient | AsyncNemoClient,
+    primary: ModelRef,
+    models: list[ModelRef] | None,
+    *,
+    closed: bool,
+    calls_only_gateway: bool = True,
+) -> GatewayModelPolicy:
+    """The policy of a credential whose caller calls ``models`` through the gateway, ``primary`` among them.
+
+    The policy allows ``models`` and every VirtualModel their routers call back through the gateway, or any model when
+    ``models`` is ``None`` because they can't all be named. ``calls_only_gateway`` is whether the caller makes no model
+    call outside the gateway, which recording every call also needs.
+
+    Raises:
+        ValueError: ``closed`` and the reachable models can't all be named or held closed-book.
+    """
+    routes = {primary.root: check_trial_route(client, primary)}
+
+    def route_of(model: ModelRef) -> TrialRoute:
+        if model.root not in routes:
+            routes[model.root] = check_trial_route(client, model)
+        return routes[model.root]
+
+    reachable = _with_routed_models(models, route_of) if models is not None else None
+    if closed:
+        _require_closed_book_capable(reachable, route_of)
+    return GatewayModelPolicy(
+        policy=ModelPolicy(
+            model_access=ModelAccess.CLOSED if closed else ModelAccess.OPEN,
+            models=tuple(gateway_model_id(model) for model in reachable) if reachable is not None else None,
+        ),
+        records_calls=(
+            reachable is not None and calls_only_gateway and all(route_of(model).records_calls for model in reachable)
+        ),
+    )
+
+
+def _with_routed_models(models: list[ModelRef], route_of: Callable[[ModelRef], TrialRoute]) -> list[ModelRef]:
+    """``models``, then every VirtualModel their routers call back through the gateway, through any depth, each once."""
+    reachable = list(models)
+    seen = {model.root for model in reachable}
+    pending = list(reachable)
+    while pending:
+        for routed in route_of(pending.pop(0)).routes_to:
+            if routed not in seen:
+                seen.add(routed)
+                reachable.append(ModelRef(routed))
+                pending.append(ModelRef(routed))
+    return reachable
+
+
+def _require_closed_book_capable(reachable: list[ModelRef] | None, route_of: Callable[[ModelRef], TrialRoute]) -> None:
+    """Refuse a closed-book run whose trials could reach a VirtualModel that can't keep them closed-book.
+
+    Raises:
+        ValueError: The agent's models can't all be named, or one it can reach isn't closed-book capable.
+    """
+    if reachable is None:
+        raise ValueError(
+            "closed_book: the agent's config names a gateway model evals can't read, so the run can't be held "
+            "closed-book"
+        )
+    open_models = [model.root for model in reachable if not route_of(model).closed_book]
+    if open_models:
+        raise ValueError(
+            f"closed_book: {', '.join(open_models)} can't keep trials closed-book; end each one's "
+            f"request_middleware with {CLOSED_BOOK_MIDDLEWARE}"
+        )

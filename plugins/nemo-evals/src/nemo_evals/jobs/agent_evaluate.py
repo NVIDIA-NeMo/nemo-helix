@@ -21,8 +21,8 @@ import logging
 import os
 import shutil
 import uuid
-from collections.abc import Callable, Mapping, Sequence
-from contextlib import nullcontext
+from collections.abc import Callable, Generator, Mapping, Sequence
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -36,8 +36,6 @@ from nemo_agents_plugin.jobs.gateway_proxy import (
 )
 from nemo_evals.api.schemas import TaskRef, TasksetRef
 from nemo_evals.config import EvaluatorConfig, get_config
-from nemo_evals.gateway.middleware.closed_book import MIDDLEWARE_NAME as CLOSED_BOOK_MIDDLEWARE
-from nemo_evals.gateway.policy import ModelAccess, ModelPolicy
 from nemo_evals.harbor.resolution import map_with_limited_concurrency
 from nemo_evals.harbor.trial_credentials import TrialCredentialIssuer, gateway_job_scope
 from nemo_evals.harbor.trial_progress import TrialProgressReporter
@@ -77,24 +75,28 @@ from nemo_evals.jobs.attempt_tasks import (
 from nemo_evals.jobs.environment_stage import ENVIRONMENT_STORAGE_DIR
 from nemo_evals.jobs.fileset_tasks import authorize_snapshot_publish, load_task_inputs, publish_snapshot
 from nemo_evals.jobs.gateway_models import (
-    TrialRoute,
     add_gateway_key_placeholder,
     agent_gateway_origin,
     calls_only_gateway_models,
     check_gateway_model,
-    check_trial_route,
     closed_book_run,
+    colocated_gateway_origin,
     fabric_gateway_key_envs,
     fabric_gateway_models,
     fabric_gateway_route,
-    gateway_model_id,
+    gateway_model_policy,
     point_agent_at_gateway_model,
     rebase_registered_agent_config,
     require_closed_book_route,
     sandbox_agent_channel,
     trust_the_gateway_ca,
 )
-from nemo_evals.jobs.gym_credentials import GymGatewayAccess, gym_gateway_access
+from nemo_evals.jobs.gym_credentials import (
+    GymGatewayAccess,
+    colocated_gym_gateway,
+    gym_gateway_key,
+    gym_job_claims,
+)
 from nemo_evals.jobs.gym_sandbox import (
     SandboxUnavailableError,
     has_staged_environment,
@@ -884,12 +886,10 @@ class _AgentEvalJobBase(NemoJob):
         run_id = self._run_id() or f"agent-eval-{datetime.now(UTC):%Y%m%d%H%M%S}-{uuid.uuid4().hex[:8]}"
         trial_issuer = _trial_credential_issuer(spec, ctx, platform_client, async_client, run_id)
         trial_counter = TrialCounter(status_details_writer(ctx, async_client))
-        gym_access = (
-            gym_gateway_access(platform_client, spec.target, run_id=run_id)
-            if isinstance(spec.target, GymRunnerTarget) and spec.target.gateway_model is not None
-            else nullcontext(None)
-        )
-        with proxy as fabric_gateway_origin, gym_access as gym_gateway:
+        with (
+            proxy as fabric_gateway_origin,
+            _gym_gateway(spec, ctx, platform_client, async_client, run_id) as gym_gateway,
+        ):
             target, prompt_template, params = self._resolve_target(
                 spec.target,
                 ctx,
@@ -1049,6 +1049,37 @@ class _AgentEvalJobBase(NemoJob):
         return reporter.job_scope()
 
 
+@contextmanager
+def _gym_gateway(
+    spec: AgentEvalSpec,
+    ctx: JobContext,
+    platform_client: NemoClient | AsyncNemoClient,
+    async_client: AsyncNemoClient | None,
+    run_id: str,
+) -> Generator[GymGatewayAccess | None]:
+    """A colocated Gym job's way to its ``gateway_model``, with a credential that ends with the job; else ``None``."""
+    target = spec.target
+    if not isinstance(target, GymRunnerTarget) or target.gateway_model is None:
+        yield None
+        return
+    if async_client is None:
+        raise ValueError("issuing a Gym job its gateway key requires a platform client")
+    access = gateway_model_policy(platform_client, target.gateway_model, [target.gateway_model], closed=False)
+    publication = spec.publication.intake if spec.publication is not None else None
+    claims = gym_job_claims(
+        run_id=run_id,
+        intake_workspace=ctx.workspace,
+        job_attempt_id=ctx.attempt_id,
+        evaluation=publication.evaluation_name if publication is not None else None,
+        policy=access.policy,
+    )
+    with (
+        gym_gateway_key(async_client, claims, run_id=run_id) as token,
+        colocated_gym_gateway(token, origin=colocated_gateway_origin(platform_client)) as gateway,
+    ):
+        yield gateway
+
+
 def _trial_credential_issuer(
     spec: AgentEvalSpec,
     ctx: JobContext,
@@ -1067,27 +1098,18 @@ def _trial_credential_issuer(
             )
         return None
     publication = spec.publication.intake if spec.publication is not None else None
-    route = check_trial_route(platform_client, gateway[0])
     models = _trial_models(spec.target, gateway[0])
     if models is None:
         logger.warning(
             "The agent's config names a gateway model evals can't read, so its trials' model calls aren't limited "
             "to the models it configures"
         )
-    routes = {gateway[0].root: route}
-
-    def route_of(model: ModelRef) -> TrialRoute:
-        if model.root not in routes:
-            routes[model.root] = check_trial_route(platform_client, model)
-        return routes[model.root]
-
-    reachable = _with_routed_models(models, route_of) if models is not None else None
-    if closed:
-        _require_closed_book_capable(reachable, route_of)
-    records_calls = (
-        reachable is not None
-        and calls_only_gateway_models(spec.target)
-        and all(route_of(model).records_calls for model in reachable)
+    access = gateway_model_policy(
+        platform_client,
+        gateway[0],
+        models,
+        closed=closed,
+        calls_only_gateway=calls_only_gateway_models(spec.target),
     )
     return TrialCredentialIssuer(
         async_client,
@@ -1095,45 +1117,9 @@ def _trial_credential_issuer(
         intake_workspace=ctx.workspace,
         evaluation_name=publication.evaluation_name if publication is not None else None,
         job_attempt_id=ctx.attempt_id,
-        policy=ModelPolicy(
-            model_access=ModelAccess.CLOSED if closed else ModelAccess.OPEN,
-            models=tuple(gateway_model_id(model) for model in reachable) if reachable is not None else None,
-        ),
-        records_calls=records_calls,
+        policy=access.policy,
+        records_calls=access.records_calls,
     )
-
-
-def _with_routed_models(models: list[ModelRef], route_of: Callable[[ModelRef], TrialRoute]) -> list[ModelRef]:
-    """``models``, then every VirtualModel their routers call back through the gateway, through any depth, each once."""
-    reachable = list(models)
-    seen = {model.root for model in reachable}
-    pending = list(reachable)
-    while pending:
-        for routed in route_of(pending.pop(0)).routes_to:
-            if routed not in seen:
-                seen.add(routed)
-                reachable.append(ModelRef(routed))
-                pending.append(ModelRef(routed))
-    return reachable
-
-
-def _require_closed_book_capable(reachable: list[ModelRef] | None, route_of: Callable[[ModelRef], TrialRoute]) -> None:
-    """Refuse a closed-book run whose trials could reach a VirtualModel that can't keep them closed-book.
-
-    Raises:
-        ValueError: The agent's models can't all be named, or one it can reach isn't closed-book capable.
-    """
-    if reachable is None:
-        raise ValueError(
-            "closed_book: the agent's config names a gateway model evals can't read, so the run can't be held "
-            "closed-book"
-        )
-    open_models = [model.root for model in reachable if not route_of(model).closed_book]
-    if open_models:
-        raise ValueError(
-            f"closed_book: {', '.join(open_models)} can't keep trials closed-book; end each one's "
-            f"request_middleware with {CLOSED_BOOK_MIDDLEWARE}"
-        )
 
 
 def _trial_models(target: Target | None, primary: ModelRef) -> list[ModelRef] | None:
