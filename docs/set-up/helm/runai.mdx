@@ -27,9 +27,11 @@ platformConfig:
 
 `cluster_local` serves `<name>.<namespace>.svc.cluster.local`, which the inference gateway uses. `external`
 also publishes the Knative wildcard domain (needs wildcard DNS and TLS). `authorization_type: authenticatedUsers`
-makes Run:ai require a token: the executor mints one with its service account, renews it in the secret
-`runai-token-<name>` in the deployment's workspace, and the model provider sends it as its API key.
-Direct callers of the external URL bring their own Run:ai token.
+makes Run:ai require a token: the executor mints one, renews it in the secret `runai-token-<name>` in the
+deployment's workspace, and the model provider sends it as its API key. Anyone who can read workspace secrets can
+read that token, so it comes from a second Run:ai application with no access rules, whose credentials are in the
+Secret `runai-inference-credentials` (`inference_credentials_secret`) next to the first. It can call authenticated
+endpoints but cannot manage the project. Direct callers of the external URL bring their own Run:ai token.
 The provider reaches the workload on its cluster-local `http://` Knative URL, so the token crosses the cluster
 network unencrypted unless your service mesh enforces mTLS (see the security model).
 

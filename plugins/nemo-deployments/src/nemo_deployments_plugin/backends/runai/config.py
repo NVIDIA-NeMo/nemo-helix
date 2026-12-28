@@ -18,6 +18,13 @@ class RunaiExecutorConfig(K8sExecutorConfig):
     credentials_secret: str = Field(
         default="runai-deployments-credentials", description="Secret with client-id/client-secret."
     )
+    inference_credentials_secret: str = Field(
+        default="runai-inference-credentials",
+        description=(
+            "Secret with client-id/client-secret of a Run:ai application that has no access rules. It mints the "
+            "tokens stored for `authenticatedUsers` callers, so readers of those tokens cannot manage the project."
+        ),
+    )
     verify: bool | str = Field(default=True, description="TLS verification, or a CA bundle path.")
     access: Literal["cluster_local", "external"] = Field(
         default="cluster_local", description="`external` adds the Knative URL."

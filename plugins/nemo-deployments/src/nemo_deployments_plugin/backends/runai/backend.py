@@ -7,6 +7,7 @@ import asyncio
 import base64
 import logging
 import time
+from functools import partial
 from typing import Any
 
 from nemo_deployments_plugin.backends import labels as lb
@@ -102,36 +103,51 @@ class RunaiDeploymentBackend(K8sDeploymentBackend):
         super().init()
         self._runai_config = RunaiExecutorConfig.model_validate(self._config)
         self._runai_client: RunaiClient | None = None
+        self._caller_client: RunaiClient | None = None
         self._project: m.Project | None = None
         self._written_tokens: dict[
             str, tuple[str, float]
         ] = {}  # token secret name -> (token, expiry on the monotonic clock)
 
     def shutdown(self) -> None:
-        if client := getattr(self, "_runai_client", None):
+        for client in (getattr(self, "_runai_client", None), getattr(self, "_caller_client", None)):
+            if client is None:
+                continue
             try:
                 asyncio.get_running_loop().create_task(client.aclose())
             except RuntimeError:
                 asyncio.run(client.aclose())
         super().shutdown()
 
-    async def _credentials(self) -> tuple[str, str]:
+    async def _credentials(self, secret_name: str) -> tuple[str, str]:
         cfg = self._runai_config
         secret = await asyncio.to_thread(
             self._clients.core_v1.read_namespaced_secret,
-            name=cfg.credentials_secret,
+            name=secret_name,
             namespace=cfg.effective_namespace,
             _request_timeout=self._clients.request_timeout,
         )
         data = {key: base64.b64decode(value).decode() for key, value in (secret.data or {}).items()}
         if not {"client-id", "client-secret"} <= data.keys():
-            raise RunaiConfigError(f"Secret '{cfg.credentials_secret}' needs keys client-id and client-secret")
+            raise RunaiConfigError(f"Secret '{secret_name}' needs keys client-id and client-secret")
         return data["client-id"], data["client-secret"]
 
     def _runai(self) -> RunaiClient:
         if self._runai_client is None:
-            self._runai_client = RunaiClient(self._runai_config.base_url, self._credentials, self._runai_config.verify)
+            cfg = self._runai_config
+            self._runai_client = RunaiClient(
+                cfg.base_url, partial(self._credentials, cfg.credentials_secret), cfg.verify
+            )
         return self._runai_client
+
+    def _caller(self) -> RunaiClient:
+        """Client for the role-less identity that mints caller tokens: they are readable from platform secrets."""
+        if self._caller_client is None:
+            cfg = self._runai_config
+            self._caller_client = RunaiClient(
+                cfg.base_url, partial(self._credentials, cfg.inference_credentials_secret), cfg.verify
+            )
+        return self._caller_client
 
     async def _find(self, workspace: str, name: str, namespace: str) -> tuple[RunaiClient, str, m.Workload | None]:
         """The client, project id and this deployment's workload (if any); never a foreign one of the same name."""
@@ -281,11 +297,11 @@ class RunaiDeploymentBackend(K8sDeploymentBackend):
             namespace = await self._runai_namespace(workspace, name)
             if namespace is None:
                 return await super().read_status(workspace=workspace, name=name)
-            runai, _, workload = await self._find(workspace, name, namespace)
+            _, _, workload = await self._find(workspace, name, namespace)
             token_required = self._runai_config.authorization_type == "authenticatedUsers"
             auth_secret = None
             if workload and workload.phase == "Running" and token_required:
-                auth_secret = await self._sync_token_secret(runai, workspace, name)
+                auth_secret = await self._sync_token_secret(self._caller(), workspace, name)
             ksvc = m.KnativeService()
             if workload:
                 try:

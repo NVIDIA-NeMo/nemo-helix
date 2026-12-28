@@ -33,6 +33,11 @@ def runai() -> AsyncMock:
     return AsyncMock(**{"find_inference.return_value": None, "get_inference_labels.return_value": OWNER})
 
 
+@pytest.fixture
+def caller() -> AsyncMock:
+    return AsyncMock()
+
+
 class Secrets(NamedTuple):
     write: AsyncMock
     delete: AsyncMock
@@ -44,7 +49,7 @@ def secrets() -> Secrets:
 
 
 @pytest.fixture
-def backend(runai: AsyncMock, secrets: Secrets) -> Iterator[be.RunaiDeploymentBackend]:
+def backend(runai: AsyncMock, caller: AsyncMock, secrets: Secrets) -> Iterator[be.RunaiDeploymentBackend]:
     with (
         patch("nemo_deployments_plugin.backends.k8s.backend.KubernetesClients", return_value=MagicMock()),
         patch("nemo_deployments_plugin.backends.k8s.backend.AsyncEntitiesClient"),
@@ -55,6 +60,7 @@ def backend(runai: AsyncMock, secrets: Secrets) -> Iterator[be.RunaiDeploymentBa
     ):
         backend = be.RunaiDeploymentBackend(MagicMock(), EXECUTOR)
         backend._runai_client = runai
+        backend._caller_client = caller
         backend._project = m.Project.model_validate(
             {"id": 4500001, "name": "helix", "clusterId": "c1", "status": {"namespace": NS}}
         )
@@ -249,12 +255,12 @@ def test_knative_service_treats_null_as_absent() -> None:
 
 @pytest.mark.asyncio
 async def test_authenticated_users_deployments_publish_a_refreshed_token_secret(
-    backend: be.RunaiDeploymentBackend, runai: AsyncMock, secrets: Secrets
+    backend: be.RunaiDeploymentBackend, runai: AsyncMock, caller: AsyncMock, secrets: Secrets
 ) -> None:
     backend._runai_config = backend._runai_config.model_copy(update={"authorization_type": "authenticatedUsers"})
     runai.find_inference.return_value = _workload()
     expiry = time.monotonic() + 1800
-    runai.token.side_effect = [(t, expiry) for t in ("t1", "t1", "t2", "t3")]
+    caller.token.side_effect = [(t, expiry) for t in ("t1", "t1", "t2", "t3")]
     write = secrets.write
     secret = be.runai_token_secret_name("default", "dep1")
 
@@ -263,6 +269,7 @@ async def test_authenticated_users_deployments_publish_a_refreshed_token_secret(
 
     update = await read()
     assert (update.status, [e.auth_secret for e in update.endpoints]) == ("READY", [secret])
+    runai.token.assert_not_called()  # the management identity never mints tokens that platform secrets hold
     await read()  # the same token is not rewritten
     await read()  # a renewed one is
     assert [call.args[3] for call in write.await_args_list] == ["t1", "t2"]
@@ -272,3 +279,16 @@ async def test_authenticated_users_deployments_publish_a_refreshed_token_secret(
     assert (await read()).status == "STARTING"  # but not once it has expired
     backend._written_tokens.clear()
     assert (await read()).status == "STARTING"  # or without any
+
+
+@pytest.mark.asyncio
+async def test_clients_use_their_own_credentials_secrets(backend: be.RunaiDeploymentBackend) -> None:
+    backend._runai_client = backend._caller_client = None
+    credentials = AsyncMock(return_value=("i", "s"))
+    backend._credentials = credentials  # type: ignore[method-assign]
+    for client, secret in (
+        (backend._runai(), "runai-deployments-credentials"),
+        (backend._caller(), "runai-inference-credentials"),
+    ):
+        await client._credentials()
+        credentials.assert_awaited_with(secret)
