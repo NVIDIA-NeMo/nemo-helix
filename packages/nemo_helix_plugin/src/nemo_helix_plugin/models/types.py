@@ -28,6 +28,7 @@ the data-vs-behavior split documented in the package ``AGENTS.md``:
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from datetime import datetime
 from enum import Enum, StrEnum
 from typing import Any, Literal, NotRequired, Self, TypedDict
@@ -807,7 +808,8 @@ class CreateModelProviderRequest(ModelProviderConnection):
 class UpsertModelProviderRequest(ModelProviderConnection):
     """Request model for upserting a ModelProvider (PUT).
 
-    Omitted configuration fields are replaced with defaults. Use PATCH for partial updates.
+    Settings you leave out go back to their defaults, except calls_back_as_caller and status, which
+    keep their current value. Use PATCH to change only some settings.
     """
 
     @model_validator(mode="after")
@@ -885,8 +887,6 @@ def _provider_patch_schema(schema: dict[str, Any]) -> None:
         "backend_config",
         "host_url",
         "calls_back_as_caller",
-        "status",
-        "status_message",
         "model_discovery",
         "direct_models",
         "geographic_profiles",
@@ -906,6 +906,12 @@ def _provider_patch_schema(schema: dict[str, Any]) -> None:
             field["oneOf"] = [*values, {"type": "null"}]
 
 
+def _reject_null_fields(model: BaseModel, names: Iterable[str]) -> None:
+    null_fields = sorted(name for name in names if name in model.model_fields_set and getattr(model, name) is None)
+    if null_fields:
+        raise ValueError(f"Fields cannot be null: {', '.join(null_fields)}")
+
+
 class BedrockRuntimeDiscoveryPatch(BaseModel):
     """Merge supplied discovery flags; omitted flags retain their current values."""
 
@@ -917,9 +923,7 @@ class BedrockRuntimeDiscoveryPatch(BaseModel):
 
     @model_validator(mode="after")
     def reject_null_flags(self) -> Self:
-        for name in self.model_fields_set:
-            if getattr(self, name) is None:
-                raise ValueError(f"{name} cannot be null")
+        _reject_null_fields(self, type(self).model_fields)
         return self
 
 
@@ -942,21 +946,18 @@ class ModelProviderBackendPatch(BaseModel):
 
     @model_validator(mode="after")
     def reject_null_required_fields(self) -> Self:
-        for name in ("host_url", "model_discovery"):
-            if name in self.model_fields_set and getattr(self, name) is None:
-                raise ValueError(f"{name} cannot be null")
+        _reject_null_fields(self, ("host_url", "model_discovery"))
         return self
 
 
 class PatchModelProviderRequest(BaseModel):
-    """Update only supplied fields of an existing provider.
+    """Settings to change on an existing provider.
 
-    Omitted fields are preserved. Null clears nullable fields. Supplied maps/lists
-    replace the whole field, except backend_config and its model_discovery flags,
-    which merge within the same backend. Changing backend_type requires a complete
-    valid backend_config and never inherits the previous backend's connection.
-    Legacy HTTP fields remain accepted, but cannot duplicate a nested field.
-    Project association can be preserved or replaced, but cannot be cleared.
+    Settings you leave out keep their value, and null clears a setting that can be empty.
+    backend_config, and model_discovery inside it, are merged with the stored settings. Other lists
+    and objects are replaced as a whole. To change backend_type, send a complete backend_config for
+    the new type. The older top-level host_url, api_key_secret_name and auth_header_format still work,
+    but the same setting cannot also be in backend_config.
     """
 
     model_config = ConfigDict(extra="forbid", json_schema_extra=_provider_patch_schema)
@@ -981,22 +982,10 @@ class PatchModelProviderRequest(BaseModel):
     required_extra_headers: dict[str, str] | None = None
     model_deployment_id: str | None = Field(default=None, max_length=_MAX_LEN_255)
     calls_back_as_caller: bool | None = None
-    status: ModelProviderStatus | None = None
-    status_message: str | None = Field(default=None, max_length=1000)
 
     @model_validator(mode="after")
     def validate_patch(self) -> Self:
-        for name in (
-            "backend_type",
-            "backend_config",
-            "host_url",
-            "calls_back_as_caller",
-            "status",
-            "status_message",
-            "project",
-        ):
-            if name in self.model_fields_set and getattr(self, name) is None:
-                raise ValueError(f"{name} cannot be null")
+        _reject_null_fields(self, ("backend_type", "backend_config", "host_url", "calls_back_as_caller", "project"))
         if self.backend_config is not None:
             duplicates = self.model_fields_set & self.backend_config.model_fields_set
             if duplicates:

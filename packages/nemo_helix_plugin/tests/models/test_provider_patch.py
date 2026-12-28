@@ -19,11 +19,27 @@ from pydantic import ValidationError
 
 @pytest.mark.parametrize(
     "field",
-    ["backend_type", "backend_config", "host_url", "calls_back_as_caller", "status", "status_message", "project"],
+    ["backend_type", "backend_config", "host_url", "calls_back_as_caller", "project"],
 )
 def test_patch_rejects_null_nonnullable_fields(field):
     with pytest.raises(ValidationError, match="cannot be null"):
         PatchModelProviderRequest.model_validate({field: None})
+
+
+@pytest.mark.parametrize(
+    "payload, fields",
+    [
+        ({"project": None, "host_url": None, "description": None}, "host_url, project"),
+        ({"backend_config": {"model_discovery": None, "host_url": None}}, "host_url, model_discovery"),
+        (
+            {"backend_config": {"model_discovery": {"global_profiles": None, "direct_models": None}}},
+            "direct_models, global_profiles",
+        ),
+    ],
+)
+def test_patch_names_every_null_field(payload, fields):
+    with pytest.raises(ValidationError, match=f"Fields cannot be null: {fields}"):
+        PatchModelProviderRequest.model_validate(payload)
 
 
 @pytest.mark.parametrize(
@@ -35,6 +51,8 @@ def test_patch_rejects_null_nonnullable_fields(field):
         {"backend_config": {"model_discovery": {"direct_models": "false"}}},
         {"backend_config": {"unknown": "value"}},
         {"unknown": 1},
+        {"status": "READY"},
+        {"status_message": "message"},
         {"host_url": "https://same.example", "backend_config": {"host_url": "https://same.example"}},
         {"api_key_secret_name": None, "backend_config": {"api_key_secret_name": None}},
     ],

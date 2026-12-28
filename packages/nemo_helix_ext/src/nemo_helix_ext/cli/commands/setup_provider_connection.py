@@ -145,16 +145,17 @@ def prepare_provider_write(
     server's actual provider request schemas and PATCH operation. HTTP/auth and
     malformed-schema errors propagate, rather than silently selecting legacy PUT.
     """
-    info = _get_document(client, "/cluster-info")
-    version = info.get("platform_version")
     try:
         document = _get_document(client, "/openapi.json")
     except NotFoundError:
+        document = None
+    if document is None:
+        version = _get_document(client, "/cluster-info").get("platform_version")
         if not _is_known_legacy_release(version):
             raise ValueError(
                 "Cannot determine provider write support: server OpenAPI is unavailable. "
                 "Expose /openapi.json or restart/upgrade the server before configuring a provider."
-            ) from None
+            )
         api = ProviderConnectionAPI.LEGACY_PUT
         put_fields = _LEGACY_PUT_FIELDS
         create_fields = dict.fromkeys(_LEGACY_PUT_FIELDS | {"name"}, {})

@@ -150,17 +150,13 @@ def _quiet(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Iterator[None]:
     config_file.touch()
     monkeypatch.setenv("NHX_CONFIG_FILE", str(config_file))
     monkeypatch.delenv("NHX_ACCESS_TOKEN", raising=False)
-    elapsed = 0.0
-
-    def pause(seconds):
-        nonlocal elapsed
-        elapsed += seconds
+    pauses: list[float] = []
 
     with (
         patch("nemo_helix_ext.cli.telemetry.emit.emit_event"),
-        patch(f"{SETUP_MOD}._pause", side_effect=pause),
-        patch(f"{SETUP_MOD}.monotonic", side_effect=lambda: elapsed),
-        patch(f"{SETUP_MOD}.wall_time", side_effect=lambda: elapsed),
+        patch(f"{SETUP_MOD}._pause", side_effect=pauses.append),
+        patch(f"{SETUP_MOD}.monotonic", side_effect=lambda: sum(pauses)),
+        patch(f"{SETUP_MOD}.wall_time", side_effect=lambda: sum(pauses)),
         patch(f"{SETUP_MOD}._validate_api_key", return_value=KeyValidationResult(status=KeyValidationStatus.VALID)),
     ):
         yield

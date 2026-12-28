@@ -8,7 +8,12 @@ from unittest.mock import AsyncMock
 import pytest
 from nemo_helix_plugin.client.errors import ConflictError, NotFoundError, PermissionDeniedError
 from nemo_helix_plugin.models.client import AsyncModelsClient
-from nemo_helix_plugin.models.types import CreateModelProviderRequest, PatchModelProviderRequest
+from nemo_helix_plugin.models.types import (
+    CreateModelProviderRequest,
+    ModelProviderStatus,
+    PatchModelProviderRequest,
+    UpdateModelProviderStatusRequest,
+)
 from nemo_helix_plugin.projects.client import AsyncProjectsClient
 from nemo_helix_plugin.projects.types import CreateProjectRequest
 from nhx.common.auth import AuthContext
@@ -125,12 +130,21 @@ async def test_patch_null_clears_nullable_fields_and_maps_replace(client, provid
     assert updated.required_extra_headers == {}
     assert updated.default_extra_body == {"seed": 4}
     assert updated.status == "READY" and updated.status_message == "healthy"
+
+
+async def test_patch_auth_header_format_restarts_discovery(client, provider):
+    await client.update_provider_status(
+        workspace="default", name=provider.name, body=UpdateModelProviderStatusRequest(status=ModelProviderStatus.LOST)
+    )
     updated = (
         await client.patch_provider(
-            workspace="default", name=provider.name, body=PatchModelProviderRequest(status_message="new message")
+            workspace="default",
+            name=provider.name,
+            body=PatchModelProviderRequest(auth_header_format="X-Api-Key: <auth_secret>"),
         )
     ).data()
-    assert updated.status_message == "new message" and updated.status == "READY"
+    assert updated.auth_header_format == "X-Api-Key: <auth_secret>"
+    assert updated.status == "CREATED"
 
 
 @pytest.mark.parametrize("legacy", [False, True])
@@ -268,7 +282,8 @@ async def test_patch_backend_switch_and_nested_merge(client, provider):
         {"backend_type": "aws_bedrock_mantle", "backend_config": {"model_discovery": {"direct_models": True}}},
         {"host_url": None},
         {"backend_config": None},
-        {"status": None},
+        {"status": "READY"},
+        {"status_message": "message"},
         {"calls_back_as_caller": None},
         {"unknown": "value"},
         {"name": "renamed"},

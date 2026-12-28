@@ -23,7 +23,7 @@ PROVIDERS = "/apis/models/v2/workspaces/default/providers"
 SECRETS = "/apis/secrets/v2/workspaces/default/secrets"
 PATH = "/apis/models/v2/workspaces/{workspace}/providers"
 FIXED_TIME = "2026-01-01T00:00:00Z"
-OLD = {
+EXISTING_PROVIDER = {
     "name": "openai",
     "workspace": "default",
     "created_at": FIXED_TIME,
@@ -53,7 +53,9 @@ def document_for(api):
         document["paths"][PATH + "/{name}"].pop("patch")
     if api == ProviderConnectionAPI.LEGACY_PUT:
         fields = {
-            key: {"type": "string"} for key in OLD if key not in ("name", "workspace", "created_at", "updated_at")
+            key: {"type": "string"}
+            for key in EXISTING_PROVIDER
+            if key not in ("name", "workspace", "created_at", "updated_at")
         }
         for path, method in [(PATH, "post"), (PATH + "/{name}", "put")]:
             document["paths"][path][method]["requestBody"] = {
@@ -76,7 +78,7 @@ class Platform:
         self.existing = existing
         self.requests = []
         self.failures = {}
-        self.provider = copy.deepcopy(OLD)
+        self.provider = copy.deepcopy(EXISTING_PROVIDER)
         if api != ProviderConnectionAPI.LEGACY_PUT:
             self.provider["request_path_rewrite_rules"] = {"default_prefix": "/custom"}
 
@@ -143,7 +145,7 @@ def test_server_schema_overrides_release_guess(api, version):
     platform = Platform(api, version)
     plan = prepare_provider_write(platform.clients().models, "openai", "default")
     assert plan.api == api
-    assert [r.url.path for r in platform.requests] == ["/cluster-info", "/openapi.json", PROVIDERS + "/openai"]
+    assert [r.url.path for r in platform.requests] == ["/openapi.json", PROVIDERS + "/openai"]
 
 
 @pytest.mark.parametrize("api", list(ProviderConnectionAPI))
@@ -163,8 +165,8 @@ def test_setup_uses_advertised_shape_before_secret_mutation(api, existing, autom
             api_key="synthetic-provider-key",
             workspace="default",
         )
-    assert [r.url.path for r in platform.requests[:3]] == ["/cluster-info", "/openapi.json", PROVIDERS + "/openai"]
-    assert sum(r.url.path == "/cluster-info" for r in platform.requests) == 1
+    assert [r.url.path for r in platform.requests[:2]] == ["/openapi.json", PROVIDERS + "/openai"]
+    assert not any(r.url.path == "/cluster-info" for r in platform.requests)
     assert sum(r.url.path == "/openapi.json" for r in platform.requests) == 1
     assert platform.writes()[0].url.path == SECRETS + "/openai-api-key"
     write = platform.writes()[1]
@@ -191,7 +193,7 @@ def test_setup_uses_advertised_shape_before_secret_mutation(api, existing, autom
             "status",
             "status_message",
         ]:
-            assert payload[field] == OLD[field]
+            assert payload[field] == EXISTING_PROVIDER[field]
         assert connection.get("auth_header_format") is None
         if api == ProviderConnectionAPI.NESTED_PUT:
             assert payload["request_path_rewrite_rules"] == {"default_prefix": "/custom", "model_prefix_overrides": []}
@@ -221,13 +223,15 @@ def test_selected_auth_clears_or_replaces_without_losing_other_settings(api, aut
     if auth:
         assert payload.get("required_extra_headers") is None
     elif api != ProviderConnectionAPI.NESTED_PATCH:
-        assert payload["required_extra_headers"] == OLD["required_extra_headers"]
+        assert payload["required_extra_headers"] == EXISTING_PROVIDER["required_extra_headers"]
 
 
 @pytest.mark.parametrize("path", ["/cluster-info", "/openapi.json", PROVIDERS + "/openai"])
 @pytest.mark.parametrize("failure", [401, 403, 500, httpx.ConnectError("offline")])
 def test_failed_preflight_never_mutates_secret_or_provider(path, failure):
     platform = Platform(ProviderConnectionAPI.NESTED_PATCH)
+    if path == "/cluster-info":
+        platform.failures["/openapi.json"] = 404  # Only then does setup need the platform version.
     platform.failures[path] = failure
     with pytest.raises((NemoHTTPError, NemoTransportError)):
         setup._register_provider_interactive(
@@ -338,7 +342,7 @@ def test_schema_refs_never_make_network_requests_or_loop(ref):
     platform.document["paths"][PATH]["post"]["requestBody"]["content"]["application/json"]["schema"] = {"$ref": ref}
     with pytest.raises(ValueError, match="Cannot determine"):
         prepare_provider_write(platform.clients().models, "openai", "default")
-    assert [r.url.path for r in platform.requests] == ["/cluster-info", "/openapi.json"]
+    assert [r.url.path for r in platform.requests] == ["/openapi.json"]
 
 
 def test_probe_keeps_client_auth_routing_and_transport():
@@ -355,7 +359,7 @@ def test_probe_keeps_client_auth_routing_and_transport():
             url_resolver=lambda url: url.replace("https://platform.example", "https://routed.example"),
         )
         assert prepare_provider_write(client, "openai", "default").api == ProviderConnectionAPI.NESTED_PATCH
-        assert token_provider.get_access_token.call_count == 3
+        assert token_provider.get_access_token.call_count == 2
         assert all(r.url.host == "routed.example" for r in platform.requests)
         assert platform.requests[0].extensions["timeout"]["read"] == 10.0
         assert not http_client.is_closed
@@ -403,6 +407,8 @@ def test_matching_field_names_without_http_schema_do_not_select_legacy():
 @pytest.mark.parametrize("path", ["/cluster-info", "/openapi.json"])
 def test_invalid_json_never_starts_registration(path):
     platform = Platform(ProviderConnectionAPI.NESTED_PATCH)
+    if path == "/cluster-info":
+        platform.failures["/openapi.json"] = 404
 
     def respond(request):
         if request.url.path == path:

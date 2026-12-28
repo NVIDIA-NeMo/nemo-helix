@@ -17,8 +17,14 @@ from nhx.testing import ClientContext, create_test_client
 
 
 @pytest.mark.time_machine("2026-01-01T00:00:00Z", tick=False)
-@pytest.mark.parametrize("backend_type", ["generic_http", "aws_bedrock_mantle"])
-def test_setup_patch_preserves_rules_and_independent_settings(monkeypatch, backend_type):
+@pytest.mark.parametrize(
+    "backend_type, backend_config",
+    [
+        ("generic_http", {"host_url": "https://old.example"}),
+        ("aws_bedrock_mantle", {"region": "us-east-1"}),
+    ],
+)
+def test_setup_patch_preserves_rules_and_independent_settings(monkeypatch, backend_type, backend_config):
     monkeypatch.setattr("nemo_helix_ext.cli.telemetry.emit.emit_event", Mock())
     with create_test_client(ModelsService, client_type=ClientContext) as context:
         client = ModelsClient.from_client(context.client)
@@ -28,9 +34,7 @@ def test_setup_patch_preserves_rules_and_independent_settings(monkeypatch, backe
                 {
                     "name": "custom",
                     "backend_type": backend_type,
-                    "backend_config": {"host_url": "https://old.example"}
-                    if backend_type == "generic_http"
-                    else {"region": "us-east-1"},
+                    "backend_config": backend_config,
                     "description": "keep",
                     "request_path_rewrite_rules": {"default_prefix": "/custom/v1"},
                     "enabled_models": ["model"],
@@ -79,12 +83,10 @@ def test_setup_discovers_real_platform_schema_before_registration(monkeypatch):
         assert context.access_log is not None
         entries = context.access_log.requests
         calls = [(entry.method, entry.path) for entry in entries]
-        assert calls.count(("GET", "/cluster-info")) == 2
         assert calls.count(("GET", "/openapi.json")) == 2
         first_secret_write = next(
             i for i, (method, path) in enumerate(calls) if method == "POST" and "/secrets" in path
         )
-        assert calls.index(("GET", "/cluster-info")) < first_secret_write
         assert calls.index(("GET", "/openapi.json")) < first_secret_write
         assert ("POST", "/apis/models/v2/workspaces/default/providers") in calls
         assert ("PATCH", "/apis/models/v2/workspaces/default/providers/custom") in calls

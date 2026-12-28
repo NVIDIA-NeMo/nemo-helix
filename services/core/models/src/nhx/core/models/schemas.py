@@ -703,7 +703,8 @@ class CreateModelProviderRequest(ModelProviderConnection):
 class UpsertModelProviderRequest(ModelProviderConnection):
     """Request model for upserting a ModelProvider (PUT /apis/models/v2/workspaces/{workspace}/providers/{name}).
 
-    Omitted configuration fields are replaced with defaults. Use PATCH for partial updates.
+    Settings you leave out go back to their defaults, except calls_back_as_caller and status, which
+    keep their current value. Use PATCH to change only some settings.
     """
 
     model_config = ConfigDict(regex_engine="python-re", json_schema_extra=update_connection_schema)
