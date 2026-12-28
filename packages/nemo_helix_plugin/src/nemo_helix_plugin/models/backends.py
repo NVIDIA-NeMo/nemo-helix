@@ -250,10 +250,11 @@ class ModelProviderConnection(BaseModel):
     request_path_rewrite_rules: RequestPathRewriteRules | None = Field(
         default=None,
         description=(
-            "Inference path prefixes. Omitted/null preserves legacy HTTP joining or uses AWS defaults; "
-            "a supplied object replaces all defaults. Merge selected prefix with incoming path, then host path, "
-            "using maximal case-sensitive whole-segment boundary overlap, otherwise concatenate. "
-            "Deployment paths are preserved; discovery is unaffected. No API translation."
+            "Rules for which path prefix to add to a request, based on its model. Some upstreams serve different "
+            "models under different paths: Bedrock Mantle, for example, serves most models under /v1 but some under "
+            "/openai/v1. You normally leave this empty for Bedrock, because the gateway already has a list of prefixes "
+            "for Bedrock models. If you set it, your rules replace that list. For generic HTTP providers, no prefix is "
+            "added unless you set it."
         ),
     )
     host_url: str | None = Field(default=None, description="Legacy upstream endpoint URL.", max_length=2048)

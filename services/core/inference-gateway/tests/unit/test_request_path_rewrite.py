@@ -111,25 +111,36 @@ def test_explicit_empty_rules_replace_all_backend_defaults(backend_type):
 
 
 @pytest.mark.parametrize(
-    "kind,model,expected",
+    "model,expected",
     [
-        ("aws_bedrock_runtime", None, ""),
-        ("aws_bedrock_runtime", "unknown", ""),
-        ("aws_bedrock_runtime", "openai.gpt-oss-120b-1:0", "/openai/v1"),
-        ("aws_bedrock_runtime", "global.openai.gpt-5.5", "/openai/v1"),
-        ("aws_bedrock_runtime", "us.anthropic.claude", "/anthropic/v1"),
-        ("aws_bedrock_runtime", "arn:aws:bedrock:model/anthropic.claude", ""),
-        ("aws_bedrock_mantle", None, "/v1"),
-        ("aws_bedrock_mantle", "openai.gpt-oss-120b", "/v1"),
-        ("aws_bedrock_mantle", "openai.gpt-5.5", "/openai/v1"),
-        ("aws_bedrock_mantle", "google.gemma-4-31b", "/openai/v1"),
-        ("aws_bedrock_mantle", "google.gemma-3-27b", "/v1"),
-        ("aws_bedrock_mantle", "xai.grok-4.3", "/openai/v1"),
-        ("aws_bedrock_mantle", "anthropic.claude", "/anthropic/v1"),
+        (None, ""),
+        ("unknown", ""),
+        ("openai.gpt-oss-120b-1:0", "/openai/v1"),
+        ("global.openai.gpt-5.5", "/openai/v1"),
+        ("us.anthropic.claude", "/anthropic/v1"),
+        ("arn:aws:bedrock:model/anthropic.claude", ""),
     ],
 )
-def test_curated_defaults(kind, model, expected):
-    rules = effective_rules(ModelProviderBackendType(kind), None)
+def test_runtime_defaults(model, expected):
+    rules = effective_rules(ModelProviderBackendType.AWS_BEDROCK_RUNTIME, None)
+    assert rules is not None
+    assert select_prefix(rules, model) == expected
+
+
+@pytest.mark.parametrize(
+    "model,expected",
+    [
+        (None, "/v1"),
+        ("openai.gpt-oss-120b", "/v1"),
+        ("openai.gpt-5.5", "/openai/v1"),
+        ("google.gemma-4-31b", "/openai/v1"),
+        ("google.gemma-3-27b", "/v1"),
+        ("xai.grok-4.3", "/openai/v1"),
+        ("anthropic.claude", "/anthropic/v1"),
+    ],
+)
+def test_mantle_defaults(model, expected):
+    rules = effective_rules(ModelProviderBackendType.AWS_BEDROCK_MANTLE, None)
     assert rules is not None
     assert select_prefix(rules, model) == expected
 
@@ -281,6 +292,32 @@ async def test_middleware_path_replacement_does_not_restore_old_encoded_suffix(m
 
 
 @pytest.mark.parametrize("kind", ["generic_http", "aws_bedrock_runtime", "aws_bedrock_mantle"])
+@pytest.mark.parametrize("rules", [{}, {"default_prefix": "/v1"}])
+@pytest.mark.parametrize(
+    "replacement,sent",
+    [
+        ("v2/a b", "v2/a%20b"),
+        ("v2/a%20b", "v2/a%20b"),
+        ("v2/new%2Fpart", "v2/new%2Fpart"),
+        ("v2/100%", "v2/100%25"),
+        ("v2/café", "v2/caf%C3%A9"),
+    ],
+)
+async def test_middleware_path_is_encoded_once(model_cache, aws, kind, rules, replacement, sent):
+    p = configure(model_cache, kind, rules)
+    prepared = await backend.build_provider_request(proxy_request_scope("v1/old", b"v1/old"), p, replacement, body={})
+    assert prepared.url == f"https://upstream.example/deploy{rules.get('default_prefix', '')}/{sent}"
+
+
+@pytest.mark.parametrize("kind", ["generic_http", "aws_bedrock_runtime", "aws_bedrock_mantle"])
+async def test_unchanged_path_keeps_the_callers_bytes(model_cache, aws, kind):
+    p = configure(model_cache, kind, {})
+    request = proxy_request_scope("v1/a/b/A", b"v1/a%2fb/%41")
+    prepared = await backend.build_provider_request(request, p, "v1/a/b/A", body={})
+    assert prepared.url == "https://upstream.example/deploy/v1/a%2fb/%41"
+
+
+@pytest.mark.parametrize("kind", ["generic_http", "aws_bedrock_runtime", "aws_bedrock_mantle"])
 def test_discovery_ignores_rules(client, model_cache, mock_proxy_client, mock_proxy_response, aws, monkeypatch, kind):
     from unittest.mock import AsyncMock
 
@@ -326,7 +363,7 @@ async def test_http_rules_preserve_secret_auth_precedence_raw_body_and_query(mod
     assert prepared.body == b"not-json"
     assert prepared.headers["X-Provider-Key"] == "provider-secret"
     assert "Authorization" not in prepared.headers
-    assert prepared.query_params == {} and prepared.preserve_encoding
+    assert prepared.query_params == {}
 
 
 def proxy_request_scope(suffix: str, raw_suffix: bytes, query: bytes = b"") -> Request:
@@ -425,7 +462,6 @@ async def test_http_query_and_endpoint_encoding_on_actual_wire(model_cache, http
             assert result.status_code == 200
     assert seen == [expected]
     assert prepared.query_params == {}
-    assert prepared.preserve_encoding
 
 
 @pytest.mark.parametrize("rules", [None, {}, {"default_prefix": "/v1"}])

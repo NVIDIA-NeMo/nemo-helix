@@ -25,8 +25,6 @@ from nhx.core.inference_gateway.api.model_cache import (
 )
 from nhx.core.inference_gateway.api.virtual_model_cache import VirtualModelCache
 
-pytestmark = pytest.mark.time_machine("2026-01-01T00:00:00Z", tick=False)
-
 
 def new_model_infos() -> list[ModelProviderInfo]:
     """Create new model provider infos for testing."""
@@ -1142,6 +1140,7 @@ async def test_refresh_secret_keeps_cached_value_on_failure(mock_client):
     with patch.object(model_cache_module, "retrieve_secret_value", boom):
         await refresh_model_cache(cache, provider_getter, client=mock_client)
 
+    boom.assert_awaited_once()
     assert cache.get_from_provider("test", "provider1").secret_value == "sk-old"
 
 

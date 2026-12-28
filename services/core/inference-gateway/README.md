@@ -138,8 +138,10 @@ has not been tested with an AWS account.
 
 ## Request path rewrite rules
 
-`request_path_rewrite_rules` is an optional **top-level** provider field, shared by
-all backends. For example:
+Some upstreams serve different models under different path prefixes. Bedrock Mantle, for
+example, serves most models under `/v1` and some under `/openai/v1`.
+`request_path_rewrite_rules` tells the gateway which prefix to add for which model. It is
+a top-level provider field and works with every backend.
 
 ```json
 {
@@ -151,37 +153,37 @@ all backends. For example:
 }
 ```
 
-Patterns match the final upstream body `model` after Helix model mapping and provider
-body overrides, not Helix entity IDs. Matching is case-sensitive shell glob matching
-(`*`, `?`, `[seq]`, `[!seq]`), and **first match wins**, without specificity ranking.
-An exact model ID is a pattern without wildcards. The chosen override replaces the
-default prefix; they never combine. Missing/non-string model values use only the
-default. Native resource IDs in paths, ARNs, and model-less Responses retrievals are
-not parsed to infer a model. Callers may need a dedicated provider/rule default for
-these operations.
+### How a prefix is chosen
 
-Omitted or `null` rules keep generic HTTP URL joining **unchanged** and select curated
-AWS defaults. A supplied object replaces the entire built-in set, never merges it.
-Within that object, `default_prefix` defaults to `""` and `model_prefix_overrides` to
-`[]`; `{}` therefore disables all built-in prefix injection while still using the
-boundary composition algorithm. PUT replacement updates must carry rules forward to
-keep them; omission/null restores backend defaults. The existing Studio edit form
-preserves rules but does not expose a new editor.
+- The gateway compares each `model_pattern` with the `model` in the body it sends
+  upstream. That is the upstream model ID, not the Helix model name.
+- Patterns are case-sensitive globs, not regexes: `*`, `?`, `[seq]` and `[!seq]`. An exact
+  model ID also works.
+- The first match wins. Its prefix replaces `default_prefix`.
+- If nothing matches, or the body has no `model`, the gateway uses `default_prefix`. It
+  does not look for a model in the path.
 
-Prefixes must be empty or absolute URI paths, not URLs: no authority, query, fragment,
-whitespace, dot traversal, encoded separators, or nested percent escapes. Deployment
-segments and normal path characters are allowed. The algorithm compares **encoded**
-case-sensitive segments; `%2F` is never decoded to a path separator:
+### What each value does
 
-1. Merge the selected prefix with the incoming suffix using the maximal whole-segment
-   suffix/prefix overlap, or concatenate if there is none.
-2. Merge the host URL's path with that result using the same algorithm.
-3. Normalize boundary slashes, retain the incoming trailing slash, and preserve interior
-   deployment/operation segments. Never remove arbitrary interior occurrences.
+| Value | Generic HTTP | AWS |
+| --- | --- | --- |
+| Omitted or `null` | No prefix | The built-in prefixes below |
+| `{}` | No prefix | No prefix |
+| Your own rules | Your rules | Your rules only, not merged with the built-in ones |
 
-Examples (paths only):
+PUT replaces the whole provider, so include the rules to keep them. Studio's edit form
+keeps existing rules but cannot change them.
 
-| Host path | Selected prefix | Incoming suffix | Outgoing path |
+A prefix is empty or a path that starts with `/`. It cannot contain a host, a query, a
+fragment, `//`, `.` or `..` segments, spaces, or an encoded slash, backslash, percent sign
+or space.
+
+### How the path is built
+
+The gateway sends the endpoint path, then the prefix, then the request path. Whole
+segments that repeat where two parts meet are sent once.
+
+| Endpoint path | Prefix | Request path | Sent path |
 | --- | --- | --- | --- |
 | `/proxy` | `/openai/v1` | `chat/completions` | `/proxy/openai/v1/chat/completions` |
 | `/proxy` | `/openai/v1` | `v1/chat/completions` | `/proxy/openai/v1/chat/completions` |
@@ -189,44 +191,34 @@ Examples (paths only):
 | `/proxy/v1` | `/openai/v1` | `v1/chat/completions` | `/proxy/v1/openai/v1/chat/completions` |
 | `/proxy` | `/openai/v1` | `anthropic/v1/messages` | `/proxy/openai/v1/anthropic/v1/messages` |
 
-The last two are deliberate: `/proxy/v1` could be a deployment path, and the gateway
-cannot infer API semantics. Use an unversioned endpoint or explicitly chosen rules if
-you don't want both prefixes. Caller-supplied full paths are not an escape hatch from
-rules. No API conflict rejection, body translation, compatibility filtering, or fallback
-policy is performed. The actual API operation remains the caller's responsibility.
+The last two keep both prefixes, because the gateway cannot tell a version prefix from a
+deployment path. To avoid this, leave the version out of the endpoint URL or set your own
+rules. Sending a full path does not turn the rules off.
 
-Curated defaults (independently derived from AWS documentation, not copied from an SDK):
+The rules change only the path. The operation and the body must still be ones the model
+supports. Model discovery ignores the rules.
 
-| Backend | Default | Ordered model overrides |
+### Built-in AWS prefixes
+
+The gateway has its own list of prefixes for Bedrock models. It uses this list when a provider
+does not set `request_path_rewrite_rules`.
+
+| Backend | Default | Overrides, in order |
 | --- | --- | --- |
-| Runtime | `""` (preserves native/model-less paths) | `openai.*` → `/openai/v1`; `anthropic.*` → `/anthropic/v1`, including documented geographic/global system-profile prefixes |
+| Runtime | None | `openai.*` → `/openai/v1`; `anthropic.*` → `/anthropic/v1`. Both also match IDs with a region prefix such as `us.` or `global.` |
 | Mantle | `/v1` | `openai.gpt-oss*` → `/v1`; `openai.*`, `google.gemma-4*`, `xai.grok-4*` → `/openai/v1`; `anthropic.*` → `/anthropic/v1` |
 
-Unknown models use the default, not an inferred protocol. These family rules are
-convenience defaults, not an exhaustive compatibility matrix or a promise about future
-models. Repair them through ordinary provider updates as AWS evolves. In particular,
-Runtime callers using other OpenAI-compatible families may need explicit rules/full
-paths; model-less Mantle retrievals needing `/openai/v1` need a matching default.
-
-Provenance: [Responses API](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-responses-api.html),
+Other models use the default. AWS may add models that need a different prefix; set your
+own rules for those. The table follows the AWS pages for the
+[Responses API](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-responses-api.html),
 [Messages API](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-messages-api.html),
 [GPT-OSS](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-oss-120b.html),
 [GPT-5.5](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-55.html),
 [Gemma 4](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-google-gemma-4-31b.html),
-[Grok 4.3](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-xai-grok-4-3.html),
-[system profile IDs](https://docs.aws.amazon.com/bedrock/latest/userguide/cross-region-inference.html).
-No upstream code/table was imported, so no third-party code license or notice was added.
+[Grok 4.3](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-xai-grok-4-3.html) and
+[region prefixes](https://docs.aws.amazon.com/bedrock/latest/userguide/cross-region-inference.html).
 
-Discovery remains independent: Runtime catalog SDK calls, Mantle's origin `/v1/models`,
-and generic HTTP's existing `GET .../-/v1/models` are not rewritten. Inference preserves
-encoded incoming path suffixes and duplicate query values. AWS retains its canonical
-query encoding before signing; opt-in HTTP rules retain raw query encoding. HTTP
-without rules retains legacy behavior. Body/header defaults and required overrides,
-secret authentication, caller context, then AWS signing still apply in their existing
-order, with the final rewritten URL signed before transport.
-
-The CLI accepts `--request-path-rewrite-rules` JSON on provider create/update; the same
-field works in `--input-data`, `--input-file`, and generated Python (`-f code`):
+### Setting rules from the CLI
 
 ```bash
 nemo inference providers update my-provider \

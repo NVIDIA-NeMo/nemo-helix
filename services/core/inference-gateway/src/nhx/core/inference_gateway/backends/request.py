@@ -18,6 +18,5 @@ class NextRequestInfo:
     headers: CIMultiDict[str]
     method: str
     query_params: dict[str, str] | list[tuple[str, str]]
-    preserve_encoding: bool = False
     signed: bool = False
     backend_type: ModelProviderBackendType = ModelProviderBackendType.GENERIC_HTTP

@@ -1566,6 +1566,7 @@ def test_provider_request_path_rules_wire_and_codegen(command, source, tmp_path)
         assert "ModelPrefixOverride" in result.stdout
         assert "family-*" in result.stdout
         compile(result.stdout, "generated_provider.py", "exec")
+        assert recorder.requests == []
     else:
         assert _body(recorder.last)["request_path_rewrite_rules"] == rules
         assert json.loads(result.stdout)["request_path_rewrite_rules"] == rules
