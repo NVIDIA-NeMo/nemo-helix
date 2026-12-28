@@ -8,8 +8,11 @@ description: "Serve platform deployments as Run:ai Inference workloads."
 
 The `runai` executor serves `restart_policy: Always` deployments, such as model endpoints, as Run:ai
 Inference workloads. Jobs and volumes use the Kubernetes backend. It needs Run:ai 3.0 or later, Knative
-Serving 1.21 to 1.23, and a service account with the ML engineer role on the project. Store its credentials
-as `client-id` and `client-secret` in the Secret `runai-deployments-credentials` in the project's namespace.
+Serving 1.21 to 1.23, and two Run:ai service accounts (see [Credentials](#credentials)).
+
+## Configure the executor
+
+Add the executor, then point the models controller at it with `k8s_executor`:
 
 ```yaml
 platformConfig:
@@ -18,33 +21,109 @@ platformConfig:
       - name: runai
         backend: runai
         config:
-          default_namespace: <project-namespace>
+          default_namespace: <project-namespace> # must be the Run:ai project's namespace
           base_url: https://runai.example.com
           cluster_id: <cluster-uuid>
           project: <project>
           access: cluster_local # or external
+          authorization_type: authenticatedUsers # or public
+    default_executor: runai
+  models:
+    controller:
+      backends:
+        deployments_plugin:
+          k8s_executor: runai # the deployments_plugin executor that serves model deployments
+          default_executor: runai
 ```
 
+`k8s_executor` names an entry of `deployments.executors`. It stays `local-k8s` unless you set it to `runai`,
+so model deployments keep running as plain Kubernetes Deployments.
+
 `cluster_local` serves `<name>.<namespace>.svc.cluster.local`, which the inference gateway uses. `external`
-also publishes the Knative wildcard domain (needs wildcard DNS and TLS). `authorization_type: authenticatedUsers`
-makes Run:ai require a token: the executor mints one, renews it in the secret `runai-token-<name>` in the
-deployment's workspace, and the model provider sends it as its API key. Anyone who can read workspace secrets can
-read that token, so it comes from a second Run:ai application with no access rules, whose credentials are in the
-Secret `runai-inference-credentials` (`inference_credentials_secret`) next to the first. It can call authenticated
-endpoints but cannot manage the project. Direct callers of the external URL bring their own Run:ai token.
+also publishes the Knative wildcard domain (needs wildcard DNS and TLS).
+
+`authorization_type: public` lets any caller reach the workload. `authenticatedUsers` makes Run:ai require a
+token: the executor mints one, renews it in the secret `runai-token-<name>` in the deployment's workspace, and
+the model provider sends it as its API key. Direct callers of the external URL bring their own Run:ai token.
 The provider reaches the workload on its cluster-local `http://` Knative URL, so the token crosses the cluster
 network unencrypted unless your service mesh enforces mTLS (see the security model).
+
+If a token cannot be renewed, for example when Run:ai or the secrets API is unreachable, the deployment shows
+as pending with the renewal error in its status message until the next renewal succeeds. It fails only if that
+lasts longer than `pending_timeout_seconds`.
 
 With platform authentication enabled, the auth proxy sidecar and workload identity that the platform adds to other
 executors are not applied to Run:ai workloads, which have no platform identity of their own; callers are
 authenticated by `authorization_type`.
 
-## Prerequisites in the project namespace
+## Credentials
 
-The controller needs its Helm `Role` (Secrets, Pods and read access to Knative `services`) in the project's
-namespace, so install the release there or grant the same `Role` and `RoleBinding` in that namespace. Without
-Knative `get`/`list` a running workload stays `STARTING` with no endpoint. Deployments cannot override the
-namespace with `backend_config.k8s.namespace`; they fail instead.
+The controller reads two Secrets, each with the keys `client-id` and `client-secret`, from the executor's
+namespace. Create each from a Run:ai application (service account), and give them different permissions:
+
+| Secret (config field) | Run:ai permissions | Used to |
+| --- | --- | --- |
+| `runai-deployments-credentials` (`credentials_secret`) | ML engineer role on the project | create, read and delete the project's Inference workloads |
+| `runai-inference-credentials` (`inference_credentials_secret`) | none: an application with no access rules | mint the tokens callers send to `authenticatedUsers` workloads |
+
+```bash
+kubectl -n <project-namespace> create secret generic runai-deployments-credentials \
+  --from-literal=client-id=<id> --from-literal=client-secret=<secret>
+kubectl -n <project-namespace> create secret generic runai-inference-credentials \
+  --from-literal=client-id=<id> --from-literal=client-secret=<secret>
+```
+
+The second Secret is only needed with `authenticatedUsers`. Keep the two applications separate: the minted
+token is stored in a workspace secret, so anyone who can read workspace secrets can read it. A token from a role-less
+application can call authenticated endpoints but cannot manage the project, whereas one from the first application
+could.
+
+## Namespace and controller permissions
+
+The Run:ai project's namespace must match the executor's `default_namespace`. Deployments cannot override it with
+`backend_config.k8s.namespace`; they fail instead.
+
+The controller's `Role` (Secrets, Pods, Pod logs, Events and read access to Knative `services`) is created in the
+Helix release namespace. When the project namespace is the release namespace, nothing more is needed. When it
+differs, which is usual because Run:ai project namespaces are named `runai-<project>`, grant the same
+permissions there with a `Role` and a `RoleBinding` to the controller's service account:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: nemo-helix-runai
+  namespace: <project-namespace>
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "pods/log", "events"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "create", "delete"]
+  - apiGroups: ["serving.knative.dev"]
+    resources: ["services"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: nemo-helix-runai
+  namespace: <project-namespace>
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: nemo-helix-runai
+subjects:
+  - kind: ServiceAccount
+    name: <release>-core-controller # `kubectl -n <release-namespace> get sa` if you renamed it
+    namespace: <release-namespace>
+```
+
+Without Knative `get` and `list`, a running workload stays `STARTING` with no endpoint. Without access to the
+Secrets, the controller cannot read the credentials above. Jobs and volumes that run through this executor's
+Kubernetes backend need the full controller `Role` in that namespace, so copy it from the chart instead if you use
+them.
 
 ## Unsupported settings
 

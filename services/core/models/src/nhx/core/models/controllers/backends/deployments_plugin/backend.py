@@ -33,7 +33,7 @@ from nhx.common.client_factory import get_async_nemo_client
 from nhx.common.config import Runtime
 from nhx.core.models.app.constants import MODEL_MANAGED_BY_LABEL, MODEL_MANAGED_BY_MODELS_CONTROLLER
 from nhx.core.models.controllers.backends.backends import DeploymentStatusUpdate, ServiceBackend
-from nhx.core.models.controllers.backends.common import deployment_elapsed_seconds
+from nhx.core.models.controllers.backends.common import pending_elapsed_seconds
 from nhx.core.models.controllers.backends.deployments_plugin.compiler import compile_model_deployment
 from nhx.core.models.controllers.backends.deployments_plugin.config import DeploymentsPluginConfig
 from nhx.core.models.controllers.backends.deployments_plugin.executor import executor_for_runtime
@@ -255,7 +255,7 @@ class DeploymentsPluginServiceBackend(ServiceBackend):
             server,
             previously_ready=ctx.model_deployment.status == ModelDeploymentStatus.READY,
         )
-        elapsed = deployment_elapsed_seconds(ctx.model_deployment)
+        elapsed = pending_elapsed_seconds(ctx.model_deployment)
         return apply_pending_timeout(
             result,
             elapsed_seconds=elapsed,

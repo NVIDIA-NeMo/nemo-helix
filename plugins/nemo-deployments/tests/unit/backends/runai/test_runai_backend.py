@@ -278,10 +278,9 @@ async def test_authenticated_users_deployments_publish_a_refreshed_token_secret(
     now = time.monotonic()
     backend._written_tokens[secret] = be.WrittenToken("t2", now - 1, now - 5)
     update = await read()
-    # Not READY once it has expired, but UNKNOWN so that models keeps retrying instead of timing out as PENDING.
-    assert (update.status, "secrets down" in update.status_message) == ("UNKNOWN", True)
+    assert (update.status, "secrets down" in update.status_message) == ("STARTING", True)  # not once it expires
     backend._written_tokens.clear()
-    assert (await read()).status == "UNKNOWN"  # or without any
+    assert (await read()).status == "STARTING"  # or without any
 
 
 @pytest.mark.asyncio

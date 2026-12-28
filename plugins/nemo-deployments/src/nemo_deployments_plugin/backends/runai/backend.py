@@ -109,11 +109,11 @@ def status_from_workload(
     if status == "READY" and len(endpoints) < 1 + external:  # Not routable until Knative reports its address(es).
         status, message = "STARTING", f"Run:ai workload {name} is Running; waiting for its Knative endpoint"
     elif status == "READY" and token_required and not endpoints[0].auth_secret:
-        # UNKNOWN, not STARTING: models would count a long-running deployment's STARTING against its startup
-        # timeout and fail it at once, whereas UNKNOWN keeps retrying and only fails after repeated attempts.
+        # Retried every poll. Models counts its pending timeout from when the deployment left READY, so a
+        # lapsed token does not fail a long-running deployment at once.
         status, message = (
-            "UNKNOWN",
-            f"Run:ai workload {name} is Running; it has no valid inference token"
+            "STARTING",
+            f"Run:ai workload {name} is Running; waiting for a valid inference token"
             + (f": {token_error}" if token_error else ""),
         )
     return BackendStatusUpdate(status=status, status_message=message, endpoints=endpoints if status == "READY" else [])
