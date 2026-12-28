@@ -82,6 +82,7 @@ DEFAULT_WORKLOAD_SCOPE = "openid email groups"
 _SERVICE_ACCOUNT_DIR = Path("/var/run/secrets/kubernetes.io/serviceaccount")
 _ISSUER_DISCOVERY_PATH = "/.well-known/openid-configuration"
 _KUBERNETES_JWKS_PATH = "/openid/v1/jwks"
+_PLAIN_URL_PATH = re.compile(rb"(?:/[A-Za-z0-9._~-]+)+/?")
 _EXTERNAL_JWT_ALGORITHMS = ("RS256", "ES256")
 _KUBERNETES_JWT_ALGORITHMS = (*_EXTERNAL_JWT_ALGORITHMS, "ES384", "ES512")
 _KUBERNETES_DISCOVERY_RETRY_SECONDS = 5.0
@@ -742,10 +743,10 @@ def _kubernetes_key_source(api_url: str, issuer: str, override: str | None) -> _
         and root.host
         and root.netloc == keys.netloc
         and not (root.userinfo or keys.userinfo or root.query or root.fragment or keys.fragment)
-        and keys.path.removesuffix("/").startswith(root.path.rstrip("/") + "/")
-        # Check the wire path too: an encoded separator may be decoded differently by the
-        # key server. Only unescaped path segments (and no query string) are accepted.
-        and re.fullmatch(rb"(?:/[A-Za-z0-9._~-]+)+/?", keys.raw_path)
+        # Validate both paths as sent, before treating a slash as a segment boundary.
+        and (root.raw_path == b"/" or _PLAIN_URL_PATH.fullmatch(root.raw_path))
+        and _PLAIN_URL_PATH.fullmatch(keys.raw_path)
+        and keys.raw_path.removesuffix(b"/").startswith(root.raw_path.removesuffix(b"/") + b"/")
     ):
         raise jwt.InvalidTokenError(error)
     return _KubernetesSubjectIssuer(str(keys), issuer, "kubernetes_issuer")
