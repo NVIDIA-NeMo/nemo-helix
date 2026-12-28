@@ -347,20 +347,33 @@ def _build_tunable_rag_metric(payload: Mapping[str, Any], evaluator: Mapping[str
         judge_llm_prompt=str(evaluator.get("judge_llm_prompt") or ""),
         default_scoring=bool(evaluator.get("default_scoring", True)),
         default_score_weights=dict(evaluator.get("default_score_weights") or {}),
-        inference=_judge_inference(evaluator),
+        inference=_judge_inference(payload, llm_name, evaluator),
     )
 
 
-def _judge_inference(evaluator: Mapping[str, Any]) -> InferenceParams | None:
+def _judge_inference(
+    payload: Mapping[str, Any], model_name: str, evaluator: Mapping[str, Any]
+) -> InferenceParams | None:
+    """Read the evaluator's inference settings, falling back to the judge model's completion limit."""
     raw = evaluator.get("inference")
-    if raw is None:
-        return None
-    if not isinstance(raw, Mapping):
+    if raw is not None and not isinstance(raw, Mapping):
         raise CandidateEvaluationError(f"tunable_rag_evaluator inference must be a mapping, got {raw!r}.")
     try:
-        return InferenceParams.model_validate(dict(raw))
+        inference = InferenceParams.model_validate(dict(raw)) if raw is not None else None
     except ValidationError as exc:
         raise CandidateEvaluationError(f"tunable_rag_evaluator inference is invalid: {exc}") from exc
+    if inference is not None and (inference.max_tokens is not None or inference.max_completion_tokens is not None):
+        return inference
+
+    model = payload["models"][model_name]
+    limits = {key: model[key] for key in ("max_tokens", "max_completion_tokens") if model.get(key) is not None}
+    if not limits:
+        return inference
+    try:
+        # Validating also rejects a model that declares both limits.
+        return InferenceParams.model_validate({**(raw or {}), **limits})
+    except ValidationError as exc:
+        raise CandidateEvaluationError(f"Judge model {model_name!r} completion limit is invalid: {exc}") from exc
 
 
 def _model_from_fabric(payload: Mapping[str, Any], model_name: str) -> Model:
