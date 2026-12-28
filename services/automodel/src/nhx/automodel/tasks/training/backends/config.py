@@ -343,9 +343,7 @@ def _compile_llm_config(
     if freeze_config := _module_selector_freeze_config(customizer_config):
         cfg["freeze_config"] = freeze_config
 
-    cfg["loss_fn"] = {
-        "_target_": "nemo_automodel.components.loss.masked_ce.MaskedCrossEntropy",
-    }
+    _build_loss_fn(cfg, customizer_config, is_vlm=False)
 
     # Check for custom Automodel implementations (e.g., MoE models) and
     # configure backend/parallelizer settings.
@@ -448,9 +446,7 @@ def _compile_vlm_config(
     _build_peft(cfg, customizer_config)
     _apply_vlm_lora_excludes(cfg, customizer_config)
 
-    cfg["loss_fn"] = {
-        "_target_": "nemo_automodel.components.loss.masked_ce.MaskedCrossEntropy",
-    }
+    _build_loss_fn(cfg, customizer_config, is_vlm=True)
     _configure_moe_backend(cfg, customizer_config)
     _build_integrations(cfg, customizer_config, job_ctx)
     return cfg
@@ -576,6 +572,39 @@ def _build_dist_env(cfg: dict[str, Any]) -> None:
         "backend": "nccl",
         "timeout_minutes": 30,  # Higher timeout for large model loading
     }
+
+
+_MASKED_CE_TARGET = "nemo_automodel.components.loss.masked_ce.MaskedCrossEntropy"
+_FUSED_LINEAR_CE_TARGET = "nemo_automodel.components.loss.linear_ce.FusedLinearCrossEntropy"
+
+
+def _build_loss_fn(cfg: dict[str, Any], customizer_config: TrainingStepConfig, *, is_vlm: bool) -> None:
+    """Pick the training loss: ``MaskedCrossEntropy``, or the fused linear loss when the job asks for it.
+
+    ``FusedLinearCrossEntropy`` consumes the final hidden states and the LM-head weight, so the
+    ``[tokens, vocab]`` logits are never materialized. The recipe requests the hidden states on every
+    forward and gathers the head itself; nothing else in the config changes. Automodel falls back to
+    ``MaskedCrossEntropy`` on its own for a model that cannot return hidden states.
+    """
+    if not customizer_config.training.fused_linear_cross_entropy:
+        cfg["loss_fn"] = {"_target_": _MASKED_CE_TARGET}
+        return
+
+    # The default cut-cross-entropy kernel only takes bf16/fp16 operands, and the LM head it receives is the
+    # FSDP master weight, which keeps the loaded dtype. Fail here, before any GPU is used, rather than in the kernel.
+    precision = customizer_config.model.precision
+    dtype = precision.to_torch_dtype() if precision else auto_torch_dtype(customizer_config.model.path)
+    if dtype == "float32":
+        raise ValueError(
+            "fused_linear_cross_entropy needs bf16 or fp16 weights, but the model loads as float32. "
+            "Set training.precision to 'bf16' or turn fused_linear_cross_entropy off."
+        )
+
+    cfg["loss_fn"] = {"_target_": _FUSED_LINEAR_CE_TARGET}
+    if not is_vlm:
+        # Matches the Automodel LLM docs and examples. VLMs are left alone: the recipe requests the hidden
+        # states itself, and `text_config` does not exist on every VLM config.
+        cfg["model"]["output_hidden_states"] = True
 
 
 def _build_base_model(cfg: dict[str, Any], customizer_config: TrainingStepConfig) -> None:

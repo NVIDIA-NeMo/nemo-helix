@@ -12,7 +12,11 @@ from nemo_helix_plugin.deployment import (
     reject_lora_without_lora_enabled,
 )
 from nemo_helix_plugin.integrations import IntegrationsSpec
-from nhx.automodel.entities.validators import require_bf16_for_param_remainders, require_fused_adam
+from nhx.automodel.entities.validators import (
+    require_bf16_for_param_remainders,
+    require_fused_adam,
+    require_fused_linear_cross_entropy_compatible,
+)
 from nhx.automodel.entities.values import FusedAdamOptions, TrainingType
 from nhx.customization_common.schema import (
     LearningRateDefault,
@@ -389,6 +393,14 @@ class TrainingSpec(AutomodelSchema):
         "Substantially lowers memory use for a modest slowdown, and is commonly enabled when training "
         "large MoE models.",
     )
+    fused_linear_cross_entropy: bool = Field(
+        default=False,
+        description="Compute the loss from the final hidden states with a fused linear plus cross-entropy kernel, "
+        "so the full [tokens, vocab] logits tensor is never materialized. Cuts memory for large vocabularies. "
+        "Needs bf16 or fp16 weights and tensor_parallel_size 1. Not supported for distillation or the "
+        "bi_encoder and cross_encoder recipes. Under pipeline parallelism, Automodel falls back to the standard "
+        "loss for models that cannot return hidden states.",
+    )
     mtp: MTPSpec | None = Field(
         default=None,
         description="Multi-Token Prediction settings. Omit for checkpoints trained without MTP heads.",
@@ -453,6 +465,12 @@ class TrainingSpec(AutomodelSchema):
             raise ValueError(
                 "unfreeze_modules with LoRA needs finetuning_type lora_merged: an unmerged adapter has nowhere "
                 "to keep the other trained weights"
+            )
+        if self.fused_linear_cross_entropy:
+            require_fused_linear_cross_entropy_compatible(
+                is_distillation=training_type.is_distillation,
+                recipe=self.recipe,
+                precision=self.precision,
             )
         return self
 
@@ -634,6 +652,17 @@ class AutomodelJobInput(AutomodelSchema):
         return self
 
     @model_validator(mode="after")
+    def _fused_linear_cross_entropy_needs_one_tensor_parallel_rank(self) -> Self:
+        if self.training.fused_linear_cross_entropy:
+            require_fused_linear_cross_entropy_compatible(
+                is_distillation=False,
+                recipe=None,
+                precision=None,
+                tensor_parallel_size=self.parallelism.tensor_parallel_size,
+            )
+        return self
+
+    @model_validator(mode="after")
     def _reject_lora_without_lora_enabled(self) -> Self:
         reject_lora_without_lora_enabled(
             self.deployment_config,
@@ -648,6 +677,8 @@ class AutomodelJobInput(AutomodelSchema):
             recipe = "bi_encoder" if checkpoint_head_type == "embedding" else "cross_encoder"
         if TrainingType(self.training.training_type).is_distillation and recipe not in ("auto", "sft"):
             raise ValueError("distillation only supports the sft recipe")
+        if self.training.fused_linear_cross_entropy and recipe in ("bi_encoder", "cross_encoder"):
+            raise ValueError(f"fused_linear_cross_entropy is not supported for the {recipe} recipe")
         if recipe in ("bi_encoder", "cross_encoder") and self.training.unfreeze_modules:
             if self.training.finetuning_type.startswith("lora"):
                 raise ValueError(f"unfreeze_modules with LoRA is not supported for the {recipe} recipe")

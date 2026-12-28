@@ -1660,3 +1660,67 @@ def test_omni_experts_are_read_from_the_nested_config(tmp_path: Path) -> None:
         "freeze_audio_tower": True,
     }
     assert compiled["model"]["backend"]["dispatcher"] == "torch"
+
+
+_MASKED_CE = "nemo_automodel.components.loss.masked_ce.MaskedCrossEntropy"
+_FUSED_LINEAR_CE = "nemo_automodel.components.loss.linear_ce.FusedLinearCrossEntropy"
+_VISION_ROWS = [{"messages": [{"role": "user", "content": "hello"}, {"role": "assistant", "content": "hi"}]}]
+
+
+def test_the_loss_is_masked_cross_entropy_unless_the_fused_loss_is_requested(tmp_path: Path) -> None:
+    llm = _compile_causal_lm(_lora_step_config(), tmp_path)
+    vlm = _compile_vision(_vision_training_config(tmp_path, _VISION_ROWS), tmp_path)
+
+    assert llm["loss_fn"] == {"_target_": _MASKED_CE}
+    assert vlm["loss_fn"] == {"_target_": _MASKED_CE}
+    assert "output_hidden_states" not in llm["model"]
+
+
+@pytest.mark.parametrize("precision", [Precision.BF16, Precision.FP16])
+def test_the_fused_loss_replaces_masked_cross_entropy_for_a_text_model(tmp_path: Path, precision: Precision) -> None:
+    config = _lora_step_config(fused_linear_cross_entropy=True)
+    config.model.precision = precision
+
+    compiled = _compile_causal_lm(config, tmp_path)
+
+    assert compiled["loss_fn"] == {"_target_": _FUSED_LINEAR_CE}
+    assert compiled["model"]["output_hidden_states"] is True
+
+
+def test_the_fused_loss_leaves_a_vision_model_config_alone(tmp_path: Path) -> None:
+    """The recipe requests hidden states itself, and `text_config` is not on every VLM config."""
+    config = _vision_training_config(tmp_path, _VISION_ROWS)
+    config.training.fused_linear_cross_entropy = True
+    config.model.precision = Precision.BF16
+
+    compiled = _compile_vision(config, tmp_path)
+
+    assert compiled["loss_fn"] == {"_target_": _FUSED_LINEAR_CE}
+    assert "output_hidden_states" not in compiled["model"]
+    assert "text_config" not in compiled["model"]
+
+
+def test_the_fused_loss_rejects_explicit_fp32(tmp_path: Path) -> None:
+    config = _lora_step_config(fused_linear_cross_entropy=True)
+    config.model.precision = Precision.FP32
+
+    with pytest.raises(ValueError, match="bf16 or fp16"):
+        _compile_causal_lm(config, tmp_path)
+
+
+@pytest.mark.parametrize(("declared", "accepted"), [("float32", False), ("bfloat16", True), ("float16", True)], ids=str)
+def test_the_fused_loss_follows_the_checkpoint_dtype_when_precision_is_unset(
+    tmp_path: Path, declared: str, accepted: bool
+) -> None:
+    model_dir = tmp_path / "model"
+    model_dir.mkdir()
+    (model_dir / "config.json").write_text(json.dumps({"torch_dtype": declared}), encoding="utf-8")
+    config = _lora_step_config(fused_linear_cross_entropy=True)
+    config.model.path = str(model_dir)
+    config.model.precision = None
+
+    if accepted:
+        assert _compile_causal_lm(config, tmp_path)["loss_fn"] == {"_target_": _FUSED_LINEAR_CE}
+    else:
+        with pytest.raises(ValueError, match="loads as float32"):
+            _compile_causal_lm(config, tmp_path)
