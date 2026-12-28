@@ -98,6 +98,26 @@ Verify it with `nemo guardrail check`, then attach it to a VirtualModel via both
 
 When `streaming` is absent, output rails run on the assembled response only.
 
+## Tool call and tool result rails
+
+`rails.tool_call` checks tool calls the model returns; `rails.tool_result` checks `role: "tool"` messages sent back to the model. Set them per tool under `per_tool`. Built-in regex and tool safety check rails run only under `per_tool`; listing one under `flows` makes the config fail validation.
+
+```json
+"config": {
+  "regex_detection": {
+    "tool_call": {"run_sql": {"patterns": ["(?i)drop\\s+table"]}},
+    "tool_result": {"run_sql": {"patterns": ["SSN: \\d{3}-\\d{2}-\\d{4}"]}}
+  }
+},
+"tool_call": {"per_tool": {"run_sql": ["regex check tool call"]}},
+"tool_result": {"per_tool": {"run_sql": ["regex check tool result"]}}
+```
+
+- Attach the config to `request_middleware` for tool results and to `response_middleware` for tool calls.
+- Tool call rails check calls against the request's `tools`; a call to an undeclared tool, or with arguments that fail the tool's schema, is blocked when a rail runs on it.
+- A block returns the standard refusal with `finish_reason: "content_filter"` and no `tool_calls`; `guardrails_data.reason` and `guardrails_data.tool_violations` say what was blocked. A streamed block ends with an error chunk whose `param` is `tool_call_rails`.
+- For `/checks`, send the conversation including the tool messages and the request's `tools`. The response has `reason` and `tool_violations` when blocked.
+
 ## Field reference
 
 ### `models[]` (optional — only for task LLMs)
@@ -113,6 +133,7 @@ Flows reference task LLMs by appending `$model=<type>` (e.g. `content safety che
 - `rails.input.flows` — enables input rails (e.g. `["self check input"]`).
 - `rails.output.flows` — enables output rails (e.g. `["self check output"]`).
 - `rails.output.streaming` — optional `OutputRailsStreamingConfig`; see above.
+- `rails.tool_call.per_tool` / `rails.tool_result.per_tool` — tool rails keyed by tool name; see above.
 
 ### `prompts[]`
 

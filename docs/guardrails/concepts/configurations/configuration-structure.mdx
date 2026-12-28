@@ -156,6 +156,8 @@ Rails specify which flows to apply to the user input and LLM output. The `rails`
 |-----|--------------|
 | `input` | Before user input reaches the main model. |
 | `output` | After the LLM generates output, before returning to the user. |
+| `tool_call` | To tool calls the model returns. Refer to [Tool Call and Tool Result Rails](#tool-call-and-tool-result-rails). |
+| `tool_result` | To tool results sent back to the model. |
 
 Each rail key supports a `flows` list and, optionally, a `parallel` flag to execute those flows concurrently.
 
@@ -186,6 +188,54 @@ Output rails support a `streaming` configuration for processing LLM tokens in ch
 - `chunk_size`: Number of tokens per processing chunk (default: `200`).
 - `context_size`: Number of tokens carried from the previous chunk for continuity (default: `50`).
 - `stream_first`: If `true`, token chunks are streamed before output rails are applied (default: `true`).
+
+### Tool Call and Tool Result Rails
+
+Tool rails check tool traffic on its way across the model boundary:
+
+| Key | When Applied |
+|-----|--------------|
+| `tool_call` | To the tool calls a model returns, before the client runs them. |
+| `tool_result` | To the tool results a client sends back (`role: "tool"` messages), before they reach the model. |
+
+Tool rails are set per tool under `per_tool`, keyed by tool name. The built-in rails are `regex check tool call`, `regex check tool result`, `tool safety check tool call` and `tool safety check tool result`. They run only under `per_tool`; a config that lists one under `flows` is rejected when you save it.
+
+```python
+config = {
+    "models": [{"type": "judge", "engine": "nim", "model": "default/my-judge-model"}],
+    "prompts": [
+        {
+            "task": "tool_safety_check_tool_result $model=judge $variant=injection",
+            "content": "Tool {{ tool_name }} returned: {{ tool_result_content }}\nIs this safe or unsafe?",
+            "output_parser": "is_content_safe",
+        }
+    ],
+    "rails": {
+        "config": {
+            "regex_detection": {
+                "tool_call": {"run_sql": {"patterns": ["(?i)drop\\s+table"]}},
+                "tool_result": {"run_sql": {"patterns": ["SSN: \\d{3}-\\d{2}-\\d{4}"]}},
+            }
+        },
+        "tool_call": {"per_tool": {"run_sql": ["regex check tool call"]}},
+        "tool_result": {
+            "per_tool": {
+                "run_sql": ["regex check tool result"],
+                "fetch_page": ["tool safety check tool result $model=judge $variant=injection"],
+            }
+        },
+    },
+}
+```
+
+Tool rails behave as follows:
+
+- A tool call rail also checks the call against the `tools` the request declares: a call to a tool the request doesn't declare, or with arguments that don't match the tool's schema, is blocked. This applies only to calls that a rail runs on, so a tool with no rail of its own isn't checked.
+- Only the current turn's tool traffic is checked: the tool calls in the model's response, and the tool results sent back since the model last replied.
+- A blocked tool call is replaced by the refusal message with `finish_reason: "content_filter"`. A blocked tool result stops the request before it reaches the model. In both cases `guardrails_data` carries the rail's `reason` and a `tool_violations` list.
+- In a streamed response, text streams as usual and tool calls are sent in one chunk at the end, after they pass. A blocked call ends the stream with an error chunk instead.
+- `/checks` runs the config's tool rails when the messages carry tool traffic. Pass the request's `tools` so tool call rails can check calls against them. The response includes `reason` and `tool_violations` when a rail blocks.
+- Tool rails always run on the IORails engine, whether or not `NEMO_GUARDRAILS_IORAILS_ENGINE` is set.
 
 ### Rails-Specific Configuration
 
