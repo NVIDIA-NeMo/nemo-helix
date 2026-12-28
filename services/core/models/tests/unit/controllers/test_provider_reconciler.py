@@ -2079,9 +2079,11 @@ def _make_provider():
         updated_at=None,
         served_models=None,
         status_message=None,
+        id="provider-1",
     ):
         now = datetime.now(timezone.utc)
         return ModelProvider(
+            id=id,
             name=name,
             workspace=workspace,
             host_url="https://test-provider.com",
@@ -2201,7 +2203,6 @@ async def test_ready_provider_demoted_on_tenth_actual_failure(reconciler, ready_
             else BedrockMantleBackendConfig()
         )
     previous_models = ctx.model_provider.served_models
-    provider_id = f"{ctx.model_provider.workspace}/{ctx.model_provider.name}"
     discover = await _fail_discovery_cycles(reconciler, ctx, 9)
     assert discover.await_count == 9
     assert ctx.model_provider.status == ModelProviderStatus.READY
@@ -2216,7 +2217,7 @@ async def test_ready_provider_demoted_on_tenth_actual_failure(reconciler, ready_
     assert "10 consecutive attempts" in message and "60s" in message
     assert "catalog unavailable" in message and "Keeping last known models" in message
     assert "served_models" not in _provider_status_call(reconciler._models_client.update_provider_status)
-    assert provider_id not in reconciler._consecutive_discovery_failures
+    assert reconciler._consecutive_discovery_failures == {}
 
     # A skipped cooldown pass is not a discovery attempt, and mature age must not cause LOST.
     discover = await _fail_discovery_cycles(reconciler, ctx, 12)
@@ -2234,7 +2235,7 @@ async def test_failed_transient_demotion_write_retries_next_failure(reconciler, 
     await _fail_discovery_cycles(reconciler, ctx, 11)
     assert update.await_count == 2  # both the tenth and eleventh attempts try to persist ERROR
     assert ctx.model_provider is not None and ctx.model_provider.status == ModelProviderStatus.READY
-    assert reconciler._consecutive_discovery_failures == {"test-ns/test-provider": 10}
+    assert reconciler._consecutive_discovery_failures == {"provider-1": 10}
 
     update.side_effect = persist
     await _fail_discovery_cycles(reconciler, ctx)
@@ -2294,7 +2295,7 @@ async def test_prethreshold_discovery_count_resets_on_restart(reconciler, ready_
     restarted = ModelProviderReconciler(mock_client, ControllerConfig(), reconciler._entity_cache, lambda: None)
     await _fail_discovery_cycles(restarted, ready_discovery_context)
     reconciler._models_client.update_provider_status.assert_not_awaited()
-    assert restarted._consecutive_discovery_failures == {"test-ns/test-provider": 1}
+    assert restarted._consecutive_discovery_failures == {"provider-1": 1}
 
 
 @pytest.mark.asyncio
@@ -2310,6 +2311,17 @@ async def test_config_status_reset_clears_discovery_count(reconciler, ready_disc
 
 
 @pytest.mark.asyncio
+async def test_provider_recreated_under_the_same_name_starts_a_new_count(reconciler, ready_discovery_context):
+    ctx = ready_discovery_context
+    await _fail_discovery_cycles(reconciler, ctx, 9)
+    assert ctx.model_provider is not None
+    ctx.model_provider = ctx.model_provider.model_copy(update={"id": "provider-2"})
+    await _fail_discovery_cycles(reconciler, ctx)
+    assert reconciler._consecutive_discovery_failures == {"provider-2": 1}
+    reconciler._models_client.update_provider_status.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_removed_provider_prunes_discovery_count(reconciler, ready_discovery_context):
     await _fail_discovery_cycles(reconciler, ready_discovery_context, 9)
     await reconciler.reconcile_model_providers([])
@@ -2321,7 +2333,9 @@ async def test_removed_provider_prunes_discovery_count(reconciler, ready_discove
 @pytest.mark.asyncio
 async def test_discovery_counts_isolated_by_workspace(reconciler, ready_discovery_context, _make_provider):
     first = ready_discovery_context
-    second = ModelContext(model_provider=_make_provider(workspace="other-ns", status=ModelProviderStatus.READY))
+    second = ModelContext(
+        model_provider=_make_provider(id="provider-2", workspace="other-ns", status=ModelProviderStatus.READY)
+    )
     with patch.object(reconciler, "_discover_models", return_value=DiscoveryTransientError()):
         for _ in range(9):
             await reconciler.reconcile_model_providers([first, second])
@@ -2357,7 +2371,7 @@ async def test_unsupported_generic_discovery_never_counts_as_failure(
     assert ctx.model_provider.served_models == []
     assert reconciler._consecutive_discovery_failures == {}
     await _fail_discovery_cycles(reconciler, ctx)
-    assert reconciler._consecutive_discovery_failures == {"test-ns/test-provider": 1}
+    assert reconciler._consecutive_discovery_failures == {"provider-1": 1}
 
 
 @pytest.mark.asyncio

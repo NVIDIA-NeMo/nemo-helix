@@ -37,28 +37,23 @@ The CLI accepts `--backend-type generic_http --backend-config '{"host_url":"http
 
 Keep endpoint details in the router modules and generated OpenAPI output, not duplicated here.
 
-## Discovery failure recovery
+## When model discovery fails
 
-The Models controller retains the last known model mappings when discovery fails.
-For a previously READY provider, nine consecutive transient discovery failures leave
-it READY; the tenth moves it to recoverable ERROR with a bounded diagnostic message.
-ERROR providers retry discovery every 60 seconds. A successful discovery clears the
-failure streak and message, restores READY, and publishes the new catalog (including
-an empty catalog). HTTP 401/403 discovery rejections still move providers to ERROR
-immediately.
+The Models controller regularly asks each provider for its model list. If that fails, it keeps
+the last known models. What happens next depends on the failure:
 
-The pre-threshold streak lives in the controller's reconciler and resets on controller
-restart, successful or unsupported discovery, provider removal, or a connection update
-that resets status to CREATED. The recoverable ERROR marker is persisted, so a demoted
-provider continues retrying after restart and cannot become LOST merely because it was
-created long ago. Newly CREATED/UNKNOWN providers retain their existing 30-second error
-grace period and initial-failure LOST policy.
+| Failure | Result |
+| --- | --- |
+| The provider rejects our credentials (401 or 403) | ERROR right away |
+| A generic HTTP provider has no usable `/v1/models` | Stays READY, but can only be called through the provider route |
+| Anything else, and the provider was READY | Stays READY for nine failures in a row. The tenth moves it to ERROR |
+| Anything else, and the provider is new | ERROR after 30 seconds. LOST if it still fails 15 minutes after it was created |
 
-For generic HTTP providers, a missing or noncompliant `/v1/models` endpoint is not a
-transient failure: the provider stays READY with model entity routing disabled. Direct
-provider proxy requests do not require READY status or discovered model mappings and
-continue to forward the caller's upstream model ID. Discovery is not an inference API
-compatibility check.
+Providers in ERROR are retried every 60 seconds. One success makes them READY again and updates
+the model list. LOST providers are not retried. A provider that was READY before does not become
+LOST because of failed discovery.
+
+The controller counts failures in memory, so restarting it starts the count again.
 
 ## Amazon Bedrock Runtime
 

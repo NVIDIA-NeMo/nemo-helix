@@ -161,7 +161,7 @@ async def test_inflight_discovery_failure_cannot_demote_changed_endpoint(test_cl
     monkeypatch.setattr("nhx.core.inference_gateway.api.dependencies._HTTP_CLIENT", transport)
     for _ in range(9):
         await reconciler.reconcile_model_providers([ctx])
-    assert reconciler._consecutive_discovery_failures == {"default/provider": 9}
+    assert reconciler._consecutive_discovery_failures == {provider.id: 9}
 
     started, release = asyncio.Event(), asyncio.Event()
 

@@ -424,6 +424,7 @@ class ModelProviderReconciler:
         self._gateway_provider_client = AsyncInferenceGatewayProviderClient.from_client(discovery_client)
         # The controller retains one reconciler across passes. Pre-threshold counts intentionally
         # reset on restart; once demoted, the persisted message marker keeps ERROR recoverable.
+        # Keyed by entity ID, so a provider recreated under the same name starts from zero.
         self._consecutive_discovery_failures: dict[str, int] = {}
 
     # -------------------------------------------------------------------------
@@ -449,13 +450,9 @@ class ModelProviderReconciler:
         """
         now = datetime.now(timezone.utc)
         # The controller supplies the complete provider list (and skips this pass if listing fails).
-        provider_ids = {
-            f"{ctx.model_provider.workspace}/{ctx.model_provider.name}"
-            for ctx in provider_contexts
-            if ctx.model_provider is not None
-        }
-        for provider_id in self._consecutive_discovery_failures.keys() - provider_ids:
-            del self._consecutive_discovery_failures[provider_id]
+        current_ids = {ctx.model_provider.id for ctx in provider_contexts if ctx.model_provider is not None}
+        for removed_id in self._consecutive_discovery_failures.keys() - current_ids:
+            del self._consecutive_discovery_failures[removed_id]
 
         # Read the VirtualModels once for the whole pass. ``existing_vm_names``
         # answers "does this one already exist" without a create-and-catch-conflict
@@ -540,7 +537,7 @@ class ModelProviderReconciler:
         # Connection changes reset status to CREATED in the provider service. Do not carry
         # a previous READY streak into that reset (or any other non-READY lifecycle state).
         if provider.status != ModelProviderStatus.READY:
-            self._consecutive_discovery_failures.pop(provider_id, None)
+            self._consecutive_discovery_failures.pop(provider.id, None)
 
         # LOST providers are permanently failed; skip until user deletes and recreates.
         if provider.status == ModelProviderStatus.LOST:
@@ -574,7 +571,7 @@ class ModelProviderReconciler:
                 # Stamp the auth marker so the LOST-escalation gate can recognise this ERROR as a
                 # recoverable credential rejection (see _AUTH_FAILURE_STATUS_PREFIX) and never bury
                 # it as LOST.
-                self._consecutive_discovery_failures.pop(provider_id, None)
+                self._consecutive_discovery_failures.pop(provider.id, None)
                 status_message = (_AUTH_FAILURE_STATUS_PREFIX + (auth_err.message or "upstream rejected credentials"))[
                     :_STATUS_MESSAGE_MAX_LENGTH
                 ]
@@ -601,7 +598,7 @@ class ModelProviderReconciler:
                     )
                 return
             case DiscoveryNonCompliant():
-                self._consecutive_discovery_failures.pop(provider_id, None)
+                self._consecutive_discovery_failures.pop(provider.id, None)
                 logger.info(
                     "Non-OpenAI compliant response, disabling model entity routing",
                     extra={"provider": provider_id},
@@ -632,7 +629,7 @@ class ModelProviderReconciler:
                     self._unlink_dropped_model_entities(provider, provider_id, [])
                 return
             case DiscoverySuccess() as success:
-                self._consecutive_discovery_failures.pop(provider_id, None)
+                self._consecutive_discovery_failures.pop(provider.id, None)
             case _:  # pragma: no cover - exhaustive over DiscoveryResult subclasses
                 logger.error("Unexpected DiscoveryResult subclass %s", type(result).__name__)
                 return
@@ -870,10 +867,10 @@ class ModelProviderReconciler:
                 status_message = f"Provider discovery failed: {err.message or 'unable to reach GET /v1/models'}"
         elif provider.status == ModelProviderStatus.READY:
             failures = min(
-                self._consecutive_discovery_failures.get(provider_id, 0) + 1,
+                self._consecutive_discovery_failures.get(provider.id, 0) + 1,
                 PROVIDER_READY_FAILURE_THRESHOLD,
             )
-            self._consecutive_discovery_failures[provider_id] = failures
+            self._consecutive_discovery_failures[provider.id] = failures
             if failures >= PROVIDER_READY_FAILURE_THRESHOLD:
                 status_message = self._repeated_failure_status_message(err)
         elif provider.status == ModelProviderStatus.ERROR:
@@ -910,7 +907,7 @@ class ModelProviderReconciler:
             ).data()
             # Clear only after persistence: a failed demotion write must be retried on the
             # next failed discovery, not grant another ten-attempt grace period.
-            self._consecutive_discovery_failures.pop(provider_id, None)
+            self._consecutive_discovery_failures.pop(provider.id, None)
             if provider.status != ModelProviderStatus.ERROR:
                 logger.warning(
                     "Provider escalated to ERROR after persistent discovery failures",
@@ -919,7 +916,7 @@ class ModelProviderReconciler:
         except ConflictError:
             # A configuration/status update won the race. Do not apply this old
             # discovery result or carry its streak into the next snapshot.
-            self._consecutive_discovery_failures.pop(provider_id, None)
+            self._consecutive_discovery_failures.pop(provider.id, None)
             logger.debug("Discarding stale provider discovery failure", extra={"provider": provider_id})
         except Exception:
             logger.exception("Failed to update provider after discovery failure", extra={"provider": provider_id})
