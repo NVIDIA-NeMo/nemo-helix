@@ -11,7 +11,14 @@ import logging
 import os
 
 import fastmcp
-from nhx.core.mcp.auth import AUTH_TOKEN_ENV_VAR, MCPAuthConfigError, resolve_http_auth
+from nhx.common.client_factory import get_async_nemo_client
+from nhx.core.mcp.auth import (
+    AUTH_TOKEN_ENV_VAR,
+    MCPAuthConfigError,
+    PlatformTokenVerifier,
+    require_authorization_endpoint,
+    resolve_http_auth,
+)
 from nhx.core.mcp.server import create_server
 
 # Configure logging
@@ -51,6 +58,15 @@ def main() -> None:
     )
 
     parser.add_argument(
+        "--per-caller-auth",
+        action="store_true",
+        help=(
+            "Require each HTTP caller to send their own platform credential (access key or OIDC token) as "
+            "'Authorization: Bearer <credential>'. Tools call the platform as that caller, so their permissions "
+            f"apply. Replaces {AUTH_TOKEN_ENV_VAR}."
+        ),
+    )
+    parser.add_argument(
         "--allow-unauthenticated",
         action="store_true",
         help=(
@@ -68,6 +84,23 @@ def main() -> None:
 
     # Resolve auth before building the server so a bad combination fails fast
     auth = None
+    caller_platform_client = None
+    if args.per_caller_auth:
+        if args.transport != "streamable-http":
+            parser.error("--per-caller-auth only applies to --transport streamable-http")
+        if args.allow_unauthenticated:
+            parser.error("--per-caller-auth cannot be combined with --allow-unauthenticated")
+        if os.environ.get(AUTH_TOKEN_ENV_VAR):
+            parser.error(
+                f"--per-caller-auth cannot be combined with {AUTH_TOKEN_ENV_VAR}: unset the token, "
+                "since callers now authenticate with their own platform credential."
+            )
+        caller_platform_client = get_async_nemo_client(base_url=args.base_url)
+        try:
+            require_authorization_endpoint(caller_platform_client)
+        except MCPAuthConfigError as e:
+            parser.error(str(e))
+        auth = PlatformTokenVerifier(caller_platform_client)
     if args.allow_unauthenticated:
         if args.transport != "streamable-http":
             parser.error("--allow-unauthenticated only applies to --transport streamable-http")
@@ -76,16 +109,22 @@ def main() -> None:
                 f"--allow-unauthenticated cannot be combined with {AUTH_TOKEN_ENV_VAR}: "
                 "unset the token to serve without authentication, or drop the flag to require it."
             )
-    if args.transport == "streamable-http":
+    if args.transport == "streamable-http" and not args.per_caller_auth:
         try:
             auth = resolve_http_auth(args.host, allow_unauthenticated=args.allow_unauthenticated)
         except MCPAuthConfigError as e:
             parser.error(str(e))
+        if auth is not None:
+            logger.warning(
+                "%s is deprecated: it lets every holder act with the server's own platform access. "
+                "On a platform with authentication enabled, use --per-caller-auth so each caller uses their own credential.",
+                AUTH_TOKEN_ENV_VAR,
+            )
         if auth is None:
             if args.enable_destructive_tools:
                 parser.error(
                     "--enable-destructive-tools cannot be combined with --allow-unauthenticated: "
-                    f"set {AUTH_TOKEN_ENV_VAR} to expose destructive tools over HTTP."
+                    f"use --per-caller-auth (or the deprecated {AUTH_TOKEN_ENV_VAR}) to expose destructive tools over HTTP."
                 )
             logger.warning("Serving the HTTP transport WITHOUT authentication on %s", args.host)
 
@@ -95,6 +134,7 @@ def main() -> None:
         base_url=args.base_url,
         auth=auth,
         enable_destructive_tools=args.enable_destructive_tools,
+        caller_platform_client=caller_platform_client,
     )
 
     # Run server with specified transport

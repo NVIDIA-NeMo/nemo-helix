@@ -10,18 +10,32 @@ discovery and management operations.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from fastmcp import FastMCP
-from nemo_helix_plugin.workspaces.client import WorkspacesClient
+from nemo_helix_plugin.workspaces.client import AsyncWorkspacesClient
 from nemo_helix_plugin.workspaces.types import CreateWorkspaceRequest, ListWorkspacesQueryParams
-from nhx.common.client_factory import get_nemo_client
+from nhx.common.client_factory import get_async_nemo_client
 from nhx.common.mcp import format_error_response
 
 logger = logging.getLogger(__name__)
 
+# Called once per tool call with the tool's name; returns the client that call uses
+WorkspacesClientProvider = Callable[[str], AsyncWorkspacesClient]
 
-def create_server(base_url: str | None = None, enable_destructive_tools: bool = False) -> FastMCP:
+
+def _shared_client_provider(base_url: str | None) -> WorkspacesClientProvider:
+    """Every tool call uses one client that acts as the server."""
+    shared_client = AsyncWorkspacesClient.from_client(get_async_nemo_client(base_url=base_url))
+    return lambda _tool_name: shared_client
+
+
+def create_server(
+    base_url: str | None = None,
+    enable_destructive_tools: bool = False,
+    workspaces_client_for: WorkspacesClientProvider | None = None,
+) -> FastMCP:
     """
     Create and configure the entities service MCP server.
 
@@ -33,6 +47,9 @@ def create_server(base_url: str | None = None, enable_destructive_tools: bool = 
         enable_destructive_tools: Also register tools that delete resources
             (``delete_workspace``). Off by default because an LLM client can be
             steered into calling them.
+        workspaces_client_for: Picks the platform client for each tool call, for
+            example one that acts as the calling user. Defaults to one shared
+            client that acts as the server.
 
     Returns:
         Configured FastMCP server instance with entities tools registered
@@ -40,8 +57,7 @@ def create_server(base_url: str | None = None, enable_destructive_tools: bool = 
     # Initialize FastMCP server for entities service
     server = FastMCP("NeMo Entities Service")
 
-    # Create the platform client using the shared factory
-    workspaces_client = WorkspacesClient.from_client(get_nemo_client(base_url=base_url))
+    client_for = workspaces_client_for or _shared_client_provider(base_url)
 
     # === WORKSPACE TOOLS ===
 
@@ -71,15 +87,16 @@ def create_server(base_url: str | None = None, enable_destructive_tools: bool = 
             - page_size: Items per page
         """
         try:
+            workspaces_client = client_for("list_workspaces")
             # Call the SDK to list workspaces with pagination and filtering
             query_params: ListWorkspacesQueryParams = {"page": page, "page_size": page_size}
             if search_by_like is not None:
                 query_params["filter"] = search_by_like
-            response = workspaces_client.list_workspaces(query_params=query_params)
+            response = await workspaces_client.list_workspaces(query_params=query_params)
 
             # Extract workspace data from the paginated response
             workspaces = []
-            for workspace in response.items():
+            async for workspace in response.items():
                 workspaces.append(
                     {
                         "id": workspace.id,
@@ -127,9 +144,12 @@ def create_server(base_url: str | None = None, enable_destructive_tools: bool = 
             - message: Human-readable success message
         """
         try:
+            workspaces_client = client_for("create_workspace")
             # Call the SDK to create the workspace
-            workspace = workspaces_client.create_workspace(
-                body=CreateWorkspaceRequest(name=name, description=description)
+            workspace = (
+                await workspaces_client.create_workspace(
+                    body=CreateWorkspaceRequest(name=name, description=description)
+                )
             ).data()
 
             return {
@@ -163,8 +183,9 @@ def create_server(base_url: str | None = None, enable_destructive_tools: bool = 
             - message: Human-readable success/error message
         """
         try:
+            workspaces_client = client_for("delete_workspace")
             # Call the SDK to delete the workspace
-            workspaces_client.delete_workspace(name=name).data()
+            (await workspaces_client.delete_workspace(name=name)).data()
 
             return {
                 "success": True,

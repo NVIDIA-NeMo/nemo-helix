@@ -28,7 +28,10 @@ import logging
 
 from fastmcp import FastMCP
 from fastmcp.server.auth import AuthProvider
+from nemo_helix_plugin.client.client import AsyncNemoClient
 from nhx.core.entities.mcp import create_server as create_entities_mcp
+from nhx.core.mcp.auth import PlatformTokenVerifier
+from nhx.core.mcp.caller import workspaces_client_for_caller
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +40,7 @@ def create_server(
     base_url: str | None = None,
     auth: AuthProvider | None = None,
     enable_destructive_tools: bool = False,
+    caller_platform_client: AsyncNemoClient | None = None,
 ) -> FastMCP:
     """
     Create and configure the platform MCP aggregator.
@@ -48,6 +52,8 @@ def create_server(
         base_url: Optional NeMo Helix base URL
         auth: Optional auth provider; FastMCP applies it to HTTP transports only
         enable_destructive_tools: Register tools that delete platform resources
+        caller_platform_client: Platform client to derive each caller's client from. When set, tools call
+            the platform with the caller's credential and never as the server; ``auth`` must verify it.
 
     Returns:
         Configured FastMCP server instance with all service tools
@@ -60,9 +66,23 @@ def create_server(
     )
 
     # Mount per service MCP servers
-    platform.mount(create_entities_mcp(base_url, enable_destructive_tools=enable_destructive_tools))
+    if caller_platform_client is not None and auth is None:
+        raise ValueError("caller_platform_client requires an auth provider that verifies callers")
+    if isinstance(auth, PlatformTokenVerifier) and caller_platform_client is None:
+        raise ValueError("PlatformTokenVerifier requires caller_platform_client, or tools would act as the server")
+    workspaces_client_for = (
+        workspaces_client_for_caller(caller_platform_client) if caller_platform_client is not None else None
+    )
+    platform.mount(
+        create_entities_mcp(
+            base_url,
+            enable_destructive_tools=enable_destructive_tools,
+            workspaces_client_for=workspaces_client_for,
+        )
+    )
 
-    # Future: aggregate additional service MCP servers as they're implemented
+    # Future: aggregate additional service MCP servers as they're implemented. Each must take a per-call
+    # client provider (see workspaces_client_for_caller), or it would act as the server under --per-caller-auth.
     # from nhx.core.jobs.mcp import create_server as create_jobs_mcp
     # jobs_mcp = create_jobs_mcp(base_url)
     # platform.mount(jobs_mcp)
