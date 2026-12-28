@@ -48,9 +48,10 @@ the model provider sends it as its API key. Direct callers of the external URL b
 The provider reaches the workload on its cluster-local `http://` Knative URL, so the token crosses the cluster
 network unencrypted unless your service mesh enforces mTLS (see the security model).
 
-If a token cannot be renewed, for example when Run:ai or the secrets API is unreachable, the deployment shows
-as pending with the renewal error in its status message until the next renewal succeeds. It fails only if that
-lasts longer than `pending_timeout_seconds`.
+If a token cannot be renewed, for example when Run:ai or the secrets API is unreachable, the deployment stays
+`READY` while the last token written to the secret is still valid. Once that token expires, or if none was ever
+written, the deployment shows as pending with the renewal error in its status message, until a renewal
+succeeds. It fails only if that pending state lasts longer than `pending_timeout_seconds`.
 
 With platform authentication enabled, the auth proxy sidecar and workload identity that the platform adds to other
 executors are not applied to Run:ai workloads, which have no platform identity of their own; callers are
