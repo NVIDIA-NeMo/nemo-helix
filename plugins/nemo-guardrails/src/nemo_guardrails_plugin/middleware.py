@@ -71,12 +71,12 @@ from nemo_guardrails_plugin.tool_rails import (
     TOOL_RESULT_RAIL_TYPE,
     StreamedToolCalls,
     blocked_rail_details,
-    current_tool_exchange,
     request_tools,
     response_tool_call_message,
     source_has_tool_call_rails,
     source_has_tool_result_rails,
     tool_rails_view,
+    tool_results_conversation,
 )
 from nemo_guardrails_plugin.transforms import GenerationResponseMapper
 from nemo_helix_plugin.client.client import AsyncNemoClient
@@ -501,14 +501,14 @@ class GuardrailsMiddleware(NemoInferenceMiddleware):
 
         # Tool results the client sends back are checked before they reach the model, and before the
         # input rails, in the order the library runs them.
-        tool_exchange = current_tool_exchange(messages) if has_tool_result_rails else None
-        if tool_exchange is not None:
+        tool_conversation = tool_results_conversation(messages) if has_tool_result_rails else None
+        if tool_conversation is not None:
             tool_result_response = await self._check_tool_rails(
                 ctx,
                 source,
                 request.body,
                 request.headers,
-                messages=tool_exchange,
+                messages=tool_conversation,
                 rail_type=TOOL_RESULT_RAIL_TYPE,
                 error_msg="Failed to run tool result rails",
             )

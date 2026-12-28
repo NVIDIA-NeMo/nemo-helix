@@ -114,6 +114,7 @@ When `streaming` is absent, output rails run on the assembled response only.
 ```
 
 - Attach the config to `request_middleware` for tool results and to `response_middleware` for tool calls.
+- Tool result rails check every tool result in the request's history, not only the latest turn's.
 - Tool call rails check calls against the request's `tools`; a call to an undeclared tool, or with arguments that fail the tool's schema, is blocked when a rail runs on it.
 - A block returns the standard refusal with `finish_reason: "content_filter"` and no `tool_calls`; `guardrails_data.reason` and `guardrails_data.tool_violations` say what was blocked. A streamed block ends with an error chunk whose `param` is `tool_call_rails`.
 - For `/checks`, send the conversation including the tool messages and the request's `tools`. The response has `reason` and `tool_violations` when blocked.

@@ -18,7 +18,7 @@ import pytest
 import pytest_asyncio
 from nemo_guardrails_plugin.llmrails_cache import InlineGuardrailConfigSource
 from nemo_guardrails_plugin.middleware import GuardrailsMiddleware
-from nemo_guardrails_plugin.tool_rails import StreamedToolCalls, current_tool_exchange, without_tool_call_deltas
+from nemo_guardrails_plugin.tool_rails import StreamedToolCalls, tool_results_conversation, without_tool_call_deltas
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.guardrail.types import RailsConfig as SDKRailsConfig
 from nemo_helix_plugin.inference_middleware import (
@@ -259,9 +259,8 @@ class TestToolResults:
 
         assert isinstance(result, InferenceRequest)
 
-    async def test_an_exchange_the_model_already_answered_is_not_checked_again(
-        self, middleware: GuardrailsMiddleware
-    ) -> None:
+    async def test_a_bad_result_from_an_earlier_turn_is_still_blocked(self, middleware: GuardrailsMiddleware) -> None:
+        """The client sends the whole history, so an earlier turn's results are checked again, as the library does."""
         messages = [
             USER,
             _assistant_calls(_call("c1", "run_sql", {"query": "select ssn"})),
@@ -272,7 +271,9 @@ class TestToolResults:
 
         result = await _process_request(middleware, _source(tool_result=TOOL_RESULT_RAILS), messages)
 
-        assert isinstance(result, InferenceRequest)
+        assert isinstance(result, ImmediateResponse)
+        [violation] = result.response_body_annotations["guardrails_data"]["tool_violations"]
+        assert violation["tool_call_id"] == "c1"
 
     async def test_result_that_answers_no_call_is_blocked_when_a_tool_policy_applies(
         self, middleware: GuardrailsMiddleware
@@ -516,15 +517,8 @@ class TestStreamedToolCalls:
 # ---------------------------------------------------------------------------
 
 
-class TestCurrentToolExchange:
-    def test_takes_the_last_call_and_its_results(self) -> None:
-        call = _assistant_calls(_call("c2", "run_sql", {"query": "x"}))
-        messages = [USER, _assistant_calls(_call("c1", "get_weather", {})), _tool_result("c1", "sunny"), call]
-        messages.append(_tool_result("c2", "42"))
-
-        assert current_tool_exchange(messages) == [call, _tool_result("c2", "42")]
-
-    def test_none_when_the_model_has_answered(self) -> None:
+class TestToolResultsConversation:
+    def test_whole_conversation_when_it_holds_a_tool_result(self) -> None:
         messages = [
             USER,
             _assistant_calls(_call("c1", "x", {})),
@@ -532,10 +526,10 @@ class TestCurrentToolExchange:
             {"role": "assistant", "content": "ok"},
         ]
 
-        assert current_tool_exchange(messages) is None
+        assert tool_results_conversation(messages) == messages
 
-    def test_none_for_a_plain_conversation(self) -> None:
-        assert current_tool_exchange([USER]) is None
+    def test_none_for_a_conversation_without_tool_results(self) -> None:
+        assert tool_results_conversation([USER, _assistant_calls(_call("c1", "x", {}))]) is None
 
 
 def test_streamed_fragments_reassemble_in_index_order() -> None:

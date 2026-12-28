@@ -36,11 +36,11 @@ from nhx.guardrails.app.services.rails.engine import RailsEngine, create_rails_e
 from nhx.guardrails.app.services.rails.service import RailsService
 from nhx.guardrails.app.services.rails.tool_rails import (
     create_tool_rails_engine,
-    current_tool_exchange,
     has_tool_rails,
     latest_tool_calls,
     run_tool_check,
     tool_rail_flows,
+    tool_results_conversation,
     without_tool_traffic,
 )
 from nhx.guardrails.app.services.utils import normalize_config_ids
@@ -240,7 +240,7 @@ class CheckRequestHandler:
         if engine is None or not tool_rail_flows(engine.config, rail_type):
             return None
         checked = (
-            current_tool_exchange(messages or [])
+            tool_results_conversation(messages or [])
             if rail_type is RailType.TOOL_RESULT
             else latest_tool_calls(messages or [])
         )
@@ -254,62 +254,85 @@ class CheckRequestHandler:
             self.request_body.tools,
         )
 
+    async def _run_rails(self, messages: Optional[List[dict]], rail_types: List[str]) -> GenerationResponse:
+        """Run the config's ``rail_types`` (input, output or both) over ``messages`` on the main engine."""
+        if uses_iorails(self.llm_rails):
+            # IORails' generate_async always calls the main model and judges its reply, not the
+            # supplied messages. A check must judge the supplied messages as they are.
+            return await run_check_async(
+                self.llm_rails,
+                messages=messages,
+                rail_types=rail_types,
+                state=self.body.state,
+            )
+        options = {**self.body.options.model_dump(exclude_unset=True), "rails": rail_types}
+        return await run_generate_async(
+            self.llm_rails,
+            # LLMRails skips its input rails when the history holds tool traffic; the tool rails check
+            # that traffic instead.
+            messages=without_tool_traffic(messages) if messages else messages,
+            options=options,
+            state=self.body.state,
+        )
+
     async def _handle_non_streaming(
         self,
         messages: Optional[List[dict]] = None,
     ) -> GuardrailCheckResponse:
-        # Tool results are checked before the other rails, and tool calls after them. A block stops the
-        # check there, like a blocked input rail stops the output rails.
-        tool_result_res = await self._run_tool_check(RailType.TOOL_RESULT, messages)
-        if tool_result_res is not None and _is_blocked(tool_result_res):
-            return self._combined_check_response(
-                [(tool_result_res, self._tool_flows(RailType.TOOL_RESULT))], tool_result_res
-            )
-
         try:
-            options = self.body.options.model_dump(exclude_unset=True)
-
-            if uses_iorails(self.llm_rails):
-                # IORails' generate_async always calls the main model and judges its reply, not the
-                # supplied messages. A check must judge the supplied messages as they are.
-                res = await run_check_async(
-                    self.llm_rails,
-                    messages=messages,
-                    rail_types=get_rail_types_from_config(self.llm_rails.config)["rails"],
-                    state=self.body.state,
-                )
-            else:
-                res = await run_generate_async(
-                    self.llm_rails,
-                    # LLMRails skips its input rails when the history holds tool traffic; the tool
-                    # rails above and below check that traffic instead.
-                    messages=without_tool_traffic(messages) if messages else messages,
-                    options=options,
-                    state=self.body.state,
-                )
-
+            return await self._run_checks(messages)
+        finally:
+            # Rail exceptions were switched on for this check; put the cached engine back as it was.
             self.llm_rails.config.enable_rails_exceptions = self.current_rails_exceptions
-        except Exception as e:
-            # we need to reset the config to its original state
-            # even when an exception occurs
-            self.llm_rails.config.enable_rails_exceptions = self.current_rails_exceptions
-            raise e
 
-        rail_names = get_rails_name_from_config(self.llm_rails.config)
-        phases = []
+    async def _run_checks(self, messages: Optional[List[dict]]) -> GuardrailCheckResponse:
+        """Run the config's rails in the order the library runs them: tool results, input, tool calls, output.
+
+        A block stops the check there, like a blocked input rail stops the output rails.
+        """
+        config = self.llm_rails.config
+        rail_types = get_rail_types_from_config(config)["rails"]
+        phases: List[tuple] = []
+
+        tool_result_res = await self._run_tool_check(RailType.TOOL_RESULT, messages)
         if tool_result_res is not None:
             phases.append((tool_result_res, self._tool_flows(RailType.TOOL_RESULT)))
-        phases.append((res, rail_names))
-        if not _is_blocked(res):
-            tool_call_res = await self._run_tool_check(RailType.TOOL_CALL, messages)
-            if tool_call_res is not None:
-                phases.append((tool_call_res, self._tool_flows(RailType.TOOL_CALL)))
-                if _is_blocked(tool_call_res):
-                    return self._combined_check_response(phases, tool_call_res)
+            if _is_blocked(tool_result_res):
+                return self._combined_check_response(phases, tool_result_res)
 
-        result: GuardrailCheckResponse = self._combined_check_response(phases, res)
+        if not self._checks_tool_calls(messages):
+            # No tool calls to check between them, so the input and output rails run together as before.
+            res = await self._run_rails(messages, rail_types)
+            phases.append((res, get_rails_name_from_config(config)))
+            return self._combined_check_response(phases, res)
 
-        return result
+        decisive: Optional[GenerationResponse] = None
+        if "input" in rail_types:
+            decisive = await self._run_rails(messages, ["input"])
+            phases.append((decisive, list(config.rails.input.flows)))
+            if _is_blocked(decisive):
+                return self._combined_check_response(phases, decisive)
+
+        tool_call_res = await self._run_tool_check(RailType.TOOL_CALL, messages)
+        if tool_call_res is not None:
+            phases.append((tool_call_res, self._tool_flows(RailType.TOOL_CALL)))
+            if _is_blocked(tool_call_res):
+                return self._combined_check_response(phases, tool_call_res)
+
+        # Output rails read the assistant's text; a turn that only calls tools has none.
+        if "output" in rail_types and (messages or [{}])[-1].get("content"):
+            decisive = await self._run_rails(messages, ["output"])
+            phases.append((decisive, list(config.rails.output.flows)))
+
+        return self._combined_check_response(phases, decisive or tool_call_res or _empty_response())
+
+    def _checks_tool_calls(self, messages: Optional[List[dict]]) -> bool:
+        engine = self._tool_engine
+        return (
+            engine is not None
+            and bool(tool_rail_flows(engine.config, RailType.TOOL_CALL))
+            and latest_tool_calls(messages or []) is not None
+        )
 
     async def instantiate_llm_rails(
         self, config_ids, token, enable_rails_exceptions: bool = True, *, tool_rails: bool = False
@@ -438,6 +461,10 @@ class CheckRequestHandler:
         if config_ids:
             config_ids = normalize_config_ids(config_ids, default_workspace=self.workspace)
         return config_ids, config
+
+
+def _empty_response() -> GenerationResponse:
+    return GenerationResponse(response=[{"role": "assistant", "content": ""}], log=GenerationLog(activated_rails=[]))
 
 
 def _is_blocked(response: GenerationResponse) -> bool:

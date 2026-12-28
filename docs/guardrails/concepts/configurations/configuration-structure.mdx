@@ -231,10 +231,10 @@ config = {
 Tool rails behave as follows:
 
 - A tool call rail also checks the call against the `tools` the request declares: a call to a tool the request doesn't declare, or with arguments that don't match the tool's schema, is blocked. This applies only to calls that a rail runs on, so a tool with no rail of its own isn't checked.
-- Only the current turn's tool traffic is checked: the tool calls in the model's response, and the tool results sent back since the model last replied.
+- Tool call rails check the tool calls in the model's response. Tool result rails check every tool result in the conversation the client sends, including results from earlier turns, because the client supplies the whole history on each request.
 - A blocked tool call is replaced by the refusal message with `finish_reason: "content_filter"`. A blocked tool result stops the request before it reaches the model. In both cases `guardrails_data` carries the rail's `reason` and a `tool_violations` list.
 - In a streamed response, text streams as usual and tool calls are sent in one chunk at the end, after they pass. A blocked call ends the stream with an error chunk instead.
-- `/checks` runs the config's tool rails when the messages carry tool traffic. Pass the request's `tools` so tool call rails can check calls against them. The response includes `reason` and `tool_violations` when a rail blocks.
+- `/checks` runs the config's tool rails when the messages carry tool traffic, in the order tool results, input, tool calls, output; the first rail that blocks ends the check. Pass the request's `tools` so tool call rails can check calls against them. The response includes `reason` and `tool_violations` when a rail blocks.
 - Tool rails always run on the IORails engine, whether or not `NEMO_GUARDRAILS_IORAILS_ENGINE` is set.
 
 ### Rails-Specific Configuration

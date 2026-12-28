@@ -84,22 +84,15 @@ def tool_rails_view(stable: StableRailsConfig) -> StableRailsConfig:
     return replace(stable, rails=view, content_hash=content_hash)
 
 
-def current_tool_exchange(messages: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
-    """The tool exchange this request sends back to the model, or None when it sends none.
+def tool_results_conversation(messages: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+    """The conversation to run tool-result rails over, or None when it holds no tool results.
 
-    That is the last assistant message with ``tool_calls`` and the ``role: "tool"`` messages after it,
-    when no assistant reply has followed them. An exchange the model has already answered was checked
-    when the client first sent it. Later user messages are left out: input rails check those.
+    Every tool result in it is checked, not only the latest turn's, as the library does. IGW keeps no
+    state between requests and the client sends the whole history, so nothing in it can be taken as
+    already checked.
     """
-    for index in range(len(messages) - 1, -1, -1):
-        message = messages[index]
-        if not isinstance(message, dict) or message.get("role") != "assistant":
-            continue
-        if not message.get("tool_calls"):
-            # The model has replied since the last tool exchange.
-            return None
-        results = [m for m in messages[index + 1 :] if isinstance(m, dict) and m.get("role") == "tool"]
-        return [message, *results] if results else None
+    if any(isinstance(message, dict) and message.get("role") == "tool" for message in messages):
+        return messages
     return None
 
 
