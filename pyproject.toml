@@ -396,6 +396,9 @@ constraint-dependencies = [
 ]
 
 override-dependencies = [
+  # Temporary: usersim 0.3.2 caps data-designer below 0.10, but main already locks it with 1.0.1. Lets uv re-resolve
+  # until a usersim release accepts Data Designer 1.x.
+  "data-designer==1.0.1",
   # Only datasets>=5.1 admits the fsspec>=2026.6 the Fabric mini-swe-agent/nooa adapters require. Overrides
   # unsloth (<5) and verifiers (<4.7); unsloth-zoo#1341 measured its data path identical on datasets 5.0.1.
   "datasets>=5.1.0,<6",
