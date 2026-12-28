@@ -583,9 +583,10 @@ you:
 - The key may call only `gateway_model` and the VirtualModels its router calls back through the
   gateway, the same limit Harbor trial keys carry. With platform auth off, the job uses an unsigned
   token with the same limit.
-- Name a model or a VirtualModel that pins its model with `default_model_entity`. A model's own route
-  is pinned. A VirtualModel without `default_model_entity` is refused at submit, because the key
-  can't call it.
+- Every VirtualModel the key can reach must pin its model with `default_model_entity`: `gateway_model`,
+  and each VirtualModel its router calls back through `routes_to`, at any depth. A model's own route
+  is pinned. Submit refuses the job when any of them isn't, and names that VirtualModel and the router
+  that reaches it, because the key may call it and its caller could name any model through it.
 - `gateway_model` can't name a LoRA adapter (`base&adapters/...`): the gateway refuses an adapter
   requested through a key limited to listed VirtualModels. To evaluate an adapter, set the `policy_*`
   keys in `hydra_params` and the key in `env_secrets` instead.

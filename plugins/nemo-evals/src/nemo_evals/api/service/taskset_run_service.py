@@ -60,7 +60,11 @@ from nemo_evals.jobs.agent_spec import (
     target_agent_identity,
 )
 from nemo_evals.jobs.attempt_tasks import snapshot_bytes
-from nemo_evals.jobs.gateway_models import open_book_notice, platform_gateway_url_override, require_closed_book_route
+from nemo_evals.jobs.gateway_models import (
+    open_book_notice,
+    platform_gateway_url_override,
+    require_reachable_models_callable,
+)
 from nemo_evals.jobs.harbor_task_spec import PreparedHarborEnvironment
 from nemo_evals.revisions import RevisionNotFoundError, get_revision
 from nemo_evals.source_authorization import remember_allowed
@@ -604,7 +608,9 @@ class TasksetRunService:
         acceptance_started = False
         try:
             try:
-                await require_closed_book_route(spec.target, async_sdk=self._async_client, authorize=self._authorizer)
+                await require_reachable_models_callable(
+                    spec.target, async_sdk=self._async_client, authorize=self._authorizer
+                )
             except ValueError as exc:
                 raise TasksetRunResolutionError(str(exc)) from exc
             intake = await self._resolve_publication(req, workspace, spec, taskset_ref=pinned.root)

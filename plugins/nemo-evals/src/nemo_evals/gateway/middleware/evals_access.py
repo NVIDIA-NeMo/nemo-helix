@@ -76,6 +76,15 @@ def policy_refusal(
             RefusalReason.UNLISTED_MODEL,
             f"This credential may call only {allowed}, not the LoRA adapter {request.requested_model}.",
         )
+    return virtual_model_refusal(policy, model, virtual_model)
+
+
+def virtual_model_refusal(policy: ModelPolicy, model: str | None, virtual_model: VirtualModel | None) -> Refusal | None:
+    """Why ``policy`` refuses calls served by ``model``'s VirtualModel, ``None`` when it allows them.
+
+    The rules that depend only on the VirtualModel, which the gateway applies to each call and submit applies to every
+    VirtualModel a job's key can reach. A VirtualModel that isn't found is refused as unpinned and open-book.
+    """
     if policy.models is not None and (virtual_model is None or not virtual_model.default_model_entity):
         return Refusal(
             RefusalReason.UNPINNED_MODEL,

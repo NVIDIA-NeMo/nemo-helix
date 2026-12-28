@@ -56,7 +56,7 @@ from nemo_evals.jobs.agent_spec import (
     Target,
 )
 from nemo_evals.jobs.attempt_tasks import TASKS_DIGEST_KEY, TASKS_FROM_ATTEMPT, TASKS_FROM_KEY, frozen_tasks_digest
-from nemo_evals.jobs.gateway_models import TrialRoute
+from nemo_evals.jobs.gateway_models import TrialRoute, trial_gateway
 from nemo_evals.jobs.gym_credentials import GymGatewayAccess
 from nemo_evals.jobs.gym_sandbox import (
     GYM_SANDBOX_PLAN_ENVVAR,
@@ -3274,7 +3274,7 @@ def test_a_registered_fabric_agent_on_the_gateway_gets_trial_tokens_in_its_model
         source=RegisteredAgentSource(agent="dev/codex-agent"), agent_kwargs={"fabric_config": config}
     )
 
-    assert agent_evaluate._trial_gateway(target) == (ModelRef("dev/recorded-model"), ["NEMO_AGENTS_IGW_API_KEY"])
+    assert trial_gateway(target) == (ModelRef("dev/recorded-model"), ["NEMO_AGENTS_IGW_API_KEY"])
 
 
 _IGW_WS = "http://h/apis/inference-gateway/v2/workspaces/ws"

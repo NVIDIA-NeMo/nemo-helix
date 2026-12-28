@@ -63,7 +63,6 @@ from nemo_evals.jobs.agent_spec import (
     Target,
     agent_files,
     agent_files_receipt,
-    registered_agent_config,
     validate_task_collection,
 )
 from nemo_evals.jobs.attempt_tasks import (
@@ -81,14 +80,13 @@ from nemo_evals.jobs.gateway_models import (
     check_gateway_model,
     closed_book_run,
     colocated_gateway_origin,
-    fabric_gateway_key_envs,
-    fabric_gateway_models,
-    fabric_gateway_route,
     gateway_model_policy,
     point_agent_at_gateway_model,
     rebase_registered_agent_config,
-    require_closed_book_route,
+    require_reachable_models_callable,
     sandbox_agent_channel,
+    trial_gateway,
+    trial_models,
     trust_the_gateway_ca,
 )
 from nemo_evals.jobs.gym_credentials import (
@@ -179,7 +177,7 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.progress import RolloutProgress
 from nhx_evals_sdk.agent_eval.runtimes.harbor.runtime import HarborAgentTaskRunner, HarborJobScope, HarborRuntimeConfig
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig, AgentEvalTask
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTarget, AgentEvalTrial
-from nhx_evals_sdk.values import AgentBase, Model, ModelRef, RunConfigOnline, RunConfigOnlineModel
+from nhx_evals_sdk.values import AgentBase, Model, RunConfigOnline, RunConfigOnlineModel
 from pydantic import BaseModel, JsonValue
 
 logger = logging.getLogger(__name__)
@@ -406,7 +404,7 @@ class _AgentEvalJobBase(NemoJob):
         writes: list[DeferredWrite] = []
         try:
             await check_gateway_model(target, async_sdk=async_sdk, authorize=authorize)
-            await require_closed_book_route(target, async_sdk=async_sdk, authorize=authorize)
+            await require_reachable_models_callable(target, async_sdk=async_sdk, authorize=authorize)
             validate_execution_support(resolved_tasks, target=target, adapters=ctx.adapters)
             if isinstance(target, GymRunnerTarget):
                 target = await prepare_gym_submission(resolved_tasks, target, ctx)
@@ -808,7 +806,7 @@ class _AgentEvalJobBase(NemoJob):
                     harbor_config.model_copy(update={"agent_kwargs": agent_kwargs}), target, origin
                 )
                 harbor_config = trust_the_gateway_ca(harbor_config, origin)
-            gateway = _trial_gateway(target)
+            gateway = trial_gateway(target)
             # Each scope wraps every Harbor job: one issues trial keys, the other reports trial progress.
             job_scopes = (
                 gateway_job_scope(harbor_config, trial_issuer, gateway[1])
@@ -1088,7 +1086,7 @@ def _trial_credential_issuer(
     run_id: str,
 ) -> TrialCredentialIssuer | None:
     """The issuer of each trial's trial token, for a Harbor agent that calls a gateway model."""
-    gateway = _trial_gateway(spec.target)
+    gateway = trial_gateway(spec.target)
     closed = closed_book_run(spec.target)
     if async_client is None or gateway is None:
         if closed:
@@ -1098,7 +1096,7 @@ def _trial_credential_issuer(
             )
         return None
     publication = spec.publication.intake if spec.publication is not None else None
-    models = _trial_models(spec.target, gateway[0])
+    models = trial_models(spec.target, gateway[0])
     if models is None:
         logger.warning(
             "The agent's config names a gateway model evals can't read, so its trials' model calls aren't limited "
@@ -1120,30 +1118,6 @@ def _trial_credential_issuer(
         policy=access.policy,
         records_calls=access.records_calls,
     )
-
-
-def _trial_models(target: Target | None, primary: ModelRef) -> list[ModelRef] | None:
-    """Every gateway model a Harbor target's trials call, ``primary`` first; ``None`` when they can't all be named."""
-    if not isinstance(target, HarborRunnerTarget) or not isinstance(target.source, RegisteredAgentSource):
-        return [primary]
-    config = registered_agent_config(target)
-    try:
-        models = fabric_gateway_models(config) if config is not None else []
-    except ValueError:
-        return None
-    return [primary, *(model for model in models if model != primary)]
-
-
-def _trial_gateway(target: Target | None) -> tuple[ModelRef, list[str]] | None:
-    """The gateway model a Harbor target's trials call, and every variable their agent reads a gateway key from."""
-    if not isinstance(target, HarborRunnerTarget):
-        return None
-    if target.gateway_model is not None and target.gateway_agent_env is not None:
-        return target.gateway_model, [target.gateway_agent_env.api_key_env]
-    if isinstance(target.source, RegisteredAgentSource) and (config := registered_agent_config(target)) is not None:
-        route = fabric_gateway_route(config)
-        return (route[0], fabric_gateway_key_envs(config)) if route is not None else None
-    return None
 
 
 def _discard_tasks_file_after_success(

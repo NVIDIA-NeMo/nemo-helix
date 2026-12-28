@@ -16,6 +16,7 @@ from nemo_evals.gateway.middleware.evals_access import (
     Refusal,
     RefusalReason,
     policy_refusal,
+    virtual_model_refusal,
 )
 from nemo_evals.gateway.middleware.trial_recording import MIDDLEWARE_NAME as RECORDING
 from nemo_evals.gateway.policy import ModelAccess, ModelPolicy
@@ -143,6 +144,50 @@ def test_a_policy_allows_only_its_listed_models_and_closed_book_ones_when_closed
     reason: RefusalReason | None,
 ) -> None:
     refusal = policy_refusal(policy, request_, virtual_model)
+
+    assert (refusal.reason if refusal is not None else None) == reason
+
+
+@pytest.mark.parametrize(
+    ("policy", "virtual_model", "reason"),
+    [
+        pytest.param(
+            ModelPolicy(model_access=ModelAccess.OPEN, models=(CB,)),
+            VirtualModel(name="cb-strong", workspace="models", default_model_entity="models/strong"),
+            None,
+            id="pinned",
+        ),
+        pytest.param(
+            ModelPolicy(model_access=ModelAccess.OPEN, models=(CB,)),
+            VirtualModel(name="cb-strong", workspace="models"),
+            RefusalReason.UNPINNED_MODEL,
+            id="unpinned-when-the-key-lists-models",
+        ),
+        pytest.param(
+            ModelPolicy(model_access=ModelAccess.OPEN, models=(CB,)),
+            None,
+            RefusalReason.UNPINNED_MODEL,
+            id="not-found-when-the-key-lists-models",
+        ),
+        pytest.param(
+            ModelPolicy(model_access=ModelAccess.OPEN),
+            VirtualModel(name="cb-strong", workspace="models"),
+            None,
+            id="unpinned-when-the-key-lists-no-models",
+        ),
+        pytest.param(
+            ModelPolicy(model_access=ModelAccess.CLOSED, models=(CB,)),
+            VirtualModel(name="cb-strong", workspace="models", default_model_entity="models/strong"),
+            RefusalReason.NOT_CLOSED_BOOK,
+            id="pinned-but-open-book",
+        ),
+    ],
+)
+def test_a_virtual_model_must_pin_its_model_when_the_policy_lists_models(
+    policy: ModelPolicy, virtual_model: VirtualModel | None, reason: RefusalReason | None
+) -> None:
+    """The rule submit applies to every VirtualModel a job's key reaches, shared with the gateway's per-call check."""
+    refusal = virtual_model_refusal(policy, CB, virtual_model)
 
     assert (refusal.reason if refusal is not None else None) == reason
 

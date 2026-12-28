@@ -24,6 +24,7 @@ from nemo_evals.jobs.gateway_models import (
     check_gateway_model,
     colocated_gateway_origin,
     gateway_model_openai_route,
+    require_reachable_models_callable,
 )
 from nemo_evals.jobs.gym_credentials import (
     API_KEY_ENV_PREFIX,
@@ -38,6 +39,7 @@ from nemo_helix_plugin.auth import is_service_identity_id
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
 from nemo_helix_plugin.client.errors import NotFoundError
 from nemo_helix_plugin.client.oidc import decode_jwt_claims
+from nemo_helix_plugin.inference_middleware_models import VirtualModel
 from nemo_helix_plugin.job_context import JobContext, StoragePaths
 from nemo_helix_plugin.job_results import LocalJobResults
 from nemo_helix_plugin.jobs.exceptions import HelixJobCompilationError
@@ -94,7 +96,7 @@ def _virtual_models(answer: object) -> MagicMock:
 @pytest.fixture
 def virtual_model() -> dict[str, object]:
     """What the gateway model's VirtualModel lookup answers; a test may replace ``answer``."""
-    return {"answer": SimpleNamespace(default_model_entity="ws/my-model")}
+    return {"answer": VirtualModel(name="my-model", workspace="ws", default_model_entity="ws/my-model")}
 
 
 @pytest.fixture
@@ -216,12 +218,13 @@ async def test_check_gateway_model_gym_refuses_an_adapter(resolver: MagicMock) -
 async def test_check_gateway_model_gym_refuses_a_virtual_model_that_pins_no_model(
     resolver: MagicMock, virtual_model: dict[str, object]
 ) -> None:
-    virtual_model["answer"] = SimpleNamespace(default_model_entity=None)
-    with (
-        patch(f"{_GATEWAY_MODELS}.platform_auth_enabled", return_value=False),
-        pytest.raises(ValueError, match="sets no `default_model_entity`"),
-    ):
+    virtual_model["answer"] = VirtualModel(name="my-model", workspace="ws")
+    with patch(f"{_GATEWAY_MODELS}.platform_auth_enabled", return_value=False):
         await check_gateway_model(_gym_target(gateway_model=_GATEWAY_MODEL), async_sdk=MagicMock(), authorize=None)
+        with pytest.raises(ValueError, match="sets no `default_model_entity`"):
+            await require_reachable_models_callable(
+                _gym_target(gateway_model=_GATEWAY_MODEL), async_sdk=MagicMock(), authorize=None
+            )
 
 
 @pytest.mark.asyncio
