@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import nemo_deployments_plugin.entities as ent
 import pytest
-from backends.runai.runai_helpers import EXECUTOR, NS, make_config
+from backends.runai.runai_helpers import EXECUTOR, NS, compile_dict, make_config
 from nemo_deployments_plugin.backends import labels as lb
 from nemo_deployments_plugin.backends.base import BackendStatusUpdate
 from nemo_deployments_plugin.backends.k8s.backend import K8sDeploymentBackend
@@ -93,6 +93,32 @@ async def test_namespace_override_is_rejected(backend: be.RunaiDeploymentBackend
     )
     assert (update.status, NS in update.status_message) == ("FAILED", True)
     runai.create_inference.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_platform_auth_overlay_does_not_block_runai(backend: be.RunaiDeploymentBackend, runai: AsyncMock) -> None:
+    backend._entities = MagicMock(get=AsyncMock(return_value=make_config()))
+    with (
+        patch("nemo_deployments_plugin.deployment_auth.platform_auth_enabled", return_value=True),
+        patch.object(be, "platform_auth_enabled", return_value=True),
+    ):
+        config = await be.RunaiDeploymentBackend._load_deployment_config(backend, "default", "cfg")
+    assert (config.auth_proxy_sidecar, config.workload_identity) == (False, None)
+    assert compile_dict(config)  # compiles: the stamped sidecar is not reported as unsupported
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("existing", "owner", "expected"), [(None, OWNER, []), (_workload(), {}, "not managed by")])
+async def test_logs_are_only_read_for_owned_workloads(
+    backend: be.RunaiDeploymentBackend, runai: AsyncMock, existing: Any, owner: Any, expected: Any
+) -> None:
+    runai.find_inference.return_value = existing
+    runai.get_inference_labels.return_value = owner
+    list_pods = MagicMock()
+    backend._clients = MagicMock(core_v1=MagicMock(list_namespaced_pod=list_pods))
+    logs = await backend.get_logs(workspace="default", name="dep1")
+    assert (logs.lines == expected) if isinstance(expected, list) else expected in logs.lines[0]
+    list_pods.assert_not_called()
 
 
 @pytest.mark.asyncio

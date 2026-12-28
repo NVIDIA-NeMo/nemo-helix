@@ -18,9 +18,10 @@ from nemo_deployments_plugin.backends.runai import models as m
 from nemo_deployments_plugin.backends.runai.client import RunaiApiError, RunaiClient
 from nemo_deployments_plugin.backends.runai.compiler import RunaiConfigError, compile_inference_spec
 from nemo_deployments_plugin.backends.runai.config import RunaiExecutorConfig
+from nemo_deployments_plugin.entities import DeploymentConfig
 from nemo_deployments_plugin.secrets import SecretResolutionError, resolve_deployment_secret_env
 from nemo_deployments_plugin.types import DeploymentStatus, Endpoint
-from nemo_helix_plugin.auth import AuthContext
+from nemo_helix_plugin.auth import AuthContext, platform_auth_enabled
 from nemo_helix_plugin.entity_client import NemoEntityNotFoundError
 from nemo_helix_plugin.k8s_naming import k8s_safe_name
 
@@ -87,6 +88,16 @@ class RunaiDeploymentBackend(K8sDeploymentBackend):
         if not {"client-id", "client-secret"} <= data.keys():
             raise RunaiConfigError(f"Secret '{cfg.credentials_secret}' needs keys client-id and client-secret")
         return data["client-id"], data["client-secret"]
+
+    async def _load_deployment_config(self, workspace: str, config_name: str) -> DeploymentConfig:
+        config = await super()._load_deployment_config(workspace, config_name)
+        if platform_auth_enabled():
+            # Platform auth stamps an auth proxy sidecar and workload identity onto every config. Run:ai cannot run
+            # them and authenticates callers itself (`authorization_type`), so only an explicit request is rejected.
+            config = config.model_copy(
+                update={"auth_proxy_sidecar": False, "auth_proxy_sidecar_identity": None, "workload_identity": None}
+            )
+        return config
 
     def _runai(self) -> RunaiClient:
         if self._runai_client is None:
@@ -288,6 +299,12 @@ class RunaiDeploymentBackend(K8sDeploymentBackend):
         if namespace is None:
             return await super().get_logs(workspace=workspace, name=name, tail=tail)
         workload_name = runai_workload_name(workspace, name)
+        try:
+            _, _, workload = await self._find(workspace, name, namespace)  # Never read a foreign workload's logs.
+        except Exception as exc:
+            return LogResult(lines=[f"Failed to read workload logs: {exc}"])
+        if workload is None:
+            return LogResult(lines=[])
         core_v1, timeout = self._clients.core_v1, self._clients.request_timeout
 
         def _logs() -> str:
