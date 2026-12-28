@@ -61,6 +61,19 @@ describe('useModelChatAvailability', () => {
     expect(result.current.isChatAvailable).toBe(true);
   });
 
+  it('reports the type of an embedding model', () => {
+    const { result } = renderHook(() => useModelChatAvailability(model({ name: 'nv-embed-v1' })));
+
+    expect(result.current).toMatchObject({ modelChatStatus: 'enabled', modelType: 'embedding' });
+  });
+
+  it('explains that a reranking model cannot be chatted with', () => {
+    const { result } = renderHook(() => useModelChatAvailability(model({ name: 'nv-rerankqa' })));
+
+    expect(result.current.isChatAvailable).toBe(false);
+    expect(result.current.unavailableReason).toMatch(/reranking model/);
+  });
+
   // An adapter really is served by its base, so that redirect must survive the fix.
   it('resolves a LoRA adapter against its base model', () => {
     const base = model({ name: 'qwen3-0.6b' });
@@ -79,6 +92,29 @@ describe('useModelChatAvailability', () => {
       query: { enabled: true, retry: false },
     });
     expect(mockDeploymentStatus).toHaveBeenCalledWith(base);
+  });
+
+  it.each([
+    ['its loaded base', model({ name: 'qwen3-0.6b' }), 'chat'],
+    ['its embedding base', model({ name: 'nv-embed-v1' }), 'embedding'],
+    ['chat while its base loads', undefined, 'chat'],
+  ])('takes the type of a LoRA from %s, not its own name', (_, base, modelType) => {
+    mockGetModel.mockReturnValue({ data: base, isLoading: !base } as ReturnType<
+      typeof useModelsGetModel
+    >);
+
+    const { result } = renderHook(() =>
+      useModelChatAvailability(
+        model({
+          name: 'rerank-tuned',
+          base_model: 'default/base',
+          finetuning_type: FinetuningType.lora,
+        })
+      )
+    );
+
+    expect(result.current.modelType).toBe(modelType);
+    expect(result.current.unavailableReason).toBeUndefined();
   });
 
   // A model whose deployment really is gone must still report unavailable — the fix
