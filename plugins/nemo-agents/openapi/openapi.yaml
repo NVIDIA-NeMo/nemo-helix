@@ -211,7 +211,11 @@ paths:
 
         and package jobs also keep theirs, but optimize jobs read the agent when
 
-        they start.'
+        they start.
+
+
+        The response is the full agent, so the caller''s token must also allow reading
+        it.'
       operationId: update_agent_apis_agents_v2_workspaces__workspace__agents__name__patch
       parameters:
       - name: workspace

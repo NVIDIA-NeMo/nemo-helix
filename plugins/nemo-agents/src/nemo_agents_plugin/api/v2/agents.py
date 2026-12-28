@@ -14,6 +14,7 @@ import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -51,6 +52,7 @@ from nemo_helix_plugin.agents.validation import resolve_agent_fileset
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
 from nemo_helix_plugin.api.parsed_filter import ParsedFilter, make_filter_dep
 from nemo_helix_plugin.authz import CallerKind, path_rule
+from nemo_helix_plugin.dependencies import RequestAuthorizer, get_request_authorizer
 from nemo_helix_plugin.entities import CLIENT_ERRORS
 from nemo_helix_plugin.entity_client import (
     NemoEntitiesClient,
@@ -363,6 +365,7 @@ async def update_agent(
     body: UpdateAgentRequest,
     entity_client: NemoEntitiesClient = Depends(get_entity_client),
     files_client: AsyncFilesClient = Depends(get_files_client),
+    authorize: RequestAuthorizer = Depends(get_request_authorizer),
 ) -> Agent:
     """Update an agent, keeping every field the request omits.
 
@@ -371,7 +374,10 @@ async def update_agent(
     they were created with; create a new deployment to apply a change. Execute
     and package jobs also keep theirs, but optimize jobs read the agent when
     they start.
+
+    The response is the full agent, so the caller's token must also allow reading it.
     """
+    await authorize("GET", f"/apis/agents/v2/workspaces/{quote(workspace, safe='')}/agents/{quote(name, safe='')}")
     try:
         agent = await entity_client.get(Agent, name=name, workspace=workspace)
         changes = await _agent_changes(agent, body, files_client)

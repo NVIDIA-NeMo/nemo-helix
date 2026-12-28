@@ -33,6 +33,7 @@ from nemo_agents_plugin.entities import (
 )
 from nemo_helix_plugin.agents.types import PluginManagedAgentSpec
 from nemo_helix_plugin.client.errors import BadRequestError, InternalServerError, NotFoundError, PermissionDeniedError
+from nemo_helix_plugin.dependencies import get_request_authorizer
 from nemo_helix_plugin.entity_client import (
     NemoEntityConflictError,
     NemoEntityNotFoundError,
@@ -136,6 +137,7 @@ def test_app(mock_entity_client: AsyncMock, mock_files_client: AsyncMock, monkey
     )
     app.dependency_overrides[get_entity_client] = lambda: mock_entity_client
     app.dependency_overrides[get_files_client] = lambda: mock_files_client
+    app.dependency_overrides[get_request_authorizer] = lambda: AsyncMock()
     return app
 
 
@@ -717,6 +719,19 @@ class TestUpdateAgent:
         expected["instructions"] = {"system": {"content": "Be brief.", "mode": "replace"}}
         assert saved.config == expected
         assert resp.json()["config"] == expected
+
+    def test_requires_authorization_to_read_the_agent(
+        self, test_app: FastAPI, client: TestClient, mock_entity_client: AsyncMock, agent: Agent
+    ) -> None:
+        authorize = AsyncMock(side_effect=HTTPException(status_code=403, detail="Access denied"))
+        test_app.dependency_overrides[get_request_authorizer] = lambda: authorize
+
+        resp = client.patch(self.URL, json={"description": "new"})
+
+        assert resp.status_code == 403
+        authorize.assert_awaited_once_with("GET", self.URL)
+        mock_entity_client.get.assert_not_awaited()
+        mock_entity_client.update.assert_not_awaited()
 
     def test_null_removes_a_config_key(self, client: TestClient, mock_entity_client: AsyncMock, agent: Agent) -> None:
         agent.config["instructions"] = {"system": {"content": "Be brief.", "mode": "replace"}}
