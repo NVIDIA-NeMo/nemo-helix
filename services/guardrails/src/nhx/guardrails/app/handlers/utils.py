@@ -17,6 +17,7 @@ from nemoguardrails.rails.llm.options import (
 )
 from nhx.guardrails.app.constants import NIM_CHAT, NIM_LLM
 from nhx.guardrails.app.services.rails.engine import RailsEngine, uses_iorails
+from nhx.guardrails.app.services.rails.tool_rails import block_details
 from nhx.guardrails.app.utils.context_utils import (
     get_request_default_headers_from_context,
     set_request_default_headers_into_context,
@@ -269,7 +270,14 @@ def _rails_result_to_generation_response(
             # IORails names the blocking rail without the ``$model=...`` / ``(...)`` suffix its flow
             # carries, using this same helper.
             is_blocking_rail = blocked and _get_flow_name(flow) == result.rail
-            activated_rails.append(ActivatedRail(type=rail_type.value, name=flow, stop=is_blocking_rail))
+            activated_rails.append(
+                ActivatedRail(
+                    type=rail_type.value,
+                    name=flow,
+                    stop=is_blocking_rail,
+                    additional_info=block_details(result) if is_blocking_rail else None,
+                )
+            )
             if is_blocking_rail:
                 return GenerationResponse(
                     response=[{"role": "assistant", "content": result.content}],
@@ -278,7 +286,14 @@ def _rails_result_to_generation_response(
 
     if blocked:
         rail_type = next(iter(flows_by_type), RailType.OUTPUT)
-        activated_rails.append(ActivatedRail(type=rail_type.value, name=result.rail or rail_type.value, stop=True))
+        activated_rails.append(
+            ActivatedRail(
+                type=rail_type.value,
+                name=result.rail or rail_type.value,
+                stop=True,
+                additional_info=block_details(result),
+            )
+        )
 
     return GenerationResponse(
         response=[{"role": "assistant", "content": result.content}],

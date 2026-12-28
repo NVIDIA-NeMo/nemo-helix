@@ -206,6 +206,7 @@ class RailStatus(_GuardrailValue):
     """Status of an individual rail."""
 
     status: str = Field(description="Status of the individual rail: success, blocked, or unknown.")
+    reason: str | None = Field(default=None, description="Why the rail blocked, when it reports a reason.")
 
 
 class ActivatedRail(_GuardrailValue):
@@ -239,6 +240,11 @@ class GuardrailsData(_GuardrailValue):
     config_ids: list[str] | None = Field(default=None, description="Configuration ids that were used.")
     output_data: dict[str, Any] | None = None
     log: GenerationLog | None = Field(default=None, description="Populated when guardrails log options are requested.")
+    reason: str | None = Field(default=None, description="Why a rail blocked the request, when the rail reports it.")
+    tool_violations: list[dict[str, Any]] | None = Field(
+        default=None,
+        description="The tool calls or tool results a tool rail blocked, each with a `violation_type`.",
+    )
 
 
 class GuardrailsDataOutput(GuardrailsData):
@@ -251,6 +257,10 @@ class GuardrailCheckResponse(_GuardrailValue):
     status: str = Field(description="Overall status: success if all rails passed, blocked if any failed.")
     rails_status: dict[str, RailStatus] = Field(
         default_factory=dict, description="Status of each rail, keyed by rail name."
+    )
+    reason: str | None = Field(default=None, description="Why the blocking rail blocked, when it reports a reason.")
+    tool_violations: list[dict[str, Any]] | None = Field(
+        default=None, description="The tool calls or tool results a tool rail blocked, each with a `violation_type`."
     )
     guardrails_data: GuardrailsDataOutput | None = None
 

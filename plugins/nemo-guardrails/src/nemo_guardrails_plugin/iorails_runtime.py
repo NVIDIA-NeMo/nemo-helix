@@ -149,10 +149,18 @@ def _to_generation_response(result: RailsResult, rail_type: RailType) -> Generat
 
     The middleware treats ``activated_rails[*].stop`` as "blocked" and the assistant message as the
     post-rail text (the refusal when blocked, the possibly rewritten text otherwise). IORails only
-    reports which rail blocked, so a pass carries an empty rail list rather than an invented rail.
+    reports which rail blocked, so a pass carries an empty rail list rather than an invented rail. The
+    blocking rail keeps the reason IORails gave and, for a tool rail, the calls or results it blocked.
     """
     activated_rails = (
-        [ActivatedRail(type=rail_type.value, name=result.rail or rail_type.value, stop=True)]
+        [
+            ActivatedRail(
+                type=rail_type.value,
+                name=result.rail or rail_type.value,
+                stop=True,
+                additional_info=_block_details(result),
+            )
+        ]
         if result.status is RailStatus.BLOCKED
         else []
     )
@@ -160,6 +168,17 @@ def _to_generation_response(result: RailsResult, rail_type: RailType) -> Generat
         response=[{"role": "assistant", "content": result.content}],
         log=GenerationLog(activated_rails=activated_rails),
     )
+
+
+def _block_details(result: RailsResult) -> dict[str, Any] | None:
+    details: dict[str, Any] = {}
+    if result.reason:
+        details["reason"] = result.reason
+    if result.tool_violations:
+        details["tool_violations"] = [
+            violation.model_dump(mode="json", exclude_none=True) for violation in result.tool_violations
+        ]
+    return details or None
 
 
 class IORailsRuntime:
@@ -226,6 +245,30 @@ class IORailsRuntime:
         engine = await self._get_or_build(stable)
         result = await engine.check_async(_text_only_messages(messages), rail_types=[rail_type])
         return _to_generation_response(result, rail_type)
+
+    async def check_tools(
+        self,
+        stable: StableRailsConfig,
+        *,
+        messages: list[dict[str, Any]],
+        rail_type: str,
+        tools: list[dict[str, Any]] | None = None,
+    ) -> GenerationResponse:
+        """Run the ``tool_call`` or ``tool_result`` rails of ``stable`` over ``messages``.
+
+        ``stable`` must be a tool-rails view (see ``tool_rails.tool_rails_view``), which IORails can
+        always serve. ``tools`` are the tools the request declares: ``tool_call`` rails block a call
+        to any other tool, and check each call's arguments against the declared schema.
+        The caller's platform headers must be in scope, for rails that call a judge model.
+        """
+        engine = await self._get_or_build(stable)
+        check_type = RailType(rail_type)
+        result = await engine.check_async(
+            _text_only_messages(messages),
+            rail_types=[check_type],
+            tools=tools if check_type is RailType.TOOL_CALL else None,
+        )
+        return _to_generation_response(result, check_type)
 
     async def stream_output_rails(
         self,

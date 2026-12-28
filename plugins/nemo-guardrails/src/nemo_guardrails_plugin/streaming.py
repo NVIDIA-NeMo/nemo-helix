@@ -5,11 +5,12 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass, field
 from typing import Any
 
 from nemo_guardrails_plugin.responses import build_chat_completion_response_id
+from nemo_guardrails_plugin.tool_rails import StreamedToolCalls, without_tool_call_deltas
 from pydantic import BaseModel, ConfigDict
 
 
@@ -66,10 +67,13 @@ class ChatCompletionChunkMetadata:
 
     response: GuardrailChatCompletionStreamResponse | None = None
     finish_reason: str | None = None
+    # The token stream carries text only, so tool-call fragments are collected here and sent at the end.
+    tool_calls: StreamedToolCalls = field(default_factory=StreamedToolCalls)
 
     def update_from_chunk(self, chunk: dict[str, Any]) -> None:
         """Capture stable fields from an upstream OpenAI chat completion chunk."""
         self._update_finish_reason(chunk)
+        self.tool_calls.add_chunk(chunk)
 
         if self.response is None:
             self.response = GuardrailChatCompletionStreamResponse.model_validate(chunk)
@@ -189,11 +193,16 @@ async def chunks_to_strings(
             yield token
 
 
+ToolCallGate = Callable[[StreamedToolCalls], Awaitable[dict[str, Any] | None]]
+"""Checks a stream's complete tool calls; returns the error payload to send when they are blocked."""
+
+
 async def strings_to_chunks(
     tokens: AsyncIterator[str],
     *,
     metadata: ChatCompletionChunkMetadata,
     model: str,
+    tool_call_gate: ToolCallGate | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Transform ``LLMRails.stream_async`` tokens into OpenAI-compatible chat completion chunks.
 
@@ -201,6 +210,9 @@ async def strings_to_chunks(
     IGW expects middleware to return OpenAI-compatible chat completion chunks as
     dictionaries, so this wraps each filtered token with the preserved token
     metadata, and appends a terminal chunk using the upstream ``finish_reason``.
+
+    Tool calls the upstream streamed are sent as one chunk before the terminal one, once
+    ``tool_call_gate`` (when given) has passed them; when it blocks them, its error is sent instead.
     """
     is_first_content_chunk = True
     async for token in tokens:
@@ -216,7 +228,87 @@ async def strings_to_chunks(
         )
         is_first_content_chunk = False
 
+    if metadata.tool_calls:
+        if tool_call_gate is not None and (error_data := await tool_call_gate(metadata.tool_calls)):
+            yield error_data
+            return
+        yield build_tool_calls_chunk(metadata.tool_calls, metadata=metadata, model=model)
+
     yield build_final_chat_completion_chunk(metadata=metadata, model=model)
+
+
+async def guard_streamed_tool_calls(
+    chunks: AsyncIterator[dict[str, Any]],
+    *,
+    model: str,
+    tool_call_gate: ToolCallGate,
+) -> AsyncIterator[dict[str, Any]]:
+    """Relay an upstream stream unchanged except for its tool calls, which are checked first.
+
+    For configs with tool-call rails but no output rails: text goes straight through, tool-call
+    fragments are held back, and the chunk that ends the stream waits until the complete calls have
+    been checked. Passed calls are sent as one chunk before it; blocked calls become an error chunk
+    and nothing after it is sent.
+    """
+    metadata = ChatCompletionChunkMetadata()
+    final_chunks: list[dict[str, Any]] = []
+    async for chunk in chunks:
+        metadata.update_from_chunk(chunk)
+        if _ends_stream(chunk) or final_chunks:
+            # Hold the end of the stream (and any usage chunk after it) until the calls are checked.
+            final_chunks.append(chunk)
+            continue
+        relayed = without_tool_call_deltas(chunk)
+        if relayed is not None:
+            yield relayed
+
+    if metadata.tool_calls:
+        if error_data := await tool_call_gate(metadata.tool_calls):
+            yield error_data
+            return
+        yield build_tool_calls_chunk(metadata.tool_calls, metadata=metadata, model=model)
+
+    for chunk in final_chunks:
+        relayed = without_tool_call_deltas(chunk)
+        if relayed is not None:
+            yield relayed
+
+
+def _ends_stream(chunk: dict[str, Any]) -> bool:
+    choices = chunk.get("choices")
+    return (
+        isinstance(choices, list)
+        and bool(choices)
+        and isinstance(choices[0], dict)
+        and choices[0].get("finish_reason") is not None
+    )
+
+
+def build_tool_calls_chunk(
+    tool_calls: StreamedToolCalls,
+    *,
+    metadata: ChatCompletionChunkMetadata,
+    model: str,
+) -> dict[str, Any]:
+    """Build one chunk carrying every complete tool call, as a model streams the first fragment of each."""
+    delta = DeltaMessage(role="assistant", tool_calls=tool_calls.tool_calls(with_index=True))
+    return metadata.build_chunk(
+        choices=[ChatCompletionResponseStreamChoice(index=0, delta=delta, finish_reason=None)],
+        model=model,
+    )
+
+
+def build_tool_call_violation(reason: str | None, tool_violations: list[dict[str, Any]] | None) -> dict[str, Any]:
+    """The streaming error sent when tool-call rails block, in the shape the library streams it."""
+    error: dict[str, Any] = {
+        "message": f"Blocked by tool call rails: {reason or 'tool call blocked'}",
+        "type": "guardrails_violation",
+        "param": "tool_call_rails",
+        "code": "content_blocked",
+    }
+    if tool_violations:
+        error["tool_violations"] = tool_violations
+    return {"error": error}
 
 
 def parse_streaming_error_token(token: str) -> dict[str, Any] | None:

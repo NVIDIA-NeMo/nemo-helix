@@ -1,13 +1,17 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import asyncio
 import logging
-from typing import List, Optional, Type
+from typing import List, Optional, Type, cast
 
 import yaml
 from fastapi import HTTPException, Request, status
+from nemoguardrails import Guardrails
+from nemoguardrails.rails.llm.options import GenerationLog, GenerationResponse, RailType
 from nhx.guardrails.app.constants import X_MODEL_AUTHORIZATION_HEADER
 from nhx.guardrails.app.handlers.utils import (
+    _text_only_messages,
     get_main_model_from_config,
     get_main_model_from_rails_config,
     get_merged_custom_headers_token,
@@ -30,6 +34,15 @@ from nhx.guardrails.app.schemas.utils.response_transformers import (
 )
 from nhx.guardrails.app.services.rails.engine import RailsEngine, create_rails_engine, retire_rails_engine, uses_iorails
 from nhx.guardrails.app.services.rails.service import RailsService
+from nhx.guardrails.app.services.rails.tool_rails import (
+    create_tool_rails_engine,
+    current_tool_exchange,
+    has_tool_rails,
+    latest_tool_calls,
+    run_tool_check,
+    tool_rail_flows,
+    without_tool_traffic,
+)
 from nhx.guardrails.app.services.utils import normalize_config_ids
 from nhx.guardrails.app.utils.config_utils import configure_rails_config
 from nhx.guardrails.app.utils.context_utils import (
@@ -67,6 +80,8 @@ class CheckRequestHandler:
         self.llm_rails = None
         # True when this request built its own engine (inline config) and must shut it down.
         self._inline_engine = False
+        # The IORails engine for the config's tool rails, when it has any (see services.rails.tool_rails).
+        self._tool_engine: Optional[Guardrails] = None
         self.response_model = response_model
         self.request = request
         self.body = None
@@ -87,9 +102,12 @@ class CheckRequestHandler:
             self._retire_inline_engine()
 
     def _retire_inline_engine(self) -> None:
-        """Shut down the engine an inline config built for this request; registry engines are shared."""
-        if self._inline_engine and self.llm_rails is not None:
-            retire_rails_engine(self.llm_rails)
+        """Shut down the engines an inline config built for this request; registry engines are shared."""
+        if self._inline_engine:
+            if self.llm_rails is not None:
+                retire_rails_engine(self.llm_rails)
+            if self._tool_engine is not None:
+                retire_rails_engine(self._tool_engine)
         self._inline_engine = False
 
     async def _handle_request(self):
@@ -108,6 +126,11 @@ class CheckRequestHandler:
             log.info("Got request for config(s) %s", config_ids)
 
             self.llm_rails = await self.instantiate_llm_rails(config_ids, token)
+            if has_tool_rails(self.llm_rails.config):
+                # The registry builds tool-rails engines with create_tool_rails_engine, always on IORails.
+                self._tool_engine = cast(
+                    Guardrails, await self.instantiate_llm_rails(config_ids, token, tool_rails=True)
+                )
 
             self.current_activated_rails_logging_options = get_activated_rails_logging_options(
                 self.request_body.guardrails
@@ -187,6 +210,9 @@ class CheckRequestHandler:
                 raise e
 
             self._inline_engine = True
+            internal_config = self.llm_rails.config
+            if has_tool_rails(internal_config):
+                self._tool_engine = await asyncio.to_thread(create_tool_rails_engine, internal_config)
 
             # if we get here then the `enable_rails_exceptions` is set to True
             # so we must control it in the `handle_normal` method
@@ -206,10 +232,40 @@ class CheckRequestHandler:
         result = await self._handle_non_streaming(messages=messages)
         return result
 
+    async def _run_tool_check(
+        self, rail_type: RailType, messages: Optional[List[dict]]
+    ) -> Optional[GenerationResponse]:
+        """Run the config's ``tool_call`` or ``tool_result`` rails when the messages carry that traffic."""
+        engine = self._tool_engine
+        if engine is None or not tool_rail_flows(engine.config, rail_type):
+            return None
+        checked = (
+            current_tool_exchange(messages or [])
+            if rail_type is RailType.TOOL_RESULT
+            else latest_tool_calls(messages or [])
+        )
+        if checked is None:
+            return None
+        return await run_tool_check(
+            engine,
+            engine.config,
+            rail_type,
+            _text_only_messages(checked),
+            self.request_body.tools,
+        )
+
     async def _handle_non_streaming(
         self,
         messages: Optional[List[dict]] = None,
     ) -> GuardrailCheckResponse:
+        # Tool results are checked before the other rails, and tool calls after them. A block stops the
+        # check there, like a blocked input rail stops the output rails.
+        tool_result_res = await self._run_tool_check(RailType.TOOL_RESULT, messages)
+        if tool_result_res is not None and _is_blocked(tool_result_res):
+            return self._combined_check_response(
+                [(tool_result_res, self._tool_flows(RailType.TOOL_RESULT))], tool_result_res
+            )
+
         try:
             options = self.body.options.model_dump(exclude_unset=True)
 
@@ -225,7 +281,9 @@ class CheckRequestHandler:
             else:
                 res = await run_generate_async(
                     self.llm_rails,
-                    messages=messages,
+                    # LLMRails skips its input rails when the history holds tool traffic; the tool
+                    # rails above and below check that traffic instead.
+                    messages=without_tool_traffic(messages) if messages else messages,
                     options=options,
                     state=self.body.state,
                 )
@@ -238,19 +296,24 @@ class CheckRequestHandler:
             raise e
 
         rail_names = get_rails_name_from_config(self.llm_rails.config)
-        exclude_activated_rails_options = not is_activated_rails_logging_enabled(
-            self.current_activated_rails_logging_options
-        )
+        phases = []
+        if tool_result_res is not None:
+            phases.append((tool_result_res, self._tool_flows(RailType.TOOL_RESULT)))
+        phases.append((res, rail_names))
+        if not _is_blocked(res):
+            tool_call_res = await self._run_tool_check(RailType.TOOL_CALL, messages)
+            if tool_call_res is not None:
+                phases.append((tool_call_res, self._tool_flows(RailType.TOOL_CALL)))
+                if _is_blocked(tool_call_res):
+                    return self._combined_check_response(phases, tool_call_res)
 
-        result: GuardrailCheckResponse = create_guardrail_check_response_from_generation_response(
-            res,
-            rails=rail_names,
-            exclude_activated_rails_options=exclude_activated_rails_options,
-        )
+        result: GuardrailCheckResponse = self._combined_check_response(phases, res)
 
         return result
 
-    async def instantiate_llm_rails(self, config_ids, token, enable_rails_exceptions: bool = True) -> RailsEngine:
+    async def instantiate_llm_rails(
+        self, config_ids, token, enable_rails_exceptions: bool = True, *, tool_rails: bool = False
+    ) -> RailsEngine:
         # get the main model name
         model_name = self.request_body.model
 
@@ -270,6 +333,7 @@ class CheckRequestHandler:
             config_ids=config_ids,
             model=model_config,
             req_headers_cache_key=req_headers_cache_key,
+            tool_rails=tool_rails,
         )
 
         if llm_rails is None:
@@ -279,6 +343,34 @@ class CheckRequestHandler:
                 detail="Failed to instantiate llm_rails",
             )
         return llm_rails
+
+    def _tool_flows(self, rail_type: RailType) -> List[str]:
+        return tool_rail_flows(self._tool_engine.config, rail_type) if self._tool_engine is not None else []
+
+    def _combined_check_response(
+        self,
+        phases: List[tuple],
+        response_from: GenerationResponse,
+    ) -> GuardrailCheckResponse:
+        """One check response for every rail that ran, in the order they ran.
+
+        ``phases`` pairs each run's result with the rail names it covers. The content and any
+        exception come from ``response_from``, the run that decided the outcome.
+        """
+        activated_rails = [rail for res, _ in phases if res.log for rail in res.log.activated_rails]
+        rail_names = list(dict.fromkeys(name for _, names in phases for name in names))
+        base_log = response_from.log or GenerationLog()
+        combined = response_from.model_copy(
+            update={"log": base_log.model_copy(update={"activated_rails": activated_rails})}
+        )
+        exclude_activated_rails_options = not is_activated_rails_logging_enabled(
+            self.current_activated_rails_logging_options
+        )
+        return create_guardrail_check_response_from_generation_response(
+            combined,
+            rails=rail_names,
+            exclude_activated_rails_options=exclude_activated_rails_options,
+        )
 
     def _get_messages(self, body):
         messages = getattr(body, "messages", None)
@@ -346,3 +438,7 @@ class CheckRequestHandler:
         if config_ids:
             config_ids = normalize_config_ids(config_ids, default_workspace=self.workspace)
         return config_ids, config
+
+
+def _is_blocked(response: GenerationResponse) -> bool:
+    return bool(response.log and any(rail.stop for rail in response.log.activated_rails))

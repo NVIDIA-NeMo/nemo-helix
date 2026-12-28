@@ -12,8 +12,10 @@ from enum import Enum
 from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 
 import yaml
+from nemoguardrails import RailsConfig as _LibraryRailsConfig
 from nemoguardrails.colang import parse_colang_file, parse_flow_elements
 from nemoguardrails.exceptions import InvalidRailsConfigurationError
+from nemoguardrails.guardrails.iorails import IORails
 from nemoguardrails.library.f5.rail_config import F5GuardrailsRailConfig
 from nemoguardrails.manifests import RailDirection, default_rail_catalog, parse_configured_surface
 from nemoguardrails.rails.llm.config import (
@@ -803,6 +805,11 @@ class ToolCallRails(Value):
         default_factory=list,
         description="The names of all the flows that implement tool call rails.",
     )
+    per_tool: Dict[str, List[str]] = Field(
+        default_factory=dict,
+        description="Flows to run for one tool only, keyed by tool name. They run as well as `flows`, "
+        "which run for every tool call.",
+    )
     parallel: Optional[bool] = Field(
         default=False,
         description="If True, the tool call rails are executed in parallel.",
@@ -818,6 +825,11 @@ class ToolResultRails(Value):
     flows: List[str] = Field(
         default_factory=list,
         description="The names of all the flows that implement tool result rails.",
+    )
+    per_tool: Dict[str, List[str]] = Field(
+        default_factory=dict,
+        description="Flows to run for one tool only, keyed by tool name. They run as well as `flows`, "
+        "which run for every tool result.",
     )
     parallel: Optional[bool] = Field(
         default=False,
@@ -1541,6 +1553,36 @@ class RailsConfig(Value):
         default_factory=TracingConfig,
         description="Configuration for tracing.",
     )
+
+    @model_validator(mode="after")
+    def check_tool_rails_can_run(self) -> "RailsConfig":
+        """Reject tool rails the engine that runs them can't run.
+
+        Only IORails runs tool-call and tool-result rails, on a config holding just those rails, so a
+        tool rail IORails doesn't support (such as a regex tool rail under ``flows`` rather than
+        ``per_tool``) would fail every check that reaches it.
+        """
+        rails = self.rails
+        if rails is None:
+            return self
+        sections = [rails.tool_call, rails.tool_result]
+        if not any(section is not None and (section.flows or any(section.per_tool.values())) for section in sections):
+            return self
+
+        dumped = self.model_dump(exclude_none=True)
+        dumped_rails = dumped.get("rails", {})
+        view = _LibraryRailsConfig.model_validate(
+            {
+                "models": dumped.get("models", []),
+                "prompts": dumped.get("prompts"),
+                "rails": {
+                    key: dumped_rails[key] for key in ("config", "tool_call", "tool_result") if key in dumped_rails
+                },
+            }
+        )
+        if (reason := IORails.unsupported_reason(view)) is not None:
+            raise ValueError(f"The tool rails can't run: {reason}")
+        return self
 
     @model_validator(mode="before")
     def check_model_exists_for_input_rails(cls, values):

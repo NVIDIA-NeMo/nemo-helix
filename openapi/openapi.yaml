@@ -18890,6 +18890,19 @@ components:
           type: object
           title: Rails Status
           description: Dictionary mapping each rail to its status.
+        reason:
+          title: Reason
+          description: Why the blocking rail blocked, when the check is blocked and
+            the rail reports a reason.
+          type: string
+        tool_violations:
+          title: Tool Violations
+          description: The tool calls or tool results a tool rail blocked, each with
+            a `violation_type` to switch on. Present only when a tool rail blocked.
+          items:
+            additionalProperties: true
+            type: object
+          type: array
         guardrails_data:
           allOf:
           - $ref: '#/components/schemas/GuardrailsDataOutput'
@@ -24805,6 +24818,11 @@ components:
           allOf:
           - $ref: '#/components/schemas/StatusEnum'
           description: Status of the individual rail.
+        reason:
+          title: Reason
+          description: Why the rail blocked, when it blocked and its engine reports
+            a reason.
+          type: string
       type: object
       required:
       - status
@@ -26374,6 +26392,15 @@ components:
           type: array
           title: Flows
           description: The names of all the flows that implement tool call rails.
+        per_tool:
+          additionalProperties:
+            items:
+              type: string
+            type: array
+          type: object
+          title: Per Tool
+          description: Flows to run for one tool only, keyed by tool name. They run
+            as well as `flows`, which run for every tool call.
         parallel:
           title: Parallel
           description: If True, the tool call rails are executed in parallel.
@@ -26423,6 +26450,15 @@ components:
           type: array
           title: Flows
           description: The names of all the flows that implement tool result rails.
+        per_tool:
+          additionalProperties:
+            items:
+              type: string
+            type: array
+          type: object
+          title: Per Tool
+          description: Flows to run for one tool only, keyed by tool name. They run
+            as well as `flows`, which run for every tool result.
         parallel:
           title: Parallel
           description: If True, the tool result rails are executed in parallel.

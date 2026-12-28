@@ -6,7 +6,7 @@ import copy
 import logging
 from collections.abc import AsyncIterator, Generator
 from contextlib import contextmanager
-from typing import Any
+from typing import Any, cast
 
 from nemo_guardrails_plugin.constants import (
     GUARDRAILS_PLUGIN_CONFIG_TYPE,
@@ -58,10 +58,25 @@ from nemo_guardrails_plugin.responses import (
 from nemo_guardrails_plugin.schemas import GuardrailsRequest
 from nemo_guardrails_plugin.streaming import (
     ChatCompletionChunkMetadata,
+    ToolCallGate,
     build_streaming_error_response,
+    build_tool_call_violation,
     chunks_to_strings,
     close_async_iterator,
+    guard_streamed_tool_calls,
     strings_to_chunks,
+)
+from nemo_guardrails_plugin.tool_rails import (
+    TOOL_CALL_RAIL_TYPE,
+    TOOL_RESULT_RAIL_TYPE,
+    StreamedToolCalls,
+    blocked_rail_details,
+    current_tool_exchange,
+    request_tools,
+    response_tool_call_message,
+    source_has_tool_call_rails,
+    source_has_tool_result_rails,
+    tool_rails_view,
 )
 from nemo_guardrails_plugin.transforms import GenerationResponseMapper
 from nemo_helix_plugin.client.client import AsyncNemoClient
@@ -85,6 +100,7 @@ from nemo_helix_plugin.inference_middleware import (
     VirtualModel,
 )
 from nemo_helix_plugin.refs import parse_entity_ref
+from nemoguardrails.exceptions import InvalidCheckRequestError
 from nemoguardrails.rails.llm.llmrails import LLMRails
 from nemoguardrails.rails.llm.options import GenerationResponse
 from nemoguardrails.types import LLMModel
@@ -150,18 +166,25 @@ def handle_streaming_output_check(
     response_result: AsyncIterator[dict[str, Any]],
     request_body: dict[str, Any],
     messages: list[dict[str, Any]],
+    tool_call_gate: ToolCallGate | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Run streaming output rails on LLMRails; yields OpenAI chat-completion chunks.
 
-    Blocks emit a blocked final chunk; streaming errors emit an error chunk.
+    Blocks emit a blocked final chunk; streaming errors emit an error chunk. Tool calls in the
+    stream are sent at the end, after ``tool_call_gate`` (when given) has checked them.
     """
     metadata = ChatCompletionChunkMetadata()
     token_stream = chunks_to_strings(response_result, metadata)
-    output_rails_stream = llm_rails.stream_async(
-        generator=token_stream,
-        messages=list(messages),
+    # The library types the stream as possibly carrying tool-call chunks, but it only yields those for
+    # tool-call fragments in its input, and ``chunks_to_strings`` feeds it text alone.
+    output_rails_stream = cast(
+        AsyncIterator[str],
+        llm_rails.stream_async(
+            generator=token_stream,
+            messages=list(messages),
+        ),
     )
-    return _to_output_chunks(output_rails_stream, response_result, request_body, metadata)
+    return _to_output_chunks(output_rails_stream, response_result, request_body, metadata, tool_call_gate)
 
 
 def handle_streaming_output_check_on_iorails(
@@ -170,6 +193,7 @@ def handle_streaming_output_check_on_iorails(
     response_result: AsyncIterator[dict[str, Any]],
     request_body: dict[str, Any],
     messages: list[dict[str, Any]],
+    tool_call_gate: ToolCallGate | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Run streaming output rails on IORails; same chunks and error behavior as the LLMRails path."""
     # Reduce the upstream chunks to plain tokens, keeping their metadata for the way back.
@@ -178,7 +202,7 @@ def handle_streaming_output_check_on_iorails(
 
     output_rails_stream = runtime.stream_output_rails(stable, token_stream, messages=list(messages))
 
-    return _to_output_chunks(output_rails_stream, response_result, request_body, metadata)
+    return _to_output_chunks(output_rails_stream, response_result, request_body, metadata, tool_call_gate)
 
 
 def _to_output_chunks(
@@ -186,6 +210,7 @@ def _to_output_chunks(
     response_result: AsyncIterator[dict[str, Any]],
     request_body: dict[str, Any],
     metadata: ChatCompletionChunkMetadata,
+    tool_call_gate: ToolCallGate | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Turn a guarded token stream, from either engine, into chat-completion chunks."""
 
@@ -196,6 +221,7 @@ def _to_output_chunks(
                 output_rails_stream,
                 metadata=metadata,
                 model=str(request_body.get("model", "")),
+                tool_call_gate=tool_call_gate,
             ):
                 yield chunk
         except Exception as exc:
@@ -210,6 +236,31 @@ def _to_output_chunks(
     return _stream_output_chunks()
 
 
+_MAX_TOOL_RAILS_VIEWS = 256
+
+
+def _guard_tool_calls_only(
+    response_result: AsyncIterator[dict[str, Any]],
+    request_body: dict[str, Any],
+    tool_call_gate: ToolCallGate,
+) -> AsyncIterator[dict[str, Any]]:
+    """Relay a stream whose config has tool-call rails but no output rails."""
+    model = str(request_body.get("model", ""))
+
+    async def _stream() -> AsyncIterator[dict[str, Any]]:
+        try:
+            async for chunk in guard_streamed_tool_calls(response_result, model=model, tool_call_gate=tool_call_gate):
+                yield chunk
+        except Exception as exc:
+            # The response has already started, so report the failure to the client as an error chunk.
+            logger.error("Exception while checking streamed tool calls: %s", exc, exc_info=True)
+            yield build_streaming_error_response(exc)
+        finally:
+            await close_async_iterator(response_result)
+
+    return _stream()
+
+
 class GuardrailsMiddleware(NemoInferenceMiddleware):
     # Class-level ``None`` defaults let the per-request checks raise a clean
     # RuntimeError if a request arrives before on_startup ran.
@@ -221,6 +272,10 @@ class GuardrailsMiddleware(NemoInferenceMiddleware):
     _stable_cache: StabilizedRailsConfigCache | None = None
     # ``None`` unless ``NEMO_GUARDRAILS_IORAILS_ENGINE`` is set; every request then uses LLMRails.
     _iorails_runtime: IORailsRuntime | None = None
+    # Always on: only IORails runs tool-call and tool-result rails, whichever engine runs the rest.
+    _tool_rails_runtime: IORailsRuntime | None = None
+    # Tool-rails view of each stabilized config, by the config's content hash.
+    _tool_rails_views: dict[str, StableRailsConfig] | None = None
 
     # ------------------------------------------------------------------
     # Lifecycle hooks
@@ -235,6 +290,8 @@ class GuardrailsMiddleware(NemoInferenceMiddleware):
         self._client = self._get_platform_client("on_startup")
         self._rails_cache = LLMRailsCache(builder=DefaultLLMRailsBuilder())
         self._stable_cache = StabilizedRailsConfigCache()
+        self._tool_rails_runtime = IORailsRuntime()
+        self._tool_rails_views = {}
 
         # Opt-in: the runtime exists only when the operator enabled IORails.
         if iorails_enabled():
@@ -249,13 +306,19 @@ class GuardrailsMiddleware(NemoInferenceMiddleware):
         # leave a half-torn-down cache visible to a later request.
         cache, self._rails_cache = self._rails_cache, None
         iorails_runtime, self._iorails_runtime = self._iorails_runtime, None
+        tool_rails_runtime, self._tool_rails_runtime = self._tool_rails_runtime, None
         self._client = None
         self._stable_cache = None
+        self._tool_rails_views = None
 
         # Stop the IORails engines first, but always close the LLMRails cache even if that fails.
         try:
-            if iorails_runtime is not None:
-                await iorails_runtime.close()
+            try:
+                if iorails_runtime is not None:
+                    await iorails_runtime.close()
+            finally:
+                if tool_rails_runtime is not None:
+                    await tool_rails_runtime.close()
         finally:
             if cache is not None:
                 await cache.close()
@@ -424,7 +487,9 @@ class GuardrailsMiddleware(NemoInferenceMiddleware):
         # until replaced below — we only replace that list, never mutate it in place.
         request.body = sanitize_request_body_for_proxy(request.body)
 
-        if not source_has_input_flows(source):
+        has_input_rails = source_has_input_flows(source)
+        has_tool_result_rails = source_has_tool_result_rails(source)
+        if not has_input_rails and not has_tool_result_rails:
             return request
 
         messages = request.body.get("messages")
@@ -432,11 +497,38 @@ class GuardrailsMiddleware(NemoInferenceMiddleware):
             logger.warning("Request body is missing 'messages' key. Skipping input rails.")
             return request
 
-        if not messages or not isinstance(messages[-1], dict) or messages[-1].get("role") != "user":
+        user_log_options = extract_log_options_from_request(guardrails)
+
+        # Tool results the client sends back are checked before they reach the model, and before the
+        # input rails, in the order the library runs them.
+        tool_exchange = current_tool_exchange(messages) if has_tool_result_rails else None
+        if tool_exchange is not None:
+            tool_result_response = await self._check_tool_rails(
+                ctx,
+                source,
+                request.body,
+                request.headers,
+                messages=tool_exchange,
+                rail_type=TOOL_RESULT_RAIL_TYPE,
+                error_msg="Failed to run tool result rails",
+            )
+            plugin_state.set(STATE_KEY_INPUT_GENERATION_RESPONSE, tool_result_response)
+            if tool_result_response.log is not None and is_blocked_generation_response(tool_result_response.log):
+                logger.info("Tool result rails blocked the request for %s", provenance.label)
+                return build_immediate_response(
+                    response_body=build_blocked_immediate_response_body(
+                        config_id, request.body, tool_result_response, user_log_options
+                    )
+                )
+
+        if (
+            not has_input_rails
+            or not messages
+            or not isinstance(messages[-1], dict)
+            or messages[-1].get("role") != "user"
+        ):
             logger.debug("Current request turn is not a user message. Skipping input rails.")
             return request
-
-        user_log_options = extract_log_options_from_request(guardrails)
         # Input rails evaluate the current request turn. Do not replay conversation
         # history through LLMRails: historical tool-call events can be interpreted as
         # pending actions and prevent the current turn from reaching the input rails.
@@ -545,7 +637,9 @@ class GuardrailsMiddleware(NemoInferenceMiddleware):
         user_log_options = extract_log_options_from_request(guardrails_request)
         return_guardrails_data_as_choice = extract_return_choice_from_request(guardrails_request)
 
-        if not source_has_output_flows(source):
+        has_output_rails = source_has_output_flows(source)
+        has_tool_call_rails = source_has_tool_call_rails(source)
+        if not has_output_rails and not has_tool_call_rails:
             logger.debug("No output flows configured for %s. Skipping output rails.", provenance.label)
             if is_streaming_response_result(response_result):
                 return response
@@ -573,6 +667,19 @@ class GuardrailsMiddleware(NemoInferenceMiddleware):
 
         # Streaming: the lease must stay held for the life of the iterator.
         if is_streaming_response_result(response_result):
+            tool_call_gate = (
+                self._streamed_tool_call_gate(ctx, source, request_body, request_headers)
+                if has_tool_call_rails
+                else None
+            )
+            if not has_output_rails and tool_call_gate is not None:
+                # Only the tool calls need checking: relay the text and hold the calls until the end.
+                return InferenceResponse(
+                    result=_guard_tool_calls_only(response_result, request_body, tool_call_gate),
+                    headers=response.headers,
+                    response_body_annotations=dict(response.response_body_annotations),
+                )
+
             streaming_config = extract_output_rails_streaming_config(source)
             if streaming_config is not None and streaming_config.enabled is False:
                 raise InferenceMiddlewareError(
@@ -596,7 +703,12 @@ class GuardrailsMiddleware(NemoInferenceMiddleware):
 
                 async def _streaming_on_iorails() -> AsyncIterator[dict[str, Any]]:
                     inner = handle_streaming_output_check_on_iorails(
-                        iorails_runtime, iorails_stable, response_result, iorails_request_body, iorails_messages
+                        iorails_runtime,
+                        iorails_stable,
+                        response_result,
+                        iorails_request_body,
+                        iorails_messages,
+                        tool_call_gate,
                     )
                     try:
                         # The rail-model calls happen while the stream is consumed, so the request's
@@ -644,6 +756,7 @@ class GuardrailsMiddleware(NemoInferenceMiddleware):
                                 response_result,
                                 captured_request_body,
                                 captured_messages,
+                                tool_call_gate,
                             )
                             try:
                                 async for chunk in inner:
@@ -675,6 +788,49 @@ class GuardrailsMiddleware(NemoInferenceMiddleware):
                 result=_streaming_with_lease(),
                 headers=response.headers,
                 response_body_annotations=dict(response.response_body_annotations),
+            )
+
+        # Tool calls are checked before the client can run them, and before the output rails, in the
+        # order the library runs them. A blocked call is replaced by the refusal, like a blocked reply.
+        tool_call_message = response_tool_call_message(response_result) if has_tool_call_rails else None
+        if tool_call_message is not None:
+            tool_call_response = await self._check_tool_rails(
+                ctx,
+                source,
+                request_body,
+                request_headers,
+                messages=[tool_call_message],
+                rail_type=TOOL_CALL_RAIL_TYPE,
+                tools=request_tools(request_body),
+                error_msg="Failed to run tool call rails",
+            )
+            if tool_call_response.log is not None and is_blocked_generation_response(tool_call_response.log):
+                logger.info("Tool call rails blocked the response for %s", provenance.label)
+                return build_inference_response(
+                    response=response,
+                    response_body=build_blocked_output_response_body(
+                        config_id=config_id,
+                        original_response=response_result,
+                        generation_response=tool_call_response,
+                        input_generation_response=input_generation_response,
+                        user_log_options=user_log_options,
+                        return_guardrails_data_as_choice=return_guardrails_data_as_choice,
+                    ),
+                    return_guardrails_data_as_choice=return_guardrails_data_as_choice,
+                )
+
+        if not has_output_rails:
+            return build_inference_response(
+                response=response,
+                response_body=build_output_response_body(
+                    config_id=config_id,
+                    original_response=response_result,
+                    generation_response=None,
+                    input_generation_response=input_generation_response,
+                    user_log_options=user_log_options,
+                    return_guardrails_data_as_choice=return_guardrails_data_as_choice,
+                ),
+                return_guardrails_data_as_choice=return_guardrails_data_as_choice,
             )
 
         output_messages = _latest_user_message(messages)
@@ -843,6 +999,80 @@ class GuardrailsMiddleware(NemoInferenceMiddleware):
                     options=build_generate_async_options(rail_types, user_log_options),
                 )
         return GenerationResponseMapper.parse(raw_generation_response)
+
+    async def _check_tool_rails(
+        self,
+        ctx: InferenceMiddlewareContext,
+        source: GuardrailConfigSource,
+        request_body: dict[str, Any],
+        request_headers: dict[str, str],
+        *,
+        messages: list[dict[str, Any]],
+        rail_type: str,
+        error_msg: str,
+        tools: list[dict[str, Any]] | None = None,
+    ) -> GenerationResponse:
+        """Run the config's ``tool_call`` or ``tool_result`` rails on IORails.
+
+        Errors map to the same statuses as the other rails, except a request whose ``tools`` IORails
+        can't read, which is the caller's to fix (400).
+        """
+        runtime = self._tool_rails_runtime
+        with self._map_setup_errors(error_msg):
+            if runtime is None:
+                raise RuntimeError("Tool rails runtime is not initialized. Was on_startup() called?")
+            require_request_model(request_body)
+            view = self._tool_rails_view(source)
+            client = ctx.request_nemo_client or self._ensure_client()
+
+        with self._map_rails_errors(error_msg), platform_headers_context(client, request_headers):
+            try:
+                return await runtime.check_tools(view, messages=messages, rail_type=rail_type, tools=tools)
+            except InvalidCheckRequestError as exc:
+                raise InferenceMiddlewareError(str(exc), status_code=400) from exc
+
+    def _tool_rails_view(self, source: GuardrailConfigSource) -> StableRailsConfig:
+        """The tool-rails view of ``source``'s stabilized config, built once per config."""
+        stable_cache = self._stable_cache
+        views = self._tool_rails_views
+        if stable_cache is None or views is None:
+            raise RuntimeError("Guardrails middleware is not initialized. Was on_startup() called?")
+        stable = stable_cache.get_or_compute(source, self.get_openai_compatible_inference_url_and_model)
+        view = views.get(stable.content_hash)
+        if view is None:
+            if len(views) >= _MAX_TOOL_RAILS_VIEWS:
+                # Configs change rarely; dropping the lot keeps the map bounded without an LRU.
+                views.clear()
+            view = views[stable.content_hash] = tool_rails_view(stable)
+        return view
+
+    def _streamed_tool_call_gate(
+        self,
+        ctx: InferenceMiddlewareContext,
+        source: GuardrailConfigSource,
+        request_body: dict[str, Any],
+        request_headers: dict[str, str],
+    ) -> ToolCallGate:
+        """The check a guarded stream runs on its tool calls once the upstream stream has ended."""
+        # Copied: the gate runs after process_response has returned.
+        captured_request_body = dict(request_body)
+
+        async def gate(tool_calls: StreamedToolCalls) -> dict[str, Any] | None:
+            generation_response = await self._check_tool_rails(
+                ctx,
+                source,
+                captured_request_body,
+                request_headers,
+                messages=[tool_calls.as_message()],
+                rail_type=TOOL_CALL_RAIL_TYPE,
+                tools=request_tools(captured_request_body),
+                error_msg="Failed to run tool call rails",
+            )
+            if generation_response.log is None or not is_blocked_generation_response(generation_response.log):
+                return None
+            return build_tool_call_violation(*blocked_rail_details(generation_response))
+
+        return gate
 
     def _stable_config_for_iorails(
         self,

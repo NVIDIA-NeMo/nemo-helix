@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import logging
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from nemoguardrails.rails.llm.options import GenerationResponse
 from nhx.guardrails.api.schemas import (
@@ -217,12 +217,15 @@ def create_guardrail_check_response_from_generation_response(
     # Extract all blocked rails from the response
     overall_status, activated_rails_map = _extract_status_from_response(response)
 
+    reason, tool_violations = _blocked_rail_details(response)
+
     # Iterate through the rails in order and populate rails_status
     for rail in rails:
         if rail in activated_rails_map:
             rails_status[rail] = RailStatus(status=activated_rails_map[rail])
             # No need to include rails after the first blocked rail
             if rails_status[rail].status == StatusEnum.BLOCKED:
+                rails_status[rail].reason = reason
                 break
 
     if exclude_activated_rails_options:
@@ -241,8 +244,31 @@ def create_guardrail_check_response_from_generation_response(
     return GuardrailCheckResponse(
         status=overall_status,
         rails_status=rails_status,
+        reason=reason if overall_status == StatusEnum.BLOCKED else None,
+        tool_violations=tool_violations if overall_status == StatusEnum.BLOCKED else None,
         guardrails_data=guardrails_data,
     )
+
+
+def _blocked_rail_details(response: GenerationResponse) -> Tuple[Optional[str], Optional[List[dict]]]:
+    """The reason the first blocking rail gave, and the tool calls or results it blocked, if any.
+
+    IORails results carry both in the rail's ``additional_info``. LLMRails reports the rail's
+    ``RailOutcome`` as the return value of the action that blocked.
+    """
+    for rail in response.log.activated_rails if response.log else []:
+        if not rail.stop:
+            continue
+        info = rail.additional_info or {}
+        reason = info.get("reason") if isinstance(info.get("reason"), str) else None
+        violations = info.get("tool_violations") if isinstance(info.get("tool_violations"), list) else None
+        if reason is None:
+            for action in rail.executed_actions:
+                candidate = getattr(action.return_value, "reason", None)
+                if isinstance(candidate, str) and candidate:
+                    reason = candidate
+        return reason, violations
+    return None, None
 
 
 def _extract_status_from_response(response: GenerationResponse) -> Tuple[StatusEnum, Dict[str, StatusEnum]]:

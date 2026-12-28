@@ -22,6 +22,7 @@ from typing import Any
 
 from nemo_guardrails_plugin.constants import DEFAULT_MAIN_ENGINE, W3C_TRACE_CONTEXT_HEADERS
 from nemo_guardrails_plugin.llmrails_cache import InferenceTargetResolver
+from nemo_guardrails_plugin.tool_rails import blocked_rail_details
 from nemo_guardrails_plugin.transforms import GenerationResponseMapper
 from nemo_helix_plugin.guardrail.types import GenerationLog, GenerationLogOptionsParam, GuardrailsData
 from nemo_helix_plugin.guardrail.types import (
@@ -215,17 +216,25 @@ def build_guardrails_data(
     """Build the :class:`GuardrailsData` to inject into the response body.
 
     ``log`` is only populated when the caller requested it and there is
-    at least one rail response to report.
+    at least one rail response to report. ``reason`` and ``tool_violations`` are set whenever a rail
+    blocked and reported them.
     """
     if not input_generation_response and not output_generation_response:
         return GuardrailsData(config_ids=[config_id])
 
+    reason, tool_violations = None, None
+    for generation_response in (output_generation_response, input_generation_response):
+        if generation_response is not None:
+            reason, tool_violations = blocked_rail_details(generation_response)
+            if reason is not None or tool_violations is not None:
+                break
+
     if not user_log_options or not any(user_log_options.values()):
-        return GuardrailsData(config_ids=[config_id])
+        return GuardrailsData(config_ids=[config_id], reason=reason, tool_violations=tool_violations)
 
     output_log = _build_generation_log(user_log_options, input_generation_response, output_generation_response)
 
-    return GuardrailsData(config_ids=[config_id], log=output_log)
+    return GuardrailsData(config_ids=[config_id], log=output_log, reason=reason, tool_violations=tool_violations)
 
 
 # ---------------------------------------------------------------------------
