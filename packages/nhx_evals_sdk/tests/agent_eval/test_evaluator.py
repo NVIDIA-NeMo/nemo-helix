@@ -1229,6 +1229,38 @@ async def test_rejected_reasoning_aborts_a_strict_run(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("ignore_request_failure", [False, True])
+@pytest.mark.parametrize(("agent", "extra", "finish_reason", "error_type"), _REJECTED_RESPONSES)
+async def test_rejected_reasoning_without_a_content_key_is_not_exposed(
+    caplog, agent: bool, extra: dict[str, Any], finish_reason: str, error_type: str, ignore_request_failure: bool
+) -> None:
+    async def run() -> AgentEvalResult:
+        result, metric = await _run_live_message(
+            {"reasoning_content": "PRIVATE", **extra},
+            agent=agent,
+            finish_reason=finish_reason,
+            ignore_request_failure=ignore_request_failure,
+            **_REJECT_FALLBACK,
+        )
+        assert metric.input is None
+        return result
+
+    if ignore_request_failure:
+        trial = (await run()).trials[0]
+        assert trial.status is AgentEvalTrialStatus.FAILED
+        assert trial.error is not None and trial.error.type == error_type
+        assert "PRIVATE" not in trial.model_dump_json()
+        warnings = [message for message in caplog.messages if "no final answer" in message]
+        assert len(warnings) == 1 and "task-1:target" in warnings[0]
+    else:
+        with pytest.raises(EvaluationError, match="task-1:target") as error:
+            await run()
+        assert type(error.value.__cause__).__name__ == error_type
+        assert "PRIVATE" not in str(error.value)
+    assert "PRIVATE" not in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_rejecting_reasoning_keeps_the_evidence_of_a_failed_invocation() -> None:
     async def inference_fn(*args: Any, **kwargs: Any) -> AgentInvocationResult:
         return AgentInvocationResult(

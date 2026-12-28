@@ -604,6 +604,8 @@ async def _generate_sample(
     if isinstance(target, Model):
         model_params = cast(RunConfigOnlineModel, params)
         preprocess_hooks, postprocess_hooks = inference.new_hooks(model_params)
+        if not params.allow_reasoning_fallback:
+            postprocess_hooks = [*postprocess_hooks, _FillMissingContent()]
         model_inference_fn = (
             cast(InferenceFn, inference_fn) if inference_fn is not None else inference.make_inference_request
         )
@@ -640,9 +642,26 @@ async def _generate_sample(
         params=params,
         inference_fn=agent_inference_fn,
         client=client if isinstance(client, httpx.AsyncClient) else None,
+        postprocess_hooks=None if params.allow_reasoning_fallback else [_FillMissingContent()],
         default_headers=default_headers,
         template_context={"agent_eval": agent_eval_context},
     )
+
+
+class _FillMissingContent(inference.PostprocessResponse):
+    """Treat an omitted ``content`` key as ``None`` when the message has only reasoning.
+
+    Text extraction otherwise raises an error that quotes the response before the fallback can be rejected.
+    """
+
+    def postprocess(self, response: dict, id: str | None = None) -> dict:
+        if inference.reasoning_content_fallback(response) is None:
+            return response
+        first, *others = response["choices"]
+        message = first.get("message") if isinstance(first, dict) else None
+        if not isinstance(message, dict) or "content" in message or "text" in first:
+            return response
+        return {**response, "choices": [{**first, "message": {**message, "content": None}}, *others]}
 
 
 def _live_trial_id(task: AgentEvalTask, target: Model | Agent) -> str:
