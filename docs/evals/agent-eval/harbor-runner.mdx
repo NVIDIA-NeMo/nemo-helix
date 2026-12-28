@@ -638,6 +638,16 @@ completed
   | Run declares MCP servers | `mcp_servers` | Setting it to `[]` still conflicts |
   | Selected task declares MCP servers | `mcp_servers` | Setting it to `[]` still conflicts. Unselected tasks are ignored |
 
+  For example, take a task `plain` with no MCP servers and a task `tools` that declares some. When the
+  run itself declares no servers, `agent_kwargs["mcp_servers"]` works like this for a custom agent:
+
+  | Selected tasks | `agent_kwargs["mcp_servers"]` set | Selected task declares MCP servers | Result |
+  | --- | --- | --- | --- |
+  | `plain` | Yes | No | ✅ Uses your servers |
+  | `tools` | Yes | Yes | ❌ Conflict |
+  | `plain`, `tools` | Yes | Only `tools` | ❌ Entire run rejected |
+  | `plain`, `tools` | No | Only `tools` | ✅ Each task uses its own configuration |
+
   Do not put secrets here. Harbor copies its config into the job directory's `config.json` and
   `lock.json` and into every trial's `config.json`, `lock.json`, `result.json` and agent run spec, and
   needs the real value to construct the agent, so there is no later point at which the value can be
