@@ -12,12 +12,12 @@ export type StageKey =
   | 'dialog'
   | 'retrieval'
   | 'output'
-  | 'tool_input'
-  | 'tool_output'
+  | 'tool_call'
+  | 'tool_result'
   | 'actions';
 
 /** A stage a detector can run at (the flow-bearing subset of {@link StageKey}). */
-export type Scope = 'input' | 'output' | 'retrieval' | 'tool_input' | 'tool_output';
+export type Scope = 'input' | 'output' | 'retrieval' | 'tool_call' | 'tool_result';
 
 /** A single label/value row rendered in a definition list. */
 export interface Field {

@@ -28,7 +28,7 @@ export const humanizeRailKey = (key: string): string => recognizeFlow(key).label
  *
  * Only input and output are listed: those are the stages real flow names spell
  * out, and the only ones observed to collide. A flow at a `retrieval` or
- * `tool_input` stage whose name says "input" reads as input — less precise, but
+ * `tool_result` stage whose name says "input" reads as input — less precise, but
  * never wrong. Add a pattern here if a flow name ever names those stages.
  *
  * Sourced from the name rather than the config's `rails.<stage>.flows` because
@@ -68,8 +68,9 @@ const collectConfigFlows = (data: RailsConfig | undefined): string[] => {
     ...(rails.input?.flows ?? []),
     ...(rails.output?.flows ?? []),
     ...(rails.retrieval?.flows ?? []),
-    ...(rails.tool_input?.flows ?? []),
-    ...(rails.tool_output?.flows ?? []),
+    // `tool_output` and `tool_input` are the names servers used before NeMo Guardrails 0.25.
+    ...(rails.tool_call?.flows ?? rails.tool_output?.flows ?? []),
+    ...(rails.tool_result?.flows ?? rails.tool_input?.flows ?? []),
   ];
 };
 

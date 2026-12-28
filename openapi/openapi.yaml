@@ -18430,6 +18430,27 @@ components:
           title: Dialog
           description: Whether the dialog rails are enabled or not.
           default: true
+        tool_call:
+          anyOf:
+          - type: boolean
+          - items:
+              type: string
+            type: array
+          title: Tool Call
+          description: Whether the tool call rails are enabled or not. If a list of
+            names is specified, then only the specified tool call rails will be applied.
+          default: true
+        tool_result:
+          anyOf:
+          - type: boolean
+          - items:
+              type: string
+            type: array
+          title: Tool Result
+          description: Whether the tool result rails are enabled or not. If a list
+            of names is specified, then only the specified tool result rails will
+            be applied.
+          default: true
         tool_output:
           anyOf:
           - type: boolean
@@ -18437,10 +18458,8 @@ components:
               type: string
             type: array
           title: Tool Output
-          description: Whether the tool output rails are enabled or not. If a list
-            of names is specified, then only the specified tool output rails will
-            be applied.
-          default: true
+          description: 'DEPRECATED: Use tool_call instead.'
+          deprecated: true
         tool_input:
           anyOf:
           - type: boolean
@@ -18448,10 +18467,8 @@ components:
               type: string
             type: array
           title: Tool Input
-          description: Whether the tool input rails are enabled or not. If a list
-            of names is specified, then only the specified tool input rails will be
-            applied.
-          default: true
+          description: 'DEPRECATED: Use tool_result instead.'
+          deprecated: true
       type: object
       title: GenerationRailsOptions
       description: Options for what rails should be used during the generation.
@@ -24818,14 +24835,24 @@ components:
           allOf:
           - $ref: '#/components/schemas/ActionRails'
           description: Configuration of action rails.
+        tool_call:
+          allOf:
+          - $ref: '#/components/schemas/ToolCallRails'
+          description: Configuration of tool call rails.
+        tool_result:
+          allOf:
+          - $ref: '#/components/schemas/ToolResultRails'
+          description: Configuration of tool result rails.
         tool_output:
           allOf:
-          - $ref: '#/components/schemas/ToolOutputRails'
-          description: Configuration of tool output rails.
+          - $ref: '#/components/schemas/ToolCallRails'
+          description: 'DEPRECATED: Use tool_call instead.'
+          deprecated: true
         tool_input:
           allOf:
-          - $ref: '#/components/schemas/ToolInputRails'
-          description: Configuration of tool input rails.
+          - $ref: '#/components/schemas/ToolResultRails'
+          description: 'DEPRECATED: Use tool_result instead.'
+          deprecated: true
       additionalProperties: false
       type: object
       title: Rails
@@ -25100,6 +25127,20 @@ components:
           - $ref: '#/components/schemas/RegexDetectionOptions'
           description: Configuration for regex patterns to detect on retrieved relevant
             chunks.
+        tool_call:
+          additionalProperties:
+            $ref: '#/components/schemas/RegexDetectionOptions'
+          type: object
+          title: Tool Call
+          description: Per-tool regex patterns to detect in a tool call's arguments,
+            keyed by tool name.
+        tool_result:
+          additionalProperties:
+            $ref: '#/components/schemas/RegexDetectionOptions'
+          type: object
+          title: Tool Result
+          description: Per-tool regex patterns to detect in a tool result's content,
+            keyed by tool name.
       type: object
       title: RegexDetection
       description: Configuration for regex pattern detection.
@@ -26325,6 +26366,27 @@ components:
       type: object
       title: ToolCallConfig
       description: Configuration for tool calling support in NIM deployments.
+    ToolCallRails:
+      properties:
+        flows:
+          items:
+            type: string
+          type: array
+          title: Flows
+          description: The names of all the flows that implement tool call rails.
+        parallel:
+          title: Parallel
+          description: If True, the tool call rails are executed in parallel.
+          default: false
+          type: boolean
+      type: object
+      title: ToolCallRails
+      description: 'Configuration of tool call rails.
+
+        Tool call rails are applied to tool calls before they are executed.
+
+        They can validate tool names, parameters, and context to ensure safe tool
+        usage.'
     ToolCallingMetadataContent:
       properties:
         chat_template:
@@ -26353,47 +26415,26 @@ components:
         Stores chat template and tool calling settings that are merged into
 
         the ModelSpec during checkpoint analysis.'
-    ToolInputRails:
+    ToolResultRails:
       properties:
         flows:
           items:
             type: string
           type: array
           title: Flows
-          description: The names of all the flows that implement tool input rails.
+          description: The names of all the flows that implement tool result rails.
         parallel:
           title: Parallel
-          description: If True, the tool input rails are executed in parallel.
+          description: If True, the tool result rails are executed in parallel.
           default: false
           type: boolean
       type: object
-      title: ToolInputRails
-      description: 'Configuration of tool input rails.
+      title: ToolResultRails
+      description: 'Configuration of tool result rails.
 
-        Tool input rails are applied to tool results before they are processed.
+        Tool result rails are applied to tool results before they are processed.
 
-        They can validate, filter, or transform tool outputs for security and safety.'
-    ToolOutputRails:
-      properties:
-        flows:
-          items:
-            type: string
-          type: array
-          title: Flows
-          description: The names of all the flows that implement tool output rails.
-        parallel:
-          title: Parallel
-          description: If True, the tool output rails are executed in parallel.
-          default: false
-          type: boolean
-      type: object
-      title: ToolOutputRails
-      description: 'Configuration of tool output rails.
-
-        Tool output rails are applied to tool calls before they are executed.
-
-        They can validate tool names, parameters, and context to ensure safe tool
-        usage.'
+        They can validate, filter, or transform tool results for security and safety.'
     Trace:
       properties:
         id:

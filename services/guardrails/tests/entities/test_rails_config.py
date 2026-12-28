@@ -4,10 +4,15 @@
 """Tests for RailsConfig and Model entity behavior."""
 
 import pytest
+import yaml
+from nemoguardrails import RailsConfig as LibraryRailsConfig
 from nhx.guardrails.entities.values._private import (
     _UNSUPPORTED_MODEL_TASKS,
+    GenerationOptions,
+    GenerationRailsOptions,
     JailbreakDetectionConfig,
     Model,
+    Rails,
     RailsConfig,
 )
 from pydantic import ValidationError
@@ -147,3 +152,62 @@ class TestRailsConfigExtraFields:
             "nemoguardrails configs that may contain fields we don't model. "
             "Changing this will break config loading."
         )
+
+
+class TestDeprecatedToolRailNames:
+    """NeMo Guardrails 0.25 renamed ``tool_output``/``tool_input`` to ``tool_call``/``tool_result``.
+
+    Configs and requests written with the old names must keep working, and only the new names may reach
+    the library, which rejects a payload that sets both names for one rail.
+    """
+
+    def test_stored_config_with_old_names_loads_under_new_names(self):
+        rails = Rails.model_validate(
+            {"tool_output": {"flows": ["check call"]}, "tool_input": {"flows": ["check result"]}}
+        )
+
+        dumped = rails.model_dump(exclude_none=True)
+
+        assert dumped["tool_call"]["flows"] == ["check call"]
+        assert dumped["tool_result"]["flows"] == ["check result"]
+        assert "tool_output" not in dumped
+        assert "tool_input" not in dumped
+
+    def test_library_accepts_a_config_migrated_from_old_names(self):
+        rails = Rails.model_validate(
+            {"tool_output": {"flows": ["check call"]}, "tool_input": {"flows": ["check result"]}}
+        )
+
+        library_config = LibraryRailsConfig.from_content(
+            yaml_content=yaml.safe_dump({"models": [], "rails": rails.model_dump(exclude_none=True)})
+        )
+
+        assert library_config.rails.tool_call.flows == ["check call"]
+        assert library_config.rails.tool_result.flows == ["check result"]
+
+    def test_serialized_config_reloads(self):
+        """A dump without ``exclude_none`` carries the deprecated keys as null, which must not count as set."""
+        rails = Rails.model_validate({"tool_call": {"flows": ["check call"]}})
+
+        reloaded = Rails.model_validate(rails.model_dump())
+
+        assert reloaded.tool_call is not None
+        assert reloaded.tool_call.flows == ["check call"]
+
+    @pytest.mark.parametrize("old_name, new_name", [("tool_output", "tool_call"), ("tool_input", "tool_result")])
+    def test_setting_both_names_for_one_rail_is_rejected(self, old_name: str, new_name: str):
+        with pytest.raises(ValidationError, match=f"use rails.{new_name}"):
+            Rails.model_validate({old_name: {"flows": ["a"]}, new_name: {"flows": ["a"]}})
+
+    def test_generation_option_with_old_name_sets_new_name(self):
+        options = GenerationRailsOptions.model_validate({"tool_output": False})
+
+        assert options.tool_call is False
+        assert options.model_dump(exclude_unset=True) == {"tool_call": False}
+
+    def test_rail_list_option_accepts_old_and_new_names(self):
+        old = GenerationOptions.model_validate({"rails": ["input", "tool_output", "tool_input"]}).rails
+        new = GenerationOptions.model_validate({"rails": ["input", "tool_call", "tool_result"]}).rails
+
+        assert old.model_dump() == new.model_dump()
+        assert new.tool_call is True and new.tool_result is True and new.output is False

@@ -307,6 +307,8 @@ config = client.guardrail.create_guardrail_config(
 print(f"Created config: {config.name}")
 ```
 
+The jailbreak detection rail blocks a message it can't fully check. A message longer than 2,048 tokens is blocked without being sent to the NIM, because the detector can't inspect all of it. If the NIM is unreachable, returns an error, or returns a response without a verdict, the message is blocked and the reply reads "I'm sorry, an internal error has occurred." In both cases the check reports the message as blocked rather than failing the request.
+
   ---
 
 ## Cleanup

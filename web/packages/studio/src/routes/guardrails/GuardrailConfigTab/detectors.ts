@@ -77,14 +77,15 @@ const stageFlows = (rails: Rails | undefined, scope: Scope): string[] => {
       return rails?.output?.flows ?? [];
     case 'retrieval':
       return rails?.retrieval?.flows ?? [];
-    case 'tool_input':
-      return rails?.tool_input?.flows ?? [];
-    case 'tool_output':
-      return rails?.tool_output?.flows ?? [];
+    // `tool_output` and `tool_input` are the names servers used before NeMo Guardrails 0.25.
+    case 'tool_call':
+      return rails?.tool_call?.flows ?? rails?.tool_output?.flows ?? [];
+    case 'tool_result':
+      return rails?.tool_result?.flows ?? rails?.tool_input?.flows ?? [];
   }
 };
 
-const SCOPE_ORDER: Scope[] = ['input', 'output', 'retrieval', 'tool_input', 'tool_output'];
+const SCOPE_ORDER: Scope[] = ['input', 'output', 'retrieval', 'tool_call', 'tool_result'];
 
 /**
  * Derive the stages a detector runs at, from two signals unioned together:

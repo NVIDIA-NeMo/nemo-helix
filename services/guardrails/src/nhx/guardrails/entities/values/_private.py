@@ -415,6 +415,34 @@ class GenerationLog(Value):
     )
 
 
+# NeMo Guardrails 0.25 renamed the tool rails after what they check: the model's tool calls and the tool
+# results sent back to it. The old names read the wrong way round, so they stay accepted as input only.
+DEPRECATED_TOOL_RAIL_FIELDS = {"tool_output": "tool_call", "tool_input": "tool_result"}
+
+
+def _migrate_deprecated_tool_rail_fields(values: Any) -> Any:
+    """Move the deprecated tool rail keys to their new names.
+
+    Only the new names are passed on, because the library rejects a payload that sets both names
+    for one rail. Stored configs written before the rename load the same way.
+    """
+    if not isinstance(values, dict):
+        return values
+
+    values = dict(values)
+    for deprecated_name, canonical_name in DEPRECATED_TOOL_RAIL_FIELDS.items():
+        # A serialized config carries the deprecated keys as null, which is the same as leaving them out.
+        deprecated_value = values.pop(deprecated_name, None)
+        if deprecated_value is None:
+            continue
+        if values.get(canonical_name) is not None:
+            raise ValueError(
+                f"Cannot configure both rails.{deprecated_name} and rails.{canonical_name}; use rails.{canonical_name}."
+            )
+        values[canonical_name] = deprecated_value
+    return values
+
+
 class GenerationRailsOptions(Value):
     """Options for what rails should be used during the generation."""
 
@@ -437,16 +465,31 @@ class GenerationRailsOptions(Value):
         default=True,
         description="Whether the dialog rails are enabled or not.",
     )
-    tool_output: Union[bool, List[str]] = Field(
+    tool_call: Union[bool, List[str]] = Field(
         default=True,
-        description="Whether the tool output rails are enabled or not. "
-        "If a list of names is specified, then only the specified tool output rails will be applied.",
+        description="Whether the tool call rails are enabled or not. "
+        "If a list of names is specified, then only the specified tool call rails will be applied.",
     )
-    tool_input: Union[bool, List[str]] = Field(
+    tool_result: Union[bool, List[str]] = Field(
         default=True,
-        description="Whether the tool input rails are enabled or not. "
-        "If a list of names is specified, then only the specified tool input rails will be applied.",
+        description="Whether the tool result rails are enabled or not. "
+        "If a list of names is specified, then only the specified tool result rails will be applied.",
     )
+    tool_output: Optional[Union[bool, List[str]]] = Field(
+        default=None,
+        deprecated="Use 'tool_call' instead. This field will be removed in a future version.",
+        description="DEPRECATED: Use tool_call instead.",
+    )
+    tool_input: Optional[Union[bool, List[str]]] = Field(
+        default=None,
+        deprecated="Use 'tool_result' instead. This field will be removed in a future version.",
+        description="DEPRECATED: Use tool_result instead.",
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def migrate_deprecated_tool_rail_fields(cls, values: Any) -> Any:
+        return _migrate_deprecated_tool_rail_fields(values)
 
 
 class GenerationLogOptions(Value):
@@ -515,11 +558,11 @@ class GenerationOptions(Value):
                 "dialog": False,
                 "retrieval": False,
                 "output": False,
-                "tool_output": False,
-                "tool_input": False,
+                "tool_call": False,
+                "tool_result": False,
             }
             for rail_type in values["rails"]:
-                _rails[rail_type] = True
+                _rails[DEPRECATED_TOOL_RAIL_FIELDS.get(rail_type, rail_type)] = True
             values["rails"] = _rails
 
         return values
@@ -750,36 +793,41 @@ class ActionRails(Value):
     )
 
 
-class ToolOutputRails(Value):
-    """Configuration of tool output rails.
-    Tool output rails are applied to tool calls before they are executed.
+class ToolCallRails(Value):
+    """Configuration of tool call rails.
+    Tool call rails are applied to tool calls before they are executed.
     They can validate tool names, parameters, and context to ensure safe tool usage.
     """
 
     flows: List[str] = Field(
         default_factory=list,
-        description="The names of all the flows that implement tool output rails.",
+        description="The names of all the flows that implement tool call rails.",
     )
     parallel: Optional[bool] = Field(
         default=False,
-        description="If True, the tool output rails are executed in parallel.",
+        description="If True, the tool call rails are executed in parallel.",
     )
 
 
-class ToolInputRails(Value):
-    """Configuration of tool input rails.
-    Tool input rails are applied to tool results before they are processed.
-    They can validate, filter, or transform tool outputs for security and safety.
+class ToolResultRails(Value):
+    """Configuration of tool result rails.
+    Tool result rails are applied to tool results before they are processed.
+    They can validate, filter, or transform tool results for security and safety.
     """
 
     flows: List[str] = Field(
         default_factory=list,
-        description="The names of all the flows that implement tool input rails.",
+        description="The names of all the flows that implement tool result rails.",
     )
     parallel: Optional[bool] = Field(
         default=False,
-        description="If True, the tool input rails are executed in parallel.",
+        description="If True, the tool result rails are executed in parallel.",
     )
+
+
+# Names from before NeMo Guardrails 0.25 renamed the tool rails.
+ToolOutputRails = ToolCallRails
+ToolInputRails = ToolResultRails
 
 
 class SingleCallConfig(Value):
@@ -1342,14 +1390,29 @@ class Rails(Value):
     )
     dialog: Optional[DialogRails] = Field(default=None, description="Configuration of the dialog rails.")
     actions: Optional[ActionRails] = Field(default=None, description="Configuration of action rails.")
-    tool_output: Optional[ToolOutputRails] = Field(
+    tool_call: Optional[ToolCallRails] = Field(
         default=None,
-        description="Configuration of tool output rails.",
+        description="Configuration of tool call rails.",
     )
-    tool_input: Optional[ToolInputRails] = Field(
+    tool_result: Optional[ToolResultRails] = Field(
         default=None,
-        description="Configuration of tool input rails.",
+        description="Configuration of tool result rails.",
     )
+    tool_output: Optional[ToolCallRails] = Field(
+        default=None,
+        deprecated="Use 'tool_call' instead. This field will be removed in a future version.",
+        description="DEPRECATED: Use tool_call instead.",
+    )
+    tool_input: Optional[ToolResultRails] = Field(
+        default=None,
+        deprecated="Use 'tool_result' instead. This field will be removed in a future version.",
+        description="DEPRECATED: Use tool_result instead.",
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def migrate_deprecated_tool_rail_fields(cls, values: Any) -> Any:
+        return _migrate_deprecated_tool_rail_fields(values)
 
     class Config:
         # NOTE (rdinu): disabling the top level `config` field as it is not valid in the OpenAPI spec.

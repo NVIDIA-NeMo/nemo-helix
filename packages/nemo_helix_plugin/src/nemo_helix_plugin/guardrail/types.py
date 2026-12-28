@@ -106,6 +106,9 @@ class Rails(_GuardrailValue):
     input: InputRails | None = None
     output: OutputRails | None = None
     retrieval: dict[str, Any] | None = None
+    tool_call: dict[str, Any] | None = None
+    tool_result: dict[str, Any] | None = None
+    # Names from before NeMo Guardrails 0.25 renamed the tool rails; servers on older releases still send them.
     tool_input: dict[str, Any] | None = None
     tool_output: dict[str, Any] | None = None
 
