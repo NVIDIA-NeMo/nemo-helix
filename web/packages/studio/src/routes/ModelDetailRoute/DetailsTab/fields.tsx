@@ -5,6 +5,7 @@ import { parametersToString } from '@nemo/common/src/components/ModelDetailsTool
 import { formatAbsoluteTimestamp } from '@nemo/common/src/components/RelativeTime/util';
 import type { StatTileDiagnosticProps } from '@nemo/common/src/components/StatTile';
 import { formatFinetuningType, kebabCaseToTitleCase } from '@nemo/common/src/utils/formatters';
+import { getModelType, MODEL_TYPE_TRAITS } from '@nemo/common/src/utils/modelType';
 import type {
   Adapter,
   InferenceParams,
@@ -53,15 +54,11 @@ export const getModelTiles = (model: ModelEntity): DetailTile[] => {
   ]);
 };
 
-const getModelType = (spec: ModelSpec | undefined) => {
-  if (spec?.is_embedding_model || spec?.head_type === 'embedding') {
-    return 'Embedding';
-  }
-  if (spec?.head_type === 'cross_encoder') {
-    return 'Reranker';
-  }
-  if (spec?.is_chat) {
-    return 'Chat';
+const getModelTypeLabel = (model: ModelEntity) => {
+  const { spec } = model;
+  const modelType = getModelType(model);
+  if (modelType !== 'chat' || spec?.is_chat) {
+    return MODEL_TYPE_TRAITS[modelType].label;
   }
   if (spec?.head_type === 'causal_lm') {
     return 'Text Generation';
@@ -74,7 +71,7 @@ export const getModelFields = (model: ModelEntity): DetailField[] => {
   const toolCalling = spec?.tool_call_config;
   const createdBy = model.ownership?.created_by;
   return [
-    { label: 'Model Type', value: getModelType(spec) },
+    { label: 'Model Type', value: getModelTypeLabel(model) },
     { label: 'Family', value: spec?.family ? kebabCaseToTitleCase(spec.family) : undefined },
     { label: 'Checkpoint', value: spec?.checkpoint_model_name },
     {

@@ -3,6 +3,7 @@
 
 import { getPartsFromReference } from '@nemo/common/src/namedEntity';
 import { getProviderChatStatus, isServedByBaseModel } from '@nemo/common/src/utils/models';
+import { getModelType, MODEL_TYPE_TRAITS } from '@nemo/common/src/utils/modelType';
 import { useModelsGetModel } from '@nemo/sdk/generated/platform/models';
 import type { Adapter, ModelEntity } from '@nemo/sdk/generated/platform/schema';
 import { useModelDeploymentStatus } from '@studio/hooks/useModelDeploymentStatus';
@@ -71,8 +72,10 @@ export function useModelChatAvailability(
     graceStatus === 'enabled' && !isServedLoading && !isServed ? 'disabled' : graceStatus;
   const providerChat =
     servedStatus === 'enabled' && provider ? getProviderChatStatus(provider) : undefined;
-  const modelChatStatus = providerChat?.status ?? servedStatus;
-  const unavailableReason = providerChat?.reason;
+  const modelType = model ? getModelType(model) : 'chat';
+  const { unsupportedReason } = MODEL_TYPE_TRAITS[modelType];
+  const modelChatStatus = unsupportedReason ? 'disabled' : (providerChat?.status ?? servedStatus);
+  const unavailableReason = unsupportedReason ?? providerChat?.reason;
 
   const isChatAvailable = modelChatStatus === 'enabled';
 
@@ -90,5 +93,12 @@ export function useModelChatAvailability(
    */
   const isAdapterUnserved = Boolean(adapter) && !isLoading && !isServedError && !isServed;
 
-  return { modelChatStatus, unavailableReason, isChatAvailable, isLoading, isAdapterUnserved };
+  return {
+    modelChatStatus,
+    unavailableReason,
+    modelType,
+    isChatAvailable,
+    isLoading,
+    isAdapterUnserved,
+  };
 }

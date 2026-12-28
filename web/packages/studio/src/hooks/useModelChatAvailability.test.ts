@@ -61,6 +61,19 @@ describe('useModelChatAvailability', () => {
     expect(result.current.isChatAvailable).toBe(true);
   });
 
+  it('reports the type of an embedding model', () => {
+    const { result } = renderHook(() => useModelChatAvailability(model({ name: 'nv-embed-v1' })));
+
+    expect(result.current).toMatchObject({ modelChatStatus: 'enabled', modelType: 'embedding' });
+  });
+
+  it('explains that a reranking model cannot be chatted with', () => {
+    const { result } = renderHook(() => useModelChatAvailability(model({ name: 'nv-rerankqa' })));
+
+    expect(result.current.isChatAvailable).toBe(false);
+    expect(result.current.unavailableReason).toMatch(/reranking model/);
+  });
+
   // An adapter really is served by its base, so that redirect must survive the fix.
   it('resolves a LoRA adapter against its base model', () => {
     const base = model({ name: 'qwen3-0.6b' });
