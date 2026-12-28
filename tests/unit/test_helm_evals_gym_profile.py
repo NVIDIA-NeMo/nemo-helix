@@ -65,6 +65,16 @@ def test_the_gym_profile_runs_as_cpu_default_with_its_own_resources() -> None:
     assert EvaluatorConfig.model_validate(config["evals"]).gym_job_executor_profile == "gym"
 
 
+def test_kind_e2e_lowers_only_the_gym_cpu_request() -> None:
+    kind_values = yaml.safe_load((ROOT / "e2e/k8s/values/kind.yaml").read_text())
+    [kind] = _gym_executors(_platform_config(kind_values))
+    [production] = _gym_executors(_platform_config())
+    resources = kind["config"]["resources"]
+    assert resources["requests"]["cpu"] == "500m"
+    resources["requests"]["cpu"] = "2"
+    assert resources == production["config"]["resources"]
+
+
 def test_jobs_accepts_a_step_needing_job_storage_on_the_gym_profile() -> None:
     jobs = JobsServiceConfig.model_validate(_platform_config()["jobs"])
     profiles = merge_executor_profiles(
