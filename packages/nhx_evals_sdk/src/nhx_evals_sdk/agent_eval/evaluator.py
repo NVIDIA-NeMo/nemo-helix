@@ -110,6 +110,10 @@ _SAMPLE_KEYS_EXCLUDED_FROM_OUTPUT_METADATA = frozenset(
 )
 
 
+class MissingFinalAnswerError(Exception):
+    """The target returned only reasoning, and the run does not accept reasoning as the trial output."""
+
+
 class AgentEvaluator:
     """Run stored-trial or live-target agent evaluations.
 
@@ -431,18 +435,37 @@ class AgentEvaluator:
                                 default_headers=self.default_headers,
                                 agent_eval_context=agent_eval_context,
                             )
+                            if not params.allow_reasoning_fallback:
+                                _reject_reasoning_output(sample)
                         except Exception as exc:
-                            budget_error = find_token_budget_error(exc)
+                            # Both errors carry fixed text, so they are safe to log and report.
+                            no_answer_error = find_token_budget_error(exc) or (
+                                exc if isinstance(exc, MissingFinalAnswerError) else None
+                            )
                             if params.ignore_request_failure:
+                                if no_answer_error:
+                                    log.warning(
+                                        "Trial %r has no final answer and is marked failed: %s",
+                                        _live_trial_id(task, target),
+                                        no_answer_error,
+                                    )
                                 return _failed_generation_trial(
-                                    task, target, budget_error or exc, runtime_sec=target_runtime.seconds
+                                    task, target, no_answer_error or exc, runtime_sec=target_runtime.seconds
                                 )
-                            if budget_error:
+                            if no_answer_error:
                                 raise EvaluationError(
-                                    index, str(budget_error), phase=EvaluationPhase.SAMPLE_GENERATION
-                                ) from budget_error
+                                    index,
+                                    f"Trial {_live_trial_id(task, target)!r}: {no_answer_error}",
+                                    phase=EvaluationPhase.SAMPLE_GENERATION,
+                                ) from no_answer_error
                             raise
-                    return _trial_from_sample(task, target, sample, runtime_sec=target_runtime.seconds)
+                    return _trial_from_sample(
+                        task,
+                        target,
+                        sample,
+                        runtime_sec=target_runtime.seconds,
+                        allow_reasoning_fallback=params.allow_reasoning_fallback,
+                    )
 
             async def generate_reporting(index: int, task: AgentEvalTask) -> AgentEvalTrial:
                 trial = await generate_one(index, task)
@@ -597,8 +620,8 @@ async def _generate_sample(
             prompt_template=prompt_template,
             params=model_params,
             inference_fn=model_inference_fn,
-            # _trial_from_sample uses reasoning_content when final text is absent.
-            allow_reasoning_fallback=True,
+            # When allowed, _trial_from_sample uses reasoning_content if final text is absent.
+            allow_reasoning_fallback=model_params.allow_reasoning_fallback,
             client=client if isinstance(client, AsyncOpenAI) else None,
             preprocess_hooks=preprocess_hooks,
             postprocess_hooks=postprocess_hooks,
@@ -622,16 +645,46 @@ async def _generate_sample(
     )
 
 
-def _trial_from_sample(
-    task: AgentEvalTask, target: Model | Agent, sample: dict[str, Any], *, runtime_sec: float | None = None
-) -> AgentEvalTrial:
-    trial_id = f"{task.id}:{target.name}"
+def _live_trial_id(task: AgentEvalTask, target: Model | Agent) -> str:
+    return f"{task.id}:{target.name}"
+
+
+def _has_final_text(sample: Mapping[str, Any]) -> bool:
     output_text = sample.get("output_text")
-    if not (isinstance(output_text, str) and output_text.strip()):
+    return isinstance(output_text, str) and bool(output_text.strip())
+
+
+def _reject_reasoning_output(sample: Mapping[str, Any]) -> None:
+    """Fail a sample that would otherwise be scored on its reasoning.
+
+    The token budget check already rejects most model responses like this. This also covers agent
+    targets and responses that check passes through, such as tool calls and filtered answers.
+    """
+    if _has_final_text(sample) or inference.reasoning_content_fallback(sample.get("response")) is None:
+        return
+    # The invocation already failed. Keep its evidence instead of replacing it with this error.
+    if sample.get("invocation_status") == AgentEvalTrialStatus.FAILED.value:
+        return
+    raise MissingFinalAnswerError(
+        "The target returned reasoning output but no final answer, and `allow_reasoning_fallback` is False."
+    )
+
+
+def _trial_from_sample(
+    task: AgentEvalTask,
+    target: Model | Agent,
+    sample: dict[str, Any],
+    *,
+    runtime_sec: float | None = None,
+    allow_reasoning_fallback: bool = True,
+) -> AgentEvalTrial:
+    trial_id = _live_trial_id(task, target)
+    output_text = sample.get("output_text")
+    if not _has_final_text(sample):
         # Reasoning models that exhaust the token budget can return only
-        # `reasoning_content` with empty `content`. Fall back to that text so the
-        # trial stays scorable instead of being dropped as empty output.
-        output_text = inference.reasoning_content_fallback(sample.get("response"))
+        # `reasoning_content` with empty `content`. Fall back to that text, unless the
+        # run rejects it, so the trial stays scorable instead of being dropped as empty output.
+        output_text = inference.reasoning_content_fallback(sample.get("response")) if allow_reasoning_fallback else None
         if output_text is not None:
             log.warning("Trial %r has no final answer. Using reasoning_content as the trial output.", trial_id)
     evidence = sample.get("evidence")
@@ -776,7 +829,7 @@ def _failed_generation_trial(
     task: AgentEvalTask, target: Model | Agent, exc: Exception, *, runtime_sec: float | None = None
 ) -> AgentEvalTrial:
     return AgentEvalTrial(
-        id=f"{task.id}:{target.name}",
+        id=_live_trial_id(task, target),
         task_id=task.id,
         status=AgentEvalTrialStatus.FAILED,
         output=None,

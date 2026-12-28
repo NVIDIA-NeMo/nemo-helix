@@ -86,6 +86,13 @@ class RunConfigOnline(RunConfig):
         description="If True, request failures will be ignored and the result will be marked as NaN. "
         "If False (default), request failures will raise an exception.",
     )
+    allow_reasoning_fallback: bool = Field(
+        default=True,
+        exclude_if=lambda value: value is True,
+        description="Agent evaluation only. If True (default), nonblank `reasoning_content` becomes the trial "
+        "output when the target returns no final answer. If False, that trial is a generation failure and "
+        "follows `ignore_request_failure`. Row evaluation never scores reasoning as the answer.",
+    )
     request_timeout: int | None = Field(
         default=None, description="The timeout to be used for requests made to the model."
     )

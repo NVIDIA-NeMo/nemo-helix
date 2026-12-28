@@ -19,6 +19,19 @@ from nhx_evals_sdk.values import (
 )
 
 
+@pytest.mark.parametrize("params_type", [RunConfigOnline, RunConfigOnlineModel])
+def test_reasoning_fallback_is_serialized_only_when_rejected(
+    params_type: type[RunConfigOnline],
+) -> None:
+    """Default params keep their earlier serialized form, which older readers with ``extra="forbid"`` accept."""
+    assert params_type().allow_reasoning_fallback is True
+    assert "allow_reasoning_fallback" not in params_type(allow_reasoning_fallback=True).model_dump(mode="json")
+
+    rejected = params_type(allow_reasoning_fallback=False)
+    assert rejected.model_dump(mode="json")["allow_reasoning_fallback"] is False
+    assert params_type.model_validate_json(rejected.model_dump_json()) == rejected
+
+
 class TestResolveParams:
     """Coverage for run parameter validation and defaulting."""
 

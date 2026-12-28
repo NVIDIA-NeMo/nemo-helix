@@ -2726,6 +2726,46 @@ def test_sync_job_executes_each_target_type(target: Target, tmp_path: Path, mock
         assert getattr(fake.received_target, "name", None) == target.agent.name
 
 
+@pytest.mark.parametrize(
+    "target",
+    [
+        ModelTarget(
+            model=Model(url="http://model.test/v1/chat/completions", name="test-model"),
+            params=RunConfigOnlineModel(allow_reasoning_fallback=False),
+        ),
+        AgentTarget(agent=_agent(), params=RunConfigOnline(allow_reasoning_fallback=False)),
+    ],
+)
+def test_job_passes_the_rejected_reasoning_fallback_to_the_evaluator(
+    target: Target, tmp_path: Path, mocker: MockerFixture
+) -> None:
+    fake = _FakeEvaluator()
+    mocker.patch.object(AgentEvalJob, "_build_evaluator", return_value=fake)
+    submitted = AgentEvalInputSpec(
+        tasks=[
+            AgentEvalTaskInput(
+                id="task-1", intent="Answer.", inputs=_task_inputs(instruction="Q?"), metrics=[_inline_metric()]
+            )
+        ],
+        target=target,
+    )
+
+    canonical = run_sync(
+        lambda: AgentEvalJob.to_spec(
+            AgentEvalInputSpec.model_validate_json(submitted.model_dump_json()),
+            workspace="default",
+            entity_client=None,
+            async_sdk=_async_sdk(),
+            is_local=True,
+        )
+    )
+    AgentEvalJob().run(canonical.model_dump(mode="json"), ctx=_job_context(tmp_path), client=_sync_sdk_with_identity())
+
+    assert fake.received_config is not None
+    assert isinstance(fake.received_config.params, RunConfigOnline)
+    assert fake.received_config.params.allow_reasoning_fallback is False
+
+
 def test_only_fabric_targets_expose_a_fabric_config() -> None:
     fabric_config = {"harness": {"adapter_id": "nvidia.fabric.codex"}}
     fabric = FabricRunnerTarget(source=FabricConfigSource(config=fabric_config))
