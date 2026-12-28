@@ -183,6 +183,35 @@ export const IndexedExampleResponses: Story = {
   },
 };
 
+export const EmbeddingModel: Story = {
+  args: {
+    model: 'nvidia/nv-embedqa-e5-v5',
+    modelType: 'embedding',
+    assistantName: 'nv-embedqa-e5-v5',
+    initialMessages: [],
+  },
+  parameters: {
+    msw: {
+      handlers: [
+        http.post(`${STORY_INFERENCE_BASE_PATH}/embeddings`, () =>
+          HttpResponse.json({
+            object: 'list',
+            model: 'nvidia/nv-embedqa-e5-v5',
+            data: [
+              {
+                object: 'embedding',
+                index: 0,
+                embedding: Array.from({ length: 1024 }, (_, i) => Math.sin(i + 1) / 32),
+              },
+            ],
+            usage: { prompt_tokens: 9, total_tokens: 9 },
+          })
+        ),
+      ],
+    },
+  },
+};
+
 const RICH_RESPONSE = `# Fine-tuning plan for your support agent
 
 Here's how I'd improve the agent's answers about **billing disputes**. The short version: the base model is fine, but it needs *domain examples* and a ***stricter refusal policy*** for account changes.
