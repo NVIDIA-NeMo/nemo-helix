@@ -72,7 +72,7 @@ export function useModelChatAvailability(
     graceStatus === 'enabled' && !isServedLoading && !isServed ? 'disabled' : graceStatus;
   const providerChat =
     servedStatus === 'enabled' && provider ? getProviderChatStatus(provider) : undefined;
-  const modelType = model ? getModelType(model) : 'chat';
+  const modelType = modelForStatus ? getModelType(modelForStatus) : 'chat';
   const { unsupportedReason } = MODEL_TYPE_TRAITS[modelType];
   const modelChatStatus = unsupportedReason ? 'disabled' : (providerChat?.status ?? servedStatus);
   const unavailableReason = unsupportedReason ?? providerChat?.reason;

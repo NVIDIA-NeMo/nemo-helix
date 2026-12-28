@@ -20,6 +20,16 @@ describe('getModelType', () => {
       { name: 'embed-chat', metadata: { capabilities: ['tool_calling'] } },
       'chat',
     ],
+    [
+      'chat spec despite its name',
+      { name: 'rerank-assistant', spec: { head_type: 'unknown', is_chat: true } },
+      'chat',
+    ],
+    [
+      'embedding spec despite a chat template',
+      { name: 'qwen3', spec: { is_embedding_model: true, is_chat: true } },
+      'embedding',
+    ],
     ['ordinary name', { name: 'llama-70b' }, 'chat'],
   ] as [string, Pick<ModelEntity, 'name' | 'spec' | 'metadata'>, string][])(
     'resolves by %s',

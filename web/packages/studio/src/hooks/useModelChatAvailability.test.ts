@@ -94,6 +94,29 @@ describe('useModelChatAvailability', () => {
     expect(mockDeploymentStatus).toHaveBeenCalledWith(base);
   });
 
+  it.each([
+    ['its loaded base', model({ name: 'qwen3-0.6b' }), 'chat'],
+    ['its embedding base', model({ name: 'nv-embed-v1' }), 'embedding'],
+    ['chat while its base loads', undefined, 'chat'],
+  ])('takes the type of a LoRA from %s, not its own name', (_, base, modelType) => {
+    mockGetModel.mockReturnValue({ data: base, isLoading: !base } as ReturnType<
+      typeof useModelsGetModel
+    >);
+
+    const { result } = renderHook(() =>
+      useModelChatAvailability(
+        model({
+          name: 'rerank-tuned',
+          base_model: 'default/base',
+          finetuning_type: FinetuningType.lora,
+        })
+      )
+    );
+
+    expect(result.current.modelType).toBe(modelType);
+    expect(result.current.unavailableReason).toBeUndefined();
+  });
+
   // A model whose deployment really is gone must still report unavailable — the fix
   // changes which entity is asked, not whether the answer is believed.
   it('still reports disabled when the model has no deployment', () => {

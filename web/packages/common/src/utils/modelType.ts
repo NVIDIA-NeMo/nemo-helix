@@ -39,7 +39,7 @@ export const getModelType = ({
   ) {
     return 'embedding';
   }
-  if (spec?.head_type === 'causal_lm' || capabilities.length > 0) {
+  if (spec?.head_type === 'causal_lm' || spec?.is_chat || capabilities.length > 0) {
     return 'chat';
   }
   if (/rerank/i.test(name)) {
