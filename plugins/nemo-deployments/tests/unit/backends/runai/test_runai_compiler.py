@@ -64,6 +64,7 @@ def _bad_probe(c: ent.DeploymentConfig) -> None:
 
 FS_GROUP = ent.K8sDeploymentConfig(securityContext=ent.PodSecurityContext(runAsUser=1, fsGroup=1))
 GROUP_ONLY = ent.K8sDeploymentConfig(securityContext=ent.PodSecurityContext(runAsGroup=1))
+ROOT_GROUP_ONLY = ent.K8sDeploymentConfig(securityContext=ent.PodSecurityContext(runAsGroup=0))
 
 
 @pytest.mark.parametrize(
@@ -88,6 +89,7 @@ GROUP_ONLY = ent.K8sDeploymentConfig(securityContext=ent.PodSecurityContext(runA
         (None, None, {"base_url": "http://runai.test"}, "https"),
         (None, FS_GROUP, {}, "fsGroup"),
         (None, GROUP_ONLY, {}, "runAsGroup without runAsUser"),
+        (None, ROOT_GROUP_ONLY, {}, "runAsGroup without runAsUser"),  # 0 is a group too
     ],
 )
 def test_compile_rejects_what_it_cannot_honor(change: Any, k8s: Any, executor: dict, message: str) -> None:
