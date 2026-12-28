@@ -622,7 +622,7 @@ prompt_template = {
     "messages": [...],
     "temperature": 0.1,  # Lower for more consistent scoring
     "max_tokens": 8192,  # Sent as is; omit to use the default
-    "timeout": 30,  # Request timeout in seconds
+    "timeout": 120,  # Request timeout in seconds
     "stop": ["<end_of_text>"],  # Stop sequences
 }
 ```
@@ -636,7 +636,7 @@ If you don't set a completion limit, the LLM judge and the tunable RAG judge req
 The judges treat the default and your own limit differently:
 
 - **Default limit**: If the endpoint rejects the request because of its size, the judge retries with 4,096 tokens and then 1,024. This covers models with a small context window or output cap. Each retry logs a warning. Every row starts again from 16,384, so one long prompt doesn't lower the limit for other rows.
-- **Your limit**: The judge sends `max_tokens` or `max_completion_tokens` with the value you set and never lowers it. If the endpoint rejects it, the request fails.
+- **Your limit**: The judge sends `max_tokens` or `max_completion_tokens` with the value you set and never lowers it. If the endpoint rejects it, the LLM judge raises an error by default, and the tunable RAG judge returns zero scores.
 
 Set a limit yourself in these cases:
 
