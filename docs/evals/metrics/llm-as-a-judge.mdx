@@ -659,12 +659,15 @@ config = AgentEvalRunConfig(
 )
 ```
 
-In an agent evaluation job, set `target.params.allow_reasoning_fallback` on a model or agent target. A trial with reasoning but no final text is then a generation failure, even if the response contains a tool call or refusal:
+In an agent evaluation job, set `target.params.allow_reasoning_fallback` on a model target. A trial with nonblank `reasoning_content` but no final text is then a generation failure, even if the response contains a tool call or refusal:
 
 - By default, the run stops with an `EvaluationError` that names the trial.
 - With `ignore_request_failure=True`, the evaluator logs a warning with the trial ID, marks the trial `failed`, and doesn't run its metrics. Other trials continue.
 
-Neither the error nor the warning includes the model's output. The option defaults to `True`, so existing runs keep the fallback. It has no effect on agent runners, which build their own trials, or on row evaluation, which never scores reasoning as the answer.
+Neither the error nor the warning includes the model's output. The option defaults to `True`, so existing runs keep the fallback. The option applies only where the fallback does:
+
+- For agent targets, it matters only if a custom `inference_fn` or `agent_inference_fn_factory` returns `reasoning_content`. The built-in agent client keeps only the text it extracts, so the option has no effect on agent targets in jobs.
+- Agent runners build their own trials, and row evaluation never scores reasoning as the answer. The option has no effect on either.
 
 To leave room for a final answer, check the budget for the model that failed. The default judge limit is 1,024 tokens.
 

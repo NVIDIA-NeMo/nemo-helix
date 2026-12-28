@@ -666,7 +666,7 @@ def _reject_reasoning_output(sample: Mapping[str, Any]) -> None:
     if sample.get("invocation_status") == AgentEvalTrialStatus.FAILED.value:
         return
     raise MissingFinalAnswerError(
-        "The target returned reasoning output but no final answer, and `allow_reasoning_fallback` is False."
+        "The target returned reasoning output but no final answer text, and `allow_reasoning_fallback` is False."
     )
 
 

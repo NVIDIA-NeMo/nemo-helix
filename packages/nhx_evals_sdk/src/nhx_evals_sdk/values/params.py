@@ -91,7 +91,8 @@ class RunConfigOnline(RunConfig):
         exclude_if=lambda value: value is True,
         description="Agent evaluation only. If True (default), nonblank `reasoning_content` becomes the trial "
         "output when the target returns no final answer. If False, that trial is a generation failure and "
-        "follows `ignore_request_failure`. Row evaluation never scores reasoning as the answer.",
+        "follows `ignore_request_failure`. The built-in agent client drops `reasoning_content`, so for agent targets "
+        "this matters only with a custom inference function. Row evaluation never scores reasoning as the answer.",
     )
     request_timeout: int | None = Field(
         default=None, description="The timeout to be used for requests made to the model."
