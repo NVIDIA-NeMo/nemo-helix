@@ -3,167 +3,219 @@
 # SPDX-License-Identifier: Apache-2.0
 
 title: "Configure Model Providers"
-description: "Register HTTP providers, update connection settings safely, and control gateway request paths."
+description: "Register HTTP and Amazon Bedrock model providers, update their settings, and control the paths they use."
 ---
 
-A model provider tells the Inference Gateway where and how to forward inference requests.
-Use `generic_http` for HTTP APIs such as NVIDIA Build, OpenAI, Anthropic, or a self-hosted NIM.
-Use [`aws_bedrock_runtime` or `aws_bedrock_mantle`](/documentation/models-and-inference/amazon-bedrock)
-when the gateway must authenticate to Amazon Bedrock with AWS SigV4.
+A model provider tells the Inference Gateway where to send inference requests and how to
+authenticate. There are three types:
 
-Configure your [CLI context](/documentation/reference/cli-reference/connect-to-deployments) first.
-The examples use the `default` workspace and assume a running Helix deployment.
+| `backend_type` | Use it for | Authentication |
+| --- | --- | --- |
+| `generic_http` (default) | HTTP APIs such as NVIDIA Build, OpenAI, Anthropic, or a NIM you host | An API key stored as a Helix secret |
+| `aws_bedrock_runtime` | Most Amazon Bedrock models. AWS recommends this endpoint for new applications | The gateway's AWS credentials |
+| `aws_bedrock_mantle` | Amazon Bedrock models and features that only the Mantle endpoint has | The gateway's AWS credentials |
 
-## Register a generic HTTP provider
+The [AWS endpoint guide](https://docs.aws.amazon.com/bedrock/latest/userguide/endpoints.html) compares
+Runtime and Mantle.
 
-Store the upstream key as a [Helix secret](/documentation/get-started/core-concepts/manage-secrets)
-before registering a provider that references it. Without a secret reference, the gateway does
-not inject a Secrets-service API key. The endpoint must be an HTTP or HTTPS URL; prefer HTTPS
-for external services.
+[Set up the CLI](/documentation/reference/cli-reference/connect-to-deployments) before you start. The
+examples use the `default` workspace.
+
+## Register a provider
+
+### HTTP
+
+Store the API key as a [secret](/documentation/get-started/core-concepts/manage-secrets), then create
+a provider that refers to the secret by name:
 
 ```bash
-# Requires NVIDIA_API_KEY in your shell; this stores it in Helix, not in provider configuration.
 printf '%s' "$NVIDIA_API_KEY" | nemo secrets create nvidia-api-key --workspace default --from-file -
 
 nemo inference providers create my-nvidia-build --workspace default \
-  --backend-type generic_http \
   --backend-config '{"host_url":"https://integrate.api.nvidia.com/v1","api_key_secret_name":"nvidia-api-key"}'
+
+nemo wait inference provider my-nvidia-build --workspace default
 ```
 
-`backend_type` defaults to `generic_http`. The canonical connection shape is:
+`backend_config` holds the connection:
 
-```json
-{
-  "name": "my-nvidia-build",
-  "backend_type": "generic_http",
-  "backend_config": {
-    "host_url": "https://integrate.api.nvidia.com/v1",
-    "api_key_secret_name": "nvidia-api-key",
-    "auth_header_format": "Authorization: Bearer <auth_secret>"
-  }
-}
+| Setting | Meaning |
+| --- | --- |
+| `host_url` | The endpoint URL. Required |
+| `api_key_secret_name` | The secret that holds the API key. Leave it out if the endpoint needs no key |
+| `auth_header_format` | The header that carries the key. The default is `Authorization: Bearer <auth_secret>`. For an API that uses another header, set for example `X-Api-Key: <auth_secret>` |
+
+You can also send these settings as top-level fields, for example with `--host-url`. Use one form or
+the other when you create a provider, not both. Helix returns the connection in both places.
+
+### Amazon Bedrock
+
+The gateway signs each request with its own AWS credentials, so your applications never handle them.
+It finds them through the
+[standard AWS credential chain](https://boto3.amazonaws.com/v1/documentation/api/latest/guide/credentials.html):
+environment variables, a profile, or a role such as IRSA on Kubernetes. Set them up where the
+**gateway** runs, which may not be where you run `nemo`.
+
+The gateway's AWS identity needs these permissions:
+
+| Provider type | To call models | To list models |
+| --- | --- | --- |
+| Runtime | `bedrock:InvokeModel`, `bedrock:InvokeModelWithResponseStream` | `bedrock:ListFoundationModels`, `bedrock:ListInferenceProfiles` |
+| Mantle | `bedrock-mantle:CreateInference` | `bedrock-mantle:ListModels` |
+
+<Tabs>
+
+<Tab title="Runtime">
+
+```bash
+nemo inference providers create bedrock --workspace default \
+  --backend-type aws_bedrock_runtime \
+  --backend-config '{"region":"us-west-2"}'
+
+nemo wait inference provider bedrock --workspace default
 ```
 
-`api_key_secret_name` and `auth_header_format` are optional. The default header is
-`Authorization: Bearer <auth_secret>`. For another API, use a literal format such as
-`X-Api-Key: <auth_secret>`; it must contain exactly one placeholder, without line breaks
-or template expressions. Request body/header defaults and required overrides, `enabled_models`,
-`calls_back_as_caller`, and path rules stay **outside** `backend_config`.
-Defaults fill absent values; required overrides win over caller values.
+</Tab>
+<Tab title="Mantle">
 
-The controller discovers models using the provider's joined `GET /v1/models` endpoint.
-A missing or noncompliant HTTP catalog leaves the provider `READY` with model-entity routing
-disabled; direct provider routing can still send an upstream model ID without discovered mappings.
-For a compliant catalog, `enabled_models` limits the discovered mappings; it is not an
-inference authorization allowlist for direct provider calls. Discovery failures retain the
-last known catalog. See [routing examples](/documentation/models-and-inference/run-inference).
+```bash
+nemo inference providers create mantle --workspace default \
+  --backend-type aws_bedrock_mantle \
+  --backend-config '{"region":"us-east-1"}'
 
-### Older top-level connection fields
+nemo wait inference provider mantle --workspace default
+```
 
-`host_url`, `api_key_secret_name`, and `auth_header_format` used to be top-level fields, and still
-work there. Helix stores the connection in `backend_config` and returns it in both places, so
-existing clients keep working. When you create a provider, use one form or the other, not both.
-Prefer `backend_config` in new code.
+</Tab>
+
+</Tabs>
+
+In most setups you can leave out every setting in `backend_config`. The gateway then works out the
+region and endpoint for each request. It does not save them on the provider.
+
+| Setting | Required | If you leave it out |
+| --- | --- | --- |
+| `region` | Only if the gateway's AWS configuration has no region | The gateway uses the region from its AWS configuration |
+| `endpoint_url` | Only for Mantle outside the commercial and GovCloud regions | The gateway uses the AWS endpoint for the region. Set an HTTPS URL to use a proxy or a private endpoint |
+| `model_discovery` | No. Runtime only | Helix lists only the models in the region |
+
+`model_discovery` has three switches:
+
+| Switch | Default | Finds |
+| --- | --- | --- |
+| `direct_models` | `true` | Models in the region |
+| `geographic_profiles` | `false` | AWS inference profiles that stay in one geography, with IDs such as `us.*` |
+| `global_profiles` | `false` | AWS inference profiles that can use any region, with IDs such as `global.*` |
+
+To call Converse or InvokeModel, call the provider with the AWS path, such as
+`model/<model-id>/converse`. Their streaming versions do not work when you call a model by its Helix
+name.
+
+### Settings for every type
+
+These optional settings sit next to `backend_config`, not inside it:
+
+| Setting | Meaning |
+| --- | --- |
+| `enabled_models` | Which models to add to Helix, by the provider's own model IDs. The default is all of them |
+| `default_extra_body`, `default_extra_headers` | Values to add when the request does not set them |
+| `required_extra_body`, `required_extra_headers` | Values that always replace what the request sets |
+| `request_path_rewrite_rules` | The [path prefix](#path-prefixes-per-model) to add for each model |
+
+## Models and status
+
+Helix gets the list of models from the provider and keeps it up to date. You can call a model by its
+Helix name, shown by `nemo inference models list`, or call the provider with its own model ID. See
+[Run Inference](/documentation/models-and-inference/run-inference).
+
+The provider's `status` shows whether Helix can get the list, and `status_message` gives the reason if
+it cannot:
+
+| Status | Meaning |
+| --- | --- |
+| `CREATED` | Not checked yet |
+| `READY` | Ready to use |
+| `ERROR` | The check is failing. Helix tries again every 60 seconds |
+| `LOST` | A new provider failed for 15 minutes, and Helix stopped trying. Correct its connection settings, or delete it and create it again |
 
 ## Update a provider
 
-There are two ways to update a provider. Use PATCH to change a few settings and PUT to replace the
-whole configuration. Both use `/apis/models/v2/workspaces/{workspace}/providers/{name}`.
+The Python SDK can change only the settings you send. The CLI replaces the whole configuration, so
+include every setting you want to keep. These examples change the endpoint of a provider and keep its
+API key:
 
-| | PATCH | PUT |
-| --- | --- | --- |
-| How to use it | `ModelsClient.patch_provider` or the HTTP API | `nemo inference providers update`, `ModelsClient.upsert_provider`, or the HTTP API |
-| Setting you leave out | Keeps its value | Goes back to its default, except `calls_back_as_caller` and `status` |
-| Provider does not exist | Returns 404 | Creates the provider |
+<Tabs>
 
-With both methods:
+<Tab title="CLI">
 
-- You need access to the API key secret that the provider will use after the update.
-- Changing the connection resets the status to `CREATED`, and Helix checks the provider again.
-- If someone else updates the provider at the same moment, you get a 409. Read the provider again
-  before you retry.
+```bash
+nemo inference providers update my-nvidia-build --workspace default \
+  --backend-config '{"host_url":"https://proxy.example.com/v1","api_key_secret_name":"nvidia-api-key"}'
+```
 
-### Change a few settings with PATCH
-
-This example changes the endpoint and keeps everything else, including the API key secret and the
-path rules:
+</Tab>
+<Tab title="Python SDK">
 
 ```python
 from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.models.client import ModelsClient
 from nemo_helix_plugin.models.types import ModelProviderBackendPatch, PatchModelProviderRequest
 
-client = NemoClient.from_config()
-models_client = ModelsClient.from_client(client)
+models_client = ModelsClient.from_client(NemoClient.from_config())
 provider = models_client.patch_provider(
-    name="my-provider",
+    name="my-nvidia-build",
     workspace="default",
     body=PatchModelProviderRequest(
-        backend_config=ModelProviderBackendPatch(host_url="https://proxy.example.com/deployment")
+        backend_config=ModelProviderBackendPatch(host_url="https://proxy.example.com/v1")
     ),
 ).data()
 ```
 
-- **Clear a setting** by sending `null`. For example,
-  `{"backend_config":{"api_key_secret_name":null}}` removes the API key. Some settings cannot be
-  empty, such as `host_url`, `backend_type`, and `project`. Sending `null` for those returns 422.
-- **`backend_config` is merged** with the stored settings, and so is `model_discovery` inside it.
-- **Other lists and objects are replaced as a whole**, such as extra headers, extra body fields,
-  `enabled_models`, and path rules. Send the complete new value.
-- **To change `backend_type`**, send a complete `backend_config` for the new type. Nothing is
-  carried over from the old connection. HTTP needs at least `host_url`; AWS accepts `{}`.
-- **The older top-level fields work**, but you cannot send the same setting there and in
-  `backend_config`.
-- **`status` cannot be changed** with PATCH.
+</Tab>
 
-If you keep the API key secret, you need access to it even when your request does not mention it.
-Otherwise someone who cannot read the secret could point the provider at their own web server and
-capture the key from the auth header.
+</Tabs>
 
-### Replace the configuration with PUT
+The API has a method for each. Both use `/apis/models/v2/workspaces/{workspace}/providers/{name}`:
 
-Send every setting you want to keep. Anything you leave out goes back to its default, including the
-API key secret, extra headers and body fields, `enabled_models`, and path rules. The two exceptions
-are `calls_back_as_caller` and `status`, which keep their current value.
+| | PATCH | PUT |
+| --- | --- | --- |
+| Used by | `ModelsClient.patch_provider` | `nemo inference providers update`, `ModelsClient.upsert_provider` |
+| Setting you leave out | Keeps its value | Goes back to its default, except `calls_back_as_caller` and `status` |
+| Setting you send as `null` | Is cleared, if it can be empty | Same as leaving it out |
 
-If you edit a provider that you read from Helix, it contains the connection twice: in
-`backend_config` and in the older top-level fields. Remove one of them before you send it back. If
-you send both and they do not match, the request returns 422.
+PATCH merges `backend_config` with the stored settings. It replaces other lists and objects, such as
+extra headers, as a whole.
 
-### Update a provider with `nemo setup`
+To update a provider that has an API key, you need access to its secret. When you change the connection,
+Helix checks the provider again.
 
-If the provider already exists, `nemo setup` replaces its endpoint, API key, and auth header format
-with what you chose, and keeps your other settings. If you choose no API key, the old one is removed
-from the provider.
+## Request paths
 
-For Anthropic, setup also replaces `default_extra_headers` with the required `anthropic-version`
-header and clears `required_extra_headers`. For other providers it keeps your extra headers, even if
-the endpoint changes. If one of them holds a key for the old endpoint, remove it.
+When you call a provider, everything after `/-/` in the URL is the path to call on the provider. The
+gateway adds it to the path in `host_url`. If `host_url` ends in `/v1` and your path starts with
+`v1/`, the gateway sends `/v1` once:
 
-Setup saves the API key before it updates the provider. If the provider update fails, run setup
-again. If setup cannot tell which settings the server supports, it stops before it changes anything.
+| `host_url` | Path after `/-/` | Request sent to |
+| --- | --- | --- |
+| `https://api.example.com/v1` | `v1/chat/completions` | `https://api.example.com/v1/chat/completions` |
+| `https://api.example.com` | `v1/chat/completions` | `https://api.example.com/v1/chat/completions` |
 
-## Gateway paths and query parameters
+The gateway also passes on the query string. If `host_url` has a query string of its own, that part
+comes first.
 
-On provider routes, the suffix after `/-/` is the requested upstream operation. With no rules,
-generic HTTP keeps its existing joining behavior: join the endpoint path and suffix, removing
-an overlapping `/v1` boundary. For example, `https://api.example.com/v1` plus
-`v1/chat/completions` becomes `/v1/chat/completions`, not `/v1/v1/chat/completions`.
-It does not remove arbitrary duplicate segments.
+## Path prefixes per model
 
-With **or without** rewrite rules, generic HTTP forwards the incoming query string with duplicate
-keys, ordering, and encoding intact. A configured endpoint query is prepared by the HTTP URL
-library, then the raw incoming query is appended. For example, endpoint `?tenant=demo` and caller
-`?tag=a&tag=b` produce `?tenant=demo&tag=a&tag=b`. This forwarding contract concerns the bytes
-received by the gateway; an SDK may prepare a query before sending it to Helix.
+Some providers serve different models under different paths. For example, one model may need
+`/v1/chat/completions` and another `/openai/v1/chat/completions`. With `request_path_rewrite_rules`,
+your applications can use the same path for every model, and the gateway adds the right prefix.
 
-Diagnostic URL targets omit userinfo, query, and fragment. This is not comprehensive redaction
-of generic HTTP error bodies or exception text; do not treat upstream responses as secret-free.
+The gateway sends the endpoint path, then the prefix, then the request path. If the end of one part
+repeats the start of the next, it sends the repeated part once. For example, the endpoint path
+`/proxy`, the prefix `/openai/v1`, and the request path `v1/chat/completions` become
+`/proxy/openai/v1/chat/completions`. Leave the version out of the endpoint URL when you use prefixes.
+With `/proxy/v1`, the same request goes to `/proxy/v1/openai/v1/chat/completions`.
 
-## Request path rewrite rules
-
-Set the top-level `request_path_rewrite_rules` field when models on the same provider use
-different path prefixes. This PATCH body changes only the rules:
+The rules change only the path, not the request body, so the model must support the API that you call.
 
 ```json
 {
@@ -177,44 +229,32 @@ different path prefixes. This PATCH body changes only the rules:
 }
 ```
 
-Patterns match the final **upstream** body `model`, after model-entity mapping and provider body
-overrides. They are case-sensitive shell globs (`*`, `?`, `[seq]`, `[!seq]`); the first matching
-entry wins, not the most specific. An override replaces the default prefix. A missing/non-string
-`model` uses the default. The gateway does not infer a model from path resource IDs or ARNs.
+With these rules, `vendor.special-model` gets `/custom/v1`, every other `vendor.` model gets
+`/openai/v1`, and all other models get `/v1`.
 
-Prefixes are empty or absolute URI paths, not URLs. They cannot contain query/fragment components,
-whitespace, traversal segments, encoded separators, or nested percent escapes.
+- `model_pattern` is matched against the provider's own model ID, not the Helix name. It is
+  case-sensitive and can contain `*`, `?`, and `[...]`.
+- The first match wins, so put specific patterns before general ones.
+- A request with no `model` in its body gets `default_prefix`.
 
-A supplied rule object replaces all backend defaults. `{}` means no injected prefix, while
-retaining rule-based path composition. `null` restores backend defaults (no rules for HTTP,
-curated rules for AWS). On PATCH, omitting the field preserves existing rules; on PUT, omission
-also restores defaults. The CLI accepts `--request-path-rewrite-rules` JSON on create/update,
-but remember that update is a replacement PUT.
+To set the rules, use `--request-path-rewrite-rules` when you create the provider, or
+[PATCH](#update-a-provider) for one that exists.
 
-### How paths combine
+### Built-in Bedrock prefixes
 
-The gateway prepares the configured endpoint using standard URL-library behavior (including
-Unicode hostnames and spaces). Then it combines the prefix and incoming suffix, followed by the
-endpoint path and that result. At each join it removes only the longest matching whole-segment
-boundary overlap. It preserves encoded caller segments such as `%2F` instead of treating them
-as `/`; an intentional middleware path replacement takes precedence over the original suffix.
-Boundary slashes normalize and the incoming trailing slash is retained. Generic HTTP without
-rules retains its legacy path preparation; its query handling is still the same as with rules.
+Bedrock providers use these rules unless you set your own:
 
-| Endpoint path | Selected prefix | Incoming suffix | Outgoing path |
-| --- | --- | --- | --- |
-| `/proxy` | `/openai/v1` | `v1/chat/completions` | `/proxy/openai/v1/chat/completions` |
-| `/proxy/openai` | `/openai/v1` | `openai/v1/chat/completions` | `/proxy/openai/v1/chat/completions` |
-| `/proxy/v1` | `/openai/v1` | `v1/chat/completions` | `/proxy/v1/openai/v1/chat/completions` |
+| Provider type | Model ID | Prefix |
+| --- | --- | --- |
+| Runtime | `openai.*` | `/openai/v1` |
+| Runtime | `anthropic.*` | `/anthropic/v1` |
+| Runtime | Anything else, or no model in the body | None |
+| Mantle | `openai.gpt-oss*` | `/v1` |
+| Mantle | `openai.*`, `google.gemma-4*`, `xai.grok-4*` | `/openai/v1` |
+| Mantle | `anthropic.*` | `/anthropic/v1` |
+| Mantle | Anything else, or no model in the body | `/v1` |
 
-The last row is deliberate: `/proxy/v1` might be a deployment path. Prefer an unversioned
-endpoint plus rules when switching among API prefixes. Supplying a full incoming path does
-not bypass the rules. These rules change paths, **not API formats**: they do not translate
-Chat Completions to Responses or Messages, check model compatibility, or select a fallback.
+The Runtime rows also match IDs with a region prefix, such as `us.` or `global.`.
 
-Rules apply to requests traversing the gateway, including provider, model, and VirtualModel
-routes. Static provider-direct integrations bypass this pipeline; do not rely on gateway rules
-for their URLs. Discovery stays independent of inference rules: HTTP uses its joined `/v1/models`,
-Runtime uses SDK catalog calls, and Mantle uses its origin's `/v1/models`.
-
-For AWS defaults, discovery, and inference examples, see [Amazon Bedrock](/documentation/models-and-inference/amazon-bedrock).
+Your own rules replace the whole table, for example when AWS adds a model that needs a different
+prefix. Set `{}` to add no prefix, or `null` to go back to the built-in rules.

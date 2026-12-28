@@ -34,14 +34,7 @@ Models service manages model entities and model providers.
 
 ## Model Providers
 
-Model providers connect the platform to external inference APIs. Use `generic_http` for
-[NVIDIA Build](https://build.nvidia.com/), OpenAI, Anthropic, or self-hosted HTTP endpoints.
-Use the [Amazon Bedrock providers](/documentation/models-and-inference/amazon-bedrock) for
-gateway-owned AWS credentials and request signing; those providers do not need a Helix API-key secret.
-See [Configure Model Providers](/documentation/models-and-inference/configure-model-providers)
-for connection shapes, safe partial updates, and request-path rules.
-
-For an HTTP provider that requires an API key, the workflow is:
+Model providers connect the platform to external inference APIs such as [NVIDIA Build](https://build.nvidia.com/) or OpenAI. The workflow is:
 
 1. **Store the API key** as a [secret](/documentation/get-started/core-concepts/manage-secrets) in the platform
 2. **Create a model provider** pointing to the external API with the secret reference
@@ -57,6 +50,8 @@ flowchart LR
 
 <Markdown src="/snippets/_snippets/nvidia-build-model-provider.mdx" />
 <a id="add-external-providers"></a>
+
+For Amazon Bedrock providers, all provider settings, and how to change them, see [Configure Model Providers](/documentation/models-and-inference/configure-model-providers).
 
 ### Add External Providers
 
@@ -262,11 +257,7 @@ Inference Gateway is a Layer 7 reverse proxy providing unified access to all inf
 | Provider | `/apis/inference-gateway/v2/workspaces/{ws}/provider/{name}/-/*` | Route to specific provider (A/B testing) |
 | OpenAI | `/apis/inference-gateway/v2/workspaces/{ws}/openai/-/*` | OpenAI SDK compatibility (model in body) |
 
-All patterns use `/-/` as a separator. The suffix identifies the requested upstream operation;
-the gateway joins it to the configured endpoint and applies any selected provider path prefix.
-Body/header overrides and middleware may also change the request. This is not API translation:
-use the operation and payload supported by the upstream model. See
-[path and query handling](/documentation/models-and-inference/configure-model-providers#gateway-paths-and-query-parameters).
+All patterns use `/-/` as a separator. Everything after `/-/` is the path to call on the provider. The gateway adds it to the provider's endpoint URL, as described in [Request paths](/documentation/models-and-inference/configure-model-providers#request-paths).
 
 ### Path Examples
 
@@ -345,9 +336,9 @@ with an error like this:
 Function tools with reasoning_effort are not supported for <model> in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'.
 ```
 
-set `reasoning_effort` in the affected provider's default request body. Use PATCH so
-this change does not replace the connection or clear unrelated settings. This example
-retains the other default body fields; replace `my-provider` and `default` as needed:
+set `reasoning_effort` in the affected provider's default request body. This example keeps the
+provider's other settings. Replace `my-provider` and `default` with the provider and workspace used
+for the request:
 
 ```python
 from nemo_helix_plugin.client.client import NemoClient
