@@ -55,7 +55,7 @@ The judge allows 60 seconds for preflight, including time spent waiting for a sh
 
 With `ignore_request_failure=True`, `compute_scores()` returns NaN if either deadline expires. A timeout during evaluator preflight stops the run.
 
-Each probe format has its own retry budget (`probe_max_retries`, default 1). If a format fails, the judge tries the next one within the same deadline. Each scoring request allows three retries by default (`scoring_max_retries`). If the model requires a different token parameter, the revised request gets its own retries within the original scoring deadline.
+Each probe format has its own retry budget (`probe_max_retries`, default 1). If a format fails, the judge tries the next one within the same deadline. Each scoring request allows three retries by default (`scoring_max_retries`). If the model requires a different token parameter or a smaller default completion limit, the revised request gets its own retries within the original scoring deadline.
 
 The SDK honors `Retry-After` between attempts of the same request. Set `backoff_initial_ms` (default 250) and `backoff_cap_ms` (default 15,000) on `RunConfig`, or in job `params`. These values apply before jitter and endpoint adjustments. An active resilience session takes precedence. Custom inference functions must honor the supplied retry count and propagate cancellation.
 
@@ -621,7 +621,7 @@ Control judge model behavior with inference parameters:
 prompt_template = {
     "messages": [...],
     "temperature": 0.1,  # Lower for more consistent scoring
-    "max_tokens": 1024,  # Increase if judge needs more space
+    "max_tokens": 8192,  # Sent as is; omit to use the default
     "timeout": 30,  # Request timeout in seconds
     "stop": ["<end_of_text>"],  # Stop sequences
 }
@@ -629,9 +629,22 @@ prompt_template = {
 
 <Note>
 
-The default value for `max_tokens` for judge models is set to `1024`. It is highly recommended to set an appropriate value for your judge model based on the expected outputs (for example, `structured_output` is used by default to format model output, ensure your `max_tokens` is set to accommodate the full JSON output). Incomplete JSON outputs will cause parsing errors and result in NaN score values.
+If you don't set a completion limit, the LLM judge and the tunable RAG judge request up to 16,384 tokens, including reasoning. If you set your own limit, leave room for the full answer. Incomplete JSON can't be parsed: the LLM judge returns `NaN`, and the tunable RAG judge returns zero scores.
 
 </Note>
+
+The judges treat the default and your own limit differently:
+
+- **Default limit**: If the endpoint rejects the request because of its size, the judge retries with 4,096 tokens and then 1,024. This covers models with a small context window or output cap. Each retry logs a warning. Every row starts again from 16,384, so one long prompt doesn't lower the limit for other rows.
+- **Your limit**: The judge sends `max_tokens` or `max_completion_tokens` with the value you set and never lowers it. If the endpoint rejects it, the request fails.
+
+Set a limit yourself in these cases:
+
+- **The model always rejects 16,384 tokens.** A limit that fits avoids one or two rejected requests per row, which can count toward your request rate limit.
+- **The judge needs more than 16,384 tokens.** For the LLM judge, also raise `scoring_timeout_seconds`. At the default of 120 seconds, a judge must generate about 137 tokens per second to use the full 16,384.
+- **Your provider counts the requested limit toward a tokens-per-minute quota.** A lower value allows more parallel requests.
+
+You pay for the tokens the judge generates, not for the limit. A higher limit raises the most that a runaway response can cost.
 
 ### Reasoning Model Configuration
 
@@ -648,7 +661,7 @@ For empty chat answers, the evaluator checks reasoning fields, the provider's re
 
 The standalone `AgentEvaluator` uses a target's nonblank `reasoning_content` as trial output when final text is missing. It logs a warning with the trial ID each time it uses this fallback. Without fallback text, the usual token budget checks apply. Set `params.ignore_request_failure=True` to keep other trials and scores after token exhaustion.
 
-To leave room for a final answer, check the budget for the model that failed. The default judge limit is 1,024 tokens.
+To leave room for a final answer, check the budget for the model that failed. The default judge limit is 16,384 tokens, or less if the endpoint rejected that size.
 
 - If the token budget error starts with `Evaluation failed during sample generation`, increase `config.inference.max_tokens` in the SDK or `params.inference.max_tokens` in a job.
 - If it starts with `Evaluation failed during metric scoring`, increase `inference.max_tokens` on the judge metric.

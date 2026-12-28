@@ -15,6 +15,7 @@ import nhx_evals_sdk.inference as inference
 from nhx_evals_sdk.inference import InferenceFn, InferenceHookParams
 from nhx_evals_sdk.inference import new_hooks as _new_inference_hooks
 from nhx_evals_sdk.metrics.hooks import HooksBase
+from nhx_evals_sdk.metrics.judge_token_limit import MAX_TOKENS_UNSUPPORTED, send_with_default_token_limit
 from nhx_evals_sdk.metrics.protocol import (
     MetricInput,
     MetricOutput,
@@ -316,19 +317,15 @@ class LLMJudgeMetric(JudgeModelMixin, HooksBase, LLMJudge):
             request["messages"] = [{"role": "user", "content": request.pop("prompt")}]
         _serialize_message_contents(request)
 
-        if "max_completion_tokens" not in request:
-            request.setdefault("max_tokens", 1024)
         request = self._apply_preprocess_hooks(request)
 
-        # Inference settings take precedence over the template and default,
-        # even when they use different names for the same limit.
+        # Inference settings take precedence over the template, even when
+        # they use different names for the same limit.
         if "max_tokens" in request and "max_completion_tokens" in request:
             if self.inference and self.inference.max_tokens is not None:
                 del request["max_completion_tokens"]
             else:
                 del request["max_tokens"]
-        if self._use_max_completion_tokens and "max_tokens" in request:
-            request["max_completion_tokens"] = request.pop("max_tokens")
         return request
 
     def _retry_with_max_completion_tokens(self, request: dict) -> dict:
@@ -339,6 +336,19 @@ class LLMJudgeMetric(JudgeModelMixin, HooksBase, LLMJudge):
             self._use_max_completion_tokens = True
         request["max_completion_tokens"] = request.pop("max_tokens")
         return request
+
+    async def _send_scoring_request(self, request: dict) -> dict:
+        """Send one scoring request, renaming the token limit if the model requires the newer field."""
+        model = self._require_model()
+        if self._use_max_completion_tokens and "max_tokens" in request:
+            request["max_completion_tokens"] = request.pop("max_tokens")
+        try:
+            return await self.inference_fn(model, request, self.scoring_max_retries, client=self.client)
+        except inference.ClientInferenceError as error:
+            if "max_tokens" not in request or MAX_TOKENS_UNSUPPORTED not in str(error):
+                raise
+            request = self._retry_with_max_completion_tokens(request)
+            return await self.inference_fn(model, request, self.scoring_max_retries, client=self.client)
 
     def _failed_score(self, error: Exception) -> MetricResult:
         return self._handle_invalid_output(error, self._nan_result(), "Inference failed with LLM judge, marking as NaN")
@@ -355,16 +365,9 @@ class LLMJudgeMetric(JudgeModelMixin, HooksBase, LLMJudge):
         sample = input.candidate
         request = self._render_request(item, sample)
 
-        model = self._require_model()
         try:
             async with self._request_budget("scoring", self.scoring_timeout_seconds):
-                try:
-                    response = await self.inference_fn(model, request, self.scoring_max_retries, client=self.client)
-                except inference.ClientInferenceError as error:
-                    if "max_tokens" not in request or "'max_tokens' is not supported with this model" not in str(error):
-                        raise
-                    request = self._retry_with_max_completion_tokens(request)
-                    response = await self.inference_fn(model, request, self.scoring_max_retries, client=self.client)
+                response = await send_with_default_token_limit(self._send_scoring_request, request)
         except (inference.ClientInferenceError, _JudgeDeadlineExceeded) as error:
             return self._failed_score(error)
 
