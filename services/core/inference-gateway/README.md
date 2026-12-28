@@ -54,6 +54,8 @@ The deployment controller uses PATCH when a deployment's URL changes. `nemo infe
 
 `nemo setup` checks what the server supports before it changes a secret or a provider. It reads `/openapi.json` and uses PATCH if the server has it. Otherwise it uses PUT and sends the provider's existing settings back. If the server does not publish `/openapi.json`, setup reads the version from `/cluster-info` and continues only for the 0.11 and 0.12 releases, which need the older top-level fields. In every other case it stops without changing anything.
 
+Setup keeps a provider's other settings, with one exception: for Anthropic it replaces `default_extra_headers` with the `anthropic-version` header and clears `required_extra_headers`.
+
 The CLI accepts `--backend-type generic_http --backend-config '{"host_url":"https://api.example.com/v1"}'` on provider create/update, as well as nested configuration through `--input-data` or `--input-file`.
 
 Keep endpoint details in the router modules and generated OpenAPI output, not duplicated here.

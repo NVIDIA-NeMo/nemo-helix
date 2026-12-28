@@ -58,32 +58,35 @@ For a compliant catalog, `enabled_models` limits the discovered mappings; it is 
 inference authorization allowlist for direct provider calls. Discovery failures retain the
 last known catalog. See [routing examples](/documentation/models-and-inference/run-inference).
 
-### Legacy fields and read compatibility
+### Older top-level connection fields
 
-The flat fields `host_url`, `api_key_secret_name`, and `auth_header_format` remain accepted.
-For POST creation, use either the flat connection or `backend_config`, not both populated.
-New writes store the nested form. GET/list returns both the nested HTTP connection and matching
-flat mirrors so existing clients keep working. Reading an old flat record does not migrate it;
-its next configuration update does. Prefer the nested form in new code.
+`host_url`, `api_key_secret_name`, and `auth_header_format` used to be top-level fields, and still
+work there. Helix stores the connection in `backend_config` and returns it in both places, so
+existing clients keep working. When you create a provider, use one form or the other, not both.
+Prefer `backend_config` in new code.
 
-## Update only what you intend to change
+## Update a provider
 
-| Operation | Behavior |
-| --- | --- |
-| POST provider collection | Create a provider. |
-| PUT provider by name | Create or replace its configuration. Carry forward settings you intend to retain. |
-| PATCH provider by name | Update an existing provider's supplied fields; omitted fields remain unchanged. Missing provider returns 404. |
+There are two ways to update a provider. Use PATCH to change a few settings and PUT to replace the
+whole configuration. Both use `/apis/models/v2/workspaces/{workspace}/providers/{name}`.
 
-These are Models service operations at `/apis/models/v2/workspaces/{workspace}/providers/{name}`
-(the collection POST omits `/{name}`), not inference proxy operations.
+| | PATCH | PUT |
+| --- | --- | --- |
+| How to use it | `ModelsClient.patch_provider` or the HTTP API | `nemo inference providers update`, `ModelsClient.upsert_provider`, or the HTTP API |
+| Setting you leave out | Keeps its value | Goes back to its default, except `calls_back_as_caller` and `status` |
+| Provider does not exist | Returns 404 | Creates the provider |
 
-### PATCH: targeted changes
+With both methods:
 
-Use `ModelsClient.patch_provider` or the HTTP PATCH API. There is no `nemo inference providers patch`
-command; `nemo inference providers update` still uses PUT.
+- You need access to the API key secret that the provider will use after the update.
+- Changing the connection resets the status to `CREATED`, and Helix checks the provider again.
+- If someone else updates the provider at the same moment, you get a 409. Read the provider again
+  before you retry.
 
-This example repoints an existing HTTP provider while retaining its secret, rewrite rules,
-and other settings:
+### Change a few settings with PATCH
+
+This example changes the endpoint and keeps everything else, including the API key secret and the
+path rules:
 
 ```python
 from nemo_helix_plugin.client.client import NemoClient
@@ -101,60 +104,44 @@ provider = models_client.patch_provider(
 ).data()
 ```
 
-PATCH rules:
+- **Clear a setting** by sending `null`. For example,
+  `{"backend_config":{"api_key_secret_name":null}}` removes the API key. Some settings cannot be
+  empty, such as `host_url`, `backend_type`, and `project`. Sending `null` for those returns 422.
+- **`backend_config` is merged** with the stored settings, and so is `model_discovery` inside it.
+- **Other lists and objects are replaced as a whole**, such as extra headers, extra body fields,
+  `enabled_models`, and path rules. Send the complete new value.
+- **To change `backend_type`**, send a complete `backend_config` for the new type. Nothing is
+  carried over from the old connection. HTTP needs at least `host_url`; AWS accepts `{}`.
+- **The older top-level fields work**, but you cannot send the same setting there and in
+  `backend_config`.
+- **`status` cannot be changed** with PATCH.
 
-- Omission preserves a value. Explicit `null` clears a nullable value: for example,
-  `{"backend_config":{"api_key_secret_name":null}}` removes the key reference.
-- `backend_config` merges supplied fields within the current backend. Runtime's
-  `model_discovery` flags also merge individually.
-- Other supplied maps/lists replace the whole field; they do not recursively merge.
-  This includes extra headers, extra body fields, `enabled_models`, and the path-rule object.
-- Required values cannot be cleared. In particular, `backend_type`, `backend_config`,
-  `host_url`, `model_discovery`, and discovery booleans cannot be `null`.
-- `project` can be omitted to preserve its association or supplied as a non-null project
-  name to replace it. Clearing the association with `project: null` is unsupported and
-  returns 422.
-- A backend change requires an explicit valid `backend_config` for the new type.
-  Connection fields and credentials are not inherited across backend types. HTTP needs a
-  nested `host_url`; AWS can use `{}` for SDK/default settings.
-- Flat HTTP fields are accepted, but the same field cannot appear flat and nested,
-  even with identical values. Use one representation for clarity.
+If you keep the API key secret, you need access to it even when your request does not mention it.
+Otherwise someone who cannot read the secret could point the provider at their own web server and
+capture the key from the auth header.
 
-The service validates and authorizes the **resulting configuration before writing**.
-Changing `host_url` re-checks your access to the effective secret, including one retained
-from storage. Any PATCH retaining an HTTP secret re-checks that access, even for a metadata
-change. A concurrent write during the server's update returns 409 rather than overwriting it;
-read the provider again before deciding what to retry. Endpoint or credential changes reset
-status to `CREATED` for discovery to re-evaluate.
+### Replace the configuration with PUT
 
-### PUT: configuration replacement
+Send every setting you want to keep. Anything you leave out goes back to its default, including the
+API key secret, extra headers and body fields, `enabled_models`, and path rules. The two exceptions
+are `calls_back_as_caller` and `status`, which keep their current value.
 
-`nemo inference providers update` and `ModelsClient.upsert_provider` use PUT, not PATCH.
-For HTTP, provide a valid endpoint and every configuration setting you want to retain.
-Omitted optional secrets, extra headers/body fields, enabled-model filters, and path rules
-can be cleared or reset. `calls_back_as_caller` is an exception: omission preserves its current
-value on an existing provider. Status handling also retains current state unless supplied or
-reset by a connection change. Prefer PATCH for a single-setting edit.
+If you edit a provider that you read from Helix, it contains the connection twice: in
+`backend_config` and in the older top-level fields. Remove one of them before you send it back. If
+you send both and they do not match, the request returns 422.
 
-Supply the HTTP connection either inside `backend_config` or through the legacy top-level fields.
-PUT also accepts both when the complete settings agree: endpoint, secret reference, and authentication
-header format. Conflicting copies return 422, regardless of the stored configuration. This applies
-whether PUT creates or updates a provider, so retrying an identical request cannot select the other
-copy. Prefer sending only one representation; when editing an exported response, remove the unused
-connection representation before submitting it. POST creation still rejects two populated forms.
+### Update a provider with `nemo setup`
 
-The deployment endpoint reconciler uses PATCH to preserve unrelated settings. After you select
-provider configuration, setup checks the server version and advertised API before changing any
-secret. It uses nested configuration and PATCH when supported, or the server's supported PUT
-format otherwise. For PUT, it carries forward the existing writable settings that you did not edit.
-Setup still explicitly selects its HTTP endpoint and authentication settings; choosing an
-unauthenticated connection clears its previous secret rather than retaining it accidentally.
+If the provider already exists, `nemo setup` replaces its endpoint, API key, and auth header format
+with what you chose, and keeps your other settings. If you choose no API key, the old one is removed
+from the provider.
 
-Setup checks the actual provider schema so development builds and backports do not depend on a
-predicted release date. If `/openapi.json` is unavailable with 404, stable 0.11 and 0.12 servers
-use the legacy flat format. Other unknown capabilities, authentication failures, or malformed
-schema responses stop setup before it changes secrets or providers. Setup does not retry a
-failed provider write using a different format after changing a secret.
+For Anthropic, setup also replaces `default_extra_headers` with the required `anthropic-version`
+header and clears `required_extra_headers`. For other providers it keeps your extra headers, even if
+the endpoint changes. If one of them holds a key for the old endpoint, remove it.
+
+Setup saves the API key before it updates the provider. If the provider update fails, run setup
+again. If setup cannot tell which settings the server supports, it stops before it changes anything.
 
 ## Gateway paths and query parameters
 
