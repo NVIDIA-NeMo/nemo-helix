@@ -260,7 +260,7 @@ async def test_authenticated_users_deployments_publish_a_refreshed_token_secret(
     backend._runai_config = backend._runai_config.model_copy(update={"authorization_type": "authenticatedUsers"})
     runai.find_inference.return_value = _workload()
     expiry = time.monotonic() + 1800
-    caller.token.side_effect = [(t, expiry) for t in ("t1", "t1", "t2", "t3")]
+    caller.token.side_effect = [(t, expiry) for t in ("t1", "t1", "t2", "t3", "t3", "t3")]
     write = secrets.write
     secret = be.runai_token_secret_name("default", "dep1")
 
@@ -275,10 +275,32 @@ async def test_authenticated_users_deployments_publish_a_refreshed_token_secret(
     assert [call.args[3] for call in write.await_args_list] == ["t1", "t2"]
     write.side_effect = RuntimeError("secrets down")
     assert (await read()).status == "READY"  # keeps the last token, which is still valid
-    backend._written_tokens[secret] = ("t2", time.monotonic() - 1)
-    assert (await read()).status == "STARTING"  # but not once it has expired
+    now = time.monotonic()
+    backend._written_tokens[secret] = be.WrittenToken("t2", now - 1, now - 5)
+    update = await read()
+    # Not READY once it has expired, but UNKNOWN so that models keeps retrying instead of timing out as PENDING.
+    assert (update.status, "secrets down" in update.status_message) == ("UNKNOWN", True)
     backend._written_tokens.clear()
-    assert (await read()).status == "STARTING"  # or without any
+    assert (await read()).status == "UNKNOWN"  # or without any
+
+
+@pytest.mark.asyncio
+async def test_token_secret_is_restored_when_it_is_deleted_behind_our_back(
+    backend: be.RunaiDeploymentBackend, runai: AsyncMock, caller: AsyncMock, secrets: Secrets
+) -> None:
+    backend._runai_config = backend._runai_config.model_copy(update={"authorization_type": "authenticatedUsers"})
+    runai.find_inference.return_value = _workload()
+    expiry = time.monotonic() + 1800
+    caller.token.return_value = ("t1", expiry)
+    secret = be.runai_token_secret_name("default", "dep1")
+    backend._written_tokens[secret] = be.WrittenToken("t1", expiry, time.monotonic() - 1)
+    await backend.read_status(workspace="default", name="dep1")
+    secrets.write.assert_not_awaited()  # recently written
+    backend._written_tokens[secret] = be.WrittenToken(
+        "t1", expiry, time.monotonic() - 2 * be.TOKEN_SECRET_REWRITE_SECONDS
+    )
+    await backend.read_status(workspace="default", name="dep1")
+    assert secrets.write.await_count == 1  # the same token is rewritten once the interval has passed
 
 
 @pytest.mark.asyncio
