@@ -93,6 +93,7 @@ export const TraceStatisticsChart: FC<Props> = ({
           series={series}
           xAxis={xAxis}
           height={height}
+          showMarks
           loading={isPending}
           emptyMessage="No traces in this range"
           formatXValue={formatXValue}
