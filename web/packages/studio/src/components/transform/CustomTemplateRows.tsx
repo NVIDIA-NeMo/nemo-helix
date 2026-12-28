@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { KeyValueRowsEditor } from '@nemo/common/src/components/KeyValueRowsEditor';
-import type { KeyValueRow } from '@nemo/common/src/components/KeyValueRowsEditor/createKeyValueRow';
+import {
+  type KeyValueRow,
+  withMinimumOneRow,
+} from '@nemo/common/src/components/KeyValueRowsEditor/createKeyValueRow';
 import { Badge, Flex, Stack, Text } from '@nvidia/foundations-react-core';
 import { columnReference } from '@studio/components/transform/template';
 import type { FC } from 'react';
@@ -23,7 +26,7 @@ export const CustomTemplateRows: FC<CustomTemplateRowsProps> = ({ rows, columns,
     <KeyValueRowsEditor
       aria-label="Custom template"
       rows={rows}
-      onChange={onChange}
+      onChange={(next) => onChange(withMinimumOneRow(next))}
       inputClassName="font-mono"
       keyColumn={{
         header: 'Output key',

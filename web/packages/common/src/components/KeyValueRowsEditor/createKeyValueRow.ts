@@ -14,3 +14,6 @@ export const createKeyValueRow = (key = '', value = ''): KeyValueRow => ({
   key,
   value,
 });
+
+export const withMinimumOneRow = (rows: KeyValueRow[]): KeyValueRow[] =>
+  rows.length > 0 ? rows : [createKeyValueRow()];

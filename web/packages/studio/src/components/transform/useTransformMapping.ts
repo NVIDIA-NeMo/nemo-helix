@@ -4,6 +4,7 @@
 import {
   createKeyValueRow,
   type KeyValueRow,
+  withMinimumOneRow,
 } from '@nemo/common/src/components/KeyValueRowsEditor/createKeyValueRow';
 import { isMappingDraftDirty } from '@studio/components/transform/draft';
 import {
@@ -83,8 +84,10 @@ export const useTransformMapping = ({ columns, onFormatChange }: Options): Trans
     setMappings(autoMapFields(format, columns, generatedIdColumn));
     setRawPaths(new Set());
     setCustomRows(
-      baselineCustomRows(format.id === CUSTOM_FORMAT_ID, columns).map(({ key, value }) =>
-        createKeyValueRow(key, value)
+      withMinimumOneRow(
+        baselineCustomRows(format.id === CUSTOM_FORMAT_ID, columns).map(({ key, value }) =>
+          createKeyValueRow(key, value)
+        )
       )
     );
     // `columnsKey` stands in for `columns`, which is a new array on every render.

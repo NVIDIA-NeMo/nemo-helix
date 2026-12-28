@@ -136,6 +136,37 @@ describe('TransformFileModal', () => {
     });
   });
 
+  it('opens the custom template with a blank row when the file has no columns', async () => {
+    SOURCE_ROWS = [{}];
+    const user = userEvent.setup();
+    renderModal();
+
+    await user.click(screen.getByRole('radio', { name: /^Custom/ }));
+
+    expect(screen.getByLabelText('Output key 1')).toHaveValue('');
+    expect(screen.getByLabelText('Template for key 1')).toHaveValue('');
+    expect(screen.queryByLabelText('Output key 2')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByText('Discard this transform?')).not.toBeInTheDocument();
+    expect(onCloseMock).toHaveBeenCalled();
+  });
+
+  it('leaves a blank custom row after removing the last one', async () => {
+    SOURCE_ROWS = withoutResponseColumn;
+    const user = userEvent.setup();
+    renderModal();
+
+    await user.click(screen.getByRole('radio', { name: /^Custom/ }));
+    await user.click(screen.getByRole('button', { name: 'Remove row 1' }));
+    expect(screen.getByLabelText('Output key 1')).toHaveValue('user_request');
+    await user.click(screen.getByRole('button', { name: 'Remove row 1' }));
+
+    expect(screen.getByLabelText('Output key 1')).toHaveValue('');
+    expect(screen.queryByLabelText('Output key 2')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Transform file' })).toBeDisabled();
+  });
+
   it('blocks a file that is not JSONL, since the transform rewrites it as JSONL', () => {
     // The mocked content is JSONL, so parsing it as CSV logs.
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});

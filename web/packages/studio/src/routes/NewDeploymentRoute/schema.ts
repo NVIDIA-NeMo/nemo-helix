@@ -10,6 +10,7 @@
  * its affiliates is strictly prohibited.
  */
 
+import { createKeyValueRow } from '@nemo/common/src/components/KeyValueRowsEditor/createKeyValueRow';
 import { resourceRefSchema } from '@nemo/common/src/types';
 import { generateDefaultName } from '@nemo/common/src/utils/generateDefaultName';
 import { Engine } from '@nemo/sdk/generated/platform/schema/Engine';
@@ -211,7 +212,7 @@ export const defaultWizardValues = (): WizardFormValues => ({
   gpu: 1,
   loraEnabled: true,
   diskSize: '50Gi',
-  additionalEnvs: [],
+  additionalEnvs: [createKeyValueRow()],
   repoId: '',
   hfTokenSecret: '',
   workspacePickerType: WORKSPACE_PICKER_MODEL,

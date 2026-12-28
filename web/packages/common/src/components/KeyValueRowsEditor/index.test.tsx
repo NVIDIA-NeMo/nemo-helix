@@ -8,6 +8,7 @@ import {
 import {
   createKeyValueRow,
   type KeyValueRow,
+  withMinimumOneRow,
 } from '@nemo/common/src/components/KeyValueRowsEditor/createKeyValueRow';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -127,5 +128,12 @@ describe('createKeyValueRow', () => {
 
     expect(first).toEqual({ id: expect.any(String), key: '', value: '' });
     expect(createKeyValueRow().id).not.toBe(first.id);
+  });
+});
+
+describe('withMinimumOneRow', () => {
+  it('returns one blank row for an empty list and leaves other lists alone', () => {
+    expect(withMinimumOneRow([])).toEqual([{ id: expect.any(String), key: '', value: '' }]);
+    expect(withMinimumOneRow(ROWS)).toBe(ROWS);
   });
 });

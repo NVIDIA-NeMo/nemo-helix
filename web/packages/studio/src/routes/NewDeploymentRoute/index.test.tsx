@@ -76,15 +76,15 @@ describe('NewDeploymentRoute', () => {
     );
   });
 
-  it('starts with no environment variables and flags a duplicate name', async () => {
+  it('starts with a blank environment variable row and flags a duplicate name', async () => {
     const user = userEvent.setup();
     renderPage('/workspaces/default/deployments/~new');
 
     await user.click(await screen.findByText('Show Advanced Settings'));
     expect(screen.getByRole('group', { name: 'Environment Variables' })).toBeInTheDocument();
-    expect(screen.queryByRole('textbox', { name: 'Name 1' })).not.toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Name 1' })).toHaveValue('');
+    expect(screen.queryByRole('textbox', { name: 'Name 2' })).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: 'Add Variable' }));
     await user.type(screen.getByRole('textbox', { name: 'Name 1' }), 'LOG_LEVEL');
     await user.click(screen.getByRole('button', { name: 'Add Variable' }));
     await user.type(screen.getByRole('textbox', { name: 'Name 2' }), 'LOG_LEVEL');
@@ -97,6 +97,20 @@ describe('NewDeploymentRoute', () => {
       expect(screen.queryByText('Duplicate variable name')).not.toBeInTheDocument();
     });
     expect(screen.getByRole('textbox', { name: 'Name 1' })).toHaveValue('LOG_LEVEL');
+  });
+
+  it('leaves a blank environment variable row after removing the last one', async () => {
+    const user = userEvent.setup();
+    renderPage('/workspaces/default/deployments/~new');
+
+    await user.click(await screen.findByText('Show Advanced Settings'));
+    await user.type(screen.getByRole('textbox', { name: 'Name 1' }), 'LOG_LEVEL');
+    await user.type(screen.getByRole('textbox', { name: 'Value 1' }), 'debug');
+    await user.click(screen.getByRole('button', { name: 'Remove row 1' }));
+
+    expect(screen.getByRole('textbox', { name: 'Name 1' })).toHaveValue('');
+    expect(screen.getByRole('textbox', { name: 'Value 1' })).toHaveValue('');
+    expect(screen.queryByRole('textbox', { name: 'Name 2' })).not.toBeInTheDocument();
   });
 
   it('returns to the deployments list on Cancel', async () => {

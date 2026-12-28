@@ -12,6 +12,7 @@
 
 import { ControlledTextInput } from '@nemo/common/src/components/form/ControlledTextInput';
 import { KeyValueRowsEditor } from '@nemo/common/src/components/KeyValueRowsEditor';
+import { withMinimumOneRow } from '@nemo/common/src/components/KeyValueRowsEditor/createKeyValueRow';
 import { Accordion, Banner, Stack, Text } from '@nvidia/foundations-react-core';
 import type { WizardFormValues } from '@studio/routes/NewDeploymentRoute/schema';
 import type { FC } from 'react';
@@ -39,7 +40,7 @@ const EnvironmentVariablesField: FC<Pick<AdvancedSettingsAccordionProps, 'contro
     <Stack gap="density-lg">
       <KeyValueRowsEditor
         rows={value}
-        onChange={onChange}
+        onChange={(rows) => onChange(withMinimumOneRow(rows))}
         disabled={disabled}
         slotHeading={<Text kind="label/bold/md">Environment Variables</Text>}
         keyColumn={{ header: 'Name', getInputLabel: (position) => `Name ${position}` }}
