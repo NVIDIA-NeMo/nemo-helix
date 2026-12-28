@@ -4,7 +4,16 @@
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { Add } from '@nemo/icons/icons';
-import { Button, Flex, Panel, SegmentedControl, Stack, Text } from '@nvidia/foundations-react-core';
+import {
+  Flex,
+  KeyValueEditor,
+  KeyValueEditorAddButton,
+  type KeyValueEditorMove,
+  Panel,
+  SegmentedControl,
+  Stack,
+  Text,
+} from '@nvidia/foundations-react-core';
 import { useUpdateGuardrailCheck } from '@studio/api/guardrail-checks/hooks';
 import type {
   GuardrailCheckEntity,
@@ -28,10 +37,15 @@ interface GuardrailTestCardProps {
 
 type ViewMode = 'chat' | 'json';
 
-const emptyMessageRow = (): GuardrailMessageFormRow => ({
-  role: 'user',
-  content: '',
-});
+let lastRowId = 0;
+
+const createMessageRow = (
+  role: GuardrailMessageFormRow['role'] = 'user',
+  content = ''
+): GuardrailMessageFormRow => {
+  lastRowId += 1;
+  return { rowId: lastRowId, role, content };
+};
 
 /** Whether the user has typed since a save was dispatched. */
 const isSameRows = (a: GuardrailMessageFormRow[], b: GuardrailMessageFormRow[]): boolean =>
@@ -40,11 +54,10 @@ const isSameRows = (a: GuardrailMessageFormRow[], b: GuardrailMessageFormRow[]):
 
 /** Server messages -> RHF rows. Non-string content is coerced to '' (the editor is text-only). */
 const toFormRows = (messages: GuardrailCheckMessage[]): GuardrailMessageFormRow[] => {
-  const rows = messages.map((m) => ({
-    role: m.role,
-    content: typeof m.content === 'string' ? m.content : '',
-  }));
-  return rows.length > 0 ? rows : [emptyMessageRow()];
+  const rows = messages.map((m) =>
+    createMessageRow(m.role, typeof m.content === 'string' ? m.content : '')
+  );
+  return rows.length > 0 ? rows : [createMessageRow()];
 };
 
 /** RHF rows -> server messages. */
@@ -79,7 +92,15 @@ export const GuardrailTestCard: FC<GuardrailTestCardProps> = ({
     }
   }, [check.id, check.data.messages, form]);
 
-  const updateMutation = useUpdateGuardrailCheck({
+  const latestCheckRef = useRef(check);
+  useEffect(() => {
+    const latest = latestCheckRef.current;
+    if (check.id !== latest.id || check.db_version > latest.db_version) {
+      latestCheckRef.current = check;
+    }
+  }, [check]);
+
+  const { mutateAsync: updateCheck } = useUpdateGuardrailCheck({
     onError: (error) => {
       toast.error(getErrorMessage(error, 'Failed to save check'));
     },
@@ -88,84 +109,89 @@ export const GuardrailTestCard: FC<GuardrailTestCardProps> = ({
   // "Run Tests" awaits this so a run never executes against an already-edited-past snapshot.
   const pendingSaveRef = useRef<Promise<GuardrailCheckEntity> | null>(null);
 
-  const persist = useCallback(
-    (rows: GuardrailMessageFormRow[]): Promise<GuardrailCheckEntity> => {
-      const saved = updateMutation
-        .mutateAsync({
+  const persist = useCallback((): Promise<GuardrailCheckEntity> => {
+    const rows = form.getValues('messages').map((row) => ({ ...row }));
+
+    const save = async (): Promise<GuardrailCheckEntity> => {
+      const base = latestCheckRef.current;
+      try {
+        const entity = await updateCheck({
           workspace,
-          name: check.name,
+          name: base.name,
           patch: {
-            data: { ...check.data, messages: toCheckMessages(rows) },
-            expected_db_version: check.db_version,
-            parent: check.parent,
+            data: { ...base.data, messages: toCheckMessages(rows) },
+            expected_db_version: base.db_version,
+            parent: base.parent,
           },
-        })
-        .then((entity) => {
-          // Clear dirty only if nothing was typed since dispatch.
-          if (isSameRows(form.getValues('messages'), rows)) {
-            form.reset({ messages: rows });
-          }
-          return entity;
-        })
-        // onError already toasts; don't abort the run. Stays dirty, so the next flush retries.
-        .catch(() => check)
-        .finally(() => {
-          if (pendingSaveRef.current === saved) {
-            pendingSaveRef.current = null;
-          }
         });
+        latestCheckRef.current = entity;
+        // Clear dirty only if nothing was typed since dispatch.
+        const current = form.getValues('messages');
+        if (isSameRows(current, rows)) {
+          form.reset({ messages: current });
+        }
+        return entity;
+      } catch {
+        // onError already toasts; don't abort the run. Stays dirty, so the next flush retries.
+        return base;
+      }
+    };
 
-      pendingSaveRef.current = saved;
-      return saved;
-    },
-    [check, form, updateMutation, workspace]
-  );
+    const saved = (pendingSaveRef.current ?? Promise.resolve()).then(save).finally(() => {
+      if (pendingSaveRef.current === saved) {
+        pendingSaveRef.current = null;
+      }
+    });
+    pendingSaveRef.current = saved;
+    return saved;
+  }, [form, updateCheck, workspace]);
 
-  /** What a run executes against: the in-flight save, a fresh save if dirty, else `check`. */
+  /** What a run executes against: the in-flight save, a fresh save if dirty, else the latest. */
   const flush = useCallback((): Promise<GuardrailCheckEntity> => {
     if (pendingSaveRef.current) {
       return pendingSaveRef.current;
     }
     if (!isDirty) {
-      return Promise.resolve(check);
+      return Promise.resolve(latestCheckRef.current);
     }
-    return persist(form.getValues('messages'));
-  }, [check, form, isDirty, persist]);
+    return persist();
+  }, [isDirty, persist]);
 
   useEffect(() => {
     registerFlush(check.name, flush);
     return () => registerFlush(check.name, null);
   }, [check.name, flush, registerFlush]);
 
-  const handleMove = (from: number, to: number) => {
-    const rows = form.getValues('messages');
-    const next = [...rows];
-    [next[from], next[to]] = [next[to], next[from]];
+  const editorRef = useRef<HTMLDivElement>(null);
+  const focusMessage = (i: number) => {
+    requestAnimationFrame(() => {
+      editorRef.current
+        ?.querySelector<HTMLTextAreaElement>(`textarea[name="messages.${i}.content"]`)
+        ?.focus();
+    });
+  };
+
+  const handleMove = ({ from, to }: KeyValueEditorMove) => {
     move(from, to);
-    persist(next);
+    void persist();
   };
 
   const handleDuplicate = (i: number) => {
-    const rows = form.getValues('messages');
-    const source = rows[i];
-    if (!source) {
-      return;
-    }
-    const copy = { ...source };
-    insert(i + 1, copy);
-    persist([...rows.slice(0, i + 1), copy, ...rows.slice(i + 1)]);
+    const { role, content } = form.getValues(`messages.${i}`);
+    insert(i + 1, createMessageRow(role, content), { shouldFocus: false });
+    focusMessage(i + 1);
+    void persist();
   };
 
   const handleRemove = (i: number) => {
-    const rows = form.getValues('messages');
     remove(i);
-    persist(rows.filter((_, idx) => idx !== i));
+    void persist();
   };
 
   const handleAddMessage = () => {
-    const row = emptyMessageRow();
-    append(row);
-    persist([...form.getValues('messages'), row]);
+    append(createMessageRow(), { shouldFocus: false });
+    focusMessage(fields.length);
+    void persist();
   };
 
   // Persist content edits only when focus leaves the message list entirely; moves/duplicates/
@@ -177,7 +203,7 @@ export const GuardrailTestCard: FC<GuardrailTestCardProps> = ({
     if (!isDirty) {
       return;
     }
-    persist(form.getValues('messages'));
+    void persist();
   };
 
   const watchedMessages = useWatch({ control: form.control, name: 'messages' });
@@ -201,33 +227,31 @@ export const GuardrailTestCard: FC<GuardrailTestCardProps> = ({
 
         {/* Chat view */}
         {viewMode === 'chat' ? (
-          <div onBlur={handleContainerBlur}>
-            <Stack gap="density-md">
-              {fields.map((field, i) => (
-                <GuardrailMessageRow
-                  key={field.id}
-                  control={form.control}
-                  name={`messages.${i}`}
-                  dataTestId={`guardrail-check-message-${i}`}
-                  onMoveUp={i > 0 ? () => handleMove(i, i - 1) : undefined}
-                  onMoveDown={i < fields.length - 1 ? () => handleMove(i, i + 1) : undefined}
-                  onDuplicate={() => handleDuplicate(i)}
-                  onRemove={() => handleRemove(i)}
-                  allowRemove={fields.length > 1}
-                />
-              ))}
-              <Button
-                kind="tertiary"
-                color="neutral"
-                size="small"
-                onClick={handleAddMessage}
-                className="w-fit"
-              >
-                <Add size="14" />
+          <KeyValueEditor
+            ref={editorRef}
+            aria-label={`Test ${index + 1} messages`}
+            columns={[{ children: 'Role', size: '8rem' }, { children: 'Message' }]}
+            onRowMove={handleMove}
+            onBlur={handleContainerBlur}
+            slotFooter={
+              <KeyValueEditorAddButton type="button" onClick={handleAddMessage}>
+                <Add aria-hidden />
                 Add Message
-              </Button>
-            </Stack>
-          </div>
+              </KeyValueEditorAddButton>
+            }
+          >
+            {fields.map((field, i) => (
+              <GuardrailMessageRow
+                key={field.rowId}
+                control={form.control}
+                index={i}
+                count={fields.length}
+                onMove={handleMove}
+                onDuplicate={() => handleDuplicate(i)}
+                onRemove={() => handleRemove(i)}
+              />
+            ))}
+          </KeyValueEditor>
         ) : (
           /* JSON view (read-only) */
           <pre className="overflow-auto rounded bg-surface p-density-md text-xs font-mono text-text-primary">
