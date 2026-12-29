@@ -18,6 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 import sandboxed_gym.host.opensandbox as gym_host_opensandbox
 from nemo_evals.api.schemas import AgentRef
@@ -33,6 +34,7 @@ from nemo_evals.jobs.agent_spec import (
 from nemo_evals.jobs.gym_sandbox import (
     ENVIRONMENT_COMPONENT_SELECTION_CONFIG_KEY,
     SANDBOX_BACKEND_PROVIDER,
+    SANDBOX_EVIDENCE_FILENAME,
     CollectionTimeoutError,
     SandboxPlan,
     SandboxUnavailableError,
@@ -45,6 +47,7 @@ from nemo_evals.jobs.gym_sandbox import (
     require_fileset_sandbox_storage_identity,
     resolve_sandbox_plan,
     rollout_parallelism,
+    save_sandbox_evidence,
     serve_config,
 )
 from nemo_helix_plugin.jobs.exceptions import HelixJobCompilationError
@@ -361,6 +364,42 @@ def test_agent_bundle_is_validated_and_only_opensandbox_hosts_accept_it() -> Non
         capable_plan(sandbox_host_provider_options={"agent_bundle": {**bundle, "entrypoint": "../codex"}})
     with pytest.raises(SandboxUnavailableError, match="opensandbox"):
         capable_plan(sandbox_host_provider="docker", sandbox_host_provider_options={"agent_bundle": bundle})
+
+
+def test_sandbox_evidence_is_opt_in_saved_after_shutdown_and_never_fails_the_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert capable_plan().sandbox_evidence is False
+    assert "sandbox_evidence" not in capable_plan().serialized()
+    assert capable_plan(sandbox_evidence=True).sandbox_evidence is True
+    docker = {"sandbox_host_provider": "docker", "sandbox_host_provider_options": {"root_dir": "/tmp/gym"}}
+    assert capable_plan(sandbox_evidence=True, **docker).sandbox_evidence is False
+
+    requests: list[Any] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={"job_id": "job-1", "complete": True, "collectors": []})
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw))
+    monkeypatch.setenv("OPEN_SANDBOX_DOMAIN", "opensandbox.example:8080")
+    monkeypatch.setenv("OPEN_SANDBOX_API_KEY", "k")
+    path = tmp_path / SANDBOX_EVIDENCE_FILENAME
+    asyncio.run(save_sandbox_evidence(path, job_uid="job-1", since=12.5, protocol="http"))
+    assert json.loads(path.read_text())["complete"] is True
+    assert str(requests[0].url).startswith("http://opensandbox.example:8080/v1/nemo-ext/jobs/job-1/sandbox-evidence?")
+    assert requests[0].url.params["since"] == "12.5"
+    assert requests[0].headers["OPEN-SANDBOX-API-KEY"] == "k"
+
+    monkeypatch.delenv("OPEN_SANDBOX_DOMAIN")
+    asyncio.run(save_sandbox_evidence(path, job_uid="job-1", since=12.5, protocol="http"))
+    assert json.loads(path.read_text()) == {
+        "job_id": "job-1",
+        "since": 12.5,
+        "complete": False,
+        "error": "OPEN_SANDBOX_DOMAIN is not set in the job",
+    }
 
 
 # --------------------------------------------------------------------------------------------

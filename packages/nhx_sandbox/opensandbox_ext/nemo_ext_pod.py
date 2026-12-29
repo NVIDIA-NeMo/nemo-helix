@@ -18,6 +18,7 @@ network policy, and an ``execd-installer`` init container. Kubernetes does all t
   memory-backed ``emptyDir`` mounted only in that container.
 * An OOM kill request annotates the pod so the NRI memory-qos plugin, where a node runs it, kills
   only the process in ``sandbox`` that ran out of memory.
+* Where the server enables it, a ``nemo-sandbox-audit`` sidecar records what ``egress`` denied.
 
 Pure functions over manifest dicts and kubernetes ``V1Pod`` objects; no API calls.
 """
@@ -25,6 +26,7 @@ Pure functions over manifest dicts and kubernetes ``V1Pod`` objects; no API call
 from __future__ import annotations
 
 import posixpath
+import secrets
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -46,6 +48,13 @@ EGRESS_CONTAINER = "egress"
 # The env var the egress sidecar reads its policy API address from. OpenSandbox's server doesn't set it, so the
 # sidecar falls back to :18080.
 EGRESS_HTTP_ADDR_ENV = "OPENSANDBOX_EGRESS_HTTP_ADDR"
+# The optional audit sidecar (add_sandbox_audit): its container, the label on its pods, where its signing key is
+# mounted, the loopback port egress posts denials to, and the egress env it sets.
+SANDBOX_AUDIT_CONTAINER = "nemo-sandbox-audit"
+SANDBOX_AUDIT_LABEL = "nemo.nvidia.com/sandbox-audit"
+SANDBOX_AUDIT_KEY_DIR = "/var/run/nemo-sandbox-audit"
+SANDBOX_AUDIT_PORT = 18099
+EGRESS_AUDIT_ENV = frozenset({"OPENSANDBOX_EGRESS_SANDBOX_ID", "OPENSANDBOX_EGRESS_DENY_WEBHOOK"})
 # The volume the bundle is installed into when the template doesn't already mount /installed-agent.
 INSTALLED_AGENT_VOLUME = "nemo-installed-agent"
 # Folders the sandbox templates mount empty and writable for Harbor, so non-root images can write there. A task that
@@ -264,6 +273,86 @@ def add_process_oom_kill(template_metadata: dict[str, Any]) -> None:
     A node without the plugin ignores the annotation.
     """
     template_metadata.setdefault("annotations", {})[NRI_OOM_GROUP_ANNOTATION] = "0"
+
+
+def add_sandbox_audit(
+    batchsandbox: dict[str, Any], image: str, source: str, key_secret: str | None, image_pull_policy: str
+) -> bool:
+    """Add the audit sidecar that records ``egress``'s denials; False, changing nothing, for a pod without ``egress``.
+
+    ``egress`` gets the sandbox's ID and a deny webhook whose path holds a fresh token that only the audit container
+    also has, so ``sandbox`` can neither post fake denials nor read the token. The sidecar runs ``source``
+    (sandbox_audit.py) and, with ``key_secret``, signs its records with the Secret's ``key``, mounted only in it.
+    """
+    template = batchsandbox["spec"]["template"]
+    pod_spec = template["spec"]
+    containers, init = _pod_containers(pod_spec)
+    egress = next((c for c in [*containers, *init] if c.get("name") == EGRESS_CONTAINER), None)
+    if egress is None:
+        return False
+
+    token = secrets.token_urlsafe(24)
+    egress_env = {variable.get("name"): variable.get("value") for variable in egress.get("env") or []}
+    egress_port = (egress_env.get(EGRESS_HTTP_ADDR_ENV) or ":18080").rsplit(":", 1)[-1]
+    egress["env"] = [
+        variable for variable in egress.get("env") or [] if variable.get("name") not in EGRESS_AUDIT_ENV
+    ] + [
+        {"name": "OPENSANDBOX_EGRESS_SANDBOX_ID", "value": batchsandbox["metadata"]["name"]},
+        {"name": "OPENSANDBOX_EGRESS_DENY_WEBHOOK", "value": f"http://127.0.0.1:{SANDBOX_AUDIT_PORT}/deny/{token}"},
+    ]
+    audit: dict[str, Any] = {
+        "name": SANDBOX_AUDIT_CONTAINER,
+        "image": image,
+        "imagePullPolicy": image_pull_policy,
+        "command": ["python3", "-u", "-c", source],
+        "env": [
+            {"name": "NEMO_SANDBOX_AUDIT_SANDBOX_ID", "value": batchsandbox["metadata"]["name"]},
+            {"name": "NEMO_SANDBOX_AUDIT_TOKEN", "value": token},
+            {"name": "NEMO_SANDBOX_AUDIT_PORT", "value": str(SANDBOX_AUDIT_PORT)},
+            {"name": "NEMO_SANDBOX_AUDIT_EGRESS_API", "value": f"http://127.0.0.1:{egress_port}"},
+            {"name": "NEMO_SANDBOX_AUDIT_EGRESS_TOKEN", "value": egress_env.get("OPENSANDBOX_EGRESS_TOKEN") or ""},
+        ],
+        "resources": {"requests": {"cpu": "10m", "memory": "32Mi"}, "limits": {"memory": "128Mi"}},
+        "securityContext": {
+            "runAsUser": 65534,
+            "runAsNonRoot": True,
+            "readOnlyRootFilesystem": True,
+            "allowPrivilegeEscalation": False,
+            "capabilities": {"drop": ["ALL"]},
+        },
+    }
+    if key_secret:
+        pod_spec.setdefault("volumes", []).append(
+            {
+                "name": SANDBOX_AUDIT_CONTAINER,
+                "secret": {"secretName": key_secret, "items": [{"key": "key", "path": "key"}]},
+            }
+        )
+        audit["volumeMounts"] = [
+            {"name": SANDBOX_AUDIT_CONTAINER, "mountPath": SANDBOX_AUDIT_KEY_DIR, "readOnly": True}
+        ]
+
+    if egress in init:
+        # A native sidecar right after egress: later init containers start only once denials can be received.
+        # ponytail: the probe only checks the port is open; a compose service on SANDBOX_AUDIT_PORT would pass it.
+        audit["restartPolicy"] = "Always"
+        audit["startupProbe"] = {
+            "exec": {
+                "command": [
+                    "python3",
+                    "-c",
+                    f"import socket; socket.create_connection(('127.0.0.1', {SANDBOX_AUDIT_PORT}), 1)",
+                ]
+            },
+            "periodSeconds": 1,
+            "failureThreshold": EGRESS_STARTUP_PROBE_FAILURES,
+        }
+        init.insert(init.index(egress) + 1, audit)
+    else:
+        containers.append(audit)
+    for metadata in (batchsandbox.setdefault("metadata", {}), template.setdefault("metadata", {})):
+        metadata.setdefault("labels", {})[SANDBOX_AUDIT_LABEL] = "enabled"
+    return True
 
 
 def agent_bundle_state(pod: Any) -> tuple[str | None, bool]:

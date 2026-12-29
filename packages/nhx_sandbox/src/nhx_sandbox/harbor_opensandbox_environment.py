@@ -954,6 +954,7 @@ class NemoOpenSandboxEnvironment(BaseEnvironment):
         if not self._sandbox:
             return
         try:
+            await self._record_audit(self._sandbox)
             await self._record_termination(self._sandbox)
         finally:
             # In the finally, so a check cancelled mid-wait still kills and releases the sandbox;
@@ -967,6 +968,24 @@ class NemoOpenSandboxEnvironment(BaseEnvironment):
                     await self._sandbox.close()
                 finally:
                     self._sandbox = None
+
+    async def _record_audit(self, sandbox: Any) -> None:
+        """Copy the sandbox's audit records, where the server added an audit sidecar, into the trial directory.
+
+        The records then travel with the trial's other results. Never raises, like ``_record_termination``; a
+        sandbox without an audit sidecar (404) writes nothing.
+        """
+        sandbox_key = str(sandbox_id(sandbox))
+        try:
+            response = await self._server().get(f"/nemo-ext/sandboxes/{sandbox_key}/audit", timeout=30)
+            if response.status_code == 404:
+                return
+            response.raise_for_status()
+            path = self.trial_paths.trial_dir / f"sandbox-audit-{sandbox_key}.jsonl"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(response.text)
+        except Exception:
+            self.logger.warning("Could not record the audit of sandbox %s", sandbox_key, exc_info=True)
 
     async def _record_termination(self, sandbox: Any) -> None:
         """Write why ``sandbox`` stopped into the trial directory, if it had.

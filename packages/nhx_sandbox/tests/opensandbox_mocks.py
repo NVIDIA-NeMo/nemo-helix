@@ -58,6 +58,8 @@ class Server:
         self.reports_expiry = True
         # What the runtime events route reports as its text content; None answers it with a 500.
         self.events_content: str | None = ""
+        # The audit sidecar's log; None for a sandbox without one (404).
+        self.audit_content: str | None = None
         self.healthy = True
         # How many health probes raise before they start answering.
         self.health_errors = 0
@@ -115,6 +117,14 @@ class Server:
         if match[1] in self.gone:
             return httpx.Response(404, json={"code": "KUBERNETES::SANDBOX_NOT_FOUND", "message": "not found"})
         return httpx.Response(200, json={"id": match[1], "status": self.next_status()})
+
+    def audit_route(self, request: httpx.Request) -> httpx.Response | None:
+        """Answer ``GET /v1/nemo-ext/sandboxes/{id}/audit`` with ``audit_content``; ``None`` for any other route."""
+        if re.fullmatch(r"/v1/nemo-ext/sandboxes/[^/]+/audit", request.url.path) is None:
+            return None
+        if self.audit_content is None:
+            return httpx.Response(404, json={"code": "NOT_FOUND", "message": "no audit sidecar"})
+        return httpx.Response(200, text=self.audit_content)
 
     def events_route(self, request: httpx.Request) -> httpx.Response | None:
         """Answer ``GET /v1/sandboxes/{id}/diagnostics/events?scope=runtime`` as server 1.1's stable descriptor.

@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import importlib.abc
 import importlib.util
+import io
+import json
 import os
 import subprocess
 import sys
@@ -926,3 +928,42 @@ def test_a_sandbox_without_an_egress_sidecar_records_no_moved_port(
     _create(provider, {POD_ANNOTATION: SPEC_ON_18080}, network_policy=None)
 
     assert EGRESS_API_PORT_ANNOTATION not in k8s.created[0]["metadata"].get("annotations", {})
+
+
+def test_sandbox_evidence_gathers_every_collector_and_refuses_another_scope(
+    api: TestClient, provider: ext.NemoComposeProvider, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert api.get("/v1/nemo-ext/jobs/job-1/sandbox-evidence").status_code == 404
+    namespace = provider.namespace
+    token = tmp_path / "token"
+    token.write_text("secret-token\n")
+    monkeypatch.setenv(ext.SANDBOX_EVIDENCE_COLLECTORS_ENV_VAR, "collectors.nemo.svc:8090")
+    monkeypatch.setenv(ext.SANDBOX_EVIDENCE_TOKEN_FILE_ENV_VAR, str(token))
+    addresses = ["10.0.0.1", "10.0.0.2", "10.0.0.3"]
+    monkeypatch.setattr(ext.socket, "getaddrinfo", lambda *a, **k: [(0, 0, 0, "", (a, 8090)) for a in addresses])
+    bodies = {
+        "10.0.0.1": {"evidence": {"node": "a", "namespace": namespace, "pods": [{"complete": True}]}, "signature": "s"},
+        "10.0.0.2": {"evidence": {"node": "b", "namespace": "other", "pods": []}, "signature": "s"},
+    }
+    seen: list[tuple[str, str]] = []
+
+    def urlopen(request: Any, timeout: float) -> Any:
+        address = request.full_url.split("//")[1].split(":")[0]
+        seen.append((request.full_url, request.headers["Authorization"]))
+        if address not in bodies:
+            raise OSError("connection refused")
+        return io.BytesIO(json.dumps(bodies[address]).encode())
+
+    monkeypatch.setattr(ext.urllib.request, "urlopen", urlopen)
+    result = api.get("/v1/nemo-ext/jobs/job-1/sandbox-evidence", params={"since": 5}).json()
+
+    assert seen[0] == ("http://10.0.0.1:8090/v1/jobs/job-1/evidence?since=5.0", "Bearer secret-token")
+    assert result["collectors"][0] == {"address": "10.0.0.1", "node": "a", **bodies["10.0.0.1"]}
+    assert result["collectors"][1]["error"] == "refused: another scope"
+    assert "connection refused" in result["collectors"][2]["error"]
+    # An unreachable or refused collector may hold the job's pods, so the evidence isn't complete.
+    assert result["complete"] is False
+    del bodies["10.0.0.2"]
+    addresses.pop()
+    addresses.pop()
+    assert api.get("/v1/nemo-ext/jobs/job-1/sandbox-evidence").json()["complete"] is True

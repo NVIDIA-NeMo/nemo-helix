@@ -1,0 +1,124 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Sandbox evidence collectors: one per node that runs sandboxes, in the namespace the sandboxes run in.
+# The chart does not install these. Apply them yourself:
+#   kubectl apply -n <sandbox namespace> -f sandbox-evidence-collector.yaml
+#
+# Each collector keeps, for the sandbox pods on its node, the audit sidecar's log (which the kubelet deletes with
+# the pod) and the pods' events from the Tetragon JSON export, and serves them signed. The OpenSandbox server
+# gathers them for GET /v1/nemo-ext/jobs/{job}/sandbox-evidence when its environment sets
+#   NEMO_EXT_SANDBOX_EVIDENCE_COLLECTORS=sandbox-evidence-collector.<sandbox namespace>.svc:8090
+#   NEMO_EXT_SANDBOX_EVIDENCE_TOKEN_FILE=<a file holding the Secret's `token`>
+#
+# Before applying, create the Secret from values you generate; the verifier (the party grading the evidence) needs
+# the same `key`:
+#   kubectl create secret generic sandbox-evidence -n <sandbox namespace> \
+#     --from-file=key=<32 random bytes> --from-file=token=<a random token>
+# The collector script is the `sandbox_evidence_collector.py` key of the nemo-opensandbox-ext ConfigMap, which
+# must also exist in this namespace. Tetragon must write its JSON export to /var/log/tetragon/tetragon.log and
+# serve metrics on the node's port 2112 (its Helm chart's defaults). Set its chart's `tetragon.cri.enabled` and
+# `tetragon.cgidmap.enabled` (with `tetragon.cri.socketHostPath`), or many exec events reach the export without
+# their pod; and size `exportFileMaxSizeMB` x `exportFileMaxBackups` for minutes of events, not seconds: an
+# agent's events carry its full command lines, and the default 10 MB x 5 rotates out within a run.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: sandbox-evidence-collector
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: sandbox-evidence-collector
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: sandbox-evidence-collector
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: sandbox-evidence-collector
+subjects:
+  - kind: ServiceAccount
+    name: sandbox-evidence-collector
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sandbox-evidence-collector
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: sandbox-evidence-collector
+  ports:
+    - name: http
+      port: 8090
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: sandbox-evidence-collector
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sandbox-evidence-collector
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sandbox-evidence-collector
+    spec:
+      serviceAccountName: sandbox-evidence-collector
+      # Run where the sandboxes run; match the server's sandbox nodeSelector or tolerations here.
+      containers:
+        - name: collector
+          image: docker.io/library/python:3.12-slim
+          command: ["python3", "/opt/collector/sandbox_evidence_collector.py"]
+          env:
+            - name: NODE_NAME
+              valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
+            - name: NAMESPACE
+              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+            - name: HOST_IP
+              valueFrom: {fieldRef: {fieldPath: status.hostIP}}
+            - name: TETRAGON_METRICS
+              value: "http://$(HOST_IP):2112/metrics"
+          ports:
+            - name: http
+              containerPort: 8090
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            # Root only to read the kubelet's and Tetragon's root-owned logs; no capabilities, nothing writable
+            # but the spool.
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: collector, mountPath: /opt/collector, readOnly: true}
+            - {name: secret, mountPath: /var/run/nemo-sandbox-evidence, readOnly: true}
+            - {name: pod-logs, mountPath: /var/log/pods, readOnly: true}
+            - {name: tetragon, mountPath: /var/log/tetragon, readOnly: true}
+            - {name: spool, mountPath: /spool}
+      volumes:
+        - name: collector
+          configMap:
+            name: nemo-opensandbox-ext
+            items: [{key: sandbox_evidence_collector.py, path: sandbox_evidence_collector.py}]
+        - name: secret
+          secret: {secretName: sandbox-evidence}
+        - name: pod-logs
+          hostPath: {path: /var/log/pods, type: Directory}
+        - name: tetragon
+          hostPath: {path: /var/log/tetragon, type: DirectoryOrCreate}
+        # On the node, so a collector restart or rollout keeps what it holds for pods that are already gone.
+        - name: spool
+          hostPath: {path: /var/lib/nemo-sandbox-evidence, type: DirectoryOrCreate}
