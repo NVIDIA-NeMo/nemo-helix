@@ -27,7 +27,6 @@ Create Date: 2026-12-28 12:00:00.000000
 
 """
 
-import json
 import logging
 from typing import Any, Sequence, Union
 
@@ -56,15 +55,6 @@ _entities = sa.table(
     sa.column("data", sa.JSON),
     sa.column("db_version", sa.Integer),
 )
-
-
-def _is_agent_eval(data: sa.ColumnElement[Any]) -> sa.ColumnElement[bool]:
-    """Whether a job's body names an agent-evaluation source, compared as JSON text, quotes included.
-
-    Not ``as_string()``: PostgreSQL's ``->>`` decodes every string in the document, so one job of any kind
-    that holds a NUL, which releases before 0.10 could store, would fail the whole migration.
-    """
-    return sa.cast(data["source"], sa.String).in_([json.dumps(source) for source in _AGENT_EVAL_SOURCES])
 
 
 def _with_source(target: dict[str, Any]) -> dict[str, Any] | None:
@@ -140,7 +130,7 @@ def migrate_up(connection: sa.Connection) -> None:
         connection,
         sa.select(_entities.c.id, _entities.c.data).where(
             _entities.c.entity_type == "platform_job",
-            _is_agent_eval(_entities.c.data),
+            _entities.c.data["source"].as_string().in_(_AGENT_EVAL_SOURCES),
         ),
     )
     # An attempt doesn't record the source; its parent job does.
@@ -151,7 +141,7 @@ def migrate_up(connection: sa.Connection) -> None:
         .where(
             _entities.c.entity_type == "platform_job_attempt",
             job.c.entity_type == "platform_job",
-            _is_agent_eval(job.c.data),
+            job.c.data["source"].as_string().in_(_AGENT_EVAL_SOURCES),
         ),
     )
     logger.info("Moved stored runner targets to target.source: %d jobs, %d attempts", jobs, attempts)
