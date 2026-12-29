@@ -94,7 +94,7 @@ describe('FilesetDetailRoute file deletion', () => {
     const unrelatedLabel = `Select path ${unrelated.path}`;
     try {
       await user.click(await screen.findByRole('checkbox', { name: selectedLabel }));
-      await user.click(screen.getByRole('button', { name: 'Delete', exact: true }));
+      await user.click(screen.getByRole('button', { name: 'Delete' }));
       expect(deletion.started).not.toHaveBeenCalled();
       await confirmDelete(user);
       await waitFor(() => expect(deletion.started).toHaveBeenCalledOnce());

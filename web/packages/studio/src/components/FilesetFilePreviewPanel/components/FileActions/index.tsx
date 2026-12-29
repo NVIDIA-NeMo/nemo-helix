@@ -79,15 +79,13 @@ export const FileActions: FC<Props> = ({
     }
 
     try {
-      const response = await deleteFile({
+      await deleteFile({
         workspace,
         datasetName: filesetName,
         path: file.path,
       });
-      if (response) {
-        onDeleteSuccess?.();
-      }
-      return Boolean(response);
+      onDeleteSuccess?.();
+      return true;
     } catch {
       return false;
     }
@@ -119,6 +117,7 @@ export const FileActions: FC<Props> = ({
           entity="file"
           ids={[file.path]}
           description={getDeleteFilesDescription(1)}
+          suppressResultToasts
           onDelete={handleDeleteFile}
           onClose={() => setOpenModal(undefined)}
         />

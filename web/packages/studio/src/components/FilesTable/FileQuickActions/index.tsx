@@ -87,8 +87,8 @@ export const FileQuickActions: FC<Props> = ({
     }
 
     try {
-      const response = await mutateAsync({ workspace, datasetName: name, path });
-      return Boolean(response);
+      await mutateAsync({ workspace, datasetName: name, path });
+      return true;
     } catch {
       return false;
     }
@@ -144,6 +144,7 @@ export const FileQuickActions: FC<Props> = ({
           entity="file"
           ids={[path]}
           description={getDeleteFilesDescription(1)}
+          suppressResultToasts
           onDelete={handleDeleteFile}
           onClose={() => setOpenModal(undefined)}
         />
