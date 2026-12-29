@@ -13,13 +13,15 @@ import type {
   EvaluationResponsesPage,
   ExperimentResponse,
   ExperimentResponsesPage,
+  ExperimentUpdateRequest,
 } from '@nemo/sdk/generated/platform/schema';
 import { queryClient } from '@studio/api/queryClient';
 import { ExperimentEditModal } from '@studio/components/ExperimentEditModal';
 import { mockApiUrl } from '@studio/mocks/mockApiUrl';
 import { server } from '@studio/mocks/node';
-import { render, screen, waitFor } from '@studio/tests/util/render';
+import { TestProviders } from '@studio/tests/util/TestProviders';
 import { QueryClientProvider } from '@tanstack/react-query';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { useState } from 'react';
@@ -47,9 +49,23 @@ const ERROR_DETAIL = 'Experiment settings were rejected';
 const EXPERIMENT_URL = mockApiUrl(getGetExperimentQueryKey, DEFAULT_WORKSPACE, ORIGINAL.name);
 
 const displaySettings = (experiment: ExperimentResponse) =>
-  `${experiment.description} — evaluations over time: ${experiment.show_evaluations_over_time ? 'on' : 'off'}`;
+  `${experiment.description ?? ''} — evaluations over time: ${experiment.show_evaluations_over_time ? 'on' : 'off'}`;
 
-function ExperimentViews() {
+function mockExperimentReads(read: () => ExperimentResponse) {
+  const readDetail = vi.fn(() => HttpResponse.json(read()));
+  server.use(
+    http.get(mockApiUrl(getListEvaluationsQueryKey, DEFAULT_WORKSPACE), () =>
+      HttpResponse.json(EMPTY_EVALUATIONS)
+    ),
+    http.get(mockApiUrl(getListExperimentsQueryKey, DEFAULT_WORKSPACE), () =>
+      HttpResponse.json<ExperimentResponsesPage>({ data: [read()] })
+    ),
+    http.get(EXPERIMENT_URL, readDetail)
+  );
+  return readDetail;
+}
+
+function ExperimentViews({ editorKey }: { editorKey: number }) {
   const [editOpen, setEditOpen] = useState(true);
   const { data: page } = useListExperiments(DEFAULT_WORKSPACE, {
     page: 1,
@@ -66,6 +82,7 @@ function ExperimentViews() {
         <>
           <p>Detail: {displaySettings(detail)}</p>
           <ExperimentEditModal
+            key={editorKey}
             open={editOpen}
             onClose={() => setEditOpen(false)}
             workspace={DEFAULT_WORKSPACE}
@@ -77,28 +94,32 @@ function ExperimentViews() {
   );
 }
 
+const experimentViews = (editorKey = 0) => (
+  <QueryClientProvider client={queryClient}>
+    <ExperimentViews editorKey={editorKey} />
+  </QueryClientProvider>
+);
+
+function holdPut() {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { gate, release, started: vi.fn() };
+}
+
 describe('ExperimentEditModal optimistic settings', () => {
   it.each([
     { outcome: 'reconciles to the server response on success', succeeds: true },
     { outcome: 'restores the previous settings and shows one detail toast', succeeds: false },
   ])('$outcome after showing the edit in both views while saving', async ({ succeeds }) => {
     let saved = ORIGINAL;
-    let releasePut!: () => void;
-    const putGate = new Promise<void>((resolve) => {
-      releasePut = resolve;
-    });
-    const putStarted = vi.fn();
+    mockExperimentReads(() => saved);
+    const put = holdPut();
     server.use(
-      http.get(mockApiUrl(getListEvaluationsQueryKey, DEFAULT_WORKSPACE), () =>
-        HttpResponse.json(EMPTY_EVALUATIONS)
-      ),
-      http.get(mockApiUrl(getListExperimentsQueryKey, DEFAULT_WORKSPACE), () =>
-        HttpResponse.json<ExperimentResponsesPage>({ data: [saved] })
-      ),
-      http.get(EXPERIMENT_URL, () => HttpResponse.json(saved)),
       http.put(EXPERIMENT_URL, async () => {
-        putStarted();
-        await putGate;
+        put.started();
+        await put.gate;
         if (!succeeds) {
           return HttpResponse.json({ detail: ERROR_DETAIL }, { status: 422 });
         }
@@ -107,11 +128,7 @@ describe('ExperimentEditModal optimistic settings', () => {
       })
     );
 
-    const { unmount } = render(
-      <QueryClientProvider client={queryClient}>
-        <ExperimentViews />
-      </QueryClientProvider>
-    );
+    const { unmount } = render(experimentViews(), { wrapper: TestProviders });
     try {
       const listView = await screen.findByText(`List: ${displaySettings(ORIGINAL)}`);
       const detailView = await screen.findByText(`Detail: ${displaySettings(ORIGINAL)}`);
@@ -129,9 +146,9 @@ describe('ExperimentEditModal optimistic settings', () => {
       await user.click(screen.getByRole('switch', { name: 'Evaluate over time' }));
       await user.click(screen.getByRole('button', { name: 'Save' }));
 
-      await waitFor(() => expect(putStarted).toHaveBeenCalledOnce());
+      await waitFor(() => expect(put.started).toHaveBeenCalledOnce());
       await waitFor(() => expectViews(EDITED));
-      releasePut();
+      put.release();
 
       if (!succeeds) {
         expect(await screen.findByTestId('mock-toast-error')).toHaveTextContent(
@@ -140,8 +157,79 @@ describe('ExperimentEditModal optimistic settings', () => {
       }
       await waitFor(() => expectViews(succeeds ? AUTHORITATIVE : ORIGINAL));
     } finally {
-      releasePut();
       unmount();
+      put.release();
+      queryClient.clear();
+    }
+  });
+
+  it('keeps a cleared description blank in both views after the server reconciles', async () => {
+    let saved = ORIGINAL;
+    const readDetail = mockExperimentReads(() => saved);
+    const put = holdPut();
+    server.use(
+      http.put(EXPERIMENT_URL, async ({ request }) => {
+        const { description } = (await request.json()) as Pick<
+          ExperimentUpdateRequest,
+          'description'
+        >;
+        put.started();
+        await put.gate;
+        if (description !== undefined) {
+          saved = { ...saved, description };
+        }
+        return HttpResponse.json(saved);
+      })
+    );
+
+    const { unmount } = render(experimentViews(), { wrapper: TestProviders });
+    try {
+      const user = userEvent.setup();
+      await user.clear(await screen.findByRole('textbox', { name: 'Description (Optional)' }));
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() => expect(put.started).toHaveBeenCalledOnce());
+      expect(await screen.findByText('List: — evaluations over time: off')).toBeVisible();
+      expect(await screen.findByText('Detail: — evaluations over time: off')).toBeVisible();
+
+      readDetail.mockClear();
+      put.release();
+      await waitFor(() => expect(readDetail).toHaveBeenCalled());
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      expect(screen.getByText('List: — evaluations over time: off')).toBeVisible();
+      expect(screen.getByText('Detail: — evaluations over time: off')).toBeVisible();
+    } finally {
+      unmount();
+      put.release();
+      queryClient.clear();
+    }
+  });
+
+  it('disables saving in a remounted editor until the previous save settles', async () => {
+    mockExperimentReads(() => ORIGINAL);
+    const put = holdPut();
+    server.use(
+      http.put(EXPERIMENT_URL, async () => {
+        put.started();
+        await put.gate;
+        return HttpResponse.json({ detail: ERROR_DETAIL }, { status: 422 });
+      })
+    );
+
+    const { rerender, unmount } = render(experimentViews(), { wrapper: TestProviders });
+    try {
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole('button', { name: 'Save' }));
+      await waitFor(() => expect(put.started).toHaveBeenCalledOnce());
+
+      rerender(experimentViews(1));
+      const save = await screen.findByRole('button', { name: /^sav/i });
+      expect(save).toBeDisabled();
+
+      put.release();
+      await waitFor(() => expect(save).toBeEnabled());
+    } finally {
+      unmount();
+      put.release();
       queryClient.clear();
     }
   });

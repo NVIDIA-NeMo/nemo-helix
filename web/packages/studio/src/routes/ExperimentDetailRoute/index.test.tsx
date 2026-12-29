@@ -144,6 +144,37 @@ describe('ExperimentDetailRoute', () => {
     expect(screen.queryByText('Summary')).not.toBeInTheDocument();
   });
 
+  it('keeps the rejected edit retryable when reconciliation also fails', async () => {
+    const DRAFT = 'Description to retry';
+    const ERROR_DETAIL = 'Experiment settings were rejected';
+    const URL = mockApiUrl(getGetExperimentQueryKey, WORKSPACE, GROUP_NAME);
+    const reconciliation = vi.fn();
+    mockGroup();
+    await screen.findByText(group.description);
+    server.use(
+      http.put(URL, () => HttpResponse.json({ detail: ERROR_DETAIL }, { status: 422 })),
+      http.get(URL, () => {
+        reconciliation();
+        return HttpResponse.json({ detail: 'Reconciliation unavailable' }, { status: 503 });
+      })
+    );
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Edit' }));
+    const description = await screen.findByRole('textbox', { name: 'Description (Optional)' });
+    await user.clear(description);
+    await user.type(description, DRAFT);
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    expect(await screen.findByTestId('mock-toast-error')).toHaveTextContent(
+      `Failed to update experiment: ${ERROR_DETAIL}`
+    );
+    expect(reconciliation).toHaveBeenCalled();
+    const editor = within(await screen.findByRole('dialog', { name: 'Edit experiment' }));
+    expect(editor.getByRole('textbox', { name: 'Description (Optional)' })).toHaveValue(DRAFT);
+    expect(editor.getByRole('button', { name: 'Save' })).toBeEnabled();
+  });
+
   it('toggles the scorecard', async () => {
     window.localStorage.clear();
     const user = userEvent.setup();
