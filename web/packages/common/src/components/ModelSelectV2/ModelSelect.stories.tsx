@@ -3,6 +3,7 @@
 
 import {
   MODEL_CAPABILITY_OPTIONS,
+  MODEL_EXCLUDED_CAPABILITY_OPTIONS,
   MODEL_INPUT_MODALITY_OPTIONS,
   MODEL_SIZE_OPTIONS,
   type ModelFilterValues,
@@ -179,6 +180,7 @@ const WithFiltersRender = (args: ModelSelectProps) => {
           label: `${workspace}-build`,
         })),
         capabilityOptions: MODEL_CAPABILITY_OPTIONS,
+        excludedCapabilityOptions: MODEL_EXCLUDED_CAPABILITY_OPTIONS,
         inputModalityOptions: MODEL_INPUT_MODALITY_OPTIONS,
         sizeOptions: MODEL_SIZE_OPTIONS,
         providersLoading: false,

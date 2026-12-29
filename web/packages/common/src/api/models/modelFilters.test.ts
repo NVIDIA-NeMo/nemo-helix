@@ -8,6 +8,7 @@ import {
   toModelCapabilities,
   toModelModalities,
   toModelSizeBuckets,
+  withoutContradictoryCapabilities,
   withSelectedOptions,
 } from '@nemo/common/src/api/models/modelFilters';
 
@@ -66,6 +67,7 @@ describe('hasActiveModelFilters', () => {
   it('needs at least one filter with a value', () => {
     expect(hasActiveModelFilters({ providers: [], sizes: ['small'] })).toBe(true);
     expect(hasActiveModelFilters({ capabilities: [] })).toBe(false);
+    expect(hasActiveModelFilters({ excludedCapabilities: ['reasoning'] })).toBe(true);
   });
 });
 
@@ -84,7 +86,55 @@ describe('modelMetadataFilter', () => {
     });
   });
 
+  it('excludes models that list an excluded capability', () => {
+    expect(modelMetadataFilter({ excludedCapabilities: ['reasoning'] })).toEqual({
+      capabilities: { $nin: ['reasoning'] },
+    });
+  });
+
+  it('requires and excludes capabilities in one filter', () => {
+    expect(
+      modelMetadataFilter({ capabilities: ['tool_calling'], excludedCapabilities: ['reasoning'] })
+    ).toEqual({ capabilities: { $in: ['tool_calling'], $nin: ['reasoning'] } });
+  });
+
   it('sends nothing with no selections', () => {
-    expect(modelMetadataFilter({ capabilities: [], inputModalities: [], sizes: [] })).toEqual({});
+    expect(
+      modelMetadataFilter({
+        capabilities: [],
+        excludedCapabilities: [],
+        inputModalities: [],
+        sizes: [],
+      })
+    ).toEqual({});
+  });
+});
+
+describe('withoutContradictoryCapabilities', () => {
+  it('drops the required capability when it is newly excluded', () => {
+    expect(
+      withoutContradictoryCapabilities(
+        { capabilities: ['reasoning', 'tool_calling'] },
+        { capabilities: ['reasoning', 'tool_calling'], excludedCapabilities: ['reasoning'] }
+      )
+    ).toEqual({ capabilities: ['tool_calling'], excludedCapabilities: ['reasoning'] });
+  });
+
+  it('drops the exclusion when the capability is newly required', () => {
+    expect(
+      withoutContradictoryCapabilities(
+        { excludedCapabilities: ['reasoning'] },
+        { capabilities: ['reasoning'], excludedCapabilities: ['reasoning'] }
+      )
+    ).toEqual({ capabilities: ['reasoning'], excludedCapabilities: [] });
+  });
+
+  it('keeps selections that do not contradict', () => {
+    expect(
+      withoutContradictoryCapabilities(
+        {},
+        { capabilities: ['tool_calling'], excludedCapabilities: ['reasoning'] }
+      )
+    ).toEqual({ capabilities: ['tool_calling'], excludedCapabilities: ['reasoning'] });
   });
 });
