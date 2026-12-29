@@ -67,7 +67,7 @@ def gym_executable() -> str:
 
 
 _READY = re.compile(r"All \d+ / \d+ servers ready! Polling every")
-_BIND = re.compile(r"Uvicorn running on http://\S+:(\d{1,5})\s")
+_BIND = re.compile(r"Uvicorn running on http://(\S+):(\d{1,5})\s")
 #: Used only when Gym's sockets cannot be listed. Other output on the same line hides the address from it.
 _CLEAN_BIND = re.compile(r"^INFO:[ \t]+Uvicorn running on http://([^\s/@?#]+):(\d{1,5})\s", re.MULTILINE)
 
@@ -84,7 +84,8 @@ def bound_head(text: str, supervisor_pid: int) -> tuple[str, int] | None:
     ready = _READY.search(text)
     if not ready:
         return None
-    announced = {int(port) for port in _BIND.findall(text)}
+    announced = {(host.strip("[]"), int(port)) for host, port in _BIND.findall(text)}
+    ports = {port for _, port in announced}
     try:
         connections = psutil.Process(supervisor_pid).net_connections(kind="tcp")
     except (psutil.Error, OSError) as error:
@@ -104,14 +105,17 @@ def bound_head(text: str, supervisor_pid: int) -> tuple[str, int] | None:
             f"Cannot find Gym's head server: inspecting PID {supervisor_pid} failed "
             f"({type(error).__name__}). Allow Helix to inspect its own child processes."
         ) from error
-    for connection in connections:
-        if connection.status == psutil.CONN_LISTEN and connection.laddr.port in announced:
-            host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(connection.laddr.ip, connection.laddr.ip)
-            logger.info("Gym head found on port %s from its process's sockets.", connection.laddr.port)
-            return f"[{host}]" if ":" in host else host, connection.laddr.port
+    own = [c.laddr for c in connections if c.status == psutil.CONN_LISTEN and c.laddr.port in ports]
+    if own:
+        # Another socket in this process, such as Ray's, can share a component's port number on a different
+        # address. Prefer the socket whose full address was announced.
+        head = max(own, key=lambda address: (address.ip, address.port) in announced)
+        host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(head.ip, head.ip)
+        logger.info("Gym head found on port %s from its process's sockets.", head.port)
+        return f"[{host}]" if ":" in host else host, head.port
     raise RuntimeError(
         "Gym started its components, but its own process is not listening on any announced port "
-        f"({', '.join(map(str, sorted(announced))) or 'none'}). "
+        f"({', '.join(map(str, sorted(ports))) or 'none'}). "
         "Check the Uvicorn startup lines in gym_env.log and the installed Gym version."
     )
 

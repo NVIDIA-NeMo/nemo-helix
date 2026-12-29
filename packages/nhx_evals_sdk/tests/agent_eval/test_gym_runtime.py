@@ -2656,6 +2656,22 @@ def test_bound_head_uses_the_announced_port_that_gym_listens_on(
     assert gym_process.bound_head(text, 1) == (probe, 14016)
 
 
+@pytest.mark.parametrize("head", [("127.0.0.1", 14016), ("0.0.0.0", 14016), ("::1", 14016)])
+def test_bound_head_skips_another_gym_socket_on_a_component_port(
+    monkeypatch: pytest.MonkeyPatch, head: tuple[str, int]
+) -> None:
+    # Ray listens in Gym's process too. Its port can match a component's on another address, and be listed first.
+    _stub_listeners(monkeypatch, ("10.0.0.5", 8123), head)
+    ip, port = head
+    address = f"[{ip}]:{port}" if ":" in ip else f"{ip}:{port}"
+    text = (
+        _bind_line(address, prefix="(policy_model) line 34") + _bind_line("127.0.0.1:8123", prefix="(mcqa) ") + _READY
+    )
+    bound = gym_process.bound_head(text, 1)
+    assert bound is not None
+    assert bound[1] == port
+
+
 @pytest.mark.parametrize(
     ("bindings", "ports"),
     [
