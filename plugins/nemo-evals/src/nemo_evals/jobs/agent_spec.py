@@ -384,7 +384,7 @@ HarborRunMcpServers: TypeAlias = Annotated[
 class HarborBuiltinAgentSource(BaseModel):
     """One of Harbor's built-in agents, selected by name."""
 
-    # A rejected MCP server may hold a credential, so errors never echo inputs.
+    # A rejected MCP server may hold a credential, so validation error text never echoes inputs.
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     name: str = Field(description="Built-in Harbor agent to run, e.g. `oracle`.")
@@ -465,7 +465,7 @@ class HarborBuiltinAgentSource(BaseModel):
 class HarborImportedAgentSource(BaseModel):
     """A Harbor agent class the run environment can already import."""
 
-    # A rejected MCP server may hold a credential, so errors never echo inputs.
+    # A rejected MCP server may hold a credential, so validation error text never echoes inputs.
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     import_path: str = Field(
