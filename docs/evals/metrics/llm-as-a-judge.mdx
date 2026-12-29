@@ -662,7 +662,7 @@ config = AgentEvalRunConfig(
 In an agent evaluation job, set `target.params.allow_reasoning_fallback` on a model target. A trial with nonblank `reasoning_content` but no final text is then a generation failure, even if the response contains a tool call or refusal:
 
 - By default, the run stops with an `EvaluationError` that names the trial.
-- With `ignore_request_failure=True`, the evaluator logs a warning with the trial ID, marks the trial `failed`, and doesn't run its metrics. Other trials continue.
+- With `ignore_request_failure=True`, the evaluator logs a warning with the trial ID, marks the trial `failed`, and doesn't run its metrics. The trial keeps the token usage that the target reported. Other trials continue.
 
 Neither the error nor the warning includes the model's output. The option defaults to `True`, so existing runs keep the fallback. The option applies only where the fallback does:
 

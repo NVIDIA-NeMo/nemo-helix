@@ -1121,7 +1121,10 @@ async def _run_live_message(
     message: dict[str, Any], *, agent: bool = False, finish_reason: str = "stop", **params: Any
 ) -> tuple[AgentEvalResult, _MeasurementCaptureMetric]:
     """Evaluate one task whose target answers with ``message``."""
-    response = {"choices": [{"message": message, "finish_reason": finish_reason}]}
+    response = {
+        "choices": [{"message": message, "finish_reason": finish_reason}],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 512, "note": "PRIVATE"},
+    }
 
     async def inference_fn(*args: Any, **kwargs: Any) -> dict[str, Any]:
         return response
@@ -1176,6 +1179,58 @@ async def test_reasoning_fallback_is_scored_with_a_warning_by_default(caplog, ag
     assert "PRIVATE" not in caplog.text
 
 
+@pytest.mark.asyncio
+async def test_default_token_budget_failure_keeps_token_usage() -> None:
+    result, _ = await _run_live_message({"content": None}, finish_reason="length", ignore_request_failure=True)
+
+    trial = result.trials[0]
+    assert trial.status is AgentEvalTrialStatus.FAILED and trial.output is None
+    assert (trial.measurements.prompt_tokens, trial.measurements.completion_tokens) == (10, 512)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("agent", [False, True])
+@pytest.mark.parametrize("params", [{}, _REJECT_FALLBACK])
+async def test_text_parts_are_scored_as_the_final_answer(caplog, params: dict[str, Any], agent: bool) -> None:
+    parts = [{"type": "text", "text": "Par"}, {"type": "image_url", "image_url": {}}, {"type": "text", "text": "is"}]
+    result, metric = await _run_live_message({"content": parts, "reasoning_content": "PRIVATE"}, agent=agent, **params)
+
+    assert result.trials[0].status is AgentEvalTrialStatus.COMPLETED
+    assert metric.input is not None and metric.input.candidate.output_text == "Paris"
+    assert "no final answer" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("agent", [False, True])
+async def test_blank_text_parts_are_not_a_final_answer(agent: bool) -> None:
+    message = {"content": [{"type": "text", "text": " "}], "reasoning_content": "thought"}
+
+    result, metric = await _run_live_message(message, agent=agent)
+    assert metric.input is not None and metric.input.candidate.output_text == "thought"
+
+    with pytest.raises(EvaluationError, match="task-1:target"):
+        await _run_live_message(message, agent=agent, allow_reasoning_fallback=False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("params", [{}, _REJECT_FALLBACK])
+async def test_text_parts_from_an_agent_invocation_are_scored(params: dict[str, Any]) -> None:
+    async def inference_fn(*args: Any, **kwargs: Any) -> AgentInvocationResult:
+        message = {"content": [{"type": "text", "text": "Paris"}], "reasoning_content": "thought"}
+        return AgentInvocationResult(
+            status=AgentInvocationStatus.COMPLETED, response={"choices": [{"message": message}]}
+        )
+
+    result = await AgentEvaluator(inference_fn=inference_fn).run(
+        tasks=[_task()],
+        target=NemoAgentToolkitAgent(url="https://agent.test", name="target", format=AgentFormat.NEMO_AGENT_TOOLKIT),
+        config=AgentEvalRunConfig(params=RunConfigOnline(**params)),
+    )
+
+    output = result.trials[0].output
+    assert output is not None and output.output_text == "Paris"
+
+
 # The token budget check passes the last two model responses through, so the evaluator must reject them itself.
 _REJECTED_RESPONSES = [
     pytest.param(False, {}, "stop", "TokenBudgetExhaustedError", id="model"),
@@ -1202,6 +1257,10 @@ async def test_rejected_reasoning_fails_the_trial_without_scoring(
     assert trial.status is AgentEvalTrialStatus.FAILED
     assert trial.output is None
     assert trial.error is not None and trial.error.type == error_type
+    # The target did the work, so its token counts still reach the results.
+    assert trial.measurements.prompt_tokens == 10
+    assert trial.measurements.completion_tokens == 512
+    assert trial.measurements.runtime_sec is not None
     assert metric.input is None
     assert result.scores[0].status is AgentEvalScoreStatus.FAILED
     warnings = [message for message in caplog.messages if "no final answer" in message]

@@ -422,6 +422,7 @@ class AgentEvaluator:
                                 metadata=agent_eval_context,
                             )
                         )
+                    received = _KeepResponse()
                     with measure_target_runtime() as target_runtime:
                         try:
                             sample = await _generate_sample(
@@ -434,6 +435,7 @@ class AgentEvaluator:
                                 client=client,
                                 default_headers=self.default_headers,
                                 agent_eval_context=agent_eval_context,
+                                received=received,
                             )
                             if not params.allow_reasoning_fallback:
                                 _reject_reasoning_output(sample)
@@ -450,7 +452,11 @@ class AgentEvaluator:
                                         no_answer_error,
                                     )
                                 return _failed_generation_trial(
-                                    task, target, no_answer_error or exc, runtime_sec=target_runtime.seconds
+                                    task,
+                                    target,
+                                    no_answer_error or exc,
+                                    response=received.response,
+                                    runtime_sec=target_runtime.seconds,
                                 )
                             if no_answer_error:
                                 raise EvaluationError(
@@ -597,15 +603,15 @@ async def _generate_sample(
     client: AsyncOpenAI | httpx.AsyncClient | None,
     default_headers: dict[str, str] | None,
     agent_eval_context: dict[str, Any],
+    received: _KeepResponse,
 ) -> dict[str, Any]:
+    fill_missing_content = [] if params.allow_reasoning_fallback else [_FillMissingContent()]
     # InferenceFn and AgentInferenceFn are callable protocols, so isinstance cannot discriminate
     # the injected fn; narrow it per target type with a cast (matching execution/benchmark_execution).
     # The transport client is a real class union, so isinstance narrowing is enough there.
     if isinstance(target, Model):
         model_params = cast(RunConfigOnlineModel, params)
         preprocess_hooks, postprocess_hooks = inference.new_hooks(model_params)
-        if not params.allow_reasoning_fallback:
-            postprocess_hooks = [*postprocess_hooks, _FillMissingContent()]
         model_inference_fn = (
             cast(InferenceFn, inference_fn) if inference_fn is not None else inference.make_inference_request
         )
@@ -626,7 +632,7 @@ async def _generate_sample(
             allow_reasoning_fallback=model_params.allow_reasoning_fallback,
             client=client if isinstance(client, AsyncOpenAI) else None,
             preprocess_hooks=preprocess_hooks,
-            postprocess_hooks=postprocess_hooks,
+            postprocess_hooks=[received, *postprocess_hooks, *fill_missing_content],
             default_headers=default_headers,
             template_context={"agent_eval": agent_eval_context},
         )
@@ -642,10 +648,21 @@ async def _generate_sample(
         params=params,
         inference_fn=agent_inference_fn,
         client=client if isinstance(client, httpx.AsyncClient) else None,
-        postprocess_hooks=None if params.allow_reasoning_fallback else [_FillMissingContent()],
+        postprocess_hooks=[received, *fill_missing_content],
         default_headers=default_headers,
         template_context={"agent_eval": agent_eval_context},
     )
+
+
+class _KeepResponse(inference.PostprocessResponse):
+    """Remember the target's response, so a trial that fails afterwards can still report its token usage."""
+
+    def __init__(self) -> None:
+        self.response: Any = None
+
+    def postprocess(self, response: dict, id: str | None = None) -> dict:
+        self.response = response
+        return response
 
 
 class _FillMissingContent(inference.PostprocessResponse):
@@ -668,9 +685,27 @@ def _live_trial_id(task: AgentEvalTask, target: Model | Agent) -> str:
     return f"{task.id}:{target.name}"
 
 
-def _has_final_text(sample: Mapping[str, Any]) -> bool:
-    output_text = sample.get("output_text")
-    return isinstance(output_text, str) and bool(output_text.strip())
+def _final_text(sample: Mapping[str, Any]) -> str | None:
+    """Return the target's nonblank answer, joining text parts when its content is a list."""
+    text = sample.get("output_text")
+    if not isinstance(text, str) or not text.strip():
+        text = _joined_text_parts(sample.get("response"))
+    return text if text.strip() else None
+
+
+def _joined_text_parts(response: Any) -> str:
+    """Join the ``text`` parts of the first choice. Other part types can hold reasoning, so skip them."""
+    choices = response.get("choices") if isinstance(response, Mapping) else None
+    choice = choices[0] if isinstance(choices, list) and choices else None
+    message = choice.get("message") if isinstance(choice, Mapping) else None
+    content = message.get("content") if isinstance(message, Mapping) else None
+    if not isinstance(content, list):
+        return ""
+    return "".join(
+        part["text"]
+        for part in content
+        if isinstance(part, Mapping) and part.get("type") == "text" and isinstance(part.get("text"), str)
+    )
 
 
 def _reject_reasoning_output(sample: Mapping[str, Any]) -> None:
@@ -679,7 +714,7 @@ def _reject_reasoning_output(sample: Mapping[str, Any]) -> None:
     The token budget check already rejects most model responses like this. This also covers agent
     targets and responses that check passes through, such as tool calls and filtered answers.
     """
-    if _has_final_text(sample) or inference.reasoning_content_fallback(sample.get("response")) is None:
+    if _final_text(sample) is not None or inference.reasoning_content_fallback(sample.get("response")) is None:
         return
     # The invocation already failed. Keep its evidence instead of replacing it with this error.
     if sample.get("invocation_status") == AgentEvalTrialStatus.FAILED.value:
@@ -698,8 +733,8 @@ def _trial_from_sample(
     allow_reasoning_fallback: bool = True,
 ) -> AgentEvalTrial:
     trial_id = _live_trial_id(task, target)
-    output_text = sample.get("output_text")
-    if not _has_final_text(sample):
+    output_text = _final_text(sample)
+    if output_text is None:
         # Reasoning models that exhaust the token budget can return only
         # `reasoning_content` with empty `content`. Fall back to that text, unless the
         # run rejects it, so the trial stays scorable instead of being dropped as empty output.
@@ -744,7 +779,7 @@ def _trial_from_sample(
         task_id=task.id,
         status=status,
         output=AgentOutput(
-            output_text=output_text if isinstance(output_text, str) else None,
+            output_text=output_text,
             response=sample.get("response"),
             metadata={
                 **invocation_metadata,
@@ -845,15 +880,22 @@ def _warn_invalid_live_usage_counts(trial_id: str, usage: Mapping[str, Any]) -> 
 
 
 def _failed_generation_trial(
-    task: AgentEvalTask, target: Model | Agent, exc: Exception, *, runtime_sec: float | None = None
+    task: AgentEvalTask,
+    target: Model | Agent,
+    exc: Exception,
+    *,
+    response: Any = None,
+    runtime_sec: float | None = None,
 ) -> AgentEvalTrial:
+    trial_id = _live_trial_id(task, target)
     return AgentEvalTrial(
-        id=_live_trial_id(task, target),
+        id=trial_id,
         task_id=task.id,
         status=AgentEvalTrialStatus.FAILED,
         output=None,
         error=TrialError(type=exc.__class__.__name__, message=str(exc)),
-        measurements=TrialMeasurements(runtime_sec=runtime_sec),
+        # Keep only the numeric usage. The response itself can hold the rejected reasoning.
+        measurements=_live_response_usage_measurements(response, trial_id=trial_id).with_runtime(runtime_sec),
         evidence=CandidateEvidence(
             descriptors={
                 "error": EvidenceDescriptor(
