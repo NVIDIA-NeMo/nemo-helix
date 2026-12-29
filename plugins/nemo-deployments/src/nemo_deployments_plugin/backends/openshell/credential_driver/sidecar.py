@@ -50,17 +50,24 @@ def _sync_directory(path: Path) -> None:
         os.close(descriptor)
 
 
-def prepare_credentials(source: Path, destination: Path, *, auth_disabled: bool = False) -> None:
+def prepare_credentials(
+    source: Path, destination: Path, *, auth_disabled: bool = False, service_account_token: bool = False
+) -> None:
     """Copy only operator-mounted credentials into private, container-owned files.
 
     Atomic token replacement supports rotation without restarting the driver.
     A different signing key needs an explicit migration; never silently rotate it.
+    With *service_account_token*, the driver exchanges its projected Kubernetes
+    service-account token instead, so no helix.token is staged.
     """
+    if auth_disabled and service_account_token:
+        raise CredentialInitializationError("Choose either disabled authentication or a service-account token.")
     key = _read_mount(source / "registration.key")
     if len(key) < 32:
         raise CredentialInitializationError("Provide a signing key of at least 32 bytes.")
     files = [("registration.key", key)]
-    if not auth_disabled:
+    stage_token = not (auth_disabled or service_account_token)
+    if stage_token:
         token = _read_mount(source / "helix.token")
         try:
             valid_token = bool(token.decode().strip())
@@ -86,7 +93,7 @@ def prepare_credentials(source: Path, destination: Path, *, auth_disabled: bool 
             _sync_directory(destination)
         finally:
             Path(temporary).unlink(missing_ok=True)
-    if auth_disabled:
+    if not stage_token:
         (destination / "helix.token").unlink(missing_ok=True)
         _sync_directory(destination)
 
@@ -125,13 +132,24 @@ def main() -> None:
     initialize = commands.add_parser("init", help="Stage operator-mounted credentials into private files.")
     initialize.add_argument("--source", type=Path, required=True)
     initialize.add_argument("--destination", type=Path, required=True)
-    initialize.add_argument("--auth-disabled", action="store_true")
+    token_source = initialize.add_mutually_exclusive_group()
+    token_source.add_argument("--auth-disabled", action="store_true")
+    token_source.add_argument(
+        "--service-account-token",
+        action="store_true",
+        help="The driver uses its Kubernetes service-account token; stage no helix.token.",
+    )
     health = commands.add_parser("healthcheck", help="Check local credential-driver protocol readiness.")
     health.add_argument("--socket-path", type=Path, required=True)
     args = parser.parse_args()
     try:
         if args.command == "init":
-            prepare_credentials(args.source, args.destination, auth_disabled=args.auth_disabled)
+            prepare_credentials(
+                args.source,
+                args.destination,
+                auth_disabled=args.auth_disabled,
+                service_account_token=args.service_account_token,
+            )
         else:
             asyncio.run(check_ready(args.socket_path))
     except CredentialInitializationError as exc:

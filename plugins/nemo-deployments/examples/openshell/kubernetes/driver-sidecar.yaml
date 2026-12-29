@@ -1,0 +1,118 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Strategic merge patch for the OpenShell 0.1.12 StatefulSet named openshell.
+# Replace the image, Helix URL, gateway ID and token audience for your installation.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: openshell
+spec:
+  template:
+    spec:
+      initContainers:
+        - name: credential-init
+          image: &helixImage ghcr.io/nvidia-nemo/nemo-helix/nhx-api:YOUR_TAG
+          securityContext: &driverSecurity
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          command: [python, -m, nemo_deployments_plugin.backends.openshell.credential_driver.sidecar]
+          args:
+            - init
+            - --source
+            - /mounted-credentials
+            - --destination
+            - /run/nemo-driver-credentials/private
+            - --service-account-token
+          volumeMounts:
+            # The initializer requires a regular file, not a Secret volume symlink.
+            - name: registration
+              mountPath: /mounted-credentials/registration.key
+              subPath: registration.key
+              readOnly: true
+            - name: staged-key
+              mountPath: /run/nemo-driver-credentials
+        # A native sidecar: the gateway starts only after the socket answers.
+        - name: credential-driver
+          restartPolicy: Always
+          image: *helixImage
+          securityContext: *driverSecurity
+          command: [python, -m, nemo_deployments_plugin.backends.openshell.credential_driver.server]
+          args:
+            - --socket-path
+            - /run/nemo-credential-driver/private/driver.sock
+            - --state-path
+            - /var/lib/nemo-credential-driver/private/bindings.db
+            - --gateway-id
+            - production-gateway
+            - --registration-key-file
+            - /run/nemo-driver-credentials/private/registration.key
+            - --helix-url
+            - https://helix.example.com
+            - --service-account-token-file
+            - /var/run/helix/token
+          volumeMounts:
+            - name: staged-key
+              mountPath: /run/nemo-driver-credentials
+              readOnly: true
+            # Mount the directory, not a subPath: kubelet replaces the token.
+            - name: helix-token
+              mountPath: /var/run/helix
+              readOnly: true
+            - name: driver-socket
+              mountPath: /run/nemo-credential-driver
+            - name: driver-state
+              mountPath: /var/lib/nemo-credential-driver
+            - name: driver-tmp
+              mountPath: /tmp
+          startupProbe:
+            exec: &checkSocket
+              command:
+                - python
+                - -m
+                - nemo_deployments_plugin.backends.openshell.credential_driver.sidecar
+                - healthcheck
+                - --socket-path
+                - /run/nemo-credential-driver/private/driver.sock
+            timeoutSeconds: 10
+            periodSeconds: 10
+            failureThreshold: 12
+          readinessProbe:
+            exec: *checkSocket
+            timeoutSeconds: 10
+            periodSeconds: 30
+      containers:
+        - name: openshell-gateway
+          volumeMounts:
+            - name: driver-socket
+              mountPath: /run/nemo-credential-driver
+              readOnly: true
+      volumes:
+        - name: registration
+          secret:
+            secretName: openshell-registration
+            defaultMode: 0440
+        - name: staged-key
+          emptyDir:
+            medium: Memory
+        - name: helix-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: nemo-helix-workload
+                  expirationSeconds: 3600
+                  path: token
+        - name: driver-socket
+          emptyDir: {}
+        - name: driver-state
+          persistentVolumeClaim:
+            claimName: openshell-driver-state
+        - name: driver-tmp
+          emptyDir: {}

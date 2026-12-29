@@ -29,6 +29,8 @@ platform's Agents gateway.
 
 Add an `openshell` executor to the platform configuration and select it for agent
 deployments. Keep your existing executors: the list replaces the defaults.
+If the agent uses Helix Secrets or `auth.oidc.workload` is enabled, also
+[configure gateway credentials](/documentation/kubernetes-deployment/setup/helm/openshell#configure-credentials-for-sandboxed-workloads).
 
 ```yaml
 agents:

@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Merge into an existing Helix workload-auth installation. Helm replaces lists:
+# append the volume and mount to any entries you already have.
+platformConfig:
+  auth:
+    oidc:
+      workload:
+        # Keep your existing client ID. Match the projection in driver-sidecar.yaml.
+        client_id: nemo-helix-workload
+        kubernetes_service_accounts:
+          "system:serviceaccount:openshell:openshell": openshell-credential-driver
+core:
+  controller:
+    extraVolumes:
+      - name: openshell-registration
+        secret:
+          secretName: openshell-registration
+    extraVolumeMounts:
+      - name: openshell-registration
+        mountPath: /run/nemo-driver-credentials
+        readOnly: true

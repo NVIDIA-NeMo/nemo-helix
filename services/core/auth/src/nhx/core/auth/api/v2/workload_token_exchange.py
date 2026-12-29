@@ -509,7 +509,7 @@ class WorkloadTokenExchangeService:
         claims = _decode_subject_jwt(
             subject_token, signing_key, audience, {issuer.issuer}, algorithms=_KUBERNETES_JWT_ALGORITHMS
         )
-        return await _bind_kubernetes_subject_token(claims)
+        return await _bind_kubernetes_subject_token(claims, workload)
 
     async def decode_subject_token(self, config: AuthConfig, subject_token: str, audience: str) -> DecodedSubjectToken:
         workload = config.oidc.workload
@@ -769,7 +769,7 @@ def _required_string(payload: dict[str, Any], name: str) -> str:
     return value
 
 
-async def _bind_kubernetes_subject_token(claims: dict[str, Any]) -> DecodedSubjectToken:
+async def _bind_kubernetes_subject_token(claims: dict[str, Any], workload: OIDCWorkloadConfig) -> DecodedSubjectToken:
     binding = _required_object(claims, "kubernetes.io")
     token_pod = _required_object(binding, "pod")
     service_account = _required_object(binding, "serviceaccount")
@@ -785,12 +785,21 @@ async def _bind_kubernetes_subject_token(claims: dict[str, Any]) -> DecodedSubje
     if not _POD_NAME.fullmatch(pod.namespace) or not _POD_NAME.fullmatch(pod.name):
         raise jwt.InvalidTokenError("Kubernetes token contains an invalid namespace or pod name")
 
-    live_pod = await _get_kubernetes_json(f"{_kubernetes_api_url()}/api/v1/namespaces/{pod.namespace}/pods/{pod.name}")
+    namespace_url = f"{_kubernetes_api_url()}/api/v1/namespaces/{pod.namespace}"
+    live_pod = await _get_kubernetes_json(f"{namespace_url}/pods/{pod.name}")
     metadata = _required_object(live_pod, "metadata")
     if metadata.get("uid") != pod.uid or metadata.get("deletionTimestamp") is not None:
         raise jwt.InvalidTokenError("Kubernetes pod is deleted or does not match the token UID")
     if _required_object(live_pod, "spec").get("serviceAccountName") != pod.service_account:
         raise jwt.InvalidTokenError("Kubernetes pod service account does not match the token")
+
+    # A pod can outlive its ServiceAccount. A name match alone must not grant a direct service identity.
+    if subject in workload.kubernetes_service_accounts:
+        account_uid = _required_string(service_account, "uid")
+        live_account = await _get_kubernetes_json(f"{namespace_url}/serviceaccounts/{pod.service_account}")
+        account_metadata = _required_object(live_account, "metadata")
+        if account_metadata.get("uid") != account_uid or account_metadata.get("deletionTimestamp") is not None:
+            raise jwt.InvalidTokenError("Kubernetes service account is deleted or does not match the token UID")
 
     # These are the groups Kubernetes assigns to every authenticated service account.
     groups = ["system:serviceaccounts", f"system:serviceaccounts:{pod.namespace}", "system:authenticated"]
@@ -843,6 +852,21 @@ async def _normalize_verified_subject_token(
         email=trusted_email_from_claims(config, claims),
         bound_reference=decoded.bound_reference,
     )
+
+
+def _mapped_service_name(config: AuthConfig, verified_subject: VerifiedSubjectToken) -> str | None:
+    """Map only service accounts bound to a live pod by the Kubernetes verifier."""
+    workload = config.oidc.workload
+    reference = verified_subject.bound_reference
+    if workload is None or reference is None or reference.name != KUBERNETES_POD_UID_REFERENCE_NAME:
+        return None
+    service_name = workload.kubernetes_service_accounts.get(verified_subject.subject)
+    if service_name is None:
+        return None
+    namespace = verified_subject.subject.split(":")[2]
+    if f"system:serviceaccounts:{namespace}" not in verified_subject.groups:
+        return None
+    return service_name
 
 
 def _delegation_lookup_name(verified_subject: VerifiedSubjectToken, audience: str) -> str | None:
@@ -1174,8 +1198,11 @@ async def token_exchange(
         logger.info("Subject token was not eligible for workload delegation: %s", exc)
         return _oauth_error(400, "invalid_request", "Subject token is not authorized for workload delegation")
 
+    # A mapped service account is the service itself, so it needs no delegation and its
+    # pod-bound reference is not checked against one.
+    service_name = _mapped_service_name(config, verified_subject)
     try:
-        lookup_name = _delegation_lookup_name(verified_subject, audience)
+        lookup_name = None if service_name is not None else _delegation_lookup_name(verified_subject, audience)
         delegation = None
         if lookup_name is not None:
             if entity_client is None:
@@ -1206,11 +1233,13 @@ async def token_exchange(
 
     now = int(time.time())
     scope = _granted_workload_scope(config, form.get("scope"))
-    subject_claims = (
-        _build_delegated_claims(delegation, verified_subject)
-        if delegation is not None
-        else _build_workload_only_claims(verified_subject)
-    )
+    if service_name is not None:
+        logger.info("Exchanging Kubernetes service account %s for service:%s", verified_subject.subject, service_name)
+        subject_claims: dict[str, Any] = {"sub": f"service:{service_name}"}
+    elif delegation is not None:
+        subject_claims = _build_delegated_claims(delegation, verified_subject)
+    else:
+        subject_claims = _build_workload_only_claims(verified_subject)
     configured_exp = now + workload.token_ttl_seconds
     token_exp = min(configured_exp, _epoch_seconds(delegation.expires_at)) if delegation is not None else configured_exp
     expires_in = max(0, token_exp - now)
