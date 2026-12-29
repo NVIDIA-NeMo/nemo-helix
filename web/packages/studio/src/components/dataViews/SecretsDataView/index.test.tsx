@@ -74,7 +74,7 @@ const confirmPendingDelete = async (user: UserEvent, name: string, dialog?: HTML
   await user.click(within(confirmation).getByRole('button', { name: 'Delete Secret' }));
   await waitFor(() => {
     expect(
-      confirmation,
+      screen.queryByRole('dialog', { name: `Delete secret '${name}'?` }),
       'Confirmation should close before DELETE responds'
     ).not.toBeInTheDocument();
     expect(

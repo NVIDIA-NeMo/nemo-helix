@@ -21,7 +21,6 @@ import { ErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { QuickActionsMenuRoot } from '@nemo/common/src/components/QuickActionsMenu/QuickActionsMenuRoot';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
-import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import type {
   HelixSecretResponse,
   HelixSecretResponsesPage,
@@ -42,7 +41,7 @@ import {
   useMutationState,
   useQueryClient,
 } from '@tanstack/react-query';
-import { type ComponentProps, type FC, useCallback, useMemo, useState } from 'react';
+import { type ComponentProps, type FC, useCallback, useEffect, useMemo, useState } from 'react';
 
 export interface SecretsDataViewProps {
   workspace: string;
@@ -64,26 +63,42 @@ interface RemovedSecret {
 
 export const SecretsDataView: FC<SecretsDataViewProps> = ({ workspace, onCreate, attributes }) => {
   const queryClient = useQueryClient();
-  const toast = useToast();
   const dataViewState = useStudioDataViewState({
     defaultSort: [{ id: 'created_at', desc: true }],
   });
+  const {
+    state: { pageIndex, pageSize },
+    set: setPagination,
+  } = dataViewState.pagination;
 
   const [modalSecret, setModalSecret] = useState<HelixSecretResponse>();
   const [modalOpen, setModalOpen] = useState<ModalState>('none');
 
-  const { data, isFetching, error } = useSecretsListSecrets(
-    workspace,
-    {
-      page: dataViewState.pagination.state.pageIndex + 1,
-      page_size: dataViewState.pagination.state.pageSize,
-    },
-    {
-      query: {
-        placeholderData: keepPreviousData,
+  const { data, isPending, isPlaceholderData, isFetching, isSuccess, error } =
+    useSecretsListSecrets(
+      workspace,
+      {
+        page: pageIndex + 1,
+        page_size: pageSize,
       },
+      {
+        query: {
+          placeholderData: keepPreviousData,
+        },
+      }
+    );
+
+  const pagination = data?.pagination;
+  const totalPages = pagination?.total_pages;
+  useEffect(() => {
+    if (totalPages === undefined || !isSuccess || isPlaceholderData || isFetching) {
+      return;
     }
-  );
+    const lastPageIndex = Math.max(0, totalPages - 1);
+    if (pageIndex > lastPageIndex) {
+      setPagination({ pageIndex: lastPageIndex, pageSize });
+    }
+  }, [totalPages, isSuccess, isPlaceholderData, isFetching, pageIndex, pageSize, setPagination]);
 
   const listQueries = { queryKey: getSecretsListSecretsQueryKey(workspace) };
   const mutationKey = [...getSecretsDeleteSecretMutationKey(), workspace];
@@ -107,7 +122,7 @@ export const SecretsDataView: FC<SecretsDataViewProps> = ({ workspace, onCreate,
         }
         return removed;
       },
-      onError: (error, { name }, removed) => {
+      onError: (_error, { name }, removed) => {
         for (const { queryKey, secret, index } of removed ?? []) {
           queryClient.setQueryData<HelixSecretResponsesPage>(queryKey, (page) =>
             page && !page.data.some((row) => row.name === name)
@@ -115,7 +130,6 @@ export const SecretsDataView: FC<SecretsDataViewProps> = ({ workspace, onCreate,
               : page
           );
         }
-        toast.error(getErrorMessage(error, `Couldn't delete secret '${name}'.`));
       },
       onSuccess: async (_data, { name }) => {
         // A refetch during the delete may have put the row back in the cache.
@@ -124,7 +138,6 @@ export const SecretsDataView: FC<SecretsDataViewProps> = ({ workspace, onCreate,
           const index = page?.data.findIndex((secret) => secret.name === name) ?? -1;
           return page && index !== -1 ? { ...page, data: page.data.toSpliced(index, 1) } : page;
         });
-        toast.success(`Deleted secret '${name}'.`);
       },
       onSettled: () => {
         void queryClient.invalidateQueries(listQueries);
@@ -137,7 +150,6 @@ export const SecretsDataView: FC<SecretsDataViewProps> = ({ workspace, onCreate,
     filters: { mutationKey, exact: true, status: 'pending' },
     select: ({ state }) => (state.variables as SecretsDeleteSecretMutationVariables).name,
   });
-  const pagination = data?.pagination;
 
   // The API does not support server-side search.
   const searchBar = dataViewState.searchBar.state;
@@ -163,18 +175,19 @@ export const SecretsDataView: FC<SecretsDataViewProps> = ({ workspace, onCreate,
     [filteredSecrets]
   );
 
-  const handleDeleteSecret = () => {
-    if (!modalSecret?.name) {
+  const handleModalClose = () => {
+    setModalOpen('none');
+  };
+
+  const handleDeleteSecret = async () => {
+    const name = modalSecret?.name;
+    if (!name) {
       return false;
     }
 
-    deleteSecretMutation.mutate({ workspace, name: modalSecret.name });
+    handleModalClose();
+    await deleteSecretMutation.mutateAsync({ workspace, name });
     return true;
-  };
-
-  const handleModalClose = () => {
-    setModalOpen('none');
-    setModalSecret(undefined);
   };
 
   // Column definitions
@@ -249,7 +262,8 @@ export const SecretsDataView: FC<SecretsDataViewProps> = ({ workspace, onCreate,
           DataViewRoot: {
             data: secretsWithId,
             totalCount: pagination?.total_results,
-            requestStatus: error ? 'error' : isFetching ? 'loading' : undefined,
+            requestStatus:
+              !data && error ? 'error' : isPending || isPlaceholderData ? 'loading' : undefined,
           },
           DataViewTableContent: {
             renderEmptyState: ({ hasFiltersApplied, hasSearchApplied }) =>
@@ -271,17 +285,14 @@ export const SecretsDataView: FC<SecretsDataViewProps> = ({ workspace, onCreate,
         }}
       />
 
-      {modalOpen === 'delete' && modalSecret && (
-        <DeleteConfirmationModal
-          open
-          entity="secret"
-          ids={[modalSecret.name ?? 'unnamed']}
-          description="Anything that uses this secret loses access to its value."
-          suppressResultToasts
-          onDelete={handleDeleteSecret}
-          onClose={handleModalClose}
-        />
-      )}
+      <DeleteConfirmationModal
+        open={modalOpen === 'delete'}
+        entity="secret"
+        ids={modalSecret ? [modalSecret.name] : []}
+        description="Anything that uses this secret loses access to its value."
+        onDelete={handleDeleteSecret}
+        onClose={handleModalClose}
+      />
 
       {modalOpen === 'edit' && modalSecret && (
         <EditSecretModal
