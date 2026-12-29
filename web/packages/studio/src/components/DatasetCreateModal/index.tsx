@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { zodResolver } from '@hookform/resolvers/zod';
+import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import { ControlledCombobox } from '@nemo/common/src/components/form/ControlledCombobox';
 import { ControlledTextArea } from '@nemo/common/src/components/form/ControlledTextArea';
 import { ControlledTextInput } from '@nemo/common/src/components/form/ControlledTextInput';
@@ -9,10 +10,13 @@ import { FormModal, type FormModalProps } from '@nemo/common/src/components/Form
 import { FilesetFileUploadError } from '@nemo/common/src/datasets/constants';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { handleFormErrorsGeneric } from '@nemo/common/src/utils/forms/error';
-import { useFilesUpdateFilesetMetadata } from '@nemo/sdk/generated/platform/files';
+import {
+  getFilesListFilesetsQueryKey,
+  getFilesRetrieveFilesetQueryKey,
+  useFilesUpdateFilesetMetadata,
+} from '@nemo/sdk/generated/platform/files';
 import type { FilesetOutput } from '@nemo/sdk/generated/platform/schema';
 import { Select, Stack } from '@nvidia/foundations-react-core';
-import { invalidateDatasetCaches } from '@studio/api/datasets/invalidateDatasetCaches';
 import { useDatasetCreate } from '@studio/api/datasets/useDatasetCreate';
 import {
   DATASET_CREATE_DEFAULT_VALUES,
@@ -26,9 +30,14 @@ import { CUSTOMIZATION_FILESET_FILE_PREFIXES } from '@studio/constants/customiza
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { getFilesetDetailRoute } from '@studio/routes/utils';
 import { renameFile } from '@studio/util/files';
+import { type QueryKey, useQueryClient } from '@tanstack/react-query';
 import { type FC, useState } from 'react';
 import { Controller, type SubmitHandler, useForm } from 'react-hook-form';
 import { useNavigate } from 'react-router';
+
+interface FilesetListPage {
+  data: FilesetOutput[];
+}
 
 interface DatasetCreateModalProps extends Pick<FormModalProps, 'open' | 'onClose'> {
   dataset?: FilesetOutput;
@@ -50,6 +59,7 @@ export const DatasetCreateModal: FC<DatasetCreateModalProps> = ({
   defaultFiles,
 }) => {
   const toast = useToast();
+  const queryClient = useQueryClient();
   const navigate = useNavigate();
   const workspace = useWorkspaceFromPath();
   const [existingDataset, setExistingDataset] = useState<FilesetOutput | undefined>(dataset);
@@ -80,20 +90,78 @@ export const DatasetCreateModal: FC<DatasetCreateModalProps> = ({
 
   const {
     mutateAsync: updateDataset,
-    error: updateError,
     isPending: isUpdatePending,
     reset: resetUpdateMutation,
   } = useFilesUpdateFilesetMetadata({
     mutation: {
-      onSuccess: (dataset: FilesetOutput) => {
-        reset();
-        invalidateDatasetCaches(dataset.workspace, dataset.name, ['list', 'detail']);
-        onDatasetUpdated?.(dataset);
+      onMutate: async ({ workspace, name, data: { description } }) => {
+        if (description === undefined) {
+          return;
+        }
+        // Both ordinary and owned-first lists share this prefix.
+        const lists = { queryKey: getFilesListFilesetsQueryKey(workspace) };
+        const detail = { queryKey: getFilesRetrieveFilesetQueryKey(workspace, name), exact: true };
+        await Promise.all([queryClient.cancelQueries(lists), queryClient.cancelQueries(detail)]);
+
+        const previousLists: { queryKey: QueryKey; description: string }[] = [];
+        for (const [queryKey, page] of queryClient.getQueriesData<FilesetListPage>(lists)) {
+          const index = page?.data.findIndex((row) => row.name === name) ?? -1;
+          if (page && index !== -1 && page.data[index].description !== description) {
+            const row = page.data[index];
+            previousLists.push({ queryKey, description: row.description });
+            queryClient.setQueryData(queryKey, {
+              ...page,
+              data: page.data.toSpliced(index, 1, { ...row, description }),
+            });
+          }
+        }
+
+        const previousDetail = queryClient.getQueryData<FilesetOutput>(detail.queryKey);
+        if (previousDetail && previousDetail.description !== description) {
+          queryClient.setQueryData(detail.queryKey, { ...previousDetail, description });
+        }
+        return { previousLists, previousDetail: previousDetail?.description };
       },
+      onSuccess: (dataset) => onDatasetUpdated?.(dataset),
+      onError: (error, { workspace, name, data: { description } }, previous) => {
+        for (const entry of previous?.previousLists ?? []) {
+          queryClient.setQueryData<FilesetListPage>(entry.queryKey, (page) => {
+            const index = page?.data.findIndex((row) => row.name === name) ?? -1;
+            if (!page || index === -1 || page.data[index].description !== description) {
+              return page;
+            }
+            return {
+              ...page,
+              data: page.data.toSpliced(index, 1, {
+                ...page.data[index],
+                description: entry.description,
+              }),
+            };
+          });
+        }
+        const previousDescription = previous?.previousDetail;
+        if (previousDescription !== undefined) {
+          queryClient.setQueryData<FilesetOutput>(
+            getFilesRetrieveFilesetQueryKey(workspace, name),
+            (row) =>
+              row && row.description === description
+                ? { ...row, description: previousDescription }
+                : row
+          );
+        }
+        toast.error(getErrorMessage(error, 'Failed to update dataset description.'));
+      },
+      onSettled: (_dataset, _error, { workspace, name }) =>
+        Promise.all([
+          queryClient.invalidateQueries({ queryKey: getFilesListFilesetsQueryKey(workspace) }),
+          queryClient.invalidateQueries({
+            queryKey: getFilesRetrieveFilesetQueryKey(workspace, name),
+            exact: true,
+          }),
+        ]),
     },
   });
 
-  const error = isEditMode ? updateError : createError;
   const isPending = isEditMode ? isUpdatePending : isCreatePending;
 
   const {
@@ -135,13 +203,17 @@ export const DatasetCreateModal: FC<DatasetCreateModalProps> = ({
     if (!existingDataset) {
       throw new Error('Dataset is required for update');
     }
-    await updateDataset({
-      workspace: existingDataset.workspace,
-      name: existingDataset.name,
-      data: {
-        description: formData.dataset.description,
-      },
-    });
+    try {
+      await updateDataset({
+        workspace: existingDataset.workspace,
+        name: existingDataset.name,
+        data: {
+          description: formData.dataset.description,
+        },
+      });
+    } catch {
+      return;
+    }
     toast.success('Dataset updated successfully');
     resetAndClose();
   };
@@ -182,7 +254,7 @@ export const DatasetCreateModal: FC<DatasetCreateModalProps> = ({
       title={title}
       instruction={instruction}
       submitButtonText={action}
-      errorText={error?.message}
+      errorText={isEditMode ? undefined : createError?.message}
       disabled={formDisabled}
       submitDisabled={formDisabled || !isValid}
       loading={isPending}
