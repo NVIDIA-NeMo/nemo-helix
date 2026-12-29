@@ -424,6 +424,10 @@ class AgentSession(NemoEntity, entity_type="agent_session"):
         min_length=1,
         description="Immutable ID of the AgentDeployment this session belongs to.",
     )
+    agent: str = Field(
+        default="",
+        description="Name of the Agent this session's deployment was created for. Empty when unknown.",
+    )
     status: SessionStatus = Field(
         default=SessionStatus.ACTIVE,
         description="Lifecycle status: active | expired | lost | closed.",

@@ -464,7 +464,6 @@ const AgentDetailContent: FC<AgentDetailContentProps> = ({
             <TracesTab
               workspace={workspace}
               agentName={agentName}
-              deployment={selectedDeployment}
               onImportTraces={() => setImportTracesOpen(true)}
             />
           </TabsContent>

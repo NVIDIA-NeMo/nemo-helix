@@ -141,6 +141,10 @@ class SessionFilter(NemoFilter):
         default=None,
         description="Filter to sessions for this deployment ID.",
     )
+    agent: str | None = Field(
+        default=None,
+        description="Filter to sessions for this agent, across all of its deployments.",
+    )
     status: SessionStatus | None = Field(
         default=None,
         description="Filter to sessions in this lifecycle status.",

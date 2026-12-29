@@ -115,6 +115,7 @@ class TestCreateSession:
         assert body["session_uuid"] == SESSION_UUID
         assert body["name"] == "session-one"
         assert body["deployment_id"] == "deployment-id"
+        assert body["agent"] == "fabric-agent"
         assert body["status"] == "active"
         assert body["created_by"] == OWNER_PRINCIPAL_ID
         mock_entity_client.find_one.assert_awaited_once_with(
@@ -207,6 +208,17 @@ class TestListSessions:
         assert response.status_code == 200
         assert mock_entity_client.list.await_args.kwargs["filter_obj"] == {
             "deployment_id": "deployment-id",
+            "created_by": OWNER_PRINCIPAL_ID,
+        }
+
+    def test_list_filters_by_agent(self, client: TestClient, mock_entity_client: AsyncMock) -> None:
+        mock_entity_client.list.return_value = _list_response(_make_session())
+
+        response = client.get(f"{BASE}?filter[agent]=fabric-agent")
+
+        assert response.status_code == 200
+        assert mock_entity_client.list.await_args.kwargs["filter_obj"] == {
+            "agent": "fabric-agent",
             "created_by": OWNER_PRINCIPAL_ID,
         }
 

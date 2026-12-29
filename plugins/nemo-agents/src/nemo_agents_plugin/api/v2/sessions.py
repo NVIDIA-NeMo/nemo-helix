@@ -77,6 +77,7 @@ async def create_session(
         name=session_name,
         workspace=workspace,
         deployment_id=body.deployment_id,
+        agent=deployment.agent,
     )
 
     try:
@@ -114,7 +115,7 @@ async def list_sessions(
     entity_client: NemoEntitiesClient = Depends(get_entity_client),
     effective_principal_id: str = Depends(get_effective_principal_id),
 ) -> SessionPage:
-    """List the current principal's sessions, optionally filtered by deployment ID."""
+    """List the current principal's sessions, optionally filtered by agent or deployment ID."""
     filter_dict = dict(filter) if isinstance(filter, dict) else filter.model_dump(exclude_none=True)
     if effective_principal_id:
         filter_dict["created_by"] = effective_principal_id
