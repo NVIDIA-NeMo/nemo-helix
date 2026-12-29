@@ -10,7 +10,13 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 
-def run(proxy_url: str, allowed_workspace: str, denied_workspace: str, creator: str) -> None:
+def run(
+    proxy_url: str,
+    allowed_workspace: str,
+    denied_workspace: str,
+    creator: str,
+    secret_name: str,
+) -> None:
     deadline = time.monotonic() + 90
     while True:
         try:
@@ -25,7 +31,9 @@ def run(proxy_url: str, allowed_workspace: str, denied_workspace: str, creator: 
     # Use ordinary HTTP, without a token provider, subject-token reads, or SDK.
     with urlopen(f"{proxy_url}/apis/auth/authenticate", timeout=30) as response:
         identity = json.load(response)
-    assert (identity.get("on_behalf_of") or identity["principal"]) == creator, identity
+    assert identity["token_kind"] == "workload_access_token", identity
+    assert identity["principal"] != creator, identity
+    assert identity["on_behalf_of"] == creator, identity
 
     with urlopen(f"{proxy_url}/apis/entities/v2/workspaces/{allowed_workspace}", timeout=30) as response:
         workspace = json.load(response)
@@ -45,7 +53,22 @@ def run(proxy_url: str, allowed_workspace: str, denied_workspace: str, creator: 
             raise AssertionError(f"Unbound workspace access succeeded: {response.status}")
     except HTTPError as exc:
         assert exc.code == 403, f"Expected RBAC denial, received {exc.code}: {exc.read()!r}"
-    print("Managed proxy preserves creator identity, workspace RBAC, and header isolation")
+    secret_path = f"secrets/{secret_name}"
+    allowed_secret_url = f"{proxy_url}/apis/secrets/v2/workspaces/{allowed_workspace}/{secret_path}"
+    denied_secret_url = f"{proxy_url}/apis/secrets/v2/workspaces/{denied_workspace}/{secret_path}"
+    with urlopen(allowed_secret_url, timeout=30) as response:
+        secret = json.load(response)
+        assert secret["name"] == secret_name, secret
+        assert secret["workspace"] == allowed_workspace, secret
+        assert "value" not in secret
+
+    for url in (denied_secret_url, f"{allowed_secret_url}/access"):
+        try:
+            with urlopen(url, timeout=30):
+                raise AssertionError(f"Unexpected access to {url}")
+        except HTTPError as exc:
+            assert exc.code == 403, f"Expected Secret access denial for {url}, received {exc.code}"
+    print("Managed proxy preserves creator identity and workspace permissions")
 
 
 if __name__ == "__main__":
