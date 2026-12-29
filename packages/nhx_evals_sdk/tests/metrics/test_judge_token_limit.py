@@ -22,7 +22,7 @@ from nhx_evals_sdk.values.params import InferenceParams
 from nhx_evals_sdk.values.scores import RangeScore, RegexScoreParser
 
 Judge = LLMJudgeMetric | TunableRagEvaluatorMetric
-Limits = dict[str, int]
+Limits = dict[str, Any]
 
 _ROW = {"inputs": {"instruction": "q"}, "reference": {"answer": "a"}}
 _MAX_TOKENS_UNSUPPORTED = "'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead."
@@ -61,7 +61,7 @@ def _connect(judge: Judge, reject: Callable[[Limits], ClientInferenceError | Non
     sent: list[Limits] = []
 
     async def infer(model: Model, request: dict, max_retries: int | None, **kwargs: Any) -> dict:
-        limits = {key: request[key] for key in ("max_tokens", "max_completion_tokens") if key in request}
+        limits = {key: request[key] for key in ("max_tokens", "max_completion_tokens", "extra_body") if key in request}
         sent.append(limits)
         error = reject(limits)
         if error is not None:
@@ -166,7 +166,7 @@ async def test_limit_in_extra_body_replaces_the_default(make_judge: Callable[...
     sent = _connect(judge, lambda limits: None)
     assert await _score(judge) == 1
     # No top-level limit is added, so the endpoint gets only the one from ``extra_body``.
-    assert sent == [{}]
+    assert sent == [{"extra_body": {field: 8_192}}]
 
 
 @pytest.mark.parametrize("field", ["max_tokens", "max_completion_tokens"])
@@ -176,7 +176,7 @@ async def test_limit_in_extra_body_replaces_a_top_level_limit(make_judge: Callab
     judge = make_judge(InferenceParams.model_validate({"max_tokens": 100, "extra_body": {field: 8_192}}))
     sent = _connect(judge, lambda limits: None)
     assert await _score(judge) == 1
-    assert sent == [{}]
+    assert sent == [{"extra_body": {field: 8_192}}]
 
 
 @pytest.mark.parametrize("field", ["max_tokens", "max_completion_tokens"])
