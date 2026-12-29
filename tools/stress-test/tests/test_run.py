@@ -459,11 +459,10 @@ def test_unconfirmed_or_unknown_deletion_status_blocks_the_marker(
     name = "stress-exit-01-1"
     cluster = FakeCluster()
     cluster.jobs_state[name] = status
-    if status_history:
-        write_json(
-            record_path(tmp_path, step.id, name),
-            {"job_name": name, "submit": "accepted", "status_history": status_history, "terminal": True},
-        )
+    write_json(
+        record_path(tmp_path, step.id, name),
+        {"job_name": name, "submit": "accepted", "status_history": status_history, "terminal": True},
+    )
     assert _run(tmp_path, _sweep(step), cluster, None, budget=10) == 1
     assert not marker_path(tmp_path, step.id).is_file()
 
@@ -920,3 +919,79 @@ def test_active_barrier_has_to_finish_release_upload_before_deadline(tmp_path: P
     else:
         assert release()["released"] is False
         assert "barrier/gate/release" not in cluster.files
+
+
+def _fake_api_job(name: str, status: str, run_key: str) -> object:
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        name=name,
+        source="stress-test",
+        status=SimpleNamespace(value=status),
+        platform_spec=SimpleNamespace(
+            steps=[SimpleNamespace(environment=[SimpleNamespace(name="STRESS_RUN_KEY", value=run_key)])]
+        ),
+    )
+
+
+def test_helix_jobs_retries_when_page_one_shrinks_before_page_two() -> None:
+    from types import SimpleNamespace
+
+    from helix import HelixCluster
+
+    class _ShrinkingJobsClient:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def list_jobs(self, *, workspace: str, query_params: dict[str, object]) -> object:
+            self.calls += 1
+            if self.calls == 1:
+                pages = [
+                    SimpleNamespace(
+                        items=[_fake_api_job("stress-exit-01-2", "deletion_pending", "run-1")],
+                        metadata={"total_results": 2},
+                    ),
+                    SimpleNamespace(items=[], metadata={"total_results": 1}),
+                ]
+            else:
+                pages = [
+                    SimpleNamespace(
+                        items=[_fake_api_job("stress-exit-01-1", "running", "run-1")],
+                        metadata={"total_results": 1},
+                    ),
+                ]
+            return SimpleNamespace(pages=lambda: iter(pages))
+
+    cluster = object.__new__(HelixCluster)
+    cluster.workspace = "space"
+    cluster.run_key = "run-1"
+    cluster._jobs = _ShrinkingJobsClient()  # ty: ignore[invalid-assignment]
+
+    listed = cluster.jobs("stress-")
+    assert listed == [JobView(name="stress-exit-01-1", status="running")]
+    assert cluster._jobs.calls == 2  # type: ignore[attr-defined]
+
+
+def test_helix_jobs_raises_when_listing_keeps_shrinking() -> None:
+    from types import SimpleNamespace
+
+    from helix import ContextError, HelixCluster
+
+    class _AlwaysShrinkingJobsClient:
+        def list_jobs(self, *, workspace: str, query_params: dict[str, object]) -> object:
+            pages = [
+                SimpleNamespace(
+                    items=[_fake_api_job("stress-exit-01-2", "deletion_pending", "run-1")],
+                    metadata={"total_results": 2},
+                ),
+                SimpleNamespace(items=[], metadata={"total_results": 1}),
+            ]
+            return SimpleNamespace(pages=lambda: iter(pages))
+
+    cluster = object.__new__(HelixCluster)
+    cluster.workspace = "space"
+    cluster.run_key = "run-1"
+    cluster._jobs = _AlwaysShrinkingJobsClient()  # ty: ignore[invalid-assignment]
+
+    with pytest.raises(ContextError, match="shrank during pagination"):
+        cluster.jobs("stress-")
