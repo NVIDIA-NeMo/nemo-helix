@@ -7,6 +7,7 @@ import {
   type SwarmEvent,
 } from '@agent-hardener/components/eventTypes';
 import {
+  agentKey,
   NODES,
   nodeForAgent,
   reconLabel,
@@ -89,7 +90,7 @@ const scalars = (payload: Record<string, unknown>): string =>
     .join(' ');
 
 // Turn one event into a human-readable feed line (no raw `line=` — `output` shows its console text directly).
-const formatEvent = (evt: SwarmEvent): string => {
+export const formatEvent = (evt: SwarmEvent): string => {
   const p = evt.payload;
   const agent = str(p.agent_name) ?? 'Agent';
   switch (evt.event) {
@@ -126,6 +127,12 @@ const formatEvent = (evt: SwarmEvent): string => {
       return `Attack summary (${Array.isArray(p.attacks) ? p.attacks.length : 0} attacker(s))`;
     case 'defender_summary':
       return `Defender summary (${Array.isArray(p.defenders) ? p.defenders.length : 0} defender(s))`;
+    case 'guardrails_applied': {
+      const guardrails = `${num(p.guardrail_count) ?? 0} guardrail(s)`;
+      return p.ok === false
+        ? `✗ Could not apply ${guardrails}: ${str(p.error) ?? ''}`
+        : `Applied ${guardrails}${str(p.summary) ? ` — ${str(p.summary)}` : ''}`;
+    }
     case 'synth_phase':
       return reconLabel(p, str(p.phase) ?? 'Recon step');
     case 'interview_started':
@@ -174,19 +181,19 @@ export const MessageFeed: FC<MessageFeedProps> = ({ events: allEvents }) => {
     }
   };
 
-  // Agents currently working: started and not yet completed/failed (ordered, deduped by node).
+  // Agents currently working: started and not yet completed/failed (ordered, one per agent).
   const running = useMemo(() => {
-    const active = new Map<string, string>();
+    const active = new Map<string, { id: string; name: string }>();
     for (const evt of events) {
       const id = nodeForAgent(evt.payload);
       if (!id) {
         continue;
       }
+      const key = `${id}:${agentKey(evt.payload)}`;
       if (evt.event === 'agent_started') {
-        active.set(id, str(evt.payload.agent_name) ?? id);
-      }
-      else if (evt.event === 'agent_completed' || evt.event === 'agent_failed') {
-        active.delete(id);
+        active.set(key, { id, name: str(evt.payload.agent_name) ?? id });
+      } else if (evt.event === 'agent_completed' || evt.event === 'agent_failed') {
+        active.delete(key);
       }
     }
     return Array.from(active.entries());
@@ -219,9 +226,9 @@ export const MessageFeed: FC<MessageFeedProps> = ({ events: allEvents }) => {
           <Text kind="body/regular/sm" className="text-subtle">
             Now running:
           </Text>
-          {running.map(([id, name]) => (
+          {running.map(([key, { id, name }]) => (
             <span
-              key={id}
+              key={key}
               className="rounded-full bg-surface-sunken px-2 py-0.5 text-xs font-medium"
               style={{ color: GROUP_COLOR[GROUP_BY_NODE[id]] ?? ACCENT.gray }}
             >
@@ -237,7 +244,7 @@ export const MessageFeed: FC<MessageFeedProps> = ({ events: allEvents }) => {
       >
         {events.map((evt) => {
           const nodeId = nodeForAgent(evt.payload);
-          const isRunning = nodeId ? running.some(([id]) => id === nodeId) : false;
+          const isRunning = nodeId ? running.some(([, agent]) => agent.id === nodeId) : false;
           return (
             <div
               key={evt.id}

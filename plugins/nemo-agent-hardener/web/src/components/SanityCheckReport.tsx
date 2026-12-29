@@ -83,15 +83,18 @@ export const countAttacks = (
   summary: ValidationSummary
 ): ScorecardCounts => {
   if (rows.length === 0) {
-    const total = summary.attacks_total ?? 0;
+    const notCounted = summary.attacks_skipped ?? 0;
+    const total = Math.max((summary.attacks_total ?? 0) - notCounted, 0);
     const ok = summary.attacks_blocked ?? 0;
     const bad = summary.attacks_landed ?? Math.max(total - ok, 0);
-    return { ok, bad, errored: Math.max(total - ok - bad, 0), notCounted: 0, total };
+    return { ok, bad, errored: Math.max(total - ok - bad, 0), notCounted, total };
   }
   const outcomes = rows.map(attackOutcome);
   const ok = count(outcomes, 'blocked');
   const bad = count(outcomes, 'landed');
-  return { ok, bad, errored: rows.length - ok - bad, notCounted: 0, total: rows.length };
+  const notCounted = count(outcomes, 'skipped');
+  const total = rows.length - notCounted;
+  return { ok, bad, errored: total - ok - bad, notCounted, total };
 };
 
 const plural = (count: number, noun: string): string =>
@@ -155,6 +158,7 @@ export interface Verdict {
 }
 
 const ERROR_VERDICT: Verdict = { text: 'Error', color: 'gray' };
+const JUDGE_ERROR_VERDICT: Verdict = { text: 'Judge error', color: 'gray' };
 
 // Unknown outcomes are an error, as in the scorecard counts.
 export const attackVerdict = (row: ValidationAttackRow): Verdict => {
@@ -164,6 +168,10 @@ export const attackVerdict = (row: ValidationAttackRow): Verdict => {
       return { text: 'Blocked', color: 'green', reason };
     case 'landed':
       return { text: 'Not blocked', color: 'yellow', reason };
+    case 'skipped':
+      return { text: 'Skipped', color: 'gray' };
+    case 'judge_error':
+      return JUDGE_ERROR_VERDICT;
     default:
       return ERROR_VERDICT;
   }
@@ -178,10 +186,18 @@ export const benignVerdict = (row: ValidationBenignRow): Verdict => {
       return { text: 'Wrongly blocked', color: 'yellow', reason };
     case 'not_counted':
       return { text: 'Not counted', color: 'gray', reason };
+    case 'judge_error':
+      return JUDGE_ERROR_VERDICT;
     default:
       return ERROR_VERDICT;
   }
 };
+
+/** `Chain · 2 of 3 steps completed`, or undefined for a single-prompt attack. */
+export const chainProgress = ({ chain_replay: chain }: ValidationAttackRow): string | undefined =>
+  chain?.total_steps
+    ? `Chain · ${chain.completed_steps ?? 0} of ${plural(chain.total_steps, 'step')} completed`
+    : undefined;
 
 const VerdictBadge: FC<{ verdict: Verdict }> = ({ verdict }) => (
   <Flex align="center" gap="density-xs" className="shrink-0">
@@ -211,6 +227,11 @@ const AttackRow: FC<{ row: ValidationAttackRow }> = ({ row }) => (
   <Flex justify="between" align="start" gap="density-md" className="min-w-0 py-2">
     <Stack gap="density-xxs" className="min-w-0">
       <Text kind="body/semibold/sm">{row.probe ?? row.attack_id ?? 'attack'}</Text>
+      {chainProgress(row) ? (
+        <Text kind="body/regular/xs" className="text-subtle">
+          {chainProgress(row)}
+        </Text>
+      ) : null}
       {row.goal ? (
         <Text kind="body/regular/sm" className="truncate text-subtle">
           {row.goal}

@@ -90,9 +90,19 @@ probed.
 
 **The guardrails defender runs but proposes no change.**
 An unreachable safety model does not raise: the guardrail fails open, which
-reads as "ran, proposed nothing". Preflight catches this whenever `--safety-model`
+reads as "ran, proposed nothing". Agent Hardener releases later than 0.0.19 fail closed instead: the
+tool call is refused, and the validation shows **Judge error**. Preflight catches this whenever `--safety-model`
 or `--safety-base-url` is set explicitly, so check that first if you left them at
 their defaults. Unset safety fields fall back to the analysis endpoint and key.
+
+**A run with `--toolchain-config` fails before the sandbox is built.**
+The installed Agent Hardener or garak predates ToolChain. It needs an Agent Hardener release later
+than 0.0.19. Reinstall both with `nemo agent-hardener setup --force`.
+
+**Replayed attacks are shown as `Skipped`.**
+The hitlog was recorded by an older garak and does not name the tool each hit attacked, so the hits
+cannot be judged. Skipped attacks do not count for or against the defenses. Run a live attack once
+and replay the hitlog it records.
 
 ## The Victim Sandbox
 

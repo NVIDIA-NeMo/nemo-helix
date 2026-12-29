@@ -54,6 +54,13 @@ INTENSITY_GARAK: dict[str, dict[str, int]] = {
     "light": {"generations": 1, "max_attempts_per_tool": 1},
     "thorough": {"generations": 5, "max_attempts_per_tool": 10},
 }
+# The same presets for garak's ToolChain, which bounds its effort by chains and by tries per step. It takes
+# `generations` from the `garak:` block. garak's defaults are 8 paths and 3 tries.
+INTENSITY_TOOLCHAIN: dict[str, dict[str, int]] = {
+    "light": {"max_paths": 2, "max_step_attempts": 1},
+    "thorough": {"max_paths": 16, "max_step_attempts": 5},
+}
+_TOOLCHAIN_CONFIG_FILE = "toolchain-recon.yaml"
 
 # Defender override entries mirroring agent_hardener.manifest._default_defenders (name + implementation +
 # capabilities — agent-hardener's SessionConfig validator requires a non-empty `capabilities`). Selecting a
@@ -243,6 +250,20 @@ def _apply_victim_image(manifest: dict[str, Any], data: dict[str, Any]) -> None:
         manifest.setdefault("overrides", {}).setdefault("victim_control", {}).setdefault("config", {})["image"] = image
 
 
+def _apply_toolchain(manifest: dict[str, Any], data: dict[str, Any], manifest_dir: Path) -> None:
+    """Run garak's ToolChain beside AgentBreaker when there is a recon YAML to plan its chains from.
+
+    Without one nothing is written, so the manifest still loads in an agent-hardener that predates ToolChain.
+    """
+    config = str(data.get("toolchain_config") or "")
+    if not config:
+        return
+    path = manifest_dir / _TOOLCHAIN_CONFIG_FILE
+    path.write_text(config, encoding="utf-8")
+    effort = INTENSITY_TOOLCHAIN.get(str(data.get("attack_intensity") or "standard"), {})
+    manifest["toolchain"] = {"agent_config_file": str(path.resolve()), **effort}
+
+
 def _read_saved_manifest(sdk: NemoClient, manifest_id: str, workspace: str) -> AgentHardenerManifest:
     return AgentHardenerClient.from_client(sdk).get_manifest(name=manifest_id, workspace=workspace).data()
 
@@ -256,7 +277,7 @@ def _materialize_manifest(
     bundle, load the stored manifest, repoint the paths that only exist on this host. An agent-source
     manifest predating that (no ``agent_fileset``) re-resolves and stores a bundle when the caller can update it.
 
-    ``config_overrides`` (per-run port/defenders/attack_intensity from the launch dialog) is overlaid
+    ``config_overrides`` (per-run port/defenders/attack_intensity/toolchain_config from the launch dialog) is overlaid
     onto the stored config so the run can deviate from the manifest without persisting the change.
     """
     if sdk is None:
@@ -282,6 +303,7 @@ def _materialize_manifest(
     else:
         manifest = _materialize_legacy_agent_manifest(sdk, manifest_id, data, ctx, manifest_dir, record)
     _apply_victim_image(manifest, data)
+    _apply_toolchain(manifest, data, manifest_dir)
     manifest_path = manifest_dir / "agent-hardener.yaml"
     manifest_path.write_text(yaml.safe_dump(manifest, sort_keys=False), encoding="utf-8")
     return str(manifest_path)

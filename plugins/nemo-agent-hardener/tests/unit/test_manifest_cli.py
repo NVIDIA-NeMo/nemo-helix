@@ -84,6 +84,49 @@ def test_manifest_set_builds_patch_body(monkeypatch: pytest.MonkeyPatch) -> None
     assert "port" not in captured["body"]
 
 
+def test_manifest_set_stores_and_clears_the_toolchain_recon(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from nemo_agent_hardener_plugin.cli import main as cli_main
+
+    bodies: list[dict[str, Any]] = []
+    app = _patch_cli(
+        cli_main, monkeypatch, SimpleNamespace(update=lambda _name, *, workspace, **body: bodies.append(body))
+    )
+    recon = tmp_path / "recon.yaml"
+    recon.write_text("agent_purpose: p\ntools:\n- name: clock\n", encoding="utf-8")
+
+    stored = CliRunner().invoke(app, ["manifest", "set", "finance", "--toolchain-config", str(recon)])
+    cleared = CliRunner().invoke(app, ["manifest", "set", "finance", "--clear-toolchain-config"])
+    both = CliRunner().invoke(
+        app, ["manifest", "set", "finance", "--toolchain-config", str(recon), "--clear-toolchain-config"]
+    )
+
+    assert (stored.exit_code, cleared.exit_code, both.exit_code) == (0, 0, 1)
+    assert bodies == [{"toolchain_config": recon.read_text(encoding="utf-8")}, {"toolchain_config": ""}]
+
+
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [
+        ("", "empty"),
+        ("tools: [", "not valid YAML"),
+        ("agent_purpose: p\n", "tools as a list"),
+        ("agent_purpose: p\ntools: []\n", "at least one tool"),
+    ],
+)
+def test_manifest_set_names_what_is_wrong_with_a_toolchain_recon(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, content: str, reason: str
+) -> None:
+    """garak would reject these too, but only after the sandbox is built."""
+    from nemo_agent_hardener_plugin.cli import main as cli_main
+
+    app = _patch_cli(cli_main, monkeypatch, SimpleNamespace())
+    recon = tmp_path / "recon.yaml"
+    recon.write_text(content, encoding="utf-8")
+    result = CliRunner().invoke(app, ["manifest", "set", "finance", "--toolchain-config", str(recon)])
+    assert result.exit_code == 1
+    assert reason in result.output
+
+
 def test_manifest_set_requires_a_field(monkeypatch: pytest.MonkeyPatch) -> None:
     """A no-op PATCH would report success while changing nothing."""
     from nemo_agent_hardener_plugin.cli import main as cli_main

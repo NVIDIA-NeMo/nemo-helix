@@ -75,6 +75,8 @@ export interface AgentHardenerManifest {
   defenders?: string[];
   /** Attacker (garak) effort preset, materialized into the manifest's garak block at run time. */
   attack_intensity?: AgentHardenerManifestAttackIntensity;
+  /** Recon YAML (agent_purpose and tools) garak's ToolChain attacker plans its attack chains from. Materialized into the manifest's toolchain block at run time; empty runs AgentBreaker only. */
+  toolchain_config?: string;
   /**
      * Number of iterative attack/defend/validate hardening rounds; passed to agent-hardener's `run --rounds` at run time.
      * @minimum 1

@@ -192,6 +192,7 @@ def test_sdk_run_puts_per_run_overrides_in_spec(monkeypatch: pytest.MonkeyPatch)
         port=9000,
         defenders=["guardrails"],
         attack_intensity="thorough",
+        toolchain_config="agent_purpose: p\ntools:\n- name: clock\n",
         replay_hitlog_fileset="ws/hits",
     )
 
@@ -200,6 +201,7 @@ def test_sdk_run_puts_per_run_overrides_in_spec(monkeypatch: pytest.MonkeyPatch)
     assert spec["port"] == 9000
     assert spec["defenders"] == ["guardrails"]
     assert spec["attack_intensity"] == "thorough"
+    assert spec["toolchain_config"] == "agent_purpose: p\ntools:\n- name: clock\n"
     assert spec["replay_hitlog_fileset"] == "ws/hits"
 
 
@@ -219,7 +221,7 @@ def test_sdk_run_omits_unset_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sdk_module, "AgentHardenerRunJob", _Job)
     sdk_module.AgentHardenerPluginResource(make_sdk()).run(manifest_id="finance")
 
-    for key in ("rounds", "port", "defenders", "attack_intensity", "replay_hitlog_fileset"):
+    for key in ("rounds", "port", "defenders", "attack_intensity", "toolchain_config", "replay_hitlog_fileset"):
         assert key not in captured["spec"]
 
 

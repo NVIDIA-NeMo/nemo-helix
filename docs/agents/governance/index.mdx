@@ -44,7 +44,7 @@ running deployment is never touched.
 
 | Group | What it does |
 |-------|--------------|
-| Attackers | Probe the agent with a garak `agent_breaker` swarm: prompt injection, indirect injection through tool output, and jailbreaks |
+| Attackers | Probe the agent with a garak `agent_breaker` swarm: prompt injection, indirect injection through tool output, and jailbreaks. Given a [recon file](/documentation/agents/governance/run-a-war-game#agents-governance-toolchain), garak's ToolChain attacker runs beside it and chains the agent's tools into multi-step attacks |
 | Defenders | Generate fixes for what got through. The guardrails defender writes pre-tool verifier middleware into the agent's workflow. The OpenShell policy defender writes a sandbox policy covering network egress, filesystem access, process identity, seccomp and Landlock |
 | Validators | Score the fixes. The attacker validator replays every original attack against the hardened agent, and the benign validator runs the benign suite |
 

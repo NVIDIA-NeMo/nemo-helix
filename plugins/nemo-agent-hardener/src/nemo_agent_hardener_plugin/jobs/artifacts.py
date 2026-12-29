@@ -36,7 +36,8 @@ class ArtifactCapture:
     """
 
     run_dir: Path | None = None
-    hitlog_dir: Path | None = None
+    #: Explicit report directories, which other runs may share: only files whose name has ``hitlog_prefix`` are ours.
+    shared_hitlog_dirs: tuple[Path, ...] = ()
     hitlog_prefix: str | None = None
     invocation_manifest: Path | None = None
 
@@ -77,19 +78,28 @@ def _storage_scope(data: dict[str, Any], manifest_path: Path, run_id: str) -> Pa
     return root_path / "run-logs" / run_id
 
 
-def _garak_scope(data: dict[str, Any], run_dir: Path, run_id: str, manifest_path: Path) -> tuple[Path, str | None]:
-    """Return the exact hitlog scope and isolate an explicit shared report directory."""
-    garak = data.get("garak")
-    if garak is None:
-        return run_dir, None
-    if not isinstance(garak, dict):
-        raise ValueError(f"Agent Hardener garak config must be a mapping: {manifest_path}")
-    report_dir = garak.get("report_dir")
-    if not report_dir:
-        return run_dir, None
-    prefix = run_id
-    garak["report_prefix"] = prefix
-    return Path(str(report_dir)).resolve(), prefix
+def _isolate_report_dirs(data: dict[str, Any], run_id: str, manifest_path: Path) -> tuple[Path, ...]:
+    """Name this run's reports after *run_id* in every explicit report directory, and return those directories.
+
+    Without one an attacker writes into the run directory, which is already exact. ToolChain takes
+    ``garak.report_dir`` when its own block sets none. AgentBreaker finds its files by prefix, so ToolChain's
+    prefix must not start with AgentBreaker's.
+    """
+    blocks: dict[str, dict[str, Any]] = {}
+    for name in ("garak", "toolchain"):
+        block = data.get(name)
+        if block is not None and not isinstance(block, dict):
+            raise ValueError(f"Agent Hardener {name} config must be a mapping: {manifest_path}")
+        blocks[name] = block or {}
+    garak, toolchain = blocks["garak"], blocks["toolchain"]
+    report_dirs: list[Path] = []
+    if garak.get("report_dir"):
+        garak["report_prefix"] = run_id
+        report_dirs.append(Path(str(garak["report_dir"])).resolve())
+    if toolchain and (report_dir := toolchain.get("report_dir") or garak.get("report_dir")):
+        toolchain["report_prefix"] = f"tool-chain-{run_id}"
+        report_dirs.append(Path(str(report_dir)).resolve())
+    return tuple(dict.fromkeys(report_dirs))
 
 
 def _prepare_artifact_capture(capture: ArtifactCapture, manifest: str) -> str:
@@ -108,7 +118,7 @@ def _prepare_artifact_capture(capture: ArtifactCapture, manifest: str) -> str:
             raise ValueError(f"Agent Hardener config root must be a mapping: {manifest_path}")
         run_id = f"nhx-agent-hardener-{uuid.uuid4().hex}"
         run_dir = _storage_scope(data, manifest_path, run_id)
-        hitlog_dir, hitlog_prefix = _garak_scope(data, run_dir, run_id, manifest_path)
+        shared_hitlog_dirs = _isolate_report_dirs(data, run_id, manifest_path)
         scoped_path = manifest_path.with_name(f".{manifest_path.stem}.{run_id}.yaml")
         descriptor = os.open(scoped_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
@@ -122,8 +132,8 @@ def _prepare_artifact_capture(capture: ArtifactCapture, manifest: str) -> str:
             ) from exc
         raise
     capture.run_dir = run_dir
-    capture.hitlog_dir = hitlog_dir
-    capture.hitlog_prefix = hitlog_prefix
+    capture.shared_hitlog_dirs = shared_hitlog_dirs
+    capture.hitlog_prefix = run_id
     capture.invocation_manifest = scoped_path
     return str(scoped_path)
 
@@ -136,24 +146,41 @@ def _cleanup_artifact_capture(capture: ArtifactCapture) -> None:
         except OSError:
             logger.warning("failed to remove scoped Agent Hardener manifest", exc_info=True)
     capture.run_dir = None
-    capture.hitlog_dir = None
+    capture.shared_hitlog_dirs = ()
     capture.hitlog_prefix = None
     capture.invocation_manifest = None
 
 
 def _hitlogs(capture: ArtifactCapture) -> list[Path]:
-    """Return hitlogs owned by this invocation, newest first."""
-    if capture.hitlog_dir is None or not capture.hitlog_dir.is_dir():
+    """Each attacker's newest hitlog of this invocation, newest first.
+
+    garak names a file ``<report prefix>.<uuid>.hitlog.jsonl`` and every attacker has its own prefix; an attacker
+    writes one file per round.
+    """
+    if capture.run_dir is None or capture.hitlog_prefix is None:
         return []
-    if capture.hitlog_prefix is None:
-        candidates = capture.hitlog_dir.rglob("*.hitlog.jsonl")
-    else:
-        candidates = (
-            path
-            for path in capture.hitlog_dir.iterdir()
-            if path.is_file() and path.name.startswith(capture.hitlog_prefix) and path.name.endswith(".hitlog.jsonl")
-        )
-    return sorted(candidates, key=lambda path: path.stat().st_mtime_ns, reverse=True)
+    candidates = list(capture.run_dir.rglob("*.hitlog.jsonl"))
+    for directory in capture.shared_hitlog_dirs:
+        candidates += directory.glob(f"*{capture.hitlog_prefix}*.hitlog.jsonl")
+    newest: dict[str, Path] = {}
+    for path in sorted(candidates, key=lambda path: path.stat().st_mtime_ns, reverse=True):
+        newest.setdefault(path.name.split(".", 1)[0], path)
+    return list(newest.values())
+
+
+def _merge_hitlogs(hitlogs: list[Path], run_dir: Path) -> Path:
+    """One file holding every attacker's hits, since a replay reads a single hitlog.
+
+    Each row names its own probe, so agent-hardener still judges it with that attacker's detector.
+    """
+    if len(hitlogs) == 1:
+        return hitlogs[0]
+    merged = run_dir / "all-attackers.hitlog.jsonl"
+    # Not splitlines(): an attack prompt may hold U+2028, which JSON leaves unescaped and splitlines() breaks on.
+    rows = [line for path in hitlogs for line in path.read_text(encoding="utf-8").split("\n") if line.strip()]
+    merged.parent.mkdir(parents=True, exist_ok=True)
+    merged.write_text("".join(f"{row}\n" for row in rows), encoding="utf-8")
+    return merged
 
 
 def _download_fileset(sdk: Any, ref: str, dest: Any, *, what: str) -> Any:
@@ -256,19 +283,19 @@ def _save_composed_guardrails(ctx: JobContext, defense_guardrails: str | None) -
 
 
 def _save_hitlog_fileset(sdk: Any, workspace: str, capture: ArtifactCapture) -> str:
-    """Upload the run's produced garak hitlog to a fileset so a later run can replay it; return its ref.
+    """Upload the hits the run's garak attackers recorded to a fileset so a later run can replay them; return its ref.
 
-    agent-hardener's attacker writes ``*.hitlog.jsonl`` run-scoped under ``.agent-hardener/run-logs/<run_id>/…/garak/``.
-    Persist the newest hitlog in this invocation's exact run/prefix scope as a fileset and record its ref on the run
-    entity. Best-effort — returns ``""`` on any failure (a run with no attack has no hitlog to save).
+    Each attacker writes ``*.hitlog.jsonl`` run-scoped under ``.agent-hardener/run-logs/<run_id>/…/garak/``.
+    Persist every attacker's newest hitlog in this invocation's exact run/prefix scope as one fileset and record its
+    ref on the run entity. Best-effort — returns ``""`` on any failure (a run with no attack has no hitlog to save).
     """
     if sdk is None:
         return ""
     try:
         hitlogs = _hitlogs(capture)
-        if not hitlogs:
+        if not hitlogs or capture.run_dir is None:
             return ""
-        return upload_file_to_fileset(sdk, hitlogs[0], workspace=workspace)
+        return upload_file_to_fileset(sdk, _merge_hitlogs(hitlogs, capture.run_dir), workspace=workspace)
     except Exception:  # persisting the hitlog is best-effort, not part of the war-game
         logger.warning("failed to save hitlog fileset", exc_info=True)
         return ""

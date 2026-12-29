@@ -13,6 +13,7 @@ import functools
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
+from pathlib import Path
 from typing import ParamSpec, TypeVar, get_args
 
 import httpx
@@ -32,13 +33,14 @@ from nemo_agent_hardener_plugin.model_config import (
 )
 from nemo_agent_hardener_plugin.sdk import AgentHardenerPluginResource
 from nemo_helix_ext.cli.core.waiters import wait_for_platform_job
-from nemo_helix_plugin.agent_hardener.types import JsonMap, JsonValue
+from nemo_helix_plugin.agent_hardener.types import JsonMap, JsonValue, ToolChainConfig
 from nemo_helix_plugin.cli_error_handling import REMOTE_ERROR_EXIT_CODE, handle_errors
 from nemo_helix_plugin.cli_errors import print_http_request_error, print_http_status_error
 from nemo_helix_plugin.client.adapter import SyncHelixClient, client_from_platform
 from nemo_helix_plugin.client.errors import NemoClientError
 from nemo_helix_plugin.jobs.client import JobsClient
 from nemo_helix_plugin.jobs.schemas import HelixJobStatus
+from pydantic import TypeAdapter, ValidationError
 
 # The entity's own Literal is the single source of truth for the valid presets.
 ATTACK_INTENSITIES: tuple[str, ...] = get_args(AgentHardenerManifest.model_fields["attack_intensity"].annotation)
@@ -216,6 +218,23 @@ def validated_intensity(value: str | None) -> str | None:
         typer.secho(f"Error: --attack-intensity must be one of {choices}; got {value!r}.", fg="red")
         raise typer.Exit(code=1)
     return value
+
+
+def read_toolchain_config(path: Path | None) -> str | None:
+    """The recon YAML in *path*, checked here so a bad file is named before anything is submitted."""
+    if path is None:
+        return None
+    try:
+        text = path.read_text(encoding="utf-8")
+        if not text.strip():
+            raise ValueError("the file is empty")
+        return TypeAdapter(ToolChainConfig).validate_python(text)
+    except ValidationError as exc:
+        reason = exc.errors()[0]["msg"].removeprefix("Value error, ")
+    except (OSError, ValueError) as exc:
+        reason = str(exc)
+    typer.secho(f"Error: cannot use --toolchain-config {path}: {reason}.", fg="red")
+    raise typer.Exit(code=1)
 
 
 def models_from_flags(

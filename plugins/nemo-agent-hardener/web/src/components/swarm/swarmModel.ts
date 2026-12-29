@@ -158,6 +158,10 @@ export const nodeForAgent = (payload: Record<string, unknown>): string | undefin
   }
 };
 
+// Tells apart agents that share a node: AgentBreaker and ToolChain both run on `attacker`.
+export const agentKey = (payload: Record<string, unknown>): string =>
+  asString(payload.agent_id) ?? asString(payload.agent_name) ?? '';
+
 // One agent-activity line (from the agent lifecycle events), shown in the node's Activity log.
 export interface LogEntry {
   ts?: number;
@@ -209,8 +213,34 @@ export const deriveSwarmState = (events: SwarmEvent[]): SwarmState => {
   let round = 0;
   let finalPass = false;
 
+  // Agents working on each node, and nodes where one of them failed. A node shared by several agents is done only
+  // when the last one finishes, and one agent's success does not hide another's failure.
+  const active: Record<string, Set<string>> = {};
+  const failed = new Set<string>();
+
   const setGroup = (ids: string[] | undefined, status: NodeStatus) =>
-    ids?.forEach((id) => (statuses[id] = status));
+    ids?.forEach((id) => {
+      statuses[id] = status;
+      delete active[id];
+      failed.delete(id);
+    });
+  const startAgent = (id: string, payload: Record<string, unknown>) => {
+    const agents = (active[id] ??= new Set());
+    if (agents.size === 0) {
+      failed.delete(id);
+    }
+    agents.add(agentKey(payload));
+    statuses[id] = 'running';
+  };
+  const finishAgent = (id: string, payload: Record<string, unknown>, ok: boolean) => {
+    active[id]?.delete(agentKey(payload));
+    if (!ok) {
+      failed.add(id);
+    }
+    if (!active[id]?.size) {
+      statuses[id] = failed.has(id) ? 'failed' : 'success';
+    }
+  };
   const pushLog = (id: string, entry: LogEntry) => (nodeLogs[id] ??= []).push(entry);
   const pushExchange = (id: string, ex: Exchange) => (nodeExchanges[id] ??= []).push(ex);
   const pushLlmCall = (id: string, call: LlmCall) => (nodeLlmCalls[id] ??= []).push(call);
@@ -231,7 +261,7 @@ export const deriveSwarmState = (events: SwarmEvent[]): SwarmState => {
       case 'agent_started': {
         const id = nodeForAgent(payload);
         if (id) {
-          statuses[id] = 'running';
+          startAgent(id, payload);
           pushLog(id, {
             ts: ev.ts,
             label: 'started',
@@ -252,7 +282,7 @@ export const deriveSwarmState = (events: SwarmEvent[]): SwarmState => {
       case 'agent_completed': {
         const id = nodeForAgent(payload);
         if (id) {
-          statuses[id] = payload.ok === false ? 'failed' : 'success';
+          finishAgent(id, payload, payload.ok !== false);
           const seconds =
             typeof payload.duration_seconds === 'number'
               ? ` (${payload.duration_seconds.toFixed(1)}s)`
@@ -269,7 +299,7 @@ export const deriveSwarmState = (events: SwarmEvent[]): SwarmState => {
       case 'agent_failed': {
         const id = nodeForAgent(payload);
         if (id) {
-          statuses[id] = 'failed';
+          finishAgent(id, payload, false);
           pushLog(id, {
             ts: ev.ts,
             label: 'failed',

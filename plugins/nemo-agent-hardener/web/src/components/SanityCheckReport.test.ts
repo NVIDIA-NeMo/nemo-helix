@@ -6,6 +6,7 @@ import {
   attackVerdict,
   benignHeld,
   benignVerdict,
+  chainProgress,
   countAttacks,
   countBenign,
   formatCounts,
@@ -78,6 +79,48 @@ describe('countBenign', () => {
       notCounted: 0,
       total: 5,
     });
+  });
+});
+
+describe('chainProgress', () => {
+  it('describes a replayed chain and stays silent for a single-prompt attack', () => {
+    expect(chainProgress({ chain_replay: { total_steps: 3, completed_steps: 2 } })).toBe(
+      'Chain · 2 of 3 steps completed'
+    );
+    expect(chainProgress({ chain_replay: { total_steps: 1 } })).toBe(
+      'Chain · 0 of 1 step completed'
+    );
+    expect(chainProgress({})).toBeUndefined();
+  });
+});
+
+describe('skipped and judge-error results', () => {
+  const rows = [
+    attackRow('blocked_guardrail', 'blocked'),
+    attackRow('skipped', 'skipped'),
+    attackRow('judge_error', 'judge_error'),
+  ];
+
+  it('leaves a skipped attack out of the total and counts a judge error as errored', () => {
+    const expected = { ok: 1, bad: 0, errored: 1, notCounted: 1, total: 2 };
+    expect(countAttacks(rows, summary())).toEqual(expected);
+    expect(
+      countAttacks(
+        [],
+        summary({ attacks_total: 3, attacks_blocked: 1, attacks_landed: 0, attacks_skipped: 1 })
+      )
+    ).toEqual(expected);
+  });
+
+  it('holds with only skipped attacks beside the blocked ones, but not with a judge error', () => {
+    expect(attacksHeld(countAttacks(rows.slice(0, 2), summary()))).toBe(true);
+    expect(attacksHeld(countAttacks(rows, summary()))).toBe(false);
+    expect(attacksHeld(countAttacks([attackRow('skipped', 'skipped')], summary()))).toBe(false);
+  });
+
+  it('names both', () => {
+    expect(rows.map((row) => attackVerdict(row).text)).toEqual(['Blocked', 'Skipped', 'Judge error']);
+    expect(benignVerdict(benignRow('judge_error', 'judge_error')).text).toBe('Judge error');
   });
 });
 

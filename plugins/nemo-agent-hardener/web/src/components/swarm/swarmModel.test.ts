@@ -40,6 +40,27 @@ describe('reconSteps', () => {
   });
 });
 
+describe('two attackers on one node', () => {
+  const breaker = { agent_role: 'attacker', agent_id: 'a1', agent_name: 'garak-agent-breaker' };
+  const chain = { agent_role: 'attacker', agent_id: 'a2', agent_name: 'garak-tool-chain' };
+  const started = [evt('agent_started', breaker), evt('agent_started', chain)];
+  const attacker = (...events: SwarmEvent[]) =>
+    deriveSwarmState([...started, ...events]).statuses.attacker;
+
+  it('keeps the node running until the last one finishes', () => {
+    expect(attacker(evt('agent_completed', breaker))).toBe('running');
+    expect(attacker(evt('agent_completed', breaker), evt('agent_completed', chain))).toBe('success');
+  });
+
+  it('keeps a failure visible when the other one succeeds, until the node starts again', () => {
+    const finished = [evt('agent_failed', breaker), evt('agent_completed', chain)];
+    expect(attacker(...finished)).toBe('failed');
+    expect(attacker(...finished, ...started, evt('phase_completed', { phase: 'attackers' }))).toBe(
+      'success'
+    );
+  });
+});
+
 describe('deriveSwarmState', () => {
   it('starts all nodes pending', () => {
     const { statuses, phase, round, finalPass } = deriveSwarmState([]);

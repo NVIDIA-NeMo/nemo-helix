@@ -37,6 +37,8 @@ export interface WarGameSpec {
   port?: number;
   defenders?: string[];
   attack_intensity?: string;
+  /** @maxLength 200000 */
+  toolchain_config?: string;
   rounds?: number;
   validate_only?: boolean;
   defense_guardrails?: string;

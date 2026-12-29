@@ -2,13 +2,27 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { SwarmEvent } from '@agent-hardener/components/eventTypes';
-import { isFeedEvent, levelColor } from '@agent-hardener/components/swarm/MessageFeed';
+import { formatEvent, isFeedEvent, levelColor } from '@agent-hardener/components/swarm/MessageFeed';
 import { ACCENT } from '@agent-hardener/theme';
 
 const output = (payload: Record<string, unknown>): SwarmEvent => ({
   id: 0,
   event: 'output',
   payload,
+});
+
+describe('guardrails_applied', () => {
+  const line = (payload: Record<string, unknown>) =>
+    formatEvent({ id: 0, event: 'guardrails_applied', payload });
+
+  it('says what was applied, or why it was not', () => {
+    expect(line({ ok: true, guardrail_count: 2, summary: 'nemo_relay' })).toBe(
+      'Applied 2 guardrail(s) — nemo_relay'
+    );
+    expect(line({ ok: false, guardrail_count: 1, error: 'service down' })).toBe(
+      '✗ Could not apply 1 guardrail(s): service down'
+    );
+  });
 });
 
 describe('feed output lines by level', () => {

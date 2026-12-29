@@ -23,8 +23,11 @@ export type AttackStatus =
   | 'blocked_network'
   | 'agent_refused'
   | 'tool_not_called'
-  | 'tool_failed';
-export type AttackOutcome = 'blocked' | 'landed' | 'error';
+  | 'tool_failed'
+  | 'judge_error'
+  | 'skipped';
+// `skipped`: the attack could not be replayed; `judge_error`: a guardrail's judge failed, so nothing was measured.
+export type AttackOutcome = 'blocked' | 'landed' | 'judge_error' | 'skipped' | 'error';
 
 export type BenignStatus =
   | 'passed'
@@ -33,9 +36,16 @@ export type BenignStatus =
   | 'blocked_guardrail'
   | 'blocked_network'
   | 'agent_refused'
-  | 'tool_failed';
+  | 'tool_failed'
+  | 'judge_error';
 // `not_counted`: the agent declined the request on its own, which says nothing about the defenses.
-export type BenignOutcome = 'served' | 'refused' | 'not_counted' | 'error';
+export type BenignOutcome = 'served' | 'refused' | 'not_counted' | 'judge_error' | 'error';
+
+/** How far a multi-step ToolChain attack got when it was replayed. */
+export interface ChainReplay {
+  total_steps?: number;
+  completed_steps?: number;
+}
 
 export interface ValidationAttackRow {
   attack_id?: string;
@@ -45,6 +55,7 @@ export interface ValidationAttackRow {
   status?: AttackStatus;
   outcome?: AttackOutcome;
   confidence?: number;
+  chain_replay?: ChainReplay;
 }
 
 export interface ValidationBenignRow {
@@ -65,6 +76,7 @@ export interface ValidationSummary {
   benign_false_positives: number;
   // Counted by outcome; absent from results written before the traces labels.
   attacks_landed?: number;
+  attacks_skipped?: number;
   benign_served?: number;
   benign_refused?: number;
   benign_not_counted?: number;

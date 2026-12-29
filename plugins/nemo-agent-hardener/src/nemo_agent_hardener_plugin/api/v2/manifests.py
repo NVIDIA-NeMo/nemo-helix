@@ -446,8 +446,8 @@ async def _update_project_manifest(
     """Re-inspect a re-uploaded project into the manifest already saved under its name.
 
     Same derivation as create (see :func:`_build_project_manifest` for what is kept). The run-time
-    choices that never came from the project — defenders, intensity, rounds and the cached benign
-    suite — are kept as they are. The victim image is cleared: it was built from the previous upload,
+    choices that never came from the project — defenders, intensity, ToolChain recon, rounds and the
+    cached benign suite — are kept as they are. The victim image is cleared: it was built from the previous upload,
     so running it would measure code that is no longer the project's.
     """
     rebuilt = await _build_project_manifest(workspace, body, stored=existing)
@@ -753,6 +753,8 @@ async def update_manifest(
         existing.defenders = body.defenders
     if body.attack_intensity is not None:
         existing.attack_intensity = body.attack_intensity
+    if body.toolchain_config is not None:
+        existing.toolchain_config = body.toolchain_config
     if body.rounds is not None:
         existing.rounds = body.rounds
     if body.models is not None:
@@ -791,8 +793,8 @@ async def refresh_manifest(
     do not reach it on their own. This is how you take them, deliberately, when you want the next
     run to measure the current agent rather than the one you saved.
 
-    Everything the operator chose is kept: egress, secrets, models, defenders, intensity, rounds, and
-    the cached benign suite. Only the scaffold and its rendered manifest are rebuilt.
+    Everything the operator chose is kept: egress, secrets, models, defenders, intensity, ToolChain
+    recon, rounds, and the cached benign suite. Only the scaffold and its rendered manifest are rebuilt.
     """
     existing = await _get_manifest_or_404(entity_client, workspace, name)
     if existing.source_type == "project":

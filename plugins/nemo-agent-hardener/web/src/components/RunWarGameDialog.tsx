@@ -55,6 +55,8 @@ import { FC, useEffect, useRef, useState } from 'react';
 export interface RunConfig {
   defenders: ('guardrails' | 'openshell')[];
   attack_intensity: AttackIntensity;
+  /** Recon YAML of garak's ToolChain attacker; empty runs AgentBreaker only. */
+  toolchain_config: string;
   rounds: number;
   models: WarGameModels;
   port?: number;
@@ -99,6 +101,8 @@ export const RunWarGameDialog: FC<RunWarGameDialogProps> = ({
     openshell: true,
   });
   const [intensity, setIntensity] = useState<AttackIntensity>('standard');
+  const [toolchainConfig, setToolchainConfig] = useState('');
+  const [toolchainFile, setToolchainFile] = useState<File | undefined>();
   const [rounds, setRounds] = useState('1');
   const [models, setModels] = useState<WarGameModels>({});
   const [mode, setMode] = useState<'live' | 'replay'>('live');
@@ -133,6 +137,9 @@ export const RunWarGameDialog: FC<RunWarGameDialogProps> = ({
         : { guardrails: true, openshell: true }
     );
     setIntensity((m?.attack_intensity as AttackIntensity | undefined) ?? 'standard');
+    const recon = m?.toolchain_config ?? '';
+    setToolchainConfig(recon);
+    setToolchainFile(recon ? new File([recon], 'toolchain-recon.yaml') : undefined);
     setRounds(m?.rounds ? String(m.rounds) : '1');
     setModels(m?.models ?? {});
     setMode('live');
@@ -170,6 +177,21 @@ export const RunWarGameDialog: FC<RunWarGameDialogProps> = ({
     }
   };
 
+  // The recon YAML travels in the config itself, so it is read here rather than uploaded to a fileset.
+  const onToolchainDrop = async (accepted: File[]): Promise<void> => {
+    const file = accepted[0];
+    if (!file) {
+      return;
+    }
+    const text = await file.text().catch(() => '');
+    if (!text.trim()) {
+      toast.error('The ToolChain recon file is empty or could not be read.');
+      return;
+    }
+    setToolchainConfig(text);
+    setToolchainFile(file);
+  };
+
   const uploadBenign = useUploadBenignSuiteFileset();
   const onBenignDrop = async (accepted: File[]): Promise<void> => {
     const file = accepted[0];
@@ -195,6 +217,7 @@ export const RunWarGameDialog: FC<RunWarGameDialogProps> = ({
     return {
       defenders: keys,
       attack_intensity: intensity,
+      toolchain_config: toolchainConfig,
       rounds: Number(rounds) || 1,
       models,
       ...(port ? { port: Number(port) } : {}),
@@ -316,6 +339,23 @@ export const RunWarGameDialog: FC<RunWarGameDialogProps> = ({
             </SelectContent>
           </SelectRoot>
         </FormField>
+
+        <FileUpload
+          label="ToolChain recon (optional)"
+          accept={{ 'application/yaml': ['.yaml', '.yml'] }}
+          multiple={false}
+          files={toolchainFile ? [toolchainFile] : []}
+          onDropAccepted={(accepted) => void onToolchainDrop(accepted)}
+          onRemoveFile={() => {
+            setToolchainFile(undefined);
+            setToolchainConfig('');
+          }}
+          helperText={
+            toolchainConfig
+              ? 'ToolChain runs beside AgentBreaker and plans multi-step attacks from this file.'
+              : "A YAML with the agent's agent_purpose and tools. Adds garak's ToolChain attacker, which chains tools into multi-step attacks."
+          }
+        />
 
         <FormField
           name="rounds"

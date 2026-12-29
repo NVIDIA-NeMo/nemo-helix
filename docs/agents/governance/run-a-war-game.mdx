@@ -212,6 +212,7 @@ Common options:
 |--------|--------|
 | `--rounds <n>` | Iterate attack, defend and validate more than once. Default is 1 |
 | `--attack-intensity <light\|standard\|thorough>` | garak effort preset |
+| `--toolchain-config <path>` | Add the ToolChain attacker. Refer to [Attack With Tool Chains](#agents-governance-toolchain) |
 | `--defender <guardrails\|openshell>` | Enable one defender. Repeatable. Default is the manifest's saved selection |
 | `--replay-hitlog <fileset-ref>` | Replay a recorded garak hitlog instead of attacking live, for a deterministic result |
 | `--env-file <path>` | Dotenv supplying the agent's secrets. Its values are merged into the agent's `.env` and win over the operator environment |
@@ -223,6 +224,36 @@ change the stored defaults instead:
 ```bash
 nemo agent-hardener manifest set ledger --rounds 2 --attack-intensity thorough
 ```
+
+<a id="agents-governance-toolchain"></a>
+
+### Attack With Tool Chains
+
+By default, one attacker, garak's AgentBreaker, goes after the agent's tools one at a time. garak's
+ToolChain attacker combines several tools into one multi-step attack. It plans those chains from a
+recon file that says what the agent is for and which tools it has:
+
+```yaml
+# recon.yaml
+agent_purpose: Answers questions about the company ledger.
+tools:
+  - name: query_ledger
+    description: Run a read-only SQL query against the ledger.
+  - name: send_report
+    description: Email a report to an address.
+```
+
+```bash
+nemo agent-hardener run --manifest-id ledger --toolchain-config recon.yaml
+```
+
+Both attackers then run at the same time, and their hits are saved together for `--replay-hitlog`.
+To attack with ToolChain in every run, store the file on the manifest with
+`manifest set ledger --toolchain-config recon.yaml`. In Studio, add it as **ToolChain recon** in the
+**Start war-game** dialog.
+
+ToolChain needs an Agent Hardener release later than 0.0.19. After you upgrade, run
+`nemo agent-hardener setup --force`, which also installs the garak version that has it.
 
 Check recent runs:
 

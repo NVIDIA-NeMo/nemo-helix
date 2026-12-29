@@ -15,6 +15,7 @@ from nemo_agent_hardener_plugin.cli._shared import (
     command_context,
     follow_job,
     models_from_flags,
+    read_toolchain_config,
     validated_defenders,
     validated_intensity,
     wait_for_job,
@@ -62,6 +63,14 @@ def register(app: typer.Typer) -> None:
             None,
             "--attack-intensity",
             help=f"Attacker (garak) effort preset: {', '.join(ATTACK_INTENSITIES)}. Requires --manifest-id.",
+        ),
+        toolchain_config: Path | None = typer.Option(
+            None,
+            "--toolchain-config",
+            exists=True,
+            dir_okay=False,
+            help="Recon YAML (agent_purpose and tools) garak's ToolChain attacker plans its attack chains from. "
+            "Runs ToolChain beside AgentBreaker. Requires --manifest-id.",
         ),
         port: int | None = typer.Option(
             None, "--port", help="Override the victim port for this run only. Requires --manifest-id."
@@ -168,6 +177,7 @@ def register(app: typer.Typer) -> None:
                 port=port,
                 defenders=validated_defenders(list(defender or [])),
                 attack_intensity=validated_intensity(attack_intensity),
+                toolchain_config=read_toolchain_config(toolchain_config),
                 replay_hitlog_fileset=replay_hitlog,
                 models=models_from_flags(
                     attack_model=attack_model,

@@ -35,6 +35,11 @@ export interface ManifestUpdate {
   /** Attacker (garak) effort preset. */
   attack_intensity?: ManifestUpdateAttackIntensity;
   /**
+     * Recon YAML (agent_purpose and tools) garak's ToolChain attacker plans its attack chains from. Setting it runs ToolChain beside AgentBreaker; empty clears it.
+     * @maxLength 200000
+     */
+  toolchain_config?: string;
+  /**
      * Number of iterative hardening rounds (agent-hardener `run --rounds`).
      * @minimum 1
      */

@@ -541,7 +541,9 @@ class AgentHardenerRunJob(NemoJob):
         rounds = 1
         # Per-run config overrides from the launch dialog: apply over the manifest without persisting.
         config_overrides = {
-            key: config[key] for key in ("port", "defenders", "attack_intensity") if config.get(key) is not None
+            key: config[key]
+            for key in ("port", "defenders", "attack_intensity", "toolchain_config")
+            if config.get(key) is not None
         }
         # Effective model selection = the manifest's stored default merged with the per-run override. Drives
         # both the subprocess env knobs (attack/analysis groups) and the guardrail model, which travels in
