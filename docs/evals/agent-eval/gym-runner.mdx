@@ -54,8 +54,9 @@ export PATH="$HOME/gym-env/bin:$PATH"
 ```
 
 This commit matches the Gym CLI in the Helix job and sandbox host images. Install it in
-**its own environment** and put that environment's `bin` on `PATH`. The runner reads the
-head server address from the startup log and checks `/readyz` before collecting rollouts.
+**its own environment** and put that environment's `bin` on `PATH`. The runner finds
+the head server by matching the startup log against the ports its Gym process listens on, then checks
+`/readyz` before collecting rollouts. It needs permission to inspect that process.
 
 The `--no-config` flag keeps the Helix workspace from excluding Ray, which some Gym servers require.
 

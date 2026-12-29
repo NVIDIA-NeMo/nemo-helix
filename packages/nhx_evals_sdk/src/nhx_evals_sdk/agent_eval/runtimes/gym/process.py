@@ -66,24 +66,36 @@ def gym_executable() -> str:
     return resolved
 
 
-# Gym prefixes child output with "(instance)". Only the supervisor's own Uvicorn
-# announcement identifies the head, which may have moved after a bind conflict.
-_HEAD_BIND = re.compile(r"^INFO:[ \t]+Uvicorn running on http://([^\s/@?#]+):(\d+)\s", re.MULTILINE)
+_READY = re.compile(r"All \d+ / \d+ servers ready! Polling every")
+_BIND = re.compile(r"Uvicorn running on http://\S+:(\d{1,5})\s")
 
 
-def bound_head(text: str) -> tuple[str, int] | None:
-    """Use the last head binding before Gym announces that its components have started."""
-    ready = re.search(r"^All \d+ / \d+ servers ready!", text, re.MULTILINE)
-    if not ready:
+def bound_head(text: str, supervisor_pid: int) -> tuple[str, int] | None:
+    """The announced port that Gym's own process listens on, or None until its components are ready.
+
+    Processes share this log, so other output can precede any message on its line. The head runs inside
+    the supervisor process and components do not. The address comes from its socket, not from the log,
+    because a component can use the same port on another address.
+    """
+    if not _READY.search(text):
         return None
-    bindings = _HEAD_BIND.findall(text, 0, ready.start())
-    if not bindings:
+    announced = {int(port) for port in _BIND.findall(text)}
+    try:
+        connections = psutil.Process(supervisor_pid).net_connections(kind="tcp")
+    except (psutil.Error, OSError) as error:
         raise RuntimeError(
-            "Gym started its components without reporting the head server address. "
-            "Check the Uvicorn startup line in gym_env.log and the installed Gym version."
-        )
-    host, port = bindings[-1]
-    return {"0.0.0.0": "127.0.0.1", "[::]": "[::1]"}.get(host, host), int(port)
+            f"Cannot find Gym's head server: inspecting PID {supervisor_pid} failed "
+            f"({type(error).__name__}). Allow Helix to inspect its own child processes."
+        ) from error
+    for connection in connections:
+        if connection.status == psutil.CONN_LISTEN and connection.laddr.port in announced:
+            host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(connection.laddr.ip, connection.laddr.ip)
+            return f"[{host}]" if ":" in host else host, connection.laddr.port
+    raise RuntimeError(
+        "Gym started its components, but its own process is not listening on any announced port "
+        f"({', '.join(map(str, sorted(announced))) or 'none'}). "
+        "Check the Uvicorn startup lines in gym_env.log and the installed Gym version."
+    )
 
 
 async def head_ready(host: str, port: int) -> bool:

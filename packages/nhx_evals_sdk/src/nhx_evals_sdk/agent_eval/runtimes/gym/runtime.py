@@ -16,6 +16,7 @@ import re
 import tempfile
 from collections import deque
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -438,25 +439,36 @@ class GymAgentTaskRunner:
         deadline = loop.time() + cfg.startup_timeout_s
         text = ""
         head = None
-        while loop.time() < deadline:
+        while True:
             if env_proc.returncode is not None:
                 # Let the pump write what Gym printed last, which is usually the reason it exited.
                 await drain_pumps([env_pump], grace_s=cfg.shutdown_grace_s, what="gym env start")
                 text = env_log.read_text(encoding="utf-8", errors="replace") if env_log.exists() else ""
                 raise RuntimeError(self._early_exit_message(text, env_log, env_proc.returncode))
+            if loop.time() >= deadline:
+                break
             if head is None and env_log.exists():
                 text = env_log.read_text(encoding="utf-8", errors="replace")
                 if "required uv version" in text.lower():
                     raise RuntimeError(f"`gym env start` hit the uv required-version gate; see {env_log}")
-                head = bound_head(text)
+                try:
+                    head = bound_head(text, env_proc.pid)
+                except RuntimeError:
+                    # Gym closes its head just before it exits. Let the loop report its own message.
+                    with suppress(TimeoutError):
+                        async with asyncio.timeout_at(min(deadline, loop.time() + 1)):
+                            await env_proc.wait()
+                    if env_proc.returncode is None:
+                        raise
+                    continue
             if head is not None:
                 try:
                     async with asyncio.timeout_at(deadline):
                         if await head_ready(*head) and env_proc.returncode is None:
                             return head[1]
                 except TimeoutError:
-                    break
-            await asyncio.sleep(min(2, deadline - loop.time()))
+                    continue
+            await asyncio.sleep(max(0, min(2, deadline - loop.time())))
         if head is not None:
             raise TimeoutError(
                 f"Gym head at {head[0]}:{head[1]} did not report ready on /readyz within "
