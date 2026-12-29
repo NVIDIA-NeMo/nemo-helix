@@ -1393,37 +1393,6 @@ class FrozenTasksRef(BaseModel):
     digest: str = Field(pattern=r"^[0-9a-f]{64}$", description="SHA-256 of the file's exact bytes, in hex.")
 
 
-def restore_stored_runner_target(target: Any) -> Any:
-    """Read a pre-0.8 job or step without changing the stored target or accepting a mixed shape."""
-    if not isinstance(target, dict) or "source" in target:
-        return target
-    kind = target.get("kind")
-    restored = target.copy()
-    if kind == "fabric" and "config" in target:
-        source = {"config": restored.pop("config"), "model": restored.pop("model", None)}
-    elif kind == "harbor" and not _FLAT_RUNNER_FIELDS["harbor"].isdisjoint(target):
-        name = restored.pop("agent_name", None)
-        path = restored.pop("agent_import_path", None)
-        model = restored.pop("agent_model_name", None)
-        # An import path took precedence over the built-in name, even when both were stored.
-        if path is not None:
-            source = {"import_path": path, "model_name": model}
-        else:
-            source = {"name": name if name is not None else "oracle"}
-            if model is not None:
-                source["model"] = {"name": model}
-    elif kind == "gym" and "agent" in target:
-        source = {
-            "component": restored.pop("agent"),
-            "config": restored.pop("agent_config", None),
-            "instance": restored.pop("agent_ref_name", None),
-        }
-    else:
-        return target
-    restored["source"] = source
-    return restored
-
-
 class AgentEvalOutputSpec(_AgentEvalSpecCommon):
     """An agent evaluation as its job stores and returns it.
 
@@ -1457,8 +1426,6 @@ class AgentEvalOutputSpec(_AgentEvalSpecCommon):
         description="The file that holds the job's tasks and trials, set when the job keeps them outside its "
         "record. Helix deletes it once the job succeeds; the result bundle keeps a copy, `frozen_tasks.json`.",
     )
-
-    _restore_target = field_validator("target", mode="before")(restore_stored_runner_target)
 
     @model_validator(mode="after")
     def _require_exactly_one_trial_source(self) -> Self:

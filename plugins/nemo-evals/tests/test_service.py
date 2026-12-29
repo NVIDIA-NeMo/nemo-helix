@@ -178,26 +178,18 @@ async def job_api(evals_app: FastAPI, jobs, calls, monkeypatch: pytest.MonkeyPat
             yield api
 
 
-async def test_flat_agent_target_is_readable_but_cannot_be_submitted(
-    job_api: httpx.AsyncClient, jobs, calls, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_flat_agent_target_cannot_be_submitted(job_api: httpx.AsyncClient, calls) -> None:
     target = {"kind": "harbor", "agent_name": "codex"}
-    monkeypatch.setitem(jobs["agent-evaluate"].spec, "target", target)
-    route = f"{_EVALS}/agent-evaluate/jobs"
 
-    response = await job_api.post(route, json={"spec": {"tasks": "team/suite", "target": target}})
+    response = await job_api.post(
+        f"{_EVALS}/agent-evaluate/jobs", json={"spec": {"tasks": "team/suite", "target": target}}
+    )
+
     assert response.status_code == 422, response.text
     assert "target.source" in response.text
     # The CLI prints the 422 detail. Never echo the rejected target or its configuration.
     assert "codex" not in response.text
     assert calls == []
-
-    reply = await job_api.get(f"{route}/agent")
-    assert reply.status_code == 200, reply.text
-    returned = reply.json()["spec"]["target"]
-    assert returned["source"]["name"] == "codex"
-    assert "agent_name" not in returned
-    assert calls == [("caller", "GET", f"{_JOBS}/agent")]
 
 
 @pytest.mark.parametrize("leftover", [{"model": None}, {"agent": None}, {"model": {"name": "SENTINEL"}}])
