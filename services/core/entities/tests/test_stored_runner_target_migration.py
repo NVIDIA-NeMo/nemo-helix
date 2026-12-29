@@ -15,6 +15,7 @@ import sqlalchemy as sa
 from alembic.command import upgrade
 from alembic.config import Config
 from nhx.core.entities.initialize import _find_alembic_ini
+from sqlalchemy.dialects import postgresql
 
 PRE_REVISION = "a1d5e8c3f720"
 REVISION = "c4b7e2f9a1d6"
@@ -113,6 +114,7 @@ def test_other_records_are_left_alone(config: Config) -> None:
         *_job("endpoint", {"kind": "agent", "agent": {"name": "a", "url": "https://example.com"}}),
         *_job("offline", None),
         *_job("other-plugin", FLAT, source="another-plugin"),
+        *_job("nul", {"kind": "harbor", "source": {"name": "a\x00b"}}),
     ]
     upgrade(config, PRE_REVISION)
     with _connect(config) as connection:
@@ -144,6 +146,42 @@ def test_every_batch_is_migrated_and_a_rerun_changes_nothing(
             data, version = once[row_id]
             assert data["spec"]["target"] == MOVED
             assert version == (1 if i < 2 else 2)
+
+
+def test_an_interrupted_migration_leaves_nothing_behind_and_can_run_again(
+    config: Config, migration: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    upgrade(config, PRE_REVISION)
+    with _connect(config) as connection:
+        _seed(connection, _job("old", FLAT))
+        before = _snapshot(connection)
+    rewrite = migration._rewrite
+
+    def fail_after_the_jobs(connection: sa.Connection, rows: sa.Select) -> int:
+        if "platform_job_attempt" in rows.compile().params.values():
+            raise RuntimeError("interrupted")
+        return rewrite(connection, rows)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(migration, "_rewrite", fail_after_the_jobs)
+        with pytest.raises(RuntimeError, match="interrupted"), _connect(config) as connection:
+            migration.migrate_up(connection)
+    with _connect(config) as connection:
+        assert _snapshot(connection) == before
+
+    upgrade(config, REVISION)
+
+    with _connect(config) as connection:
+        rows = _snapshot(connection)
+    assert [rows[row_id][0]["spec"]["target"] for row_id in ("old", "old-attempt")] == [MOVED, MOVED]
+
+
+def test_postgresql_never_decodes_the_strings_of_a_stored_job(migration: ModuleType) -> None:
+    """``->>`` fails on a document with a NUL anywhere in it, which old releases could store."""
+    condition = migration._is_agent_eval(migration._entities.c.data)
+    sql = str(condition.compile(dialect=postgresql.dialect()))
+    assert "->" in sql
+    assert "->>" not in sql
 
 
 @pytest.mark.parametrize(

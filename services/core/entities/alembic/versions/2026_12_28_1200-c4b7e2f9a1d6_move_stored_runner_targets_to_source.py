@@ -6,7 +6,7 @@
 Before 0.8, a Fabric, Harbor or Gym target selected its agent with fields on the target itself
 (``config``, ``agent_name``, ``agent``, ...). Since 0.8 that choice is under ``target.source``, and
 Evals only reads that shape. This rewrites the ``spec`` of agent-evaluation jobs and of their
-attempts, which is what Evals shows when it opens a job. Every release since 0.8 reads the result.
+attempts, which is what Evals shows when it opens a job. Releases since 0.10 read the result.
 
 Execution configs keep the old fields on purpose: ``platform_spec`` on jobs and attempts, and
 ``config`` on steps. They were compiled before 0.8 for the ``nemo_evaluator`` worker, in the image
@@ -17,8 +17,9 @@ Only targets with old fields and no ``source`` change, so a rerun finds nothing 
 mixes both shapes is left as it is. Rows are locked while they are rewritten (PostgreSQL), and
 ``db_version`` is bumped so a writer still holding an old copy fails its optimistic-lock check.
 
-A server older than 0.8 can't read the new shape and still stores the old one, so none may be running
-against the database during or after this migration.
+No server older than 0.10 may run against the database during or after this migration. Before 0.8 it
+can't read the new shape and still stores the old one; 0.8 and 0.9 can't read a built-in Harbor agent's
+``model`` object.
 
 Revision ID: c4b7e2f9a1d6
 Revises: a1d5e8c3f720
@@ -26,6 +27,7 @@ Create Date: 2026-12-28 12:00:00.000000
 
 """
 
+import json
 import logging
 from typing import Any, Sequence, Union
 
@@ -54,6 +56,15 @@ _entities = sa.table(
     sa.column("data", sa.JSON),
     sa.column("db_version", sa.Integer),
 )
+
+
+def _is_agent_eval(data: sa.ColumnElement[Any]) -> sa.ColumnElement[bool]:
+    """Whether a job's body names an agent-evaluation source, compared as JSON text, quotes included.
+
+    Not ``as_string()``: PostgreSQL's ``->>`` decodes every string in the document, so one job of any kind
+    that holds a NUL, which releases before 0.10 could store, would fail the whole migration.
+    """
+    return sa.cast(data["source"], sa.String).in_([json.dumps(source) for source in _AGENT_EVAL_SOURCES])
 
 
 def _with_source(target: dict[str, Any]) -> dict[str, Any] | None:
@@ -129,7 +140,7 @@ def migrate_up(connection: sa.Connection) -> None:
         connection,
         sa.select(_entities.c.id, _entities.c.data).where(
             _entities.c.entity_type == "platform_job",
-            _entities.c.data["source"].as_string().in_(_AGENT_EVAL_SOURCES),
+            _is_agent_eval(_entities.c.data),
         ),
     )
     # An attempt doesn't record the source; its parent job does.
@@ -140,7 +151,7 @@ def migrate_up(connection: sa.Connection) -> None:
         .where(
             _entities.c.entity_type == "platform_job_attempt",
             job.c.entity_type == "platform_job",
-            job.c.data["source"].as_string().in_(_AGENT_EVAL_SOURCES),
+            _is_agent_eval(job.c.data),
         ),
     )
     logger.info("Moved stored runner targets to target.source: %d jobs, %d attempts", jobs, attempts)
