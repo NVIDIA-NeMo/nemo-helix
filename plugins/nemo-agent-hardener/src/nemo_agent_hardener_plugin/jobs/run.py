@@ -51,6 +51,7 @@ from nemo_agent_hardener_plugin.jobs.execution import (
 )
 from nemo_agent_hardener_plugin.jobs.manifest import (
     _agent_staleness_warning,
+    _apply_enforcement,
     _manifest_facts,
     _manifest_secret_values,
     _materialize_manifest,
@@ -245,6 +246,7 @@ async def _check_inputs(
         raise _compilation_error(exc) from exc
     refs = {**manifest.deployed_secret_refs, **manifest.secret_refs} if manifest else {}
     refs |= _common.model_key_refs(models)
+    refs |= _common.guardrails_token_refs(AgentHardenerConfig.get())
     if refs and (missing := await _common.missing_secret_refs(async_client, refs, workspace)):
         raise HelixJobCompilationError(_common.missing_secret_refs_message(missing))
 
@@ -333,6 +335,8 @@ async def _step_secrets(
         raise HelixJobDependencyUnavailableError(
             "The Secrets store could not be read to check this job's secrets. Retry shortly."
         ) from exc
+    if not synthesis:  # synthesis stores and runs no guardrails
+        secret_refs = sorted({*secret_refs, *_common.guardrails_token_refs(AgentHardenerConfig.get()).values()})
     if secret_refs and platform_auth_enabled():
         caller = current_auth_context()
         if caller is None or not caller.principal_id:
@@ -555,7 +559,11 @@ class AgentHardenerRunJob(NemoJob):
             openshell_home=openshell_home,
             use_default_key=config.get("use_default_key", True),
         )
-        model_env = {**runtime_env, **_common.build_model_env(models, sdk=sdk, workspace=ctx.workspace)}
+        model_env = {
+            **runtime_env,
+            **_common.build_model_env(models, sdk=sdk, workspace=ctx.workspace),
+            **_common.resolve_secret_refs(sdk, _common.guardrails_token_refs(plugin_config), ctx.workspace),
+        }
         validate_only = bool(config.get("validate_only"))
         stale_warning: str | None = None
         secret_values: dict[str, str] = {}
@@ -585,6 +593,7 @@ class AgentHardenerRunJob(NemoJob):
         # Native Agent Hardener supports an explicit storage.run_id. Use it in a private sibling manifest so
         # every output path belongs to this invocation, including when local jobs share one project root.
         invocation_manifest = _prepare_artifact_capture(artifact_capture, manifest)
+        _apply_enforcement(invocation_manifest, plugin_config, ctx.workspace)
         # agent-hardener reads victim creds from the project dotenv, so write one from the operator env (which
         # carries the provisioned INFERENCE_API_KEY), the manifest's Secrets-store refs and any --env-file.
         _common.warn_shadowed_operator_env(plugin_config)

@@ -25,3 +25,23 @@ networkPolicies:
         ports:
           - protocol: TCP
             port: 8080
+# To have the platform's NeMo Guardrails service judge the agent's tool calls, also set the values below. The sandbox,
+# which runs in the gateway's namespace, then calls the platform API: let it in, and change the names to your release's.
+# Needs an agent-hardener later than 0.0.19 in the task image.
+#
+# platformConfig:
+#   agent_hardener:
+#     enforcement_route: nemo_guardrails
+#     nemo_guardrails_url: http://<release>-api.<release namespace>.svc.cluster.local:8080
+#     nemo_guardrails_model: default/<guard model>
+#     nemo_guardrails_token_secret: agent-hardener-guardrails-token
+# networkPolicies:
+#   api:
+#     extraIngress:
+#       - from:
+#           - namespaceSelector:
+#               matchLabels:
+#                 kubernetes.io/metadata.name: openshell
+#         ports:
+#           - protocol: TCP
+#             port: 8080

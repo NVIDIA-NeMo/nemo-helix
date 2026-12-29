@@ -152,6 +152,44 @@ async def test_a_jobs_step_declares_every_secret_its_task_reads(
     assert list(synth_spec["steps"])[0]["secret_refs"] == sorted(shared | synth_defaults)
 
 
+@pytest.mark.parametrize("execution_profiles", [CPU_ONLY, [SubprocessJobExecutionProfile()]])
+async def test_only_a_war_game_gets_the_guardrails_service_and_its_token(
+    api_config: AgentHardenerConfig, monkeypatch: pytest.MonkeyPatch, empty_secrets_client: AsyncNemoClient
+) -> None:
+    service = {
+        "enforcement_route": "nemo_guardrails",
+        "nemo_guardrails_url": "http://nemo-api:8080",
+        "nemo_guardrails_model": "default/guard",
+        "nemo_guardrails_token_secret": "guardrails-token",
+    }
+    config = api_config.model_copy(update=service)
+    monkeypatch.setattr(_common.AgentHardenerConfig, "get", lambda: config)
+
+    async def none_missing(*_args: Any) -> list[str]:
+        return []
+
+    monkeypatch.setattr(_common, "missing_secret_refs", none_missing)
+    war_game_spec = await run_module.AgentHardenerRunJob.compile(
+        workspace="default",
+        spec=run_module.WarGameSpec(manifest_id="m1"),
+        entity_client=_ManifestWithSecrets(),
+        job_name=None,
+        async_sdk=empty_secrets_client,
+    )
+    synth_spec = await synth_module.AgentHardenerSynthBenignJob.compile(
+        workspace="default",
+        spec=synth_module.SynthBenignSpec(manifest_id="m1"),
+        entity_client=_ManifestWithSecrets(),
+        job_name=None,
+        async_sdk=object(),
+    )
+
+    (step,) = list(war_game_spec["steps"])
+    assert "guardrails-token" in step["secret_refs"]
+    assert "guardrails-token" not in list(synth_spec["steps"])[0]["secret_refs"]
+    assert _env(step).items() >= {f"NEMO_AGENT_HARDENER_{key.upper()}": value for key, value in service.items()}.items()
+
+
 @pytest.mark.parametrize("execution_profiles", [CPU_ONLY])
 async def test_container_jobs_are_refused_until_enabled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, empty_secrets_client: AsyncNemoClient

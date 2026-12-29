@@ -22,7 +22,7 @@ import logging
 import os
 from collections.abc import Iterable, Mapping
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Literal
 from urllib.parse import urlsplit
 
 import yaml
@@ -38,6 +38,9 @@ GARAK_PYTHON_ENVVAR = "AGENT_HARDENER_GARAK_PYTHON"
 
 # agent-hardener's orchestrator reads this directly from the process env (no IGW routing).
 INFERENCE_API_KEY_ENVVAR = "INFERENCE_API_KEY"  # pragma: allowlist secret
+
+# The NeMo Guardrails service's token: agent-hardener reads it here, and so does the guardrail plugin in the agent.
+NEMO_GUARDRAILS_TOKEN_ENVVAR = "AGENT_HARDENER_NEMO_GUARDRAILS_TOKEN"  # pragma: allowlist secret
 
 
 def _default_venv_path() -> Path:
@@ -313,6 +316,43 @@ class AgentHardenerConfig(NemoConfig):
         default=None,
         description="NeMo Secret holding the PEM client key for an https:// OpenShell gateway.",
     )
+
+    enforcement_route: Literal["direct", "nemo_guardrails"] = Field(
+        default="direct",
+        description=(
+            "Who judges the agent's tool calls against its guardrails, in war-games and once adopted. `direct`: the "
+            "guardrail plugin asks the guard model itself. `nemo_guardrails`: it asks the NeMo Guardrails service, "
+            "which needs nemo_guardrails_url and nemo_guardrails_model, and an agent-hardener release whose manifest "
+            "accepts `enforcement` (later than 0.0.19)."
+        ),
+    )
+    nemo_guardrails_url: str | None = Field(
+        default=None, description="The NeMo Guardrails service (this platform's URL) as a war-game sandbox reaches it."
+    )
+    nemo_guardrails_host_url: str | None = Field(
+        default=None, description="The same service as the war-game job reaches it, when that differs."
+    )
+    nemo_guardrails_agent_url: str | None = Field(
+        default=None, description="The same service as deployed agents reach it, when that differs."
+    )
+    nemo_guardrails_model: str | None = Field(
+        default=None, description="The guard model the service judges with, as `<workspace>/<name>`."
+    )
+    nemo_guardrails_token_secret: str | None = Field(
+        default=None,
+        description=(
+            "NeMo Secret holding a token that may write guardrail configs and run checks. War-game jobs pass it to "
+            "the sandbox, so use one limited to the guardrails API. Unset sends no token."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _require_guardrails_service(self) -> AgentHardenerConfig:
+        if self.enforcement_route == "nemo_guardrails" and not (
+            self.nemo_guardrails_url and self.nemo_guardrails_model
+        ):
+            raise ValueError("enforcement_route 'nemo_guardrails' needs nemo_guardrails_url and nemo_guardrails_model.")
+        return self
 
     @field_validator("openshell_gateway_endpoint")
     @classmethod
