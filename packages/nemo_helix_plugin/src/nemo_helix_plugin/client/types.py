@@ -368,6 +368,8 @@ class PreparedRequest(Generic[ResponseT]):
     # live ``body`` model, which is serialised away by the time this request is
     # sent). ``send()`` replays it instead of raising ``ConflictError``.
     on_conflict_get: PreparedRequest[ResponseT] | None = None
+    # Endpoint-level veto for operations that cannot safely replay a stale name-based mutation.
+    allow_automatic_retry: bool = True
 
     def with_headers(self, headers: dict[str, str]) -> PreparedRequest[ResponseT]:
         """Return a new PreparedRequest with additional headers merged in."""

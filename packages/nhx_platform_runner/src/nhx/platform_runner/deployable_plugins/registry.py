@@ -10,24 +10,17 @@ service:plugins directly, never on behalf of the admin.
 
 from typing import Self
 
-from nemo_helix_plugin.deployable_plugins.deployable import DeploymentManifest, EnvName, EnvSetting
+from nemo_helix_plugin.deployable_plugins.deployable import DeploymentManifest, EnvSetting
+from nemo_helix_plugin.deployable_plugins.management import InstallationView
 from nemo_helix_plugin.deployable_plugins.manifest import parse_manifest, review_manifest
 from nemo_helix_plugin.entity import NemoEntity
 from nemo_helix_plugin.entity_client import NemoEntitiesClient
 from nhx.common.entities.constants import PLUGIN_INSTALLATION_ENTITY_TYPE, SYSTEM_WORKSPACE
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import ConfigDict, Field, model_validator
 
 
 class ConsentMismatch(ValueError):
     """The fetched document is not the snapshot the operator reviewed."""
-
-
-class InstallationView(BaseModel):
-    """Display only. Enabled describes operator intent, not workload readiness."""
-
-    manifest: DeploymentManifest[EnvName]
-    manifest_sha256: str
-    enabled: bool
 
 
 class _Installation(NemoEntity, entity_type=PLUGIN_INSTALLATION_ENTITY_TYPE):
@@ -46,9 +39,17 @@ class _Installation(NemoEntity, entity_type=PLUGIN_INSTALLATION_ENTITY_TYPE):
             raise ValueError("Installation does not match the approved manifest digest")
         return self
 
+    @property
+    def revision(self) -> str:
+        return f"{self.id}:{self.db_version}"
+
+    def require_revision(self, expected: str) -> None:
+        if expected != self.revision:
+            raise ConsentMismatch("Installation changed; inspect the current revision")
+
     def view(self) -> InstallationView:
         preview, digest = review_manifest(self.snapshot)
-        return InstallationView(manifest=preview, manifest_sha256=digest, enabled=self.enabled)
+        return InstallationView(manifest=preview, manifest_sha256=digest, enabled=self.enabled, revision=self.revision)
 
 
 class InstallationRegistry:
@@ -84,13 +85,15 @@ class InstallationRegistry:
     async def get(self, name: str) -> InstallationView:
         return (await self._get(name)).view()
 
-    async def set_enabled(self, name: str, enabled: bool) -> InstallationView:
+    async def set_enabled(self, name: str, enabled: bool, if_revision: str) -> InstallationView:
         record = await self._get(name)
+        record.require_revision(if_revision)
         if record.enabled != enabled:
             record.enabled = enabled
             record = await self._client.update(record)  # compares the fetched db_version
         return record.view()
 
-    async def remove(self, name: str) -> None:
+    async def remove(self, name: str, if_revision: str) -> None:
         record = await self._get(name)
+        record.require_revision(if_revision)
         await self._client.delete_by_id(_Installation, record.id, expected_db_version=record.db_version)
