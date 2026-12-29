@@ -17,7 +17,13 @@ import type {
   EvaluationResponsesPage,
   ListEvaluationsParams,
 } from '@nemo/sdk/generated/platform/schema';
-import { hashKey, keepPreviousData, useMutationState, useQueryClient } from '@tanstack/react-query';
+import {
+  hashKey,
+  keepPreviousData,
+  type QueryClient,
+  useMutationState,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { AxiosError } from 'axios';
 import { useCallback, useMemo, useRef, useState } from 'react';
 
@@ -42,6 +48,28 @@ const toRows = (experiments: EvaluationResponse[] | undefined): EvaluationRow[] 
 const MAX_PINNED_ROWS = 100;
 
 const REMOVAL_MUTATION_KEY = 'remove-evaluation-from-experiment';
+
+const membershipWrites = new WeakMap<QueryClient, Set<string>>();
+
+/** Serialize membership replacements in this client, including any read and reconciliation. */
+export const evaluationMembershipWrites = {
+  acquire(client: QueryClient, workspace: string, name: string) {
+    const key = hashKey([workspace, name]);
+    let pending = membershipWrites.get(client);
+    if (!pending) {
+      pending = new Set();
+      membershipWrites.set(client, pending);
+    }
+    if (pending.has(key)) {
+      return false;
+    }
+    pending.add(key);
+    return true;
+  },
+  release(client: QueryClient, workspace: string, name: string) {
+    membershipWrites.get(client)?.delete(hashKey([workspace, name]));
+  },
+};
 
 const removalName = (variables: unknown) =>
   variables &&
@@ -329,18 +357,21 @@ export function useExperimentEvaluations({
         const message = 'Failed to remove the evaluation from this experiment.';
         toast.error(typeof detail === 'string' && detail ? `${message} ${detail}` : message);
       },
+      onSettled: (_data, _error, { workspace, name }) => {
+        evaluationMembershipWrites.release(queryClient, workspace, name);
+      },
     },
   });
 
   const removeFromGroup = useCallback(
     (row: EvaluationRow) => {
       const { name } = row;
-      if (pendingRef.current.has(name) || isRemoving(name)) {
-        return;
-      }
-      // The API rejects an empty `experiment_ids`, so block removing an evaluation's only group
-      // rather than firing a request that would 400.
-      if (!canRemoveFromGroup(row)) {
+      // The API rejects an empty `experiment_ids`, so block removing an evaluation's only group.
+      if (
+        pendingRef.current.has(name) ||
+        !canRemoveFromGroup(row) ||
+        !evaluationMembershipWrites.acquire(queryClient, workspace, name)
+      ) {
         return;
       }
       patchEvaluation({
@@ -349,7 +380,7 @@ export function useExperimentEvaluations({
         data: { experiment_ids: row.experiment_ids.filter((id) => id !== experimentId) },
       });
     },
-    [workspace, experimentId, isRemoving, patchEvaluation]
+    [workspace, experimentId, patchEvaluation, queryClient]
   );
 
   const rows = useMemo<EvaluationRow[]>(() => {

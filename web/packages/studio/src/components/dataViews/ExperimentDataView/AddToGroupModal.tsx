@@ -28,7 +28,10 @@ import {
   TextArea,
   TextInput,
 } from '@nvidia/foundations-react-core';
-import type { EvaluationRow } from '@studio/components/dataViews/ExperimentDataView/useExperimentEvaluations';
+import {
+  type EvaluationRow,
+  evaluationMembershipWrites,
+} from '@studio/components/dataViews/ExperimentDataView/useExperimentEvaluations';
 import { DefaultSortControl } from '@studio/components/DefaultSortControl';
 import { DEFAULT_SORT } from '@studio/components/DefaultSortControl/util';
 import {
@@ -134,9 +137,12 @@ export const AddToGroupModal: FC<AddToGroupModalProps> = ({
   // throwing on the first error.
   const associateEvaluations = async (groupId: string): Promise<number> => {
     setIsAdding(true);
+    const acquired = evaluations.filter(({ name }) =>
+      evaluationMembershipWrites.acquire(queryClient, workspace, name)
+    );
     try {
       const results = await Promise.allSettled(
-        evaluations.map(async ({ name }) => {
+        acquired.map(async ({ name }) => {
           // The dialog may have been open while another board changed the memberships.
           const { experiment_ids } = await getEvaluation(workspace, name);
           if (!experiment_ids.includes(groupId)) {
@@ -148,14 +154,17 @@ export const AddToGroupModal: FC<AddToGroupModalProps> = ({
           }
         })
       );
-      return results.filter((result) => result.status === 'rejected').length;
+      const succeeded = results.filter((result) => result.status === 'fulfilled').length;
+      if (succeeded) {
+        await queryClient.invalidateQueries({ queryKey: getListEvaluationsQueryKey(workspace) });
+      }
+      return count - succeeded;
     } finally {
+      for (const { name } of acquired) {
+        evaluationMembershipWrites.release(queryClient, workspace, name);
+      }
       setIsAdding(false);
     }
-  };
-
-  const refreshEvaluationBoards = () => {
-    queryClient.invalidateQueries({ queryKey: getListEvaluationsQueryKey(workspace) });
   };
 
   // Shared finish for both paths once the target group's membership writes have settled.
@@ -165,7 +174,6 @@ export const AddToGroupModal: FC<AddToGroupModalProps> = ({
       toast.error(`Failed to add ${countLabel} to "${groupName}".`);
       return;
     }
-    refreshEvaluationBoards();
     if (failed > 0) {
       toast.warning(
         `${createdVerb} "${groupName}", but ${failed} of ${count} evaluations couldn't be added.`
