@@ -398,3 +398,46 @@ def test_create_typer_app_does_not_add_completion_options():
 
     command = typer.main.get_command(app)
     assert not any(param.name in {"install_completion", "show_completion"} for param in command.params)
+
+
+class TestGlobalOptionsSection:
+    """Non-root help pages list the root command's global options just before the Help section."""
+
+    @staticmethod
+    def _app() -> typer.Typer:
+        app = create_typer_app(name="nemo", help="Root")
+
+        @app.callback()
+        def _root(
+            context_name: Annotated[
+                str | None,
+                typer.Option("--context", "-c", help="Context to use.", rich_help_panel="Global Options"),
+            ] = None,
+        ) -> None:
+            pass
+
+        sub = create_typer_app(name="sub", help="A group")
+
+        @sub.command("leaf")
+        def _leaf(name: Annotated[str, typer.Argument(help="Required name.")]) -> None:
+            """A leaf command."""
+
+        app.add_typer(sub, name="sub")
+        return app
+
+    @pytest.mark.parametrize("args", [["sub", "--help"], ["sub", "leaf", "-h"]])
+    def test_non_root_help_lists_global_options_before_help_section(self, args):
+        result = CliRunner().invoke(self._app(), args)
+        assert result.exit_code == 0
+        assert "--context, -c <CONTEXT_NAME>" in result.output
+        assert "Context to use." in result.output
+        assert result.output.index("Global Options:") < result.output.index("Help:")
+
+    def test_root_help_lists_global_options_once(self):
+        result = CliRunner().invoke(self._app(), ["--help"])
+        assert result.exit_code == 0
+        assert result.output.count("Global Options:") == 1
+
+    def test_no_global_flag_is_offered(self):
+        result = CliRunner().invoke(self._app(), ["sub", "leaf", "--help"])
+        assert "--global" not in result.output
