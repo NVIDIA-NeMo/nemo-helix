@@ -17,7 +17,7 @@ export interface ModelChatTabProps {
 
 /** Chat with a model or adapter, or explain what has to be deployed before you can. */
 export const ModelChatTab: FC<ModelChatTabProps> = ({ model, adapter }) => {
-  const { modelChatStatus, unavailableReason, isLoading, isAdapterUnserved } =
+  const { modelChatStatus, unavailableReason, modelType, isLoading, isAdapterUnserved } =
     useModelChatAvailability(model, { adapter });
   const workspace = model.workspace;
 
@@ -42,6 +42,7 @@ export const ModelChatTab: FC<ModelChatTabProps> = ({ model, adapter }) => {
       // special base URL and inherits that VM's middleware.
       model={toInferenceModelName(model, adapter)}
       workspace={workspace}
+      modelType={modelType}
       promptData={model.prompt}
       modelChatStatus={modelChatStatus}
       unavailableReason={unavailableReason}

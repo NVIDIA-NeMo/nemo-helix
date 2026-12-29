@@ -9,6 +9,9 @@ import {
   Block,
   Flex,
   FormField,
+  MenuSection,
+  SelectAction,
+  type SelectActionEntry,
   SelectContent,
   SelectItem,
   SelectListbox,
@@ -87,10 +90,11 @@ export interface ControlledSearchableSelectProps
   /** Message to show when all items have been loaded */
   doneLoadingMessage?: string;
   /**
-   * Sticky footer below the scrollable list (e.g. “Create new”). Use `close` to dismiss the menu
-   * before opening another dialog.
+   * Rows that run a command, such as opening a create flow, instead of selecting a value. They sit
+   * between the search input and the options, stay visible while filtering, never become the value,
+   * and close the list when chosen.
    */
-  listFooter?: (ctx: { close: () => void }) => ReactNode;
+  actions?: SelectActionEntry[];
   /** Hide error message */
   hideError?: boolean;
   /** Callback when value changes */
@@ -121,7 +125,7 @@ export const ControlledSearchableSelect = ({
   triggerPlaceholder = 'Select an option',
   emptyMessage = 'No results found',
   doneLoadingMessage,
-  listFooter,
+  actions,
   hideError = false,
   onChange,
   onOpenChange,
@@ -339,6 +343,23 @@ export const ControlledSearchableSelect = ({
                 }}
               />
             </Block>
+            {actions?.length ? (
+              <MenuSection>
+                {actions.map((action, index) => (
+                  <SelectAction
+                    key={typeof action.children === 'string' ? action.children : `action-${index}`}
+                    danger={action.danger}
+                    disabled={action.disabled}
+                    onSelect={action.onSelect}
+                    slotEnd={action.slotEnd}
+                    slotStart={action.slotStart}
+                    {...action.attributes?.SelectAction}
+                  >
+                    {action.children}
+                  </SelectAction>
+                ))}
+              </MenuSection>
+            ) : null}
             {/* eslint-disable-next-line no-restricted-syntax */}
             <Stack className="overflow-auto w-full" style={{ maxHeight }}>
               {isLoading && filteredOptions.length === 0 ? (
@@ -429,13 +450,6 @@ export const ControlledSearchableSelect = ({
                 </Flex>
               )}
             </Stack>
-            {listFooter ? (
-              <Block className="shrink-0 border-t-1 border-t-base p-0 w-full">
-                {listFooter({
-                  close: () => updateSelectOpen(false),
-                })}
-              </Block>
-            ) : null}
           </SelectListbox>
         </SelectContent>
       </SelectRoot>

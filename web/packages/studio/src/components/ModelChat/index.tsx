@@ -10,6 +10,7 @@ import type { AssistantMessageCompletion } from '@nemo/common/src/components/Ass
 import type { ResourceRef } from '@nemo/common/src/types';
 import { handleGenericError } from '@nemo/common/src/utils/logger';
 import type { ModelChatStatus } from '@nemo/common/src/utils/models';
+import { MODEL_TYPE_TRAITS } from '@nemo/common/src/utils/modelType';
 import { Banner } from '@nvidia/foundations-react-core';
 import { DEFAULT_SEED_QUESTIONS } from '@studio/components/chat/defaultSeedQuestions';
 import { SeedQuestions } from '@studio/components/chat/SeedQuestions';
@@ -23,6 +24,7 @@ interface ModelChatProps extends Pick<
   | 'model'
   | 'workspace'
   | 'baseURL'
+  | 'modelType'
   | 'promptData'
   | 'reasoning'
   | 'tools'
@@ -83,7 +85,7 @@ export const ModelChat: FC<ModelChatProps> = ({
   onError,
   promptData,
   seedQuestions = DEFAULT_SEED_QUESTIONS,
-  showMetrics = true,
+  showMetrics: showMetricsProp = true,
   slotComposerEnd,
   composerSeed,
   onEmptyChange,
@@ -104,7 +106,14 @@ export const ModelChat: FC<ModelChatProps> = ({
     rest.composerMode === ComposerMode.BROADCAST_ALL
       ? { slotHeading: 'Ready', slotSubheading: '' }
       : undefined;
-  const resolvedEmptyState = emptyState ?? statusDerivedEmptyState ?? compareEmptyState;
+  const { generatesText, promptHint } = MODEL_TYPE_TRAITS[rest.modelType ?? 'chat'];
+  const typeEmptyState = promptHint
+    ? { slotHeading: 'Ready', slotSubheading: promptHint }
+    : undefined;
+  const resolvedEmptyState =
+    emptyState ?? statusDerivedEmptyState ?? typeEmptyState ?? compareEmptyState;
+
+  const showMetrics = showMetricsProp && generatesText;
 
   // Per-message metrics: store the latest completion so a single StatsBadge
   // can render under the chat surface.

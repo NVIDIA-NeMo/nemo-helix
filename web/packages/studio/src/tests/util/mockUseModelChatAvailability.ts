@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { ModelChatStatus } from '@nemo/common/src/utils/models';
+import type { ModelType } from '@nemo/common/src/utils/modelType';
 import * as useModelChatAvailabilityModule from '@studio/hooks/useModelChatAvailability';
 
 interface MockUseModelChatAvailabilityOptions {
   modelChatStatus?: ModelChatStatus;
+  modelType?: ModelType;
   isChatAvailable?: boolean;
   isLoading?: boolean;
   isAdapterUnserved?: boolean;
@@ -14,6 +16,7 @@ interface MockUseModelChatAvailabilityOptions {
 
 const defaults: Required<Omit<MockUseModelChatAvailabilityOptions, 'unavailableReason'>> = {
   modelChatStatus: 'enabled',
+  modelType: 'chat',
   isChatAvailable: true,
   isLoading: false,
   isAdapterUnserved: false,

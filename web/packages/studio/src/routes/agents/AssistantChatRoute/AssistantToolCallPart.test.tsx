@@ -237,8 +237,9 @@ describe('AssistantToolCallPart', () => {
     const [, listFiles] = within(commands).getAllByTestId('assistant-work-tool-call');
     await user.click(within(listFiles!).getByText('list files'));
 
-    expect(within(listFiles!).getByText('Command')).toBeVisible();
-    expect(listFiles).toHaveTextContent('ls');
+    const terminal = within(listFiles!).getByRole('log', { name: 'Terminal' });
+    expect(terminal).toBeVisible();
+    expect(within(terminal).getByText('ls')).toHaveClass('nv-terminal-line--kind-command');
   });
 
   it('unpacks collapsed details into thought, markdown narration, and tool steps', async () => {
@@ -317,9 +318,9 @@ describe('AssistantToolCallPart', () => {
     });
 
     expect(screen.getByTestId('assistant-work-step-failed')).toBeInTheDocument();
-    expect(
-      within(screen.getByTestId('assistant-work-tool-call')).getByText('Error')
-    ).toBeInTheDocument();
+    expect(within(screen.getByTestId('assistant-work-tool-call')).getByText('exit 1')).toHaveClass(
+      'nv-terminal-line--kind-danger'
+    );
   });
 
   it.each([ASSISTANT_JOB_PROGRESS_TOOL_NAME, ASSISTANT_JOB_PROGRESS_MCP_TOOL_NAME])(

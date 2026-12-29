@@ -17,7 +17,7 @@ import {
   type RadioGroupInput,
   type RadioGroupItem,
   Text,
-  useRadioGroupContext,
+  useRadioGroupRootContext,
 } from '@nvidia/foundations-react-core';
 import cn from 'classnames';
 import { type ChangeEvent, type ComponentProps, type FC, type ReactNode, useId } from 'react';
@@ -106,7 +106,7 @@ export const RadioCard: FC<RadioCardProps> = ({
   attributes = {},
   ...labelProps
 }) => {
-  const group = useRadioGroupContext();
+  const group = useRadioGroupRootContext();
   const generatedId = useId();
   const id = labelId ?? `${generatedId}-label`;
   const hasDescription = isDefined(description);

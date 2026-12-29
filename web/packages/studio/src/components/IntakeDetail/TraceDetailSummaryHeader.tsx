@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { TOOLTIP_SURFACE_CLASS } from '@nemo/common/src/components/charts/tokens';
 import { formatAbsoluteTimestamp } from '@nemo/common/src/components/RelativeTime/util';
 import type { Session, Trace } from '@nemo/sdk/generated/platform/schema';
 import { Flex, Stack, Text, Tooltip } from '@nvidia/foundations-react-core';
@@ -53,6 +54,7 @@ const TraceSummaryMetricItem: FC<{
   return (
     <Tooltip
       side="bottom"
+      className={TOOLTIP_SURFACE_CLASS}
       slotContent={
         <Stack gap="density-xs" className="min-w-[10rem]">
           {details.map((detail) => (
@@ -60,7 +62,7 @@ const TraceSummaryMetricItem: FC<{
               <Text kind="label/regular/sm" className="whitespace-nowrap text-secondary">
                 {detail.label}
               </Text>
-              <Text kind="label/regular/sm" className="whitespace-nowrap font-mono">
+              <Text kind="label/regular/sm" className="whitespace-nowrap font-mono text-primary">
                 {detail.value}
               </Text>
             </div>

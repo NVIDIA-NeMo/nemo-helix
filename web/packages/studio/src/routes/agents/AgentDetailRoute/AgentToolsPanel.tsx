@@ -2,15 +2,20 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
+import { CopyButton } from '@nemo/common/src/components/CopyButton';
 import type { AgentConfig } from '@nemo/common/src/utils/agents';
+import { toTerminalLines } from '@nemo/common/src/utils/terminalLines';
+import { CopyGeneric } from '@nemo/icons/icons';
 import type { AgentDeployment } from '@nemo/sdk/generated/agents/schema/AgentDeployment';
 import {
   Badge,
   Banner,
-  CodeSnippet,
   Flex,
   Skeleton,
   Stack,
+  Terminal,
+  TerminalHeader,
+  TerminalLine,
   Text,
 } from '@nvidia/foundations-react-core';
 import type {
@@ -116,7 +121,40 @@ const ServerSection: FC<{ server: McpServerStatus }> = ({ server }) => {
             </Text>
           ) : null}
           {server.stderr ? (
-            <CodeSnippet value={server.stderr} language="text" copyButton="inline" rows={8} />
+            <Terminal
+              attributes={{
+                // Focusable so keyboard users can scroll long output.
+                TerminalBody: {
+                  'aria-label': `${server.name} stderr`,
+                  className: 'max-h-52 overflow-auto',
+                  role: 'log',
+                  tabIndex: 0,
+                },
+              }}
+              slotHeader={
+                <TerminalHeader
+                  slotEnd={
+                    <CopyButton
+                      aria-label="Copy stderr"
+                      color="neutral"
+                      kind="tertiary"
+                      size="small"
+                      text={server.stderr}
+                    >
+                      <CopyGeneric size="16" />
+                    </CopyButton>
+                  }
+                >
+                  stderr
+                </TerminalHeader>
+              }
+            >
+              {toTerminalLines(server.stderr, 'output').map((line, index) => (
+                <TerminalLine key={index} kind={line.kind}>
+                  {line.text}
+                </TerminalLine>
+              ))}
+            </Terminal>
           ) : null}
           {server.tools.length > 0 ? (
             <Stack role="list" aria-label={`${server.name} tools`}>

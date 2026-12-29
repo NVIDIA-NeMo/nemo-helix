@@ -424,8 +424,8 @@ Submit it with `nemo evals agent-evaluate`, or as the `target` of an
 `AgentEvalInputSpec`. See
 [Targets and Runners](/documentation/evaluate-models/agent-eval/targets-and-runners).
 
-Specs written before 0.8 put `config` and `model` directly on the target. That shape is still accepted
-with a deprecation warning and will be removed in 0.9; move both under `source`.
+Before resubmitting a saved spec, move top-level `config` and `model` to `source.config` and
+`source.model`. Leave settings such as `timeout_s` on the target.
 
 ### Evaluate an agent registered on the platform
 

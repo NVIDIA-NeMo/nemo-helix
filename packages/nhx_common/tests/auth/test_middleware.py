@@ -24,7 +24,7 @@ from nemo_helix_plugin.client.errors import (
 )
 from nhx.common.auth.access_key_lifecycle import ACCESS_KEY_LIFECYCLE_CIRCUIT_FAILURE_THRESHOLD
 from nhx.common.auth.client import AuthClient, AuthorizationResult
-from nhx.common.auth.dependencies import get_auth_client
+from nhx.common.auth.dependencies import get_auth_client, get_request_authorizer
 from nhx.common.auth.jwt import UnsignedJWTRejectedError
 from nhx.common.auth.middleware import (
     PUBLIC_GET_PATHS,
@@ -43,6 +43,7 @@ from nhx.common.config.base import (
     OIDCWorkloadConfig,
     TokenSigningConfig,
 )
+from nhx.common.platform_client_context import current_principal_auth_headers
 from starlette.responses import Response
 
 
@@ -169,7 +170,7 @@ async def test_pdp_matches_authorization_target_only_for_entity_workspace_writes
     request = Request({"type": "http", "method": method, "path": path})
 
     with patch("nhx.common.auth.middleware.match_authorization_target", return_value=target) as match:
-        assert await middleware._call_pdp(auth_client, request, None, anonymous_denial_is_401=False) is None
+        assert await middleware._call_pdp(auth_client, request, anonymous_denial_is_401=False) is None
 
     if resolve_target:
         match.assert_called_once_with(request)
@@ -178,7 +179,6 @@ async def test_pdp_matches_authorization_target_only_for_entity_workspace_writes
     auth_client.authorize_request.assert_awaited_once_with(
         method=method,
         path=path,
-        scopes=None,
         http_client=auth_client.http_client,
         target=target if resolve_target else None,
     )
@@ -1125,7 +1125,7 @@ class TestBearerTokenAuth:
         }
         resolver.assert_awaited_once()
         mock_authorize.assert_called_once()
-        assert mock_authorize.call_args.kwargs["scopes"] == ["models:read"]
+        assert mock_authorize.call_args.args[0].scopes == ("models:read",)
 
     def test_bearer_token_with_actor_sets_delegated_auth_client_context(self, auth_config_enabled):
         app = FastAPI()
@@ -1209,7 +1209,7 @@ class TestBearerTokenAuth:
                 "claims_snapshot": {},
             },
         }
-        assert mock_authorize.call_args.kwargs["scopes"] == ["models:read"]
+        assert mock_authorize.call_args.args[0].scopes == ("models:read",)
 
     def test_oidc_bearer_token_with_actor_uses_direct_auth_client_context(self, auth_config_enabled):
         app = FastAPI()
@@ -1268,7 +1268,7 @@ class TestBearerTokenAuth:
         }
         resolver.assert_awaited_once()
         mock_authorize.assert_called_once()
-        assert mock_authorize.call_args.kwargs["scopes"] == ["models:read"]
+        assert mock_authorize.call_args.args[0].scopes == ("models:read",)
 
     def test_auth_jwks_path_bypasses_auth(self, auth_config_enabled):
         app = FastAPI()
@@ -1449,6 +1449,36 @@ class TestPrincipalHeadersAuth:
             )
 
             assert response.status_code == 200
+
+    @pytest.mark.parametrize("access_key", [True, False])
+    def test_scoped_caller_keeps_scopes_on_downstream_metadata_requests(self, auth_config_enabled, access_key):
+        app = create_test_app(auth_config_enabled)
+        scopes = ["agent-hardener:read", "agent-hardener:write"]
+        resolved = ResolvedBearerToken(
+            token_kind=ResolvedTokenKind.ACCESS_KEY,
+            claims=TokenClaims(subject="reader", email=None, groups=[], scopes=scopes, raw_claims={}),
+        )
+
+        @app.get("/probe")
+        async def probe(request: Request):
+            authorize = get_request_authorizer(request)
+            await authorize("GET", "/apis/secrets/v2/workspaces/default/secrets/key")
+            return current_principal_auth_headers()
+
+        headers = {"X-NHX-Principal-Id": "reader", "X-NHX-Scopes": " ".join(scopes)}
+        pdp_client = AsyncMock(spec=httpx.AsyncClient)
+        with (
+            patch("nhx.common.auth.middleware.resolve_bearer_token", new=AsyncMock(return_value=resolved)),
+            patch.object(AuthorizationMiddleware, "_get_client", return_value=pdp_client),
+            TestClient(app) as client,
+        ):
+            pdp_client.post.return_value = httpx.Response(
+                200, request=httpx.Request("POST", "http://pdp/allow"), json={"result": {"allowed": True}}
+            )
+            response = client.get("/probe", headers={"Authorization": "Bearer synthetic"} if access_key else headers)
+        assert response.status_code == 200
+        assert [call.kwargs["json"]["input"]["scopes"] for call in pdp_client.post.await_args_list] == [scopes, scopes]
+        assert response.json()["X-NHX-Scopes"] == " ".join(scopes)
 
     def test_token_exchange_mode_rejects_principal_headers(self, auth_config_token_exchange):
         """Trusted identity headers hard-fail when workload token exchange is enabled."""
