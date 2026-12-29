@@ -648,6 +648,27 @@ For empty chat answers, the evaluator checks reasoning fields, the provider's re
 
 The standalone `AgentEvaluator` uses a target's nonblank `reasoning_content` as trial output when final text is missing. It logs a warning with the trial ID each time it uses this fallback. Without fallback text, the usual token budget checks apply. Set `params.ignore_request_failure=True` to keep other trials and scores after token exhaustion.
 
+To reject reasoning as the trial output, set `allow_reasoning_fallback=False` in the online run parameters:
+
+```python
+from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig
+from nhx_evals_sdk.values import RunConfigOnlineModel
+
+config = AgentEvalRunConfig(
+    params=RunConfigOnlineModel(allow_reasoning_fallback=False, ignore_request_failure=True),
+)
+```
+
+In an agent evaluation job, set `target.params.allow_reasoning_fallback` on a model target. A trial with nonblank `reasoning_content` but no final text is then a generation failure, even if the response contains a tool call or refusal:
+
+- By default, the run stops with an `EvaluationError` that names the trial.
+- With `ignore_request_failure=True`, the evaluator logs a warning with the trial ID, marks the trial `failed`, and doesn't run its metrics. The trial keeps the token usage that the target reported. Other trials continue.
+
+Neither the error nor the warning includes the model's output. The option defaults to `True`, so existing runs keep the fallback. The option applies only where the fallback does:
+
+- For agent targets, it matters only if a custom `inference_fn` or `agent_inference_fn_factory` returns `reasoning_content`. If that function already reports the invocation as failed, the trial stays `failed` and a strict run doesn't stop. The built-in agent client keeps only the text it extracts, so the option has no effect on agent targets in jobs.
+- Agent runners build their own trials, and row evaluation never scores reasoning as the answer. The option has no effect on either.
+
 To leave room for a final answer, check the budget for the model that failed. The default judge limit is 1,024 tokens.
 
 - If the token budget error starts with `Evaluation failed during sample generation`, increase `config.inference.max_tokens` in the SDK or `params.inference.max_tokens` in a job.
