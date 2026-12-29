@@ -86,6 +86,8 @@ def bound_head(text: str, supervisor_pid: int) -> tuple[str, int] | None:
         return None
     announced = {(host.strip("[]"), int(port)) for host, port in _BIND.findall(text)}
     ports = {port for _, port in announced}
+    # Uvicorn logs the configured host, but a socket reports the address it resolved to.
+    announced |= {(ip, port) for host, port in announced if host == "localhost" for ip in ("127.0.0.1", "::1")}
     try:
         connections = psutil.Process(supervisor_pid).net_connections(kind="tcp")
     except (psutil.Error, OSError) as error:
@@ -116,7 +118,8 @@ def bound_head(text: str, supervisor_pid: int) -> tuple[str, int] | None:
     raise RuntimeError(
         "Gym started its components, but its own process is not listening on any announced port "
         f"({', '.join(map(str, sorted(ports))) or 'none'}). "
-        "Check the Uvicorn startup lines in gym_env.log and the installed Gym version."
+        "Check the Uvicorn startup lines in gym_env.log and the installed Gym version. "
+        "If `gym` on PATH is a wrapper script, start Gym with `exec` so that it keeps the wrapper's process."
     )
 
 

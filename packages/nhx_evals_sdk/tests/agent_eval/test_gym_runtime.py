@@ -2656,20 +2656,29 @@ def test_bound_head_uses_the_announced_port_that_gym_listens_on(
     assert gym_process.bound_head(text, 1) == (probe, 14016)
 
 
-@pytest.mark.parametrize("head", [("127.0.0.1", 14016), ("0.0.0.0", 14016), ("::1", 14016)])
+@pytest.mark.parametrize(
+    ("ip", "announced"),
+    [
+        ("127.0.0.1", "127.0.0.1"),
+        ("0.0.0.0", "0.0.0.0"),
+        ("::1", "[::1]"),
+        ("127.0.0.1", "localhost"),
+        ("::1", "localhost"),
+    ],
+)
 def test_bound_head_skips_another_gym_socket_on_a_component_port(
-    monkeypatch: pytest.MonkeyPatch, head: tuple[str, int]
+    monkeypatch: pytest.MonkeyPatch, ip: str, announced: str
 ) -> None:
     # Ray listens in Gym's process too. Its port can match a component's on another address, and be listed first.
-    _stub_listeners(monkeypatch, ("10.0.0.5", 8123), head)
-    ip, port = head
-    address = f"[{ip}]:{port}" if ":" in ip else f"{ip}:{port}"
+    _stub_listeners(monkeypatch, ("10.0.0.5", 8123), (ip, 14016))
     text = (
-        _bind_line(address, prefix="(policy_model) line 34") + _bind_line("127.0.0.1:8123", prefix="(mcqa) ") + _READY
+        _bind_line(f"{announced}:14016", prefix="(policy_model) line 34")
+        + _bind_line("127.0.0.1:8123", prefix="(mcqa) ")
+        + _READY
     )
     bound = gym_process.bound_head(text, 1)
     assert bound is not None
-    assert bound[1] == port
+    assert bound[1] == 14016
 
 
 @pytest.mark.parametrize(
@@ -2686,7 +2695,8 @@ def test_bound_head_rejects_ports_gym_does_not_own_and_names_only_ports(
 ) -> None:
     _stub_listeners(monkeypatch, ("127.0.0.1", 6379))
 
-    with pytest.raises(RuntimeError, match=rf"not listening on any announced port \({ports}\)") as excinfo:
+    message = rf"not listening on any announced port \({ports}\).*wrapper script, start Gym with `exec`"
+    with pytest.raises(RuntimeError, match=message) as excinfo:
         gym_process.bound_head(bindings + _READY, 1)
     assert "token" not in str(excinfo.value)
 
