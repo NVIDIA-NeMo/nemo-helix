@@ -37,6 +37,24 @@ The CLI accepts `--backend-type generic_http --backend-config '{"host_url":"http
 
 Keep endpoint details in the router modules and generated OpenAPI output, not duplicated here.
 
+## When model discovery fails
+
+The Models controller regularly asks each provider for its model list. If that fails, it keeps
+the last known models. What happens next depends on the failure:
+
+| Failure | Result |
+| --- | --- |
+| The provider rejects our credentials (401 or 403) | ERROR right away |
+| A generic HTTP provider has no usable `/v1/models` | Stays READY, but can only be called through the provider route |
+| Anything else, and the provider was READY | Stays READY for nine failures in a row. The tenth moves it to ERROR |
+| Anything else, and the provider is new | ERROR after 30 seconds. LOST if it still fails 15 minutes after it was created |
+
+Providers in ERROR are retried every 60 seconds. One success makes them READY again and updates
+the model list. LOST providers are not retried. A provider that was READY before does not become
+LOST because of failed discovery.
+
+The controller counts failures in memory, so restarting it starts the count again.
+
 ## Amazon Bedrock Runtime
 
 Register a Runtime backend without static credentials or a host URL:
