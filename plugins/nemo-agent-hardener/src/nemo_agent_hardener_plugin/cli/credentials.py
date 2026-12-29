@@ -22,6 +22,7 @@ from nemo_agent_hardener_plugin.config import (
 )
 from nemo_helix_plugin.client.adapter import client_from_platform
 from nemo_helix_plugin.client.errors import NemoClientError, NotFoundError
+from nemo_helix_plugin.entities.base import parse_qualified_name
 from nemo_helix_plugin.secrets.client import SecretsClient
 
 
@@ -33,7 +34,8 @@ def resolve_inference_key(config: AgentHardenerConfig) -> tuple[str | None, str]
     """
     try:
         secrets = client_from_platform(platform_client(), SecretsClient)
-        secret = secrets.access_secret(name=config.inference_secret_name, workspace=config.default_workspace).data()
+        workspace, name = parse_qualified_name(config.inference_secret_name, config.default_workspace)
+        secret = secrets.access_secret(name=name, workspace=workspace).data()
         if secret and secret.value:
             return secret.value, f"secret '{config.inference_secret_name}'"
     except NotFoundError:

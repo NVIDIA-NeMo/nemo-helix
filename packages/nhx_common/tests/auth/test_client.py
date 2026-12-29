@@ -115,11 +115,15 @@ class TestHasPermissionsFormatValidation:
         mock_response.raise_for_status = MagicMock()
         with patch.object(mock_http_client, "post", new_callable=AsyncMock) as mock_post:
             mock_post.return_value = mock_response
-            auth_client = AuthClient(principal=principal, config=auth_config, http_client=mock_http_client)
+            auth_client = AuthClient(
+                principal=principal,
+                config=auth_config,
+                scopes=("platform:read", "models:read"),
+                http_client=mock_http_client,
+            )
             out = await auth_client.authorize_request(
                 "GET",
                 "/apis/models/v2/workspaces/ws/models",
-                scopes=["platform:read", "models:read"],
                 http_client=mock_http_client,
             )
         assert out.allowed is True
@@ -160,9 +164,13 @@ class TestHasPermissionsFormatValidation:
         async with httpx.AsyncClient() as http_client:
             with patch.object(http_client, "post", new=AsyncMock(return_value=mock_response)) as post:
                 auth_client = AuthClient(
-                    principal=principal, config=auth_config, http_client=http_client, resolved_bearer_token=resolved
+                    principal=principal,
+                    config=auth_config,
+                    http_client=http_client,
+                    resolved_bearer_token=resolved,
+                    scopes=("platform:write",),
                 )
-                await auth_client.authorize_request("GET", "/apis/models/v2/workspaces/ws/models", ["platform:write"])
+                await auth_client.authorize_request("GET", "/apis/models/v2/workspaces/ws/models")
 
         auth_input = post.call_args.kwargs["json"]["input"]
         assert auth_input["require_api_scope"] is True
@@ -260,11 +268,15 @@ class TestHasPermissionsFormatValidation:
         mock_response.raise_for_status = MagicMock()
         with patch.object(mock_http_client, "post", new_callable=AsyncMock) as mock_post:
             mock_post.return_value = mock_response
-            auth_client = AuthClient(principal=principal, config=auth_config, http_client=mock_http_client)
+            auth_client = AuthClient(
+                principal=principal,
+                config=auth_config,
+                scopes=("openid", "profile.read", "employee.profile.read"),
+                http_client=mock_http_client,
+            )
             out = await auth_client.authorize_request(
                 "GET",
                 "/apis/models/v2/workspaces/ws/models",
-                scopes=["openid", "profile.read", "employee.profile.read"],
                 http_client=mock_http_client,
             )
         assert out.allowed is True
@@ -280,11 +292,15 @@ class TestHasPermissionsFormatValidation:
         mock_response.raise_for_status = MagicMock()
         with patch.object(mock_http_client, "post", new_callable=AsyncMock) as mock_post:
             mock_post.return_value = mock_response
-            auth_client = AuthClient(principal=principal, config=auth_config, http_client=mock_http_client)
+            auth_client = AuthClient(
+                principal=principal,
+                config=auth_config,
+                scopes=("secrets.read", "app.default"),
+                http_client=mock_http_client,
+            )
             out = await auth_client.authorize_request(
                 "GET",
                 "/x",
-                scopes=["secrets.read", "app.default"],
                 http_client=mock_http_client,
             )
 

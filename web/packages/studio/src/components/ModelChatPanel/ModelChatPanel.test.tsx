@@ -221,6 +221,16 @@ describe('ModelChatPanel — inference params', () => {
     );
   });
 
+  it('hides sampling params and passes the type on for an embedding model', () => {
+    mockUseModelChatAvailability({ modelType: 'embedding' });
+    renderPanel('nvidia/nv-embed-v1');
+
+    expect(lastSelectProps().showParams).toBe(false);
+    expect(modelChatSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ modelType: 'embedding' })
+    );
+  });
+
   it('keeps params editable on a locked panel while the model stays fixed', () => {
     renderPanel('nvidia/llama-70b', null, undefined, true);
 

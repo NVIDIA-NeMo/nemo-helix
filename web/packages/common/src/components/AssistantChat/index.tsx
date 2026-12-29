@@ -6,6 +6,7 @@ import { AssistantChatThread } from '@nemo/common/src/components/AssistantChat/A
 import { modelSupportsImageAttachments } from '@nemo/common/src/components/AssistantChat/messageUtils';
 import type { AssistantChatProps } from '@nemo/common/src/components/AssistantChat/types';
 import { useAssistantChatRuntime } from '@nemo/common/src/components/AssistantChat/useAssistantChatRuntime';
+import { MODEL_TYPE_TRAITS } from '@nemo/common/src/utils/modelType';
 import cn from 'classnames';
 import { type FC, useMemo } from 'react';
 
@@ -16,6 +17,7 @@ export const AssistantChat: FC<AssistantChatProps> = ({
   model,
   workspace,
   baseURL,
+  modelType = 'chat',
   promptData,
   reasoning,
   tools,
@@ -45,12 +47,16 @@ export const AssistantChat: FC<AssistantChatProps> = ({
 }) => {
   // Gate image attachments on both the caller's opt-in and a naive model
   // capability check, so a text-only model never offers an image affordance.
-  const imageAttachmentsEnabled = enableImageAttachments && modelSupportsImageAttachments(model);
+  const imageAttachmentsEnabled =
+    enableImageAttachments &&
+    MODEL_TYPE_TRAITS[modelType].generatesText &&
+    modelSupportsImageAttachments(model);
 
   const { handleReset, runtime } = useAssistantChatRuntime({
     model,
     workspace,
     baseURL,
+    modelType,
     promptData,
     reasoning,
     tools,

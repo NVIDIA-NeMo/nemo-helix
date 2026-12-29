@@ -21,7 +21,7 @@ from nemo_agent_hardener_plugin.jobs.spec import WarGameSpec
 from nemo_agent_hardener_plugin.jobs.synth_benign import AgentHardenerSynthBenignJob, SynthBenignSpec
 from nemo_agent_hardener_plugin.jobs.victim_context import AgentHardenerVictimContextJob, VictimContextSpec
 from nemo_helix_plugin.api.filter import ComparisonOperation, FilterOperator, LogicalOperation
-from nemo_helix_plugin.client.adapter import AsyncHelixClient
+from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.entities import EntityClient
 from nemo_helix_plugin.jobs.api_factory import HelixJobSpec, job_route_factory
 from pydantic import BaseModel
@@ -37,7 +37,7 @@ class _CompilableJob(Protocol):
         spec: BaseModel,
         entity_client: object,
         job_name: str | None,
-        async_sdk: object,
+        async_sdk: AsyncNemoClient,
         profile: str | None = None,
         options: dict | None = None,
     ) -> HelixJobSpec: ...
@@ -52,7 +52,7 @@ def _compiler_for(job_type: _CompilableJob) -> Callable[..., Awaitable[HelixJobS
         transformed_spec: BaseModel,
         entity_client: EntityClient,
         job_name: str | None,
-        sdk: AsyncHelixClient,
+        async_client: AsyncNemoClient,
         *,
         profile: str | None = None,
         options: dict | None = None,
@@ -63,7 +63,7 @@ def _compiler_for(job_type: _CompilableJob) -> Callable[..., Awaitable[HelixJobS
             spec=transformed_spec,
             entity_client=entity_client,
             job_name=job_name,
-            async_sdk=sdk,
+            async_sdk=async_client,
             profile=profile,
             options=options,
         )

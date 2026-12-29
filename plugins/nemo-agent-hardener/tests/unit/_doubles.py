@@ -81,6 +81,7 @@ class SecretsStore:
         return AsyncNemoClient(
             base_url="http://platform",
             http_client=httpx.AsyncClient(transport=httpx.MockTransport(self._handle), base_url="http://platform"),
+            owns_http_client=True,
         )
 
     def _handle(self, request: httpx.Request) -> httpx.Response:
@@ -88,6 +89,10 @@ class SecretsStore:
         if self._status is not None:
             return httpx.Response(self._status, json={"detail": "unavailable"})
         workspace, name = request.url.path.split("/workspaces/")[1].split("/secrets/")
+        if name.endswith("/access") and f"{workspace}/{name.removesuffix('/access')}" in self._existing:
+            return httpx.Response(
+                200, json={"id": "key-id", "name": name.removesuffix("/access"), "workspace": workspace, "value": ""}
+            )
         if f"{workspace}/{name}" in self._existing:
             return httpx.Response(200, json={"name": name, "workspace": workspace})
         return httpx.Response(404, json={"detail": "not found"})
