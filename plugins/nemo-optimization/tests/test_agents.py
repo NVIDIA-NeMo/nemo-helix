@@ -8,6 +8,8 @@ import pytest
 import yaml
 from nemo_agents_plugin.fabric.translator import FabricTranslationError
 from nemo_optimization.agents import _to_fabric_agent_package
+from nemo_optimization.fabric_evaluator import _build_metrics
+from nhx_evals_sdk.metrics.tunable_rag_evaluator import TunableRagEvaluatorMetric
 
 
 @pytest.fixture
@@ -39,6 +41,21 @@ def test_named_model_extensions_are_flattened(stored_agent: dict[str, Any], exte
     for key, value in (extensions or {}).items():
         assert translated[key] == value
     assert package["models"]["default"]["model"] == stored_agent["harnesses"]["hermes"]["model"]["model"]
+
+
+def test_judge_max_completion_tokens_is_read_from_model_extensions(stored_agent: dict[str, Any]) -> None:
+    judge = stored_agent["models"]["judge"]
+    del judge["max_tokens"]
+    judge["extensions"] = {"max_completion_tokens": 512}
+
+    package = _to_fabric_agent_package(stored_agent, label="stored-agent")
+    (metric,) = _build_metrics(
+        package, {"evaluators": {"accuracy": {"_type": "tunable_rag_evaluator", "llm_name": "judge"}}}
+    )
+
+    assert isinstance(metric, TunableRagEvaluatorMetric)
+    assert metric.inference is not None
+    assert metric.inference.model_dump(exclude_none=True) == {"max_completion_tokens": 512}
 
 
 def test_named_model_legacy_base_url_is_normalized(stored_agent: dict[str, Any]) -> None:

@@ -250,10 +250,13 @@ go under `extra_body`.
 
 The judge uses the `max_tokens` or `max_completion_tokens` set on its entry
 under `models`, unless the evaluator's `inference` block sets either one. Set
-only one of the two in the same place. If the judge shares the agent's model
-entry, it shares that limit too, so give the judge its own limit under
-`inference`. If you turn thinking back on, raise the limit so the judge still
-has room to write its score.
+only one of the two in the same place. A platform `agent.yaml` accepts only
+`max_tokens` directly on a model, so put `max_completion_tokens` under that
+model's `extensions`, or in the evaluator's `inference`.
+
+If the judge shares the agent's model entry, it shares that limit too, so give
+the judge its own limit under `inference`. If you turn thinking back on, raise
+the limit so the judge still has room to write its score.
 
 To replace the stored config after editing `agent.yaml`:
 

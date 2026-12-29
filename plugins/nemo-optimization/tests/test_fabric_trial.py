@@ -275,6 +275,12 @@ def test_build_agent_eval_tasks_leaves_judge_inference_unset_by_default(tmp_path
         ({"max_tokens": 512}, {"max_tokens": 256}, {"max_tokens": 256}),
         ({"max_tokens": 512}, {"max_completion_tokens": 256}, {"max_completion_tokens": 256}),
         ({"max_completion_tokens": 512}, {"max_tokens": 256}, {"max_tokens": 256}),
+        # The client merges extra_body into the request, so a limit there counts too.
+        ({"max_tokens": 512}, {"extra_body": {"max_completion_tokens": 256}}, {"max_completion_tokens": 256}),
+        ({"max_completion_tokens": 512}, {"extra_body": {"max_tokens": 256}}, {"max_tokens": 256}),
+        ({"max_tokens": 512}, {"extra_body": {"max_tokens": 256}}, {"max_tokens": 256}),
+        ({"max_tokens": 512}, {"extra_body": {"max_tokens": None}}, {"max_tokens": 512}),
+        ({}, {"extra_body": {"max_completion_tokens": 256}}, {"max_completion_tokens": 256}),
     ],
 )
 def test_build_agent_eval_tasks_resolves_judge_completion_limit(
@@ -290,12 +296,11 @@ def test_build_agent_eval_tasks_resolves_judge_completion_limit(
     metric = build_agent_eval_tasks(payload)[0].metrics[0]
 
     assert isinstance(metric, TunableRagEvaluatorMetric)
-    assert metric.inference is not None
-    assert metric.inference.model_dump(exclude_none=True) == expected
-    # Check the request too, so the metric's own default can't add a second limit.
+    # Check the whole request body, so neither extra_body nor the metric's default can add a second limit.
     request = metric._build_request("q?", "a", "a")
-    limits = {key: request[key] for key in ("max_tokens", "max_completion_tokens") if key in request}
-    assert limits == {key: value for key, value in expected.items() if key != "top_p"}
+    body = {**request, **request.pop("extra_body", {})}
+    settings = {key: body[key] for key in ("max_tokens", "max_completion_tokens", "top_p") if key in body}
+    assert settings == expected
 
 
 @pytest.mark.parametrize("model_limit", [{"max_tokens": 0}, {"max_tokens": 512, "max_completion_tokens": 512}])
@@ -309,7 +314,14 @@ def test_build_agent_eval_tasks_rejects_invalid_judge_model_limit(tmp_path: Path
         build_agent_eval_tasks(payload)
 
 
-@pytest.mark.parametrize("inference", ["enable_thinking=false", {"max_tokens": 0}])
+@pytest.mark.parametrize(
+    "inference",
+    [
+        "enable_thinking=false",
+        {"max_tokens": 0},
+        {"max_tokens": 256, "extra_body": {"max_completion_tokens": 256}},
+    ],
+)
 def test_build_agent_eval_tasks_rejects_invalid_judge_inference(tmp_path: Path, inference: object) -> None:
     dataset = tmp_path / "rows.json"
     dataset.write_text('[{"id": "1", "question": "q?", "answer": "a"}]\n', encoding="utf-8")

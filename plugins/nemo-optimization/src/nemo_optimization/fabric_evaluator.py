@@ -37,6 +37,7 @@ from nemo_optimization.config_overlay import apply_suggestions
 
 logger = logging.getLogger(__name__)
 _MAX_LOGGED_DIAGNOSTIC_CHARS = 1_000
+_COMPLETION_LIMITS = ("max_tokens", "max_completion_tokens")
 
 
 class FabricCandidateEvaluator:
@@ -358,22 +359,29 @@ def _judge_inference(
     raw = evaluator.get("inference")
     if raw is not None and not isinstance(raw, Mapping):
         raise CandidateEvaluationError(f"tunable_rag_evaluator inference must be a mapping, got {raw!r}.")
+    settings = dict(raw or {})
+    extra_body = settings.get("extra_body")
+    if isinstance(extra_body, Mapping):
+        # The client merges extra_body into the request, so a limit there is the evaluator's limit.
+        # Move it up, or the request would also carry the model's limit or the metric's default.
+        settings["extra_body"] = {key: value for key, value in extra_body.items() if key not in _COMPLETION_LIMITS}
+        settings.update(_completion_limits(extra_body))
     try:
-        inference = InferenceParams.model_validate(dict(raw)) if raw is not None else None
+        inference = InferenceParams.model_validate(settings) if raw is not None else None
     except ValidationError as exc:
         raise CandidateEvaluationError(f"tunable_rag_evaluator inference is invalid: {exc}") from exc
-    if inference is not None and (inference.max_tokens is not None or inference.max_completion_tokens is not None):
-        return inference
-
-    model = payload["models"][model_name]
-    limits = {key: model[key] for key in ("max_tokens", "max_completion_tokens") if model.get(key) is not None}
-    if not limits:
+    model_limits = _completion_limits(payload["models"][model_name])
+    if _completion_limits(settings) or not model_limits:
         return inference
     try:
         # Validating also rejects a model that declares both limits.
-        return InferenceParams.model_validate({**(raw or {}), **limits})
+        return InferenceParams.model_validate({**settings, **model_limits})
     except ValidationError as exc:
         raise CandidateEvaluationError(f"Judge model {model_name!r} completion limit is invalid: {exc}") from exc
+
+
+def _completion_limits(settings: Mapping[str, Any]) -> dict[str, Any]:
+    return {key: settings[key] for key in _COMPLETION_LIMITS if settings.get(key) is not None}
 
 
 def _model_from_fabric(payload: Mapping[str, Any], model_name: str) -> Model:
