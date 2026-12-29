@@ -94,3 +94,41 @@ safely issue reusable signed headers or supply per-call platform authentication.
 authenticated gateway request instead. This also means Switchyard's provider-direct
 judge transport does not currently support AWS providers. HTTP-only metadata plugins
 are skipped for AWS; no direct AWS endpoint is fabricated in model artifact metadata.
+
+## Amazon Bedrock Mantle
+
+Use `backend_type: "aws_bedrock_mantle"` with optional `backend_config.region` and
+`backend_config.endpoint_url`. Mantle shares Runtime's gateway-owned SDK credential
+chain, refresh lifecycle, HTTPS validation, safe error diagnostics, and redirect
+protection, but signs with service `bedrock-mantle`. Runtime's `model_discovery`
+category switches are not accepted for Mantle.
+
+Without an explicit endpoint, the origin is `https://bedrock-mantle.{region}.api.aws`
+for the SDK's commercial and GovCloud partitions. Other partitions require an explicit
+HTTPS `endpoint_url`; no default hostname is assumed. A custom endpoint still needs a
+configured or SDK-resolved region for signing. Ambient endpoint URL overrides are
+ignored. Actual service/model availability in a region is determined by AWS, not a
+hardcoded gateway region matrix.
+
+Supply the complete inference path, such as `provider/mantle/-/v1/responses` or
+`provider/mantle/-/openai/v1/chat/completions`. The gateway does not choose a path based
+on the model. The typed client's OpenAI provider URL helper explicitly uses `/v1`;
+callers whose model needs `/openai/v1` must select that path themselves.
+
+Discovery sends one signed `GET /v1/models` to the Mantle origin, ignoring any inference
+path prefix in `endpoint_url`. AWS documents the unpaginated OpenAI Models list; no
+pagination/cursor operations are assumed. `/openai/v1/models` is **not** a discovery
+alias. Every returned model ID must be a nonempty string, or the entire refresh fails.
+The existing `enabled_models` allowlist applies after successful discovery. Catalog
+membership does not imply support for every API or inference prefix. Failed discovery
+(including a missing `/v1/models` route) preserves the stored catalog instead of
+publishing a partial or compliant-empty success. HTTP 401/403 remain authoritative
+auth failures. The native Switchyard direct-target judge limitation also applies.
+
+Endpoint and catalog contracts:
+- [AWS inference endpoints](https://docs.aws.amazon.com/bedrock/latest/userguide/endpoints.html)
+- [Regional endpoint availability](https://docs.aws.amazon.com/bedrock/latest/userguide/endpoints-region-availability.html)
+- [Model discovery](https://docs.aws.amazon.com/bedrock/latest/userguide/models-get-info.html)
+
+Validation uses synthetic SDK credentials and mocked transport; live AWS/IRSA behavior
+has not been tested with an AWS account.
