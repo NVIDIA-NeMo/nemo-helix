@@ -1738,6 +1738,72 @@ def test_auth_login_with_base_url_creates_selected_context(oauth_config_file: Pa
     assert dev_user["refresh_token"] == "dev-refresh-token"
 
 
+def test_auth_login_global_base_url_declined_leaves_config_untouched(
+    oauth_config_file: Path, monkeypatch: pytest.MonkeyPatch
+):
+    discover_calls: list[str] = []
+
+    def discover(base_url: str, **kwargs):
+        discover_calls.append(base_url)
+        return _discover_oidc_config(base_url, **kwargs)
+
+    monkeypatch.setattr("nemo_helix_ext.cli.commands.auth.discover_nhx_config", discover)
+    before = oauth_config_file.read_text()
+
+    result = runner.invoke(
+        app,
+        ["--base-url", "https://other.example.com", "auth", "login", "--username", "user", "--password", "secret"],
+        input="n\n",
+    )
+
+    assert result.exit_code != 0
+    assert "will rewrite the cluster URL" in result.output
+    assert "Login cancelled" in result.output
+    assert discover_calls == []
+    assert oauth_config_file.read_text() == before
+
+
+def test_auth_login_global_base_url_confirmed_persists_url_with_token(
+    oauth_config_file: Path, monkeypatch: pytest.MonkeyPatch
+):
+    def password_grant(**kwargs) -> TokenResponse:
+        return TokenResponse(
+            access_token="other-access-token",
+            id_token=None,
+            token_type="Bearer",
+            refresh_token="other-refresh-token",
+            scope=None,
+            expires_in=3600,
+        )
+
+    discover_calls: list[str] = []
+
+    def discover(base_url: str, **kwargs):
+        discover_calls.append(base_url.rstrip("/"))
+        return _discover_oidc_config(base_url, **kwargs)
+
+    monkeypatch.setattr("nemo_helix_ext.cli.commands.auth.discover_nhx_config", discover)
+    monkeypatch.setattr("nemo_helix_ext.auth.device_flow.authenticate_with_password_grant", password_grant)
+    monkeypatch.setattr("nemo_helix_ext.auth.login.decode_jwt_claims", _decode_jwt_noop)
+
+    result = runner.invoke(
+        app,
+        ["--base-url", "https://other.example.com", "auth", "login", "--username", "user", "--password", "secret"],
+        input="y\n",
+    )
+
+    assert_exit_code(result, 0)
+    assert discover_calls == ["https://other.example.com"]
+
+    with open(oauth_config_file) as f:
+        data = yaml.safe_load(f)
+
+    default_cluster = next(cluster for cluster in data["clusters"] if cluster["name"] == "default")
+    default_user = next(user for user in data["users"] if user["name"] == "default")
+    assert default_cluster["base_url"].rstrip("/") == "https://other.example.com"
+    assert default_user["token"] == "other-access-token"
+
+
 def test_auth_login_unsigned_token_writes_to_selected_context(
     oauth_config_file: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
