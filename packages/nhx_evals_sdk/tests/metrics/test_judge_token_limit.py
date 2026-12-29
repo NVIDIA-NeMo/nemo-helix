@@ -172,6 +172,16 @@ async def test_limit_in_extra_body_replaces_the_default(make_judge: Callable[...
 @pytest.mark.parametrize("field", ["max_tokens", "max_completion_tokens"])
 @both_judges
 @pytest.mark.asyncio
+async def test_limit_in_extra_body_replaces_a_top_level_limit(make_judge: Callable[..., Judge], field: str) -> None:
+    judge = make_judge(InferenceParams.model_validate({"max_tokens": 100, "extra_body": {field: 8_192}}))
+    sent = _connect(judge, lambda limits: None)
+    assert await _score(judge) == 1
+    assert sent == [{}]
+
+
+@pytest.mark.parametrize("field", ["max_tokens", "max_completion_tokens"])
+@both_judges
+@pytest.mark.asyncio
 async def test_configured_limit_is_never_lowered(make_judge: Callable[..., Judge], field: str) -> None:
     # The same value as the default, to check that the source of the limit decides, not its size.
     judge = make_judge(InferenceParams.model_validate({field: 16_384}))
@@ -191,13 +201,18 @@ async def test_configured_limit_is_never_lowered(make_judge: Callable[..., Judge
         "Please try again with higher max_tokens.",
         '{"error": {"message": "Failed to generate JSON.", "code": "json_validate_failed", '
         '"failed_generation": "max completion tokens reached before generating a valid document"}}',
+        # The judge's own words must not look like a size error.
+        '{"error": {"message": "Failed to generate JSON.", "code": "json_validate_failed", '
+        '"failed_generation": "The answer is supported by the context, so the score is 4. Limit reached."}}',
         "max_completion_tokens reached before the answer was complete.",
         "The maximum output tokens have been reached.",
     ],
 )
 @both_judges
 @pytest.mark.asyncio
-async def test_used_up_limit_is_not_retried_with_a_smaller_one(make_judge: Callable[..., Judge], message: str) -> None:
+async def test_error_after_generation_is_not_retried_with_a_smaller_limit(
+    make_judge: Callable[..., Judge], message: str
+) -> None:
     judge = make_judge()
     sent = _connect(judge, lambda limits: _rejection(message))
     if isinstance(judge, LLMJudgeMetric):

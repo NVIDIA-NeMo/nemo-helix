@@ -635,8 +635,8 @@ If you don't set a completion limit, the LLM judge and the tunable RAG judge req
 
 The judges treat the default and your own limit differently:
 
-- **Default limit**: If the endpoint rejects the request because of its size, the judge retries with 4,096 tokens and then 1,024. This covers models with a small context window or output cap. Each retry logs a warning. If the endpoint reports that the judge used up its limit, the judge doesn't retry with a smaller one. Every row starts again from 16,384, so one long prompt doesn't lower the limit for other rows.
-- **Your limit**: The judge sends `max_tokens` or `max_completion_tokens` with the value you set and never lowers it. If the endpoint rejects it, the LLM judge raises an error by default, and the tunable RAG judge returns zero scores.
+- **Default limit**: If the endpoint rejects the request because of its size, the judge retries with 4,096 tokens and then 1,024. This covers models with a small context window or output cap. Each retry logs a warning. If the endpoint returns an error because the judge used up its limit or wrote invalid JSON, the judge doesn't retry with a smaller limit. Every row starts again from 16,384, so one long prompt doesn't lower the limit for other rows.
+- **Your limit**: The judge sends `max_tokens` or `max_completion_tokens` with the value you set and never lowers it. A limit in `extra_body` replaces one set elsewhere. If the endpoint rejects your limit, the LLM judge raises an error by default, and the tunable RAG judge returns zero scores.
 
 Set a limit yourself in these cases:
 
@@ -645,9 +645,9 @@ Set a limit yourself in these cases:
 - **Your provider counts the requested limit toward a tokens-per-minute quota.** A lower value allows more parallel requests. If the prompt plus 16,384 is more than the whole quota, every request fails with a rate limit error (429). The judge doesn't try a smaller limit after a 429.
 - **The tunable RAG judge uses a model that rejects `max_tokens`.** Set `max_completion_tokens` instead. Only the LLM judge switches parameters automatically.
 
-A slow judge can reach the LLM judge's scoring deadline before it reaches the token limit. At the default of 120 seconds, a judge must generate about 137 tokens per second to use all 16,384. If scoring fails with `LLM judge scoring exceeded its 120s deadline`, raise `scoring_timeout_seconds` or set a lower limit. By default, this error stops the evaluation. The tunable RAG judge has no scoring deadline, so set a lower limit if a slow judge generates too much.
+A slow judge can reach the LLM judge's scoring deadline before it reaches the token limit. At the default of 120 seconds, a judge must generate about 137 tokens per second to use all 16,384. If scoring fails with `LLM judge scoring exceeded its 120s deadline`, raise `scoring_timeout_seconds` or set a lower limit. By default, this error stops the evaluation. The tunable RAG judge has no scoring deadline. By default, each of its requests times out after 600 seconds and is retried up to three times. If they all time out, the judge raises an error instead of returning zero scores. Set a lower limit if a slow judge generates too much.
 
-You pay for the tokens the judge generates, not for the limit. A higher limit raises the most that a runaway response can cost.
+Providers usually charge for the tokens the judge generates, not for the limit. Some check your balance against the full limit first, so a low balance can need a lower limit. A higher limit raises the most that a runaway response can cost.
 
 ### Reasoning Model Configuration
 

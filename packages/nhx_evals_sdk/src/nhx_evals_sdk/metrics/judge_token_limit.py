@@ -18,11 +18,14 @@ DEFAULT_JUDGE_TOKEN_LIMITS = (16_384, 4_096, 1_024)
 
 MAX_TOKENS_UNSUPPORTED = "'max_tokens' is not supported with this model"
 
+_LIMIT_FIELDS = frozenset({"max_tokens", "max_completion_tokens"})
+
 _REQUEST_REJECTED_STATUS_CODES = frozenset({400, 413, 422})
 
-#: The model ran, but used up its completion limit. Some providers report this as a 400.
-_LIMIT_USED_UP = re.compile(
-    r"(output (token )?limit|max(imum)?[ _]((completion|output)[ _])?tokens)( (was|were|has been|have been))? reached"
+#: The model ran, then used up its completion limit or wrote invalid JSON. Some providers report
+#: this as a 400, and ``json_validate_failed`` bodies quote the judge's own answer.
+_MODEL_ALREADY_RAN = re.compile(
+    r"json_validate_failed|(output (token )?limit|max(imum)?[ _]((completion|output)[ _])?tokens)( (was|were|has been|have been))? reached"
 )
 
 
@@ -34,13 +37,13 @@ def _may_exceed_token_limit(error: ClientInferenceError) -> bool:
     endpoint and model. A false match sends up to two more requests, which take time from the LLM
     judge's scoring deadline and may run the model again.
 
-    A model that used up its limit needs a larger one, so that error never steps down.
+    An error from after the model ran never steps down: a smaller limit can't fix it.
     """
     message = error.detail.lower()
     return (
         error.status_code in _REQUEST_REJECTED_STATUS_CODES
         and MAX_TOKENS_UNSUPPORTED not in message
-        and not _LIMIT_USED_UP.search(message)
+        and not _MODEL_ALREADY_RAN.search(message)
         and ("token" in message or "context" in message)
     )
 
@@ -51,9 +54,10 @@ async def send_with_default_token_limit(send: Callable[[dict], Awaitable[dict]],
     A configured limit is sent once, unchanged. Each request starts from the full default, so a
     long prompt in one row never lowers the limit for the others.
     """
-    # The OpenAI client merges ``extra_body`` into the request, so a limit there counts as configured.
-    configured = {*request, *(request.get("extra_body") or {})}
-    if configured & {"max_tokens", "max_completion_tokens"}:
+    if _LIMIT_FIELDS & set(request.get("extra_body") or {}):
+        # The OpenAI client merges ``extra_body`` over the request, so drop any other limit.
+        return await send({key: value for key, value in request.items() if key not in _LIMIT_FIELDS})
+    if _LIMIT_FIELDS & set(request):
         return await send(request)
 
     for limit, smaller_limit in pairwise(DEFAULT_JUDGE_TOKEN_LIMITS):
