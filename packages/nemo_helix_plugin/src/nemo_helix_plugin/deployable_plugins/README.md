@@ -58,4 +58,19 @@ nemo plugins uninstall example --if-revision <revision-from-enable>
 
 Enable, disable and uninstall require the revision of the record the admin inspected. A replacement with the same name and even the same manifest has a different revision. If a mutation conflicts, get the current record and review it again. Registry writes are single-attempt in the typed SDK and CLI. If a response is lost, the server may already have committed the operation. Inspect the registration and coordinate with other operators before taking a new decision; do not blindly retry an install, enable/disable or uninstall by name. Custom HTTP clients and proxies must likewise not replay these mutations.
 
-Install re-fetches the manifest and rejects changed consent; repeat preview rather than silently accepting a new digest. Enable/disable records intent only, not readiness. None of these commands builds an image, starts a workload, grants permissions or serves a UI. Manifests requiring UI deployment can be previewed but not installed. `plugins list` still discovers local Python entry points; `plugins get` reads a server registration.
+Install re-fetches the manifest and rejects changed consent; repeat preview rather than silently accepting a new digest. Enable/disable records intent only, not readiness. A registration made without `--deploy` never starts a workload. None of these commands builds an image, grants callback permissions or serves a UI. Manifests requiring UI deployment can be previewed but not installed. `plugins list` still discovers local Python entry points; `plugins get` reads a server registration.
+
+## Explicit local Docker API rollout
+
+Start the Deployments service and its Docker controller alongside Plugins. Set `plugins.docker_executor` (`NEMO_PLUGINS_DOCKER_EXECUTOR`) to the operator's named, host-local Docker executor, with host endpoint mode, no executor volume mounts and a port range reserved for deployments. The gateway must run on the same host. Configure the dedicated signer only in Plugins and its matching **public** PEM in Auth as described above, and a workload-reachable HTTPS `platform.advertised_base_url`; the image must trust that CA and verify the gateway assertions. Keep the executor configured until workloads have been uninstalled.
+
+```bash
+nemo plugins preview "$MANIFEST_URL" -f json
+nemo plugins install "$MANIFEST_URL" --manifest-sha256 "$REVIEWED_DIGEST" --yes --deploy
+nemo plugins get phoenix -f json  # wait for workload_status: ready
+nemo plugins call phoenix status --workspace default -f json
+```
+
+This slice accepts one digest-pinned API with a health probe and workspace-scoped GET/POST JSON routes. The endpoint argument is relative to `/v2/workspaces/{workspace}/`; use `--data` to POST a JSON object and `-q key=value` for query parameters. The gateway resolves only declared mappings, rechecks the live Deployment identity and ready port, drops incoming headers and cookies, and signs the request as the authenticated caller. The image keeps its entrypoint. The plugin receives no auth sidecar, workload proof, callback credential, or injected volumes. Declared secret bindings, callbacks, UI, build/boot sources, controllers and tasks are **not** silently activated by `--deploy`.
+
+Disable withdraws routing before asynchronous deletion. Re-enable creates a new Deployment against the same immutable config. Uninstall first withdraws the route, then removes owned resources and the registration. A `failed` status or `503` is not readiness: inspect Deployments and the configured executor/JWKS rather than calling a guessed port.

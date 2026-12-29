@@ -27,6 +27,7 @@ from fastapi.responses import JSONResponse
 from httpx import AsyncClient
 from nemo_helix_plugin.auth import SERVICE_ATTRIBUTES_CLAIM
 from nemo_helix_plugin.auth.workload_identity import docker_job_workload_group
+from nemo_helix_plugin.deployable_plugins.workload import API_WORKLOAD_KIND
 from nhx.common.auth.access_keys import public_jwk_from_private_key_pem_async
 from nhx.common.auth.broker_tokens import BROKER_ACCESS_TOKEN_TTL_SECONDS, mint_broker_access_token
 from nhx.common.auth.jwt import JWTValidator
@@ -868,6 +869,8 @@ def _validate_delegation_for_exchange(
     *,
     audience: str,
 ) -> None:
+    if delegation.workload_kind == API_WORKLOAD_KIND:
+        raise _InvalidGrantError("Managed plugin APIs have no workload delegation")
     if not delegation.is_active(now=datetime.now(timezone.utc)):
         raise _InvalidGrantError("Workload delegation is expired or revoked")
     if delegation.workload_audience != audience:

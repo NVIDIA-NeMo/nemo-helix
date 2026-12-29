@@ -22,7 +22,9 @@ from nemo_deployments_plugin.schema import (
 )
 from nemo_helix_plugin.api.filters import make_filter_obj_dep
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
+from nemo_helix_plugin.auth import current_auth_context
 from nemo_helix_plugin.authz import CallerKind, path_rule
+from nemo_helix_plugin.deployable_plugins.workload import API_WORKLOAD_KIND, REGISTRY_PRINCIPAL, matches_api
 from nemo_helix_plugin.entity_client import (
     NemoEntitiesClient,
     NemoEntityConflictError,
@@ -53,6 +55,16 @@ async def create_deployment_config(
     body: CreateDeploymentConfigRequest,
     entity_client: NemoEntitiesClient = Depends(get_entity_client),
 ) -> DeploymentConfig:
+    identity = body.workload_identity
+    if identity and identity.workload_kind == API_WORKLOAD_KIND:
+        creator = current_auth_context()
+        if (
+            not creator
+            or creator.principal_id != REGISTRY_PRINCIPAL
+            or creator.principal_on_behalf_of
+            or not matches_api(workspace, body.name, identity.workload_id)
+        ):
+            raise HTTPException(403, "Managed API configs are reserved for the plugin registry")
     payload = body.model_dump(exclude={"name", "containers", "init_containers"}, exclude_none=True)
     config = DeploymentConfig(
         name=body.name,
@@ -62,7 +74,7 @@ async def create_deployment_config(
         **payload,
     )
     try:
-        config = resolve_deployment_auth_config(config)
+        config = resolve_deployment_auth_config(config, allow_plugin_api=True)
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     try:

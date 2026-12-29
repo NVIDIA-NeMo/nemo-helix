@@ -1320,8 +1320,9 @@ nemo plugins [OPTIONS] [COMMAND] [ARGS]...
 
 * `list`: List installed plugins.
 * `preview`: Review a managed manifest from an approved publisher and...
-* `install`: Register the approved snapshot.
+* `install`: Register the approved snapshot; launch it only with...
 * `get`: Show the redacted server-side installation record.
+* `call`: Call a declared API endpoint, relative to the current...
 * `enable`: Mark a registered plugin enabled (intent, not readiness).
 * `disable`: Mark a registered plugin disabled.
 * `uninstall`: Remove a registry record by name.
@@ -1380,7 +1381,7 @@ nemo plugins preview [OPTIONS] URL
 
 #### nemo plugins install
 
-Register the approved snapshot. Does not start a workload.
+Register the approved snapshot; launch it only with `--deploy`.
 
 **Usage:**
 
@@ -1395,6 +1396,7 @@ nemo plugins install [OPTIONS] URL
 **Options:**
 
 * `--manifest-sha256`: Consent digest from plugins preview.
+* `--deploy`: Launch the reviewed API image on the configured Docker executor.
 * `--yes`: Explicitly consent to this reviewed manifest.
 
 **Help:**
@@ -1418,6 +1420,35 @@ nemo plugins get [OPTIONS] NAME
 **Arguments:**
 
 * `<NAME>`
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Output Options:**
+
+* `--output-format, --output, -f <CHOICE>`: Output format for an entity. [possible values: json, yaml, raw, code]
+
+#### nemo plugins call
+
+Call a declared API endpoint, relative to the current workspace.
+
+**Usage:**
+
+```shell
+nemo plugins call [OPTIONS] NAME ENDPOINT
+```
+
+**Arguments:**
+
+* `<NAME>`
+* `<ENDPOINT>`
+
+**Options:**
+
+* `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
+* `--data`: POST this JSON object instead of GET.
+* `--query, -q`: Query parameter as key=value (repeatable).
 
 **Help:**
 

@@ -21,6 +21,10 @@ from pydantic import Field, field_validator
 class PluginsConfig(NemoConfig):
     plugin_name: ClassVar[str] = "plugins"
     plugin_description: ClassVar[str] = "Deployable plugin registry"
+    docker_executor: str | None = Field(
+        default=None,
+        description="Named host-local Docker executor for explicit --deploy requests. Unset keeps registration metadata-only.",
+    )
     manifest_origins: list[str] = Field(
         default_factory=list,
         max_length=64,

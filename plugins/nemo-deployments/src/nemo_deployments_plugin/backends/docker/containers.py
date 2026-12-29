@@ -55,7 +55,7 @@ def build_docker_plan(config: DeploymentConfig, *, auth_context: AuthContext | N
 
     Raises DeploymentConfigError for shapes the docker backend cannot honor.
     """
-    config = resolve_deployment_auth_config(config)
+    config = resolve_deployment_auth_config(config, allow_plugin_api=True)
     if not config.containers:
         raise DeploymentConfigError("docker backend requires at least one container")
 
@@ -138,17 +138,16 @@ def build_volume_bindings(
 def build_port_bindings(
     container: Container,
     host_ports: dict[int, int],
+    *,
+    loopback_only: bool = False,
 ) -> dict[str, int | list[tuple[str, int]] | None]:
     ports: dict[str, int | list[tuple[str, int]] | None] = {}
     for port_spec in container.ports:
         container_port = port_spec.container_port
         protocol = port_spec.protocol.lower()
         key = f"{container_port}/{protocol}"
-        host_port = host_ports.get(container_port)
-        if host_port is not None:
-            ports[key] = host_port
-        else:
-            ports[key] = container_port
+        host_port = host_ports.get(container_port, container_port)
+        ports[key] = [("127.0.0.1", host_port)] if loopback_only else host_port
     return ports
 
 

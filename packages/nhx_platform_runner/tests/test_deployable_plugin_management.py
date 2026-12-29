@@ -97,7 +97,7 @@ def test_install_refetches_and_uses_the_authenticated_approver(management) -> No
     registry.register.side_effect = ConsentMismatch("changed")
     assert client.post("/apis/plugins/v2/installations", json=base | {"consent": True}).status_code == 409
     registry.register.assert_awaited_once_with(
-        fetch.return_value, approved_sha256=digest, approved_by=auth.principal.id
+        fetch.return_value, approved_sha256=digest, approved_by=auth.principal.id, deploy=False
     )
     assert fetch.await_count == 2
 

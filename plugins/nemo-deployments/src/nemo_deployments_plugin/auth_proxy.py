@@ -27,6 +27,7 @@ from nemo_deployments_plugin.entities import (
 )
 from nemo_helix_plugin.auth import AuthContext, platform_auth_enabled
 from nemo_helix_plugin.config import LOOPBACK_ADDRESSES, get_nemo_config
+from nemo_helix_plugin.deployable_plugins.workload import API_WORKLOAD_KIND, REGISTRY_PRINCIPAL, matches_api
 from nemo_helix_plugin.jobs.image import get_qualified_image
 
 AUTH_PROXY_CONTAINER_NAME = "auth-proxy"
@@ -83,6 +84,23 @@ def build_auth_proxy_container(
     Delegation claims come only from *auth_context*, captured on the Deployment
     at creation. Do not populate it from the caller's DeploymentConfig fields.
     """
+    identity = config.workload_identity
+    if identity and identity.workload_kind == API_WORKLOAD_KIND:
+        if (
+            not docker
+            or not auth_context
+            or auth_context.principal_id != REGISTRY_PRINCIPAL
+            or auth_context.principal_on_behalf_of
+            or not matches_api(config.workspace, config.name, identity.workload_id)
+            or identity.enabled
+            or len(config.containers) != 1
+            or config.containers[0].name != "api"
+            or config.init_containers
+        ):
+            raise ValueError("Expected a registry-owned, credentialless Docker API")
+        return None
+    if auth_context and REGISTRY_PRINCIPAL in (auth_context.principal_id, auth_context.principal_on_behalf_of):
+        raise ValueError("Plugin registry workloads must not receive an auth proxy")
     if not platform_auth_enabled():
         return None
 
