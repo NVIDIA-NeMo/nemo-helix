@@ -895,13 +895,31 @@ def test_rollout_slots_refill_one_at_a_time_and_retire_after_lost_reply(monkeypa
         return [{"id": index, "reward": 1, "_nhx_collector_record": {"reward": 1}}]
 
     async def report(rows):
-        completed.extend(row["id"] for row in rows)
+        completed.extend(row["id"] for row in rows if "reward" in row)
 
     monkeypatch.setattr(session, "_post_chunk", post)
     rows = run_coro_sync(session.arun_rollouts([{"id": i} for i in range(5)], on_results=report))
     assert len(rows) == 5
     assert sum(r.get("_ng_failure_class") == "unconfirmed_collection" for r in rows) == 1
     assert sorted(completed) == [1, 2, 3, 4]
+
+
+def test_progress_gets_every_row_that_failed_but_none_that_was_skipped(monkeypatch):
+    session = _single_slot_session(rollout_max_in_flight=1, max_request_bytes=1000)
+    reported = []
+
+    def answer(request, timeout):
+        raise TimeoutError("reply lost")
+
+    async def report(rows):
+        reported.extend(rows)
+
+    _answer_with(monkeypatch, answer)
+    oversized, lost, skipped = _rows(3)
+    oversized["pad"] = "x" * 2000
+    rows = run_coro_sync(session.arun_rollouts([oversized, lost, skipped], on_results=report))
+    assert [row["_ng_failure_class"] for row in rows] == ["request_too_large", "unconfirmed_collection", "skipped"]
+    assert reported == rows[:2]
 
 
 def test_rollout_slots_recheck_time_before_each_admission(monkeypatch):

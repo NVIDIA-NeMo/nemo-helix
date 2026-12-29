@@ -17,6 +17,7 @@ from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 import sandboxed_gym.host.opensandbox as gym_host_opensandbox
@@ -2202,8 +2203,95 @@ def test_long_profile_admission_uses_collection_deadline_and_one_attempt():
         assert ordinary is not None and not ordinary.record_rollouts
     assert payload["sandbox"]["rollout_admission_window_s"] == 160
     assert payload["sandbox"]["rollout_max_attempts"] == 1
+    # The last row starts 160s in and ends by 8880s, so its failure is reported before collection ends at 9000s.
+    assert payload["sandbox"]["rollout_timeout_s"] == 8720
     with pytest.raises(SandboxUnavailableError, match="8840.*8839"):
         resolve_sandbox_plan(config, target(collection_timeout_s=8839), profile="long", sandbox_server_protocol="http")
+    with pytest.raises(ValueError, match="greater than 120"):
+        capable_config(sandboxed_gym_limits={"long": limits | {"min_dispatch_budget_s": 120}})
+
+
+@pytest.mark.parametrize("protocol", ["sync", "async"])
+async def test_one_hung_bounded_rollout_fails_alone(monkeypatch: pytest.MonkeyPatch, protocol: str) -> None:
+    """Against the real host handler: the hung row reaches its own deadline and its finished siblings are kept."""
+    from http.server import ThreadingHTTPServer
+
+    from sandboxed_gym import SandboxedGymServeConfig
+    from sandboxed_gym.config import BrokerEndpoint
+    from sandboxed_gym.host.models import GymHostHandle
+    from sandboxed_gym.orchestrator import SandboxedGymSession
+    from sandboxed_gym.runtime import gym_host_runtime as runtime
+
+    class Helper:
+        def run_examples(self, examples, *args, **kwargs):
+            async def run(row):
+                if row["_ng_task_index"] == 0:
+                    await asyncio.sleep(3600)
+                result = {**row, "reward": 1.0}
+                return row, {**result, "_nhx_collector_record": result}
+
+            return (run(row) for row in examples)
+
+    limits = dict(
+        host_ttl_s=10440,
+        episode_ttl_s=9000,
+        max_exec_timeout_s=5490,
+        max_request_bytes=42000000,
+        min_dispatch_budget_s=121,
+    )
+    config = capable_config(sandboxed_gym_limits={"long": limits}, sandbox_rollout_protocol=protocol)
+    job = target(concurrency=2, collection_timeout_s=126)
+    plan = resolve_sandbox_plan(config, job, profile="long", sandbox_server_protocol="http")
+    assert plan is not None
+    serve = SandboxedGymServeConfig.model_validate(serve_config(job, plan, job_id="job-7", sandbox_id="job-7"))
+    assert serve.sandbox.rollout_timeout_s == 1
+
+    monkeypatch.setattr(runtime, "_READY", True)
+    monkeypatch.setattr(runtime, "_HEAD_SERVER_CONFIG", object())
+    monkeypatch.setattr(runtime, "_ROLLOUT_HELPER", Helper())
+    monkeypatch.setattr(runtime, "_ASYNC_ROLLOUTS", runtime.AsyncRollouts())
+    monkeypatch.setattr(runtime.Handler, "rollout_deadline_s", serve.sandbox.rollout_timeout_s)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), runtime.Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    session = SandboxedGymSession(
+        cfg=serve,
+        broker_server=MagicMock(),
+        broker=BrokerEndpoint(url="http://broker:1", host="broker", port=1, token="t"),
+        host_provider=MagicMock(),
+        host=GymHostHandle(host_id="h", health_url=f"{url}/health", rollout_url=f"{url}/rollouts/run", headers={}),
+    )
+    examples = [{"_ng_task_index": i, "_ng_rollout_index": 0, "_ng_rollout_id": f"r{i}"} for i in range(4)]
+    try:
+        rows = await collect_within(session.arun_rollouts, examples, timeout_s=20)
+    finally:
+        await asyncio.to_thread(server.shutdown)
+        server.server_close()
+    assert {row["_ng_task_index"]: row.get("reward", row.get("_ng_failure_class")) for row in rows} == {
+        0: "unconfirmed_collection",
+        1: 1.0,
+        2: 1.0,
+        3: 1.0,
+    }
+
+
+@pytest.mark.parametrize("bounded", [True, False])
+def test_a_collection_that_can_outlast_its_host_is_refused(bounded: bool) -> None:
+    limits = dict(host_ttl_s=9600, episode_ttl_s=9000, max_exec_timeout_s=5490, max_request_bytes=42000000)
+    if bounded:
+        limits["min_dispatch_budget_s"] = 8840
+
+    def resolve(**options: Any) -> SandboxPlan | None:
+        config = capable_config(sandboxed_gym_limits={"long": limits})
+        return resolve_sandbox_plan(config, target(**options), profile="long", sandbox_server_protocol="http")
+
+    # The host's lifetime starts before Gym does, so startup uses part of it.
+    assert resolve(collection_timeout_s=9000, startup_timeout_s=600) is not None
+    with pytest.raises(SandboxUnavailableError, match="host_ttl_s=9600"):
+        resolve(collection_timeout_s=9000, startup_timeout_s=601)
+    with pytest.raises(SandboxUnavailableError, match="host_ttl_s=9600"):
+        resolve(collection_timeout_s=9601, startup_timeout_s=1)
 
 
 def test_named_codex_keeps_policy_and_literal_metadata_keys():

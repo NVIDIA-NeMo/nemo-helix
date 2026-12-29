@@ -29,7 +29,13 @@ from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any, Literal
 
-from nemo_evals.config import DEFAULT_SANDBOX_JOB_MOUNT_ROOT, EvaluatorConfig, GymSandboxLimits, SandboxDockerProfile
+from nemo_evals.config import (
+    DEFAULT_SANDBOX_JOB_MOUNT_ROOT,
+    ROLLOUT_REPORT_MARGIN_S,
+    EvaluatorConfig,
+    GymSandboxLimits,
+    SandboxDockerProfile,
+)
 from nemo_evals.jobs.agent_spec import GymRunnerTarget, RegisteredAgentSource
 from nemo_evals.jobs.environment_stage import ENVIRONMENT_STORAGE_DIR, WORKSPACE_STORAGE_DIR
 from nemo_evals.jobs.gym_environment_package import (
@@ -350,6 +356,16 @@ def resolve_sandbox_plan(
         )
     limits = config.sandboxed_gym_limits.get(profile or "default")
     if limits is not None:
+        # The host's lifetime starts when it is created, so Gym's startup uses part of it.
+        if (
+            target.collection_timeout_s is not None
+            and target.startup_timeout_s + target.collection_timeout_s > limits.host_ttl_s
+        ):
+            raise SandboxUnavailableError(
+                f"startup_timeout_s={target.startup_timeout_s:g} plus "
+                f"collection_timeout_s={target.collection_timeout_s:g} exceeds the profile's "
+                f"host_ttl_s={limits.host_ttl_s}, so the Gym host could expire during collection"
+            )
         if limits.min_dispatch_budget_s is not None:
             if target.collection_timeout_s is None or target.collection_timeout_s <= limits.min_dispatch_budget_s:
                 raise SandboxUnavailableError(
@@ -680,6 +696,9 @@ def serve_config(
         if limits.min_dispatch_budget_s is not None:
             if target.collection_timeout_s is None:
                 raise SandboxUnavailableError("Bounded admission requires collection_timeout_s")
+            # Even a rollout sent as the window closes reaches its own deadline before collection ends, so one
+            # that hangs fails alone instead of taking the finished rollouts with it.
+            chunk_deadline_s = float(limits.min_dispatch_budget_s - ROLLOUT_REPORT_MARGIN_S)
             host_limits.update(
                 rollout_max_attempts=1,
                 rollout_admission_window_s=target.collection_timeout_s - limits.min_dispatch_budget_s,

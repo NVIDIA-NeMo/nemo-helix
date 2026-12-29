@@ -428,6 +428,10 @@ class TasksetRunsConfig(BaseModel):
 MIN_CONTAINER_STORAGE_BYTES = 2**30
 
 
+#: The end of ``min_dispatch_budget_s``, kept for reporting a rollout that never finishes before collection ends.
+ROLLOUT_REPORT_MARGIN_S = 120
+
+
 class GymSandboxLimits(BaseModel):
     """Operator limits for an execution profile running long Gym episodes."""
 
@@ -437,7 +441,8 @@ class GymSandboxLimits(BaseModel):
     episode_ttl_s: int = Field(gt=0)
     max_exec_timeout_s: int = Field(gt=0)
     max_request_bytes: int = Field(gt=0)
-    min_dispatch_budget_s: int | None = Field(default=None, gt=0)
+    # A rollout may run for this long less ROLLOUT_REPORT_MARGIN_S, so allow a full episode plus that margin.
+    min_dispatch_budget_s: int | None = Field(default=None, gt=ROLLOUT_REPORT_MARGIN_S)
     egress_allow: tuple[str, ...] | None = None
     restricted: bool = False
 

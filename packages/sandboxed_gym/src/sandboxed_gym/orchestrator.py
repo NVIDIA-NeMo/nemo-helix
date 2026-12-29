@@ -512,8 +512,9 @@ class SandboxedGymSession:
     ) -> list[Any]:
         """Run ``examples`` on the host as bounded concurrent chunks.
 
-        ``on_results`` receives each chunk's results as the chunk returns, for progress reporting. A callback
-        that raises is logged and never fails the batch.
+        ``on_results`` receives each chunk's results as the chunk returns, for progress reporting. With an
+        admission window it also receives the failure row of a rollout that got no reply, but not skipped rows.
+        A callback that raises is logged and never fails the batch.
 
         Results are not in input order and never have been -- Gym yields through
         ``as_completed``. Attribution travels on each result as ``_ng_task_index`` /
@@ -595,6 +596,7 @@ class SandboxedGymSession:
                 if item is None:
                     return
                 index, chunk = item
+                label = f"chunk {index + 1}/{len(chunks)}"
                 try:
                     results, slot_is_free = await self._post_chunk_with_retries(
                         index, chunk, len(chunks), semaphore, on_results, pool
@@ -603,10 +605,12 @@ class SandboxedGymSession:
                     if not exc.sent:
                         # The host never saw it, so the slot is still free.
                         rows.append({**_unscored(chunk[0], "request_too_large"), "_ng_failure_message": str(exc)})
+                        await self._report(on_results, rows[-1:], label)
                         continue
                     # The host can still be running this task. Never resend it or refill this slot.
                     LOGGER.warning("rollout lost its reply; retiring its slot: %s", exc)
                     rows.append(_unscored(chunk[0], "unconfirmed_collection"))
+                    await self._report(on_results, rows[-1:], label)
                     return
                 except Exception:
                     # Not a transport failure, such as a reply for another row. Stop every worker from
@@ -659,12 +663,19 @@ class SandboxedGymSession:
             or (outcome is RolloutOutcome.COMPLETED and results[0].get("reward") is not None)
             or (outcome is RolloutOutcome.FAILED and failed_rollout_ended(results[0]))
         )
-        if on_results is not None:
-            try:
-                await on_results(results)
-            except Exception:
-                LOGGER.warning("rollout %s: could not report its results' progress", label, exc_info=True)
+        await self._report(on_results, results, label)
         return results, slot_is_free
+
+    @staticmethod
+    async def _report(
+        on_results: Callable[[list[Any]], Awaitable[None]] | None, results: list[Any], label: str
+    ) -> None:
+        if on_results is None:
+            return
+        try:
+            await on_results(results)
+        except Exception:
+            LOGGER.warning("rollout %s: could not report its results' progress", label, exc_info=True)
 
     async def _attempt_chunk(
         self, label: str, chunk: list[dict[str, Any]], request_id: str, pool: ThreadPoolExecutor | None = None
