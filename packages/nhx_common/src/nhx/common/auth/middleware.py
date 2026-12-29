@@ -252,6 +252,7 @@ AUTH_MIDDLEWARE_EXCLUDED_ROUTES = (
     AuthMiddlewareExcludedRoute("/apis/auth/v2/token"),
     AuthMiddlewareExcludedRoute("/apis/auth/authenticate"),  # Direct bearer-token validation JSON API
     AuthMiddlewareExcludedRoute("/apis/auth/ext-authz", include_subpaths=True),  # Envoy callout
+    AuthMiddlewareExcludedRoute("/apis/auth/plugin-jwks"),  # Public verification key, not a credential endpoint
     AuthMiddlewareExcludedRoute("/apis/auth/jwks"),  # NeMo-minted bearer-token signing keys
     AuthMiddlewareExcludedRoute("/apis/auth/token"),  # Workload token exchange validates the subject token itself
     AuthMiddlewareExcludedRoute("/studio", include_subpaths=True),  # Studio UI static files
