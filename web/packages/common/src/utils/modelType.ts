@@ -9,12 +9,17 @@ export type ModelType = 'chat' | 'embedding' | 'reranking';
 interface ModelTypeTraits {
   label: string;
   generatesText: boolean;
+  promptHint?: string;
   unsupportedReason?: string;
 }
 
 export const MODEL_TYPE_TRAITS: Record<ModelType, ModelTypeTraits> = {
   chat: { label: 'Chat', generatesText: true },
-  embedding: { label: 'Embedding', generatesText: false },
+  embedding: {
+    label: 'Embedding',
+    generatesText: false,
+    promptHint: 'Send text to see its embedding.',
+  },
   reranking: {
     label: 'Reranker',
     generatesText: false,
