@@ -274,6 +274,9 @@ jobs:
           image-tag: ${{ needs.build-api-images.outputs.image_tag }}
           kind-image-pull-token: ${{ github.token }}
           kind-image-pull-user: ${{ github.actor }}
+          # Cap Gym at two CPUs so server startup leaves room for the API
+          # and PostgreSQL on the four-CPU Kind runner.
+          helm-extra-args: --set-string evals.gymProfile.resources.limits.cpu=2
           dockerhub-username: ${{ vars.AIRE_DOCKERHUB_USERNAME }}
           dockerhub-token: ${{ secrets.AIRE_DOCKERHUB_ACCESS_TOKEN }}
 
