@@ -467,7 +467,7 @@ flowchart TD
     U --> R
     V --> R
 
-    R --> W{"Raised exception reached evaluator?"}
+    R --> W{"Raised exception reached evaluator,<br/>or reasoning-only output rejected?"}
     W -- no --> X["Build trial"]
     W -- yes --> Y{"ignore_request_failure?"}
     Y -- no --> Z["Abort run"]
@@ -481,6 +481,7 @@ flowchart TD
 ```
 
 Important nuance: `PARTIAL` is still inspectable and can be scored. `FAILED` is reserved for cases such as translation failure or an evaluator-converted request failure.
+With `allow_reasoning_fallback=False`, a response with `reasoning_content` but no final answer takes the same path as a request failure.
 
 ### 4. Application configurations
 

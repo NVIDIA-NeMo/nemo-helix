@@ -20,7 +20,7 @@ from nhx_evals_sdk.agent_eval.evaluator import (
     _trial_sample,
     _warn_invalid_live_usage_counts,
 )
-from nhx_evals_sdk.agent_eval.results import AgentEvalSummary
+from nhx_evals_sdk.agent_eval.results import AgentEvalResult, AgentEvalSummary
 from nhx_evals_sdk.agent_eval.scores import (
     AgentEvalDiagnosticSeverity,
     AgentEvalScoreStatus,
@@ -59,6 +59,7 @@ from nhx_evals_sdk.values import (
     GenericAgent,
     Model,
     NemoAgentToolkitAgent,
+    ReasoningParams,
     RunConfigOnline,
     RunConfigOnlineModel,
 )
@@ -1112,6 +1113,330 @@ async def test_live_model_generation_without_fallback_text_is_a_budget_error() -
         await evaluator.run(tasks=[_task()], target=target)
     assert error.value.phase is EvaluationPhase.SAMPLE_GENERATION
     assert isinstance(error.value.__cause__, TokenBudgetExhaustedError)
+
+
+_REJECT_FALLBACK = {"allow_reasoning_fallback": False}
+
+
+async def _run_live_message(
+    message: dict[str, Any], *, agent: bool = False, finish_reason: str = "stop", **params: Any
+) -> tuple[AgentEvalResult, _MeasurementCaptureMetric]:
+    """Evaluate one task whose target answers with ``message``."""
+    response = {
+        "choices": [{"message": message, "finish_reason": finish_reason}],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 512, "note": "PRIVATE"},
+    }
+
+    async def inference_fn(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return response
+
+    metric = _MeasurementCaptureMetric()
+    target = (
+        NemoAgentToolkitAgent(url="https://agent.test", name="target", format=AgentFormat.NEMO_AGENT_TOOLKIT)
+        if agent
+        else Model(url="https://model.test/v1/chat/completions", name="target")
+    )
+    result = await AgentEvaluator(inference_fn=inference_fn).run(
+        tasks=[AgentEvalTask(id="task-1", intent="Answer.", inputs={"instruction": "Q?"}, metrics=[metric])],
+        target=target,
+        config=AgentEvalRunConfig(params=RunConfigOnlineModel(**params)),
+    )
+    return result, metric
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("agent", [False, True])
+@pytest.mark.parametrize("params", [{}, _REJECT_FALLBACK])
+async def test_final_text_is_scored_in_both_fallback_modes(caplog, params: dict[str, Any], agent: bool) -> None:
+    message = {"content": "final answer", "reasoning_content": "PRIVATE"}
+    result, metric = await _run_live_message(message, agent=agent, **params)
+
+    assert result.trials[0].status is AgentEvalTrialStatus.COMPLETED
+    assert metric.input is not None and metric.input.candidate.output_text == "final answer"
+    assert "final answer" not in caplog.text and "no final answer" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("agent", [False, True])
+@pytest.mark.parametrize("params", [{}, _REJECT_FALLBACK])
+async def test_blank_reasoning_is_never_the_output(caplog, params: dict[str, Any], agent: bool) -> None:
+    # There is no fallback to use or reject, so both modes keep the empty trial.
+    result, metric = await _run_live_message({"content": None, "reasoning_content": "  "}, agent=agent, **params)
+
+    assert result.trials[0].status is AgentEvalTrialStatus.COMPLETED
+    assert metric.input is not None and metric.input.candidate.output_text is None
+    assert "no final answer" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("agent", [False, True])
+async def test_reasoning_fallback_is_scored_with_a_warning_by_default(caplog, agent: bool) -> None:
+    result, metric = await _run_live_message({"content": " ", "reasoning_content": "PRIVATE"}, agent=agent)
+
+    assert result.trials[0].status is AgentEvalTrialStatus.COMPLETED
+    assert metric.input is not None and metric.input.candidate.output_text == "PRIVATE"
+    warnings = [message for message in caplog.messages if "no final answer" in message]
+    assert len(warnings) == 1 and "task-1:target" in warnings[0]
+    assert "PRIVATE" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_default_token_budget_failure_keeps_token_usage() -> None:
+    result, _ = await _run_live_message({"content": None}, finish_reason="length", ignore_request_failure=True)
+
+    trial = result.trials[0]
+    assert trial.status is AgentEvalTrialStatus.FAILED and trial.output is None
+    assert (trial.measurements.prompt_tokens, trial.measurements.completion_tokens) == (10, 512)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("agent", [False, True])
+@pytest.mark.parametrize("params", [{}, _REJECT_FALLBACK])
+async def test_text_parts_are_scored_as_the_final_answer(caplog, params: dict[str, Any], agent: bool) -> None:
+    parts = [{"type": "text", "text": "Par"}, {"type": "image_url", "image_url": {}}, {"type": "text", "text": "is"}]
+    result, metric = await _run_live_message({"content": parts, "reasoning_content": "PRIVATE"}, agent=agent, **params)
+
+    assert result.trials[0].status is AgentEvalTrialStatus.COMPLETED
+    assert metric.input is not None and metric.input.candidate.output_text == "Paris"
+    assert "no final answer" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("agent", [False, True])
+async def test_blank_text_parts_are_not_a_final_answer(agent: bool) -> None:
+    message = {"content": [{"type": "text", "text": " "}], "reasoning_content": "thought"}
+
+    result, metric = await _run_live_message(message, agent=agent)
+    assert metric.input is not None and metric.input.candidate.output_text == "thought"
+
+    with pytest.raises(EvaluationError, match="task-1:target"):
+        await _run_live_message(message, agent=agent, allow_reasoning_fallback=False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("params", [{}, _REJECT_FALLBACK])
+@pytest.mark.parametrize("as_parts", [False, True])
+async def test_inline_reasoning_is_removed_from_text_parts(as_parts: bool, params: dict[str, Any]) -> None:
+    text = "<think>PRIVATE</think>Paris"
+    content = [{"type": "text", "text": "<think>PRIVATE</th"}, {"type": "text", "text": "ink>Paris"}]
+    _, metric = await _run_live_message(
+        {"content": content if as_parts else text}, reasoning=ReasoningParams(end_token="</think>"), **params
+    )
+
+    assert metric.input is not None and metric.input.candidate.output_text == "Paris"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("as_parts", [False, True])
+@pytest.mark.parametrize(("text", "finish_reason"), [("<think>PRIVATE</think>", "stop"), ("<think>PRIVATE", "length")])
+async def test_inline_reasoning_in_text_parts_can_be_rejected(text: str, finish_reason: str, as_parts: bool) -> None:
+    result, metric = await _run_live_message(
+        {"content": [{"type": "text", "text": text}] if as_parts else text},
+        finish_reason=finish_reason,
+        reasoning=ReasoningParams(end_token="</think>"),
+        ignore_request_failure=True,
+        allow_reasoning_fallback=False,
+    )
+
+    trial = result.trials[0]
+    assert trial.status is AgentEvalTrialStatus.FAILED and trial.output is None
+    assert metric.input is None
+    assert "PRIVATE" not in trial.model_dump_json()
+
+
+_IMAGE_PART = {"type": "image_url", "image_url": {"url": "https://image.test/a.png"}}
+
+
+def _text_part(text: str) -> dict[str, Any]:
+    return {"type": "text", "text": text}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("content", "stored"),
+    [
+        pytest.param([_IMAGE_PART, _text_part("Paris")], [_IMAGE_PART, _text_part("Paris")], id="no-reasoning"),
+        pytest.param(
+            [_IMAGE_PART, _text_part("<think>thought</think>Paris")],
+            [_IMAGE_PART, _text_part("Paris")],
+            id="image-first",
+        ),
+        pytest.param(
+            [_text_part("<think>thought</think>Par"), _IMAGE_PART, _text_part("is"), _IMAGE_PART],
+            [_text_part("Par"), _IMAGE_PART, _text_part("is"), _IMAGE_PART],
+            id="interleaved",
+        ),
+        pytest.param(
+            [_text_part("<think>thought</th"), _IMAGE_PART, _text_part("ink>Paris")],
+            [_IMAGE_PART, _text_part("Paris")],
+            id="split-end-token",
+        ),
+    ],
+)
+async def test_removing_inline_reasoning_keeps_other_parts(
+    content: list[dict[str, Any]], stored: list[dict[str, Any]]
+) -> None:
+    result, metric = await _run_live_message(
+        {"content": content},
+        reasoning=ReasoningParams(end_token="</think>"),
+        allow_reasoning_fallback=False,
+    )
+
+    assert metric.input is not None and metric.input.candidate.output_text == "Paris"
+    output = result.trials[0].output
+    assert output is not None
+    response: Any = output.response
+    assert response["choices"][0]["message"]["content"] == stored
+
+
+@pytest.mark.asyncio
+async def test_inline_reasoning_next_to_another_part_can_be_rejected() -> None:
+    with pytest.raises(EvaluationError, match="task-1:target"):
+        await _run_live_message(
+            {"content": [{"type": "text", "text": "<think>thought</think>"}, _IMAGE_PART]},
+            reasoning=ReasoningParams(end_token="</think>"),
+            allow_reasoning_fallback=False,
+        )
+
+
+@pytest.mark.asyncio
+async def test_empty_text_part_at_the_length_limit_is_a_budget_error() -> None:
+    with pytest.raises(EvaluationError) as error:
+        await _run_live_message(
+            {"content": [{"type": "text", "text": ""}]},
+            finish_reason="length",
+            reasoning=ReasoningParams(end_token="</think>"),
+        )
+    assert isinstance(error.value.__cause__, TokenBudgetExhaustedError)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("params", [{}, _REJECT_FALLBACK])
+async def test_text_parts_from_an_agent_invocation_are_scored(params: dict[str, Any]) -> None:
+    async def inference_fn(*args: Any, **kwargs: Any) -> AgentInvocationResult:
+        message = {"content": [{"type": "text", "text": "Paris"}], "reasoning_content": "thought"}
+        return AgentInvocationResult(
+            status=AgentInvocationStatus.COMPLETED, response={"choices": [{"message": message}]}
+        )
+
+    result = await AgentEvaluator(inference_fn=inference_fn).run(
+        tasks=[_task()],
+        target=NemoAgentToolkitAgent(url="https://agent.test", name="target", format=AgentFormat.NEMO_AGENT_TOOLKIT),
+        config=AgentEvalRunConfig(params=RunConfigOnline(**params)),
+    )
+
+    output = result.trials[0].output
+    assert output is not None and output.output_text == "Paris"
+
+
+# The token budget check passes the last two model responses through, so the evaluator must reject them itself.
+_REJECTED_RESPONSES = [
+    pytest.param(False, {}, "stop", "TokenBudgetExhaustedError", id="model"),
+    pytest.param(True, {}, "stop", "MissingFinalAnswerError", id="agent"),
+    pytest.param(False, {"tool_calls": [{"id": "call-1"}]}, "tool_calls", "MissingFinalAnswerError", id="tool-call"),
+    pytest.param(False, {}, "content_filter", "MissingFinalAnswerError", id="content-filter"),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("agent", "extra", "finish_reason", "error_type"), _REJECTED_RESPONSES)
+async def test_rejected_reasoning_fails_the_trial_without_scoring(
+    caplog, agent: bool, extra: dict[str, Any], finish_reason: str, error_type: str
+) -> None:
+    result, metric = await _run_live_message(
+        {"content": None, "reasoning_content": "PRIVATE", **extra},
+        agent=agent,
+        finish_reason=finish_reason,
+        ignore_request_failure=True,
+        **_REJECT_FALLBACK,
+    )
+
+    trial = result.trials[0]
+    assert trial.status is AgentEvalTrialStatus.FAILED
+    assert trial.output is None
+    assert trial.error is not None and trial.error.type == error_type
+    # The target did the work, so its token counts still reach the results.
+    assert trial.measurements.prompt_tokens == 10
+    assert trial.measurements.completion_tokens == 512
+    assert trial.measurements.runtime_sec is not None
+    assert metric.input is None
+    assert result.scores[0].status is AgentEvalScoreStatus.FAILED
+    warnings = [message for message in caplog.messages if "no final answer" in message]
+    assert len(warnings) == 1 and "task-1:target" in warnings[0]
+    assert "PRIVATE" not in caplog.text
+    assert "PRIVATE" not in trial.model_dump_json()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("agent", "extra", "finish_reason", "error_type"), _REJECTED_RESPONSES)
+async def test_rejected_reasoning_aborts_a_strict_run(
+    agent: bool, extra: dict[str, Any], finish_reason: str, error_type: str
+) -> None:
+    with pytest.raises(EvaluationError, match="task-1:target") as error:
+        await _run_live_message(
+            {"content": None, "reasoning_content": "PRIVATE", **extra},
+            agent=agent,
+            finish_reason=finish_reason,
+            **_REJECT_FALLBACK,
+        )
+
+    assert error.value.phase is EvaluationPhase.SAMPLE_GENERATION
+    assert type(error.value.__cause__).__name__ == error_type
+    assert "PRIVATE" not in str(error.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ignore_request_failure", [False, True])
+@pytest.mark.parametrize(("agent", "extra", "finish_reason", "error_type"), _REJECTED_RESPONSES)
+async def test_rejected_reasoning_without_a_content_key_is_not_exposed(
+    caplog, agent: bool, extra: dict[str, Any], finish_reason: str, error_type: str, ignore_request_failure: bool
+) -> None:
+    async def run() -> AgentEvalResult:
+        result, metric = await _run_live_message(
+            {"reasoning_content": "PRIVATE", **extra},
+            agent=agent,
+            finish_reason=finish_reason,
+            ignore_request_failure=ignore_request_failure,
+            **_REJECT_FALLBACK,
+        )
+        assert metric.input is None
+        return result
+
+    if ignore_request_failure:
+        trial = (await run()).trials[0]
+        assert trial.status is AgentEvalTrialStatus.FAILED
+        assert trial.error is not None and trial.error.type == error_type
+        assert "PRIVATE" not in trial.model_dump_json()
+        warnings = [message for message in caplog.messages if "no final answer" in message]
+        assert len(warnings) == 1 and "task-1:target" in warnings[0]
+    else:
+        with pytest.raises(EvaluationError, match="task-1:target") as error:
+            await run()
+        assert type(error.value.__cause__).__name__ == error_type
+        assert "PRIVATE" not in str(error.value)
+    assert "PRIVATE" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_rejecting_reasoning_keeps_the_evidence_of_a_failed_invocation() -> None:
+    async def inference_fn(*args: Any, **kwargs: Any) -> AgentInvocationResult:
+        return AgentInvocationResult(
+            status=AgentInvocationStatus.FAILED,
+            response={"choices": [{"message": {"content": None, "reasoning_content": "thought"}}]},
+            evidence=CandidateEvidence(descriptors={"raw_stream": EvidenceDescriptor(kind="agent_stream", data="x")}),
+        )
+
+    # Strict mode: the invocation's own failure is recorded as before and does not abort the run.
+    result = await AgentEvaluator(inference_fn=inference_fn).run(
+        tasks=[_task()],
+        target=NemoAgentToolkitAgent(url="https://agent.test", name="target", format=AgentFormat.NEMO_AGENT_TOOLKIT),
+        config=AgentEvalRunConfig(params=RunConfigOnline(allow_reasoning_fallback=False)),
+    )
+
+    trial = result.trials[0]
+    assert trial.status is AgentEvalTrialStatus.FAILED
+    assert trial.output is not None and trial.output.output_text is None
+    assert trial.evidence is not None and trial.evidence.require("raw_stream").data == "x"
 
 
 @pytest.mark.asyncio
