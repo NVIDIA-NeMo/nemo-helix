@@ -160,6 +160,42 @@ describe('useExperimentEvaluations optimistic pinning', () => {
     }
   );
 
+  it('keeps a newer server-pinned row above a pending pin', async () => {
+    const newer = {
+      ...pinned,
+      id: 'eval_newer',
+      name: 'newer-pin',
+      pinned_at: '2026-03-01T00:00:00Z',
+    };
+    const mutation = holdResponse();
+    mockLists((isPinned) => ({ data: isPinned ? [newer, pinned] : [first, target] }));
+    server.use(
+      http.post(pinUrl, async () => {
+        mutation.started();
+        await mutation.gate;
+        return HttpResponse.json({ ...target, pinned_at: '2026-02-01T00:00:00Z' });
+      })
+    );
+
+    const { result, unmount } = renderEvaluations();
+    const rowNames = () => result.current.rows.map(({ name }) => name);
+    try {
+      await waitFor(() =>
+        expect(rowNames()).toEqual([newer.name, pinned.name, first.name, target.name])
+      );
+
+      vi.setSystemTime(new Date('2026-02-01T00:00:00Z'));
+      act(() => result.current.togglePin(result.current.rows[3]));
+      await waitFor(() => expect(mutation.started).toHaveBeenCalledOnce());
+
+      expect(rowNames()).toEqual([newer.name, target.name, pinned.name, first.name]);
+    } finally {
+      unmount();
+      mutation.release();
+      vi.useRealTimers();
+    }
+  });
+
   it('does not add a pending unpin to a different page', async () => {
     const before = { ...target, pinned_at: pinned.pinned_at };
     const mutation = holdResponse();
