@@ -1109,17 +1109,20 @@ def _refuse_agent_without_mcp_servers_argument(errors: ExceptionGroup) -> None:
     """Say that an agent takes no MCP servers when its constructor has no ``mcp_servers`` argument.
 
     Harbor checks an agent's capabilities after creating it, and reports that per trial. An agent it can't
-    create ends the whole job instead, as a task group error whose message names no cause.
+    create ends the whole job instead, as a task group error whose message names no cause. A group that also
+    holds any other error is left as it is, so this never hides one.
     """
-    rejected = errors.subgroup(
+    rejected, others = errors.split(
         lambda error: isinstance(error, TypeError) and "unexpected keyword argument 'mcp_servers'" in str(error)
     )
-    while isinstance(rejected, ExceptionGroup):
-        rejected = rejected.exceptions[0]
-    if rejected is not None:
-        raise ValueError(
-            f"the Harbor agent does not support MCP servers, which the run or a task gives it: {rejected}"
-        ) from errors
+    if rejected is None or others is not None:
+        return
+    cause: Exception = rejected
+    while isinstance(cause, ExceptionGroup):
+        cause = cause.exceptions[0]
+    raise ValueError(
+        f"the Harbor agent does not support MCP servers, which the run or a task gives it: {cause}"
+    ) from errors
 
 
 def _build_native_job(

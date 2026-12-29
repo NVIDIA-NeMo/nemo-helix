@@ -16,6 +16,7 @@ from nhx_evals_sdk.agent_eval.runtimes.harbor.runtime import (
     HarborEnvironmentConfig,
     HarborRuntimeConfig,
     _build_native_job,
+    _refuse_agent_without_mcp_servers_argument,
 )
 
 _MODULE = "imported_agent_mcp_servers_probe"
@@ -83,6 +84,13 @@ class _NarrowAgent(_Agent):
         super().__init__(logs_dir, model_name, logger, extra_env=extra_env)
 
 
+class _BrokenAgent(_McpAgent):
+    """Takes MCP servers, but can't be created for a reason of its own."""
+
+    def __init__(self, *args: Any, **kwargs: Any):
+        raise TypeError("_BrokenAgent.__init__() got an unexpected keyword argument 'temperature'")
+
+
 async def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, agent: type[_Agent]) -> list[dict[str, Any] | None]:
     """Run ``agent`` over a task with its own MCP servers and one without; returns each trial's exception."""
     monkeypatch.setitem(sys.modules, _MODULE, sys.modules[__name__])
@@ -139,3 +147,20 @@ async def test_an_imported_agent_whose_constructor_takes_no_mcp_servers_fails_th
     """Harbor's own error is a task group's, whose message names neither the agent nor the cause."""
     with pytest.raises(ValueError, match=r"does not support MCP servers.*_NarrowAgent.*'mcp_servers'"):
         await _run(tmp_path, monkeypatch, _NarrowAgent)
+
+
+async def test_another_constructor_error_is_not_reported_as_missing_mcp_support(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with pytest.raises(ExceptionGroup) as excinfo:
+        await _run(tmp_path, monkeypatch, _BrokenAgent)
+    assert excinfo.group_contains(TypeError, match="'temperature'")
+
+
+def test_an_error_beside_the_missing_argument_is_not_hidden() -> None:
+    missing = TypeError("Agent.__init__() got an unexpected keyword argument 'mcp_servers'")
+
+    _refuse_agent_without_mcp_servers_argument(ExceptionGroup("trials", [missing, RuntimeError("disk full")]))
+
+    with pytest.raises(ValueError, match="does not support MCP servers"):
+        _refuse_agent_without_mcp_servers_argument(ExceptionGroup("trials", [ExceptionGroup("trial", [missing])]))
