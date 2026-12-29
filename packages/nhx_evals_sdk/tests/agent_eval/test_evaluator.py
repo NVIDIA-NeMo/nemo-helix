@@ -59,6 +59,7 @@ from nhx_evals_sdk.values import (
     GenericAgent,
     Model,
     NemoAgentToolkitAgent,
+    ReasoningParams,
     RunConfigOnline,
     RunConfigOnlineModel,
 )
@@ -1210,6 +1211,37 @@ async def test_blank_text_parts_are_not_a_final_answer(agent: bool) -> None:
 
     with pytest.raises(EvaluationError, match="task-1:target"):
         await _run_live_message(message, agent=agent, allow_reasoning_fallback=False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("params", [{}, _REJECT_FALLBACK])
+@pytest.mark.parametrize("as_parts", [False, True])
+async def test_inline_reasoning_is_removed_from_text_parts(as_parts: bool, params: dict[str, Any]) -> None:
+    text = "<think>PRIVATE</think>Paris"
+    content = [{"type": "text", "text": "<think>PRIVATE</th"}, {"type": "text", "text": "ink>Paris"}]
+    _, metric = await _run_live_message(
+        {"content": content if as_parts else text}, reasoning=ReasoningParams(end_token="</think>"), **params
+    )
+
+    assert metric.input is not None and metric.input.candidate.output_text == "Paris"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("as_parts", [False, True])
+@pytest.mark.parametrize(("text", "finish_reason"), [("<think>PRIVATE</think>", "stop"), ("<think>PRIVATE", "length")])
+async def test_inline_reasoning_in_text_parts_can_be_rejected(text: str, finish_reason: str, as_parts: bool) -> None:
+    result, metric = await _run_live_message(
+        {"content": [{"type": "text", "text": text}] if as_parts else text},
+        finish_reason=finish_reason,
+        reasoning=ReasoningParams(end_token="</think>"),
+        ignore_request_failure=True,
+        allow_reasoning_fallback=False,
+    )
+
+    trial = result.trials[0]
+    assert trial.status is AgentEvalTrialStatus.FAILED and trial.output is None
+    assert metric.input is None
+    assert "PRIVATE" not in trial.model_dump_json()
 
 
 @pytest.mark.asyncio

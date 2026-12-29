@@ -612,6 +612,9 @@ async def _generate_sample(
     if isinstance(target, Model):
         model_params = cast(RunConfigOnlineModel, params)
         preprocess_hooks, postprocess_hooks = inference.new_hooks(model_params)
+        if model_params.reasoning and model_params.reasoning.end_token:
+            # The hook that moves inline reasoning out of the answer only reads string content.
+            postprocess_hooks = [_JoinTextParts(), *postprocess_hooks]
         model_inference_fn = (
             cast(InferenceFn, inference_fn) if inference_fn is not None else inference.make_inference_request
         )
@@ -665,6 +668,24 @@ class _KeepResponse(inference.PostprocessResponse):
         return response
 
 
+class _JoinTextParts(inference.PostprocessResponse):
+    """Replace list content with its joined text. Parts that aren't text are dropped."""
+
+    def postprocess(self, response: dict, id: str | None = None) -> dict:
+        choices = response.get("choices") if isinstance(response, dict) else None
+        if not isinstance(choices, list):
+            return response
+        return {**response, "choices": [self._join(choice) for choice in choices]}
+
+    @staticmethod
+    def _join(choice: Any) -> Any:
+        message = choice.get("message") if isinstance(choice, dict) else None
+        if not isinstance(message, dict):
+            return choice
+        text = _joined_text_parts(message.get("content"))
+        return {**choice, "message": {**message, "content": text}} if text else choice
+
+
 class _FillMissingContent(inference.PostprocessResponse):
     """Treat an omitted ``content`` key as ``None`` when the message has only reasoning.
 
@@ -689,16 +710,16 @@ def _final_text(sample: Mapping[str, Any]) -> str | None:
     """Return the target's nonblank answer, joining text parts when its content is a list."""
     text = sample.get("output_text")
     if not isinstance(text, str) or not text.strip():
-        text = _joined_text_parts(sample.get("response"))
+        response = sample.get("response")
+        choices = response.get("choices") if isinstance(response, Mapping) else None
+        choice = choices[0] if isinstance(choices, list) and choices else None
+        message = choice.get("message") if isinstance(choice, Mapping) else None
+        text = _joined_text_parts(message.get("content")) if isinstance(message, Mapping) else ""
     return text if text.strip() else None
 
 
-def _joined_text_parts(response: Any) -> str:
-    """Join the ``text`` parts of the first choice. Other part types can hold reasoning, so skip them."""
-    choices = response.get("choices") if isinstance(response, Mapping) else None
-    choice = choices[0] if isinstance(choices, list) and choices else None
-    message = choice.get("message") if isinstance(choice, Mapping) else None
-    content = message.get("content") if isinstance(message, Mapping) else None
+def _joined_text_parts(content: Any) -> str:
+    """Join the ``text`` parts of list content. Other part types can hold reasoning, so skip them."""
     if not isinstance(content, list):
         return ""
     return "".join(
