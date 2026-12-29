@@ -77,8 +77,9 @@ export function useFilesetFileExplorerColumns({
       {
         children: (
           <Checkbox
+            disabled={rowContents.length === 0}
             checked={
-              selectedItems.length === rowContents.length
+              rowContents.length > 0 && selectedItems.length === rowContents.length
                 ? true
                 : selectedItems.length > 0
                   ? 'indeterminate'

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { FileSystemNode } from '@studio/components/FilesTable/utils';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 const getItemId = (item: FileSystemNode) => [item.type, item.path].join('::');
 
@@ -25,24 +25,31 @@ export function useFileSelection(
   currentFolder: string | undefined,
   datasetId: string
 ): UseFileSelectionResult {
-  const [selectedItems, setSelectedItems] = useState<FileSystemNode[]>([]);
+  const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
+  const selectedItems = useMemo(() => {
+    if (selectedKeys.length === 0) {
+      return [];
+    }
+    const byKey = new Map(availableItems.map((item) => [getItemId(item), item]));
+    return selectedKeys.flatMap((key) => byKey.get(key) ?? []);
+  }, [availableItems, selectedKeys]);
 
   const addSelectedItem = useCallback((item: FileSystemNode) => {
-    setSelectedItems((prev) =>
-      prev.some((i) => getItemId(i) === getItemId(item)) ? prev : [...prev, item]
-    );
+    const key = getItemId(item);
+    setSelectedKeys((prev) => (prev.includes(key) ? prev : [...prev, key]));
   }, []);
 
   const removeSelectedItem = useCallback((item: FileSystemNode) => {
-    setSelectedItems((prev) => prev.filter((i) => getItemId(i) !== getItemId(item)));
+    const key = getItemId(item);
+    setSelectedKeys((prev) => prev.filter((selected) => selected !== key));
   }, []);
 
   const clearSelectedItems = useCallback(() => {
-    setSelectedItems([]);
+    setSelectedKeys([]);
   }, []);
 
   const selectAllItems = useCallback(() => {
-    setSelectedItems(availableItems);
+    setSelectedKeys(availableItems.map(getItemId));
   }, [availableItems]);
 
   // Clear selection when navigating to a different folder or switching datasets

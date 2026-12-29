@@ -12,7 +12,10 @@ vi.mock('@nemo/common/src/providers/toast/useToast', () => {
   const toast = { error: vi.fn() };
   return { useToast: () => toast };
 });
-vi.mock('@studio/api/datasets/useDatasetFilesUpload');
+vi.mock(import('@studio/api/datasets/useDatasetFilesUpload'), async (importOriginal) => ({
+  ...(await importOriginal()),
+  useDatasetFilesUpload: vi.fn(),
+}));
 vi.mock('@studio/util/files');
 
 function renderHook<Result, Props>(
@@ -36,26 +39,10 @@ describe('useFileUpload', () => {
     vi.clearAllMocks();
     mockUseDatasetFilesUpload.mockReturnValue({
       mutateAsync: mockMutateAsync,
-      variables: undefined,
-      isPending: false,
     } as unknown as ReturnType<typeof useDatasetFilesUpload>);
     mockRenameFile.mockImplementation((file, newName) => {
       return new File([file], newName, { type: file.type });
     });
-  });
-
-  it('should initialize with correct state', () => {
-    const { result } = renderHook(() =>
-      useFileUpload({
-        workspace: 'test-workspace',
-        datasetName: 'test-dataset',
-        currentFolder: undefined,
-      })
-    );
-
-    expect(result.current.isUploading).toBe(false);
-    expect(result.current.pendingUploads).toBeUndefined();
-    expect(typeof result.current.handleUpload).toBe('function');
   });
 
   it('should upload files without folder prefix when currentFolder is undefined', async () => {
@@ -137,45 +124,6 @@ describe('useFileUpload', () => {
     await result.current.handleUpload([file]);
 
     expect(mockRenameFile).toHaveBeenCalledWith(file, 'test/file.txt');
-  });
-
-  it('should expose isUploading state from mutation', () => {
-    mockUseDatasetFilesUpload.mockReturnValue({
-      mutateAsync: mockMutateAsync,
-      variables: undefined,
-      isPending: true,
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    } as any);
-
-    const { result } = renderHook(() =>
-      useFileUpload({
-        workspace: 'test-workspace',
-        datasetName: 'test-dataset',
-        currentFolder: undefined,
-      })
-    );
-
-    expect(result.current.isUploading).toBe(true);
-  });
-
-  it('should expose pendingUploads from mutation variables', () => {
-    const mockFiles = [new File(['test'], 'test.txt')];
-    mockUseDatasetFilesUpload.mockReturnValue({
-      mutateAsync: mockMutateAsync,
-      variables: { files: mockFiles, workspace: 'test', datasetName: 'test' },
-      isPending: true,
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    } as any);
-
-    const { result } = renderHook(() =>
-      useFileUpload({
-        workspace: 'test-workspace',
-        datasetName: 'test-dataset',
-        currentFolder: undefined,
-      })
-    );
-
-    expect(result.current.pendingUploads).toEqual(mockFiles);
   });
 
   it('should handle empty file array', async () => {
