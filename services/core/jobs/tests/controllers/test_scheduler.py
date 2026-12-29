@@ -1095,14 +1095,21 @@ def test_group_deferral_waits_for_all_workers_in_multi_slot_wave(
         max_active_jobs_per_user=100,
     )
     group_admission = Mock(spec=JobGroupAdmission)
-    barrier = threading.Barrier(2, timeout=10)
 
     def reserve(step: HelixJobStepWithContext, **kwargs) -> None:
         if step.name in {"step-0", "step-1"}:
-            barrier.wait()
             raise JobGroupAdmissionDeferred("Waiting for JobGroup capacity")
 
     group_admission.reserve.side_effect = reserve
+    barrier = threading.Barrier(2, timeout=10)
+    backend = backend_registry.get_backend(profile="default", provider="cpu")
+    original_schedule = backend.schedule
+
+    def parallel_schedule(executor, step):
+        barrier.wait()
+        return original_schedule(executor, step)
+
+    backend.schedule = parallel_schedule  # ty: ignore[invalid-assignment]
     scheduler = JobScheduler(
         backend_registry,
         mock_nemo_client,
@@ -1172,3 +1179,157 @@ def test_job_group_admission_serializes_same_group_and_allows_distinct_groups_in
 
     assert peak_a == 1
     assert jobs.admit_job_group_attempt.call_count == 4
+
+
+def test_duplicate_step_ids_across_pages_are_dispatched_once(
+    backend_registry: BackendRegistry,
+    mock_nemo_client,
+    mock_jobs_client,
+    test_step_created: HelixJobStepWithContext,
+):
+    duplicate = test_step_created.model_copy(update={"id": "step-dup-1", "name": "step-dup"})
+    mock_jobs_client.list_steps.side_effect = lambda **kw: paginated_response(
+        [duplicate, duplicate] if "created" in kw["query_params"]["filter[status]"] else []
+    )
+    admission = Mock()
+    admission.check.return_value = AdmissionDecision.admit()
+    backend = backend_registry.get_backend(profile="default", provider="cpu")
+    backend.schedule = Mock(wraps=backend.schedule)
+    scheduler = JobScheduler(
+        backend_registry,
+        mock_nemo_client,
+        admission=admission,
+        max_concurrent_step_schedules=4,
+    )
+
+    scheduler.step()
+
+    assert admission.check.call_count == 1
+    assert backend.schedule.call_count == 1
+
+
+@pytest.mark.parametrize("max_concurrent", [1, 4])
+def test_group_deferral_preserves_quota_order_serial_and_parallel(
+    backend_registry: BackendRegistry,
+    mock_nemo_client,
+    mock_jobs_client,
+    test_step_created: HelixJobStepWithContext,
+    max_concurrent: int,
+):
+    # A: executor X (cpu/default), workspace W1, deferred by JobGroup.
+    # B: executor X (cpu/default), workspace W2.
+    # C: executor Y (gpu/default), workspace W2.
+    # X has 1 slot, W2 has 1 slot. When A defers, X is freed so B must win W2 ahead of C.
+    step_a = test_step_created.model_copy(
+        update={"id": "step-a", "name": "step-a", "job": "job-a", "workspace": "w1", "created_by": "u1"}
+    )
+    step_b = test_step_created.model_copy(
+        update={"id": "step-b", "name": "step-b", "job": "job-b", "workspace": "w2", "created_by": "u2"}
+    )
+    assert test_step_created.step_spec is not None
+    step_c_spec = test_step_created.step_spec.model_copy(
+        update={"executor": test_step_created.step_spec.executor.model_copy(update={"provider": "gpu"})}
+    )
+    step_c = test_step_created.model_copy(
+        update={
+            "id": "step-c",
+            "name": "step-c",
+            "job": "job-c",
+            "workspace": "w2",
+            "created_by": "u3",
+            "step_spec": step_c_spec,
+        }
+    )
+    mock_jobs_client.list_steps.side_effect = lambda **kw: paginated_response(
+        [step_a, step_b, step_c] if "created" in kw["query_params"]["filter[status]"] else []
+    )
+    workspaces = Mock()
+    workspaces.get_workspace.return_value = data_response(Mock(limits=None))
+    admission = ConcurrencyAdmission(
+        mock_jobs_client,
+        workspaces,
+        executor_limits={("cpu", "default"): 1, ("gpu", "default"): 1},
+        max_active_jobs_per_workspace=1,
+        max_active_jobs_per_user=10,
+    )
+    check_spy = Mock(wraps=admission.check)
+    admission.check = check_spy  # type: ignore[method-assign]
+    group_admission = Mock(spec=JobGroupAdmission)
+
+    def reserve(step: HelixJobStepWithContext, **kwargs) -> None:
+        if step.name == "step-a":
+            raise JobGroupAdmissionDeferred("Waiting for JobGroup capacity")
+
+    group_admission.reserve.side_effect = reserve
+    scheduler = JobScheduler(
+        backend_registry,
+        mock_nemo_client,
+        admission=admission,
+        group_admission=group_admission,
+        max_concurrent_step_schedules=max_concurrent,
+    )
+
+    scheduler.step()
+
+    assert _status_by_step(mock_jobs_client) == {
+        "step-a": HelixJobStatus.QUEUED,
+        "step-b": HelixJobStatus.PENDING,
+        "step-c": HelixJobStatus.QUEUED,
+    }
+    # Linear single-pass admission (no quadratic rescanning).
+    assert check_spy.call_count == 3
+
+
+def test_admission_lookups_emit_heartbeats_to_stay_healthy(
+    backend_registry: BackendRegistry,
+    mock_nemo_client,
+    mock_jobs_client,
+    test_step_created: HelixJobStepWithContext,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    now = [100.0]
+
+    def fake_monotonic() -> float:
+        return now[0]
+
+    monkeypatch.setattr("nhx.common.controller.controller.time.monotonic", fake_monotonic)
+
+    steps = [
+        test_step_created.model_copy(
+            update={
+                "id": f"step-{i}",
+                "name": f"step-{i}",
+                "job": f"job-{i}",
+                "workspace": f"ws-{i}",
+                "created_by": f"user-{i}",
+            }
+        )
+        for i in range(40)
+    ]
+    mock_jobs_client.list_steps.side_effect = lambda **kw: paginated_response(
+        steps if "created" in kw["query_params"]["filter[status]"] else []
+    )
+    health_samples: list[bool] = []
+    admission = Mock()
+
+    def slow_check(step: HelixJobStepWithContext) -> AdmissionDecision:
+        # 40 lookups * 0.4s = 16s > 15s (3 * 5s default scheduling interval).
+        now[0] += 0.4
+        health_samples.append(scheduler.is_healthy)
+        return AdmissionDecision.admit()
+
+    admission.check.side_effect = slow_check
+    scheduler = JobScheduler(
+        backend_registry,
+        mock_nemo_client,
+        admission=admission,
+        max_concurrent_step_schedules=4,
+    )
+    scheduler._is_healthy = True
+    scheduler.emit_heartbeat()
+
+    scheduler.step()
+
+    assert len(health_samples) == 40
+    assert all(health_samples)
+    assert scheduler.is_healthy

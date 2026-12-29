@@ -10,7 +10,7 @@ from collections import Counter
 from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import cast
+from typing import Any, cast
 
 from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.client.errors import NemoClientError, NemoHTTPError, NemoTransportError
@@ -231,6 +231,16 @@ class JobScheduler(HeartbeatMixin, Controller):
             "Scheduler fetched job steps",
             extra={"count": len(steps), "duration_seconds": time.monotonic() - fetch_started_at},
         )
+        # Deduplicate step IDs across offset pages (preserving first occurrence) so two
+        # workers cannot dispatch the same step concurrently.
+        seen_step_ids: set[str] = set()
+        unique_steps: list[HelixJobStepWithContext] = []
+        for step in steps:
+            step_key = step.id or f"{step.workspace}/{step.job}/{step.attempt_id}/{step.name}"
+            if step_key not in seen_step_ids:
+                seen_step_ids.add(step_key)
+                unique_steps.append(step)
+        steps = unique_steps
         # Snapshot current load once per pass for admission controllers that count in-flight work.
         begin_pass = getattr(self._admission, "begin_pass", None)
         if len(steps) > 0 and callable(begin_pass):
@@ -256,42 +266,90 @@ class JobScheduler(HeartbeatMixin, Controller):
                 extra={"job": step.job, "step": step.name, "workspace": step.workspace},
             )
             return AdmissionDeferred("Admission check failed; will retry")
+        finally:
+            self.emit_heartbeat()
         if not decision.admitted:
             return AdmissionDeferred(decision.reason or "Waiting for capacity")
         return None
 
-    def _schedule_steps_concurrently(self, steps: list[HelixJobStepWithContext]) -> None:
-        """Admit steps serially, then dispatch them on a bounded pool.
+    def _fetch_job_for_step(self, step: HelixJobStepWithContext):
+        try:
+            job = self._jobs.get_job(name=step.job_id or step.job, workspace=step.workspace).data()
+        except NemoTransportError as exc:
+            if is_retryable(self._nemo_client.retry or RetryPolicy(), exc.error):
+                raise SchedulingDeferred("Job lookup temporarily unavailable") from exc
+            raise
+        except NemoHTTPError as exc:
+            if is_retryable(self._nemo_client.retry or RetryPolicy(), exc.http_response):
+                raise SchedulingDeferred("Job lookup temporarily unavailable") from exc
+            raise
+        if job.status in HelixJobStatus.lifecycle_pending():
+            raise SchedulingDeferred("Job creation or deletion is pending")
+        return job
 
-        Steps deferred by capacity are admitted again after dispatch if a JobGroup deferral freed a slot.
-        """
+    def _reserve_group_in_order(
+        self, step: HelixJobStepWithContext
+    ) -> tuple[SchedulingDeferred | None, Any, Exception | None]:
+        """Resolve JobGroup admission in scheduler order so a deferral frees capacity immediately."""
+        assert self._group_admission is not None
+        try:
+            job = self._fetch_job_for_step(step)
+            self._group_admission.reserve(step, job_id=job.id, current_attempt_id=job.attempt_id)
+            return None, job, None
+        except SchedulingDeferred as error:
+            if isinstance(error, JobGroupAdmissionDeferred):
+                with self._admission_lock:
+                    self._admission.release(step)
+            return error, None, None
+        except Exception as error:
+            return None, None, error
+
+    def _schedule_steps_concurrently(self, steps: list[HelixJobStepWithContext]) -> None:
+        """Admit steps (including JobGroup reservations) serially in order, then dispatch on a bounded pool."""
         workers = min(self._max_concurrent_step_schedules, len(steps))
-        waiting = steps
+        work: list[tuple[HelixJobStepWithContext, SchedulingDeferred | None, object | None, Exception | None]] = []
+        for step in steps:
+            deferral: SchedulingDeferred | None = self._admit(step)
+            prefetched_job: object | None = None
+            pre_error: Exception | None = None
+            if deferral is None and self._group_admission is not None:
+                deferral, prefetched_job, pre_error = self._reserve_group_in_order(step)
+            work.append((step, deferral, prefetched_job, pre_error))
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="jobs-schedule-step") as pool:
-            while waiting:
-                decisions = [(step, self._admit(step)) for step in waiting]
-                released = self._dispatch(pool, [(step, d) for step, d in decisions if d is None])
-                deferred = [(step, d) for step, d in decisions if d is not None]
-                if not (released and deferred):
-                    self._dispatch(pool, deferred)
-                    return
-                waiting = [step for step, _ in deferred]
+            self._dispatch(pool, work)
 
     def _dispatch(
         self,
         pool: ThreadPoolExecutor,
-        work: list[tuple[HelixJobStepWithContext, AdmissionDeferred | None]],
-    ) -> bool:
-        """Run the steps on ``pool``, each in a copy of the caller's context; True if any released a slot."""
-        futures = [pool.submit(contextvars.copy_context().run, self._run_step, step, d) for step, d in work]
-        # Drain every future in this wave before re-admitting deferred steps so all slot releases settle.
-        results = [future.result() for future in futures]
-        return any(results)
+        work: list[tuple[HelixJobStepWithContext, SchedulingDeferred | None, object | None, Exception | None]],
+    ) -> None:
+        """Run the steps on ``pool``, each in a copy of the caller's context."""
+        futures = [
+            pool.submit(
+                contextvars.copy_context().run,
+                self._run_step,
+                step,
+                deferral,
+                prefetched_job=prefetched_job,
+                pre_error=pre_error,
+            )
+            for step, deferral, prefetched_job, pre_error in work
+        ]
+        # Drain every future before returning from the scheduling pass.
+        for future in futures:
+            future.result()
 
-    def _run_step(self, step: HelixJobStepWithContext, deferral: AdmissionDeferred | None) -> bool:
+    def _run_step(
+        self,
+        step: HelixJobStepWithContext,
+        deferral: SchedulingDeferred | None,
+        *,
+        prefetched_job: object | None = None,
+        pre_error: Exception | None = None,
+    ) -> bool:
         """Process one step; a failure in its own error handling must not stop the rest of the pass."""
         try:
-            return self._process_step(step, deferral)
+            return self._process_step(step, deferral, prefetched_job=prefetched_job, pre_error=pre_error)
         except Exception:
             logger.exception(
                 "Job step scheduling failed",
@@ -299,7 +357,14 @@ class JobScheduler(HeartbeatMixin, Controller):
             )
             return False
 
-    def _process_step(self, step: HelixJobStepWithContext, deferral: AdmissionDeferred | None) -> bool:
+    def _process_step(
+        self,
+        step: HelixJobStepWithContext,
+        deferral: SchedulingDeferred | None,
+        *,
+        prefetched_job: object | None = None,
+        pre_error: Exception | None = None,
+    ) -> bool:
         """Dispatch one step, or record ``deferral`` if admission did not admit it.
 
         Returns True if a JobGroup deferral released the step's admission reservation.
@@ -307,9 +372,11 @@ class JobScheduler(HeartbeatMixin, Controller):
         released = False
         with start_span_with_ctx(tracer, "jobs_scheduler/schedule_step", JobContext(id=step.job, step_name=step.name)):
             try:
+                if pre_error is not None:
+                    raise pre_error
                 if deferral is not None:
                     raise deferral
-                update = self._schedule_admitted_step(step)
+                update = self._schedule_admitted_step(step, prefetched_job=prefetched_job)
                 self._persist_scheduled_step(step, update)
             except ResourceAllocationError as error:
                 self._handle_resource_allocation_error(step, error)
@@ -323,10 +390,15 @@ class JobScheduler(HeartbeatMixin, Controller):
                 self.emit_heartbeat()
         return released
 
-    def _schedule_admitted_step(self, step: HelixJobStepWithContext) -> JobUpdate:
+    def _schedule_admitted_step(
+        self, step: HelixJobStepWithContext, *, prefetched_job: object | None = None
+    ) -> JobUpdate:
         started_at = time.monotonic()
         try:
-            update = self.schedule_step(step)
+            if prefetched_job is not None:
+                update = self.schedule_step(step, _prefetched_job=prefetched_job, _group_reserved=True)
+            else:
+                update = self.schedule_step(step)
         except JobGroupAdmissionDeferred:
             with self._admission_lock:
                 self._admission.release(step)
@@ -526,23 +598,18 @@ class JobScheduler(HeartbeatMixin, Controller):
             steps.append(step)
         return steps
 
-    def schedule_step(self, step: HelixJobStepWithContext) -> JobUpdate:
+    def schedule_step(
+        self,
+        step: HelixJobStepWithContext,
+        *,
+        _prefetched_job: Any = None,
+        _group_reserved: bool = False,
+    ) -> JobUpdate:
         """Hand the step to its provider/profile backend and return the resulting status update."""
-        try:
-            job = self._jobs.get_job(name=step.job_id or step.job, workspace=step.workspace).data()
-        except NemoTransportError as exc:
-            if is_retryable(self._nemo_client.retry or RetryPolicy(), exc.error):
-                raise SchedulingDeferred("Job lookup temporarily unavailable") from exc
-            raise
-        except NemoHTTPError as exc:
-            if is_retryable(self._nemo_client.retry or RetryPolicy(), exc.http_response):
-                raise SchedulingDeferred("Job lookup temporarily unavailable") from exc
-            raise
-        if job.status in HelixJobStatus.lifecycle_pending():
-            raise SchedulingDeferred("Job creation or deletion is pending")
+        job = _prefetched_job if _prefetched_job is not None else self._fetch_job_for_step(step)
         provider, profile = extract_provider_profile(step)
         backend = self._backend_registry.get_backend(profile=profile, provider=provider)
-        if self._group_admission is not None:
+        if self._group_admission is not None and not _group_reserved:
             self._group_admission.reserve(step, job_id=job.id, current_attempt_id=job.attempt_id)
         self._step_scheduled_total.add(1, attributes={"provider": provider, "profile": profile})
         with start_span_with_ctx(
