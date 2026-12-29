@@ -1,12 +1,12 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tag the agent's own ATIF trace with the dataset eval row that invoked it.
+"""Tag the agent's own ATIF trace with the dataset row or agent-eval trial that invoked it.
 
-A dataset eval sends its identity with each row as request headers. This module turns them into
+An eval sends its identity with each row or trial as request headers. This module turns them into
 ATIF ``extra`` for that one invocation, so Relay writes them onto the trace the agent exports.
-Intake files the trace under the Evaluation, and the eval scores it instead of publishing a trace
-of its own.
+Intake files the trace under the Evaluation and shows the row or trial on it, with the scores from
+the copy that the eval publishes.
 
 Tagging is skipped unless every Intake the agent exports to is in the Evaluation's workspace.
 Intake looks the Evaluation up in the workspace it ingests into, so an Intake elsewhere would drop

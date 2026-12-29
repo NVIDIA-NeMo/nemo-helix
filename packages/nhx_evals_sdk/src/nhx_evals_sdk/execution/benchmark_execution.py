@@ -30,6 +30,7 @@ from nhx_evals_sdk.execution.config import fail_fast_from_params
 from nhx_evals_sdk.execution.metric_execution import (
     generate_online_sample,
     generate_online_sample_agent,
+    with_request_headers,
 )
 from nhx_evals_sdk.execution.pipeline import run_pipeline_workers, wait_for_workers
 from nhx_evals_sdk.execution.samples import build_metric_input, build_offline_sample, build_retrieval_sample
@@ -263,13 +264,6 @@ async def _finalize_benchmark_metric_result(
     return EvaluationResult(row_scores=row_scores, aggregate_scores=aggregated)
 
 
-def _with_row_headers(default_headers: dict[str, str] | None, row_headers: Mapping[str, str]) -> dict[str, str]:
-    """Apply ``row_headers`` over ``default_headers``, matching header names case-insensitively."""
-    replaced = {name.lower() for name in row_headers}
-    kept = {name: value for name, value in (default_headers or {}).items() if name.lower() not in replaced}
-    return {**kept, **row_headers}
-
-
 async def _run_producer_workers(
     *,
     items: list[dict],
@@ -329,7 +323,7 @@ async def _run_producer_workers(
                                 agent_inference_fn=cast(AgentInferenceFn | None, inference_fn),
                                 client=cast(httpx.AsyncClient | None, client),
                                 default_headers=(
-                                    _with_row_headers(default_headers, row_headers[idx])
+                                    with_request_headers(default_headers, row_headers[idx])
                                     if row_headers
                                     else default_headers
                                 ),

@@ -11,7 +11,7 @@ import asyncio
 import contextvars
 import json
 import threading
-from collections.abc import Callable, Coroutine, Sequence
+from collections.abc import Callable, Coroutine, Mapping, Sequence
 from functools import partial
 from logging import getLogger
 from types import MappingProxyType
@@ -337,6 +337,13 @@ def _process_online_response(
 # ---------------------------------------------------------------------------
 # Sample generation
 # ---------------------------------------------------------------------------
+
+
+def with_request_headers(default_headers: Mapping[str, str] | None, headers: Mapping[str, str]) -> dict[str, str]:
+    """Apply one request's ``headers`` over ``default_headers``, matching header names case-insensitively."""
+    replaced = {name.lower() for name in headers}
+    kept = {name: value for name, value in (default_headers or {}).items() if name.lower() not in replaced}
+    return {**kept, **headers}
 
 
 @overload

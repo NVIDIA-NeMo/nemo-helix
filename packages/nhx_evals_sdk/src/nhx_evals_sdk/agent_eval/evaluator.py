@@ -42,6 +42,7 @@ from nhx_evals_sdk.agent_eval.trials import (
     RunnerInfo,
     TrialAwareMetricsProvider,
     TrialError,
+    TrialHeaders,
     TrialMeasurements,
 )
 from nhx_evals_sdk.agent_eval.usage_keys import (
@@ -67,6 +68,7 @@ from nhx_evals_sdk.execution.metric_execution import (
     generate_online_sample,
     resolve_target_structured_output_mode,
     run_sync,
+    with_request_headers,
 )
 from nhx_evals_sdk.resilience.target_runtime import measure_target_runtime
 from nhx_evals_sdk.execution.pipeline import wait_for_workers
@@ -132,6 +134,7 @@ class AgentEvaluator:
         agent_inference_fn_factory: None = None,
         client: AsyncOpenAI | httpx.AsyncClient | None = None,
         default_headers: dict[str, str] | None = None,
+        trial_headers: TrialHeaders | None = None,
         progress: TrialProgressListener | None = None,
     ) -> None: ...
 
@@ -143,6 +146,7 @@ class AgentEvaluator:
         agent_inference_fn_factory: AgentInferenceFnFactory,
         client: AsyncOpenAI | httpx.AsyncClient | None = None,
         default_headers: dict[str, str] | None = None,
+        trial_headers: TrialHeaders | None = None,
         progress: TrialProgressListener | None = None,
     ) -> None: ...
 
@@ -153,6 +157,7 @@ class AgentEvaluator:
         agent_inference_fn_factory: AgentInferenceFnFactory | None = None,
         client: AsyncOpenAI | httpx.AsyncClient | None = None,
         default_headers: dict[str, str] | None = None,
+        trial_headers: TrialHeaders | None = None,
         progress: TrialProgressListener | None = None,
     ) -> None:
         """Configure runtime dependencies for live target generation.
@@ -166,6 +171,8 @@ class AgentEvaluator:
             client: Optional transport client matching the target type: ``AsyncOpenAI`` for
                 models or ``httpx.AsyncClient`` for agents.
             default_headers: Additional HTTP headers forwarded to live inference requests.
+            trial_headers: Builds extra headers for each trial's request to an agent target. They replace
+                default headers of the same name. Model targets don't get them.
             progress: Told how many trials a model or agent target will produce, then each as it finishes.
                 A runner target reports its own progress.
         """
@@ -175,6 +182,7 @@ class AgentEvaluator:
         self.agent_inference_fn_factory = agent_inference_fn_factory
         self.client = client
         self.default_headers = default_headers
+        self.trial_headers = trial_headers
         self.progress = progress
 
     async def run(
@@ -422,6 +430,12 @@ class AgentEvaluator:
                                 metadata=agent_eval_context,
                             )
                         )
+                    default_headers = self.default_headers
+                    if self.trial_headers is not None and isinstance(target, AgentBase):
+                        default_headers = with_request_headers(
+                            default_headers,
+                            self.trial_headers(task_id=task.id, trial_id=_live_trial_id(task, target)),
+                        )
                     received = _KeepResponse()
                     with measure_target_runtime() as target_runtime:
                         try:
@@ -433,7 +447,7 @@ class AgentEvaluator:
                                 params=params,
                                 inference_fn=resolved_inference_fn,
                                 client=client,
-                                default_headers=self.default_headers,
+                                default_headers=default_headers,
                                 agent_eval_context=agent_eval_context,
                                 received=received,
                             )

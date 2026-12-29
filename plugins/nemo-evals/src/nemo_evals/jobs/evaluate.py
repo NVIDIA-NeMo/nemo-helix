@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 import logging
-import secrets
 from collections.abc import Iterator
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -35,7 +34,7 @@ from nemo_evals.jobs.metric_resolution import (
     to_runtime_bundle,
     unresolved_model_refs,
 )
-from nemo_evals.jobs.publication import EvalRowHeaders, publish_row_eval_result
+from nemo_evals.jobs.publication import EvalRowHeaders, publish_row_eval_result, tagging_run_id
 from nemo_evals.jobs.publication_spec import RowPublicationSpec
 from nemo_evals.jobs.result_persistence import persist_evaluate_result
 from nemo_evals.jobs.run_outcome import STATUS_DETAILS_KEY, RunOutcome, report_run_outcome, row_eval_outcome
@@ -90,7 +89,6 @@ RUN_METADATA_RESULT_NAME = "run-metadata"
 AGGREGATE_SCORES_FILE_NAME = "aggregate-scores.json"
 ROW_SCORES_FILE_NAME = "row-scores.jsonl"
 RUN_METADATA_FILE_NAME = "run-metadata.json"
-TAGGING_RUN_ID_FILE_NAME = "tagging-run-id"
 RESULT_IGNORE_PATTERNS = ["cache.db", "cache/"]
 
 
@@ -116,24 +114,6 @@ class EvaluationRunResult:
     output: dict[str, object]
     outcome: RunOutcome
     run_id: str | None = None
-
-
-def _tagging_run_id(ctx: JobContext) -> str:
-    """Return the run id of a run whose agent tags its traces, the same for every attempt of the job.
-
-    The eval session ids the agent tags its traces with derive from it. Its secret means only this job can name them;
-    the job id alone is visible to anyone who can see the job. It is kept in persistent storage, which every attempt
-    of a job shares, so a rerun tags and publishes under the same sessions instead of adding new ones. It is written
-    by rename, and an empty file, which a crash can still leave behind, counts as none.
-    """
-    path = ctx.storage.persistent / TAGGING_RUN_ID_FILE_NAME
-    if path.exists() and (stored := path.read_text(encoding="utf-8")):
-        return stored
-    run_id = f"{ctx.job_id}.{secrets.token_hex(16)}"
-    staged = path.with_name(f"{path.name}.tmp")
-    staged.write_text(run_id, encoding="utf-8")
-    staged.replace(path)
-    return run_id
 
 
 def _resolve_run_dataset(
@@ -450,7 +430,7 @@ class _EvaluateJobBase(NemoJob):
         tags_agent_traces = (
             isinstance(spec.target, AgentBase) and calls_platform_agent_route(spec.target) and publication is not None
         )
-        run_id = _tagging_run_id(ctx) if tags_agent_traces and ctx.job_id else ctx.job_id
+        run_id = tagging_run_id(ctx) if tags_agent_traces and ctx.job_id else ctx.job_id
         row_headers = (
             EvalRowHeaders(run_id=run_id, spec=publication, workspace=ctx.workspace)
             if tags_agent_traces and run_id and publication is not None

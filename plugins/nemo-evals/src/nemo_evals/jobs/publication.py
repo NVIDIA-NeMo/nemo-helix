@@ -19,6 +19,7 @@ is what Studio needs to get evaluation runs into Experiments.
 from __future__ import annotations
 
 import logging
+import secrets
 import time
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
@@ -40,6 +41,7 @@ from nemo_helix_plugin.agents.eval_headers import (
 from nemo_helix_plugin.client.errors import NemoClientError, UnprocessableEntityError
 from nemo_helix_plugin.intake.client import AsyncIntakeClient
 from nemo_helix_plugin.intake.types import EvaluationPatchRequest
+from nemo_helix_plugin.job_context import JobContext
 from nemo_helix_plugin.jobs.schemas import HelixJobStatus
 from nhx_evals_sdk.agent_eval.results import AgentEvalResult
 from nhx_evals_sdk.values import Model
@@ -55,6 +57,8 @@ logger = logging.getLogger(__name__)
 #: because a reader cannot tell which of the two a single key means.
 EVAL_DURATION_KEY = "eval_duration_sec"
 PUBLISH_DURATION_KEY = "publish_duration_sec"
+
+TAGGING_RUN_ID_FILE_NAME = "tagging-run-id"
 
 
 class PublicationOutcome(BaseModel):
@@ -348,12 +352,49 @@ def publish_row_eval_result(
     return publish_agent_eval_result(adapted, spec=spec, target=target, workspace=workspace, intake=intake)
 
 
-class EvalRowHeaders:
-    """Request headers that tell the agent which eval session each dataset row is.
+def tagging_run_id(ctx: JobContext) -> str:
+    """Return the run id of a run whose agent tags its traces, the same for every attempt of a job.
 
-    The SDK calls this once with every row as evaluated. A Fabric agent that exports to this
-    workspace's Intake tags its trace with them, so Intake can show the row on the agent's own trace.
+    The eval session ids the agent tags its traces with derive from it. Its secret means only this run can name them;
+    the job id alone is visible to anyone who can see the job. It is kept in persistent storage, which every attempt
+    of a job shares, so a rerun tags and publishes under the same sessions instead of adding new ones. It is written
+    by rename, and an empty file, which a crash can still leave behind, counts as none. A local run has no attempts,
+    so nothing is stored and each run gets an id of its own.
     """
+    secret = secrets.token_hex(16)
+    if ctx.job_id is None:
+        return f"local.{secret}"
+    path = ctx.storage.persistent / TAGGING_RUN_ID_FILE_NAME
+    if path.exists() and (stored := path.read_text(encoding="utf-8")):
+        return stored
+    run_id = f"{ctx.job_id}.{secret}"
+    staged = path.with_name(f"{path.name}.tmp")
+    staged.write_text(run_id, encoding="utf-8")
+    staged.replace(path)
+    return run_id
+
+
+def eval_session_headers(
+    *, run_id: str, evaluation_name: str, workspace: str, task_id: str, trial_id: str
+) -> dict[str, str]:
+    """Request headers that tell the agent which eval session one trial is published under.
+
+    A Fabric agent that exports to this workspace's Intake tags its trace with them, so Intake can show the trial on
+    the agent's own trace.
+    """
+    return {
+        name: encode_eval_header(value)
+        for name, value in (
+            (EVAL_SESSION_HEADER, session_id_for(run_id, trial_id)),
+            (EVALUATION_HEADER, evaluation_name),
+            (EVAL_TEST_CASE_HEADER, task_id),
+            (EVAL_WORKSPACE_HEADER, workspace),
+        )
+    }
+
+
+class EvalRowHeaders:
+    """The :func:`eval_session_headers` of each dataset row. The SDK calls this once with every row as evaluated."""
 
     def __init__(self, *, run_id: str, spec: RowIntakePublicationSpec, workspace: str) -> None:
         self.run_id = run_id
@@ -373,14 +414,12 @@ class EvalRowHeaders:
             logger.warning("Sending no eval headers for evaluation %r: %s", self.spec.evaluation_name, error)
             return None
         return [
-            {
-                name: encode_eval_header(value)
-                for name, value in (
-                    (EVAL_SESSION_HEADER, session_id_for(self.run_id, trial_id)),
-                    (EVALUATION_HEADER, self.spec.evaluation_name),
-                    (EVAL_TEST_CASE_HEADER, task_id),
-                    (EVAL_WORKSPACE_HEADER, self.workspace),
-                )
-            }
+            eval_session_headers(
+                run_id=self.run_id,
+                evaluation_name=self.spec.evaluation_name,
+                workspace=self.workspace,
+                task_id=task_id,
+                trial_id=trial_id,
+            )
             for task_id, trial_id in identities
         ]

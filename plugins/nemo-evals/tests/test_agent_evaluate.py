@@ -1596,8 +1596,11 @@ def _capture_evaluator_headers(mocker: MockerFixture) -> dict[str, Any]:
     """Swap in a fake ``AgentEvaluator`` that records the headers and progress ``_build_evaluator`` passed."""
     captured: dict[str, Any] = {}
 
-    def _factory(*, default_headers: dict[str, str] | None = None, progress: object = None) -> _FakeEvaluator:
+    def _factory(
+        *, default_headers: dict[str, str] | None = None, trial_headers: object = None, progress: object = None
+    ) -> _FakeEvaluator:
         captured["default_headers"] = default_headers
+        captured["trial_headers"] = trial_headers
         captured["progress"] = progress
         return _FakeEvaluator()
 
