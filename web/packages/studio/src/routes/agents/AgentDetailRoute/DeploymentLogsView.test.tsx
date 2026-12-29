@@ -1,20 +1,17 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import type { AgentDeployment } from '@nemo/sdk/generated/agents/schema';
 import type { HelixJobLog } from '@nemo/sdk/generated/platform/schema';
 import { DeploymentLogsView } from '@studio/routes/agents/AgentDetailRoute/DeploymentLogsView';
 import { type SseConnect, streamSse, type StreamSseOptions } from '@studio/util/sseStream';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import type { ComponentProps } from 'react';
-import { MemoryRouter } from 'react-router';
 
 const mocks = vi.hoisted(() => ({
   agentsStreamDeploymentLogs: vi.fn(),
   loggerWarn: vi.fn(),
   logViewerLogs: [] as HelixJobLog[][],
   streamSse: vi.fn(),
-  useAgentsGetDeployment: vi.fn(),
   useAgentsGetDeploymentLogs: vi.fn(),
 }));
 
@@ -45,7 +42,6 @@ vi.mock('@nemo/common/src/utils/logger', () => ({
 
 vi.mock('@nemo/sdk/generated/agents/agent-deployments', () => ({
   agentsStreamDeploymentLogs: mocks.agentsStreamDeploymentLogs,
-  useAgentsGetDeployment: mocks.useAgentsGetDeployment,
   useAgentsGetDeploymentLogs: mocks.useAgentsGetDeploymentLogs,
 }));
 
@@ -57,16 +53,9 @@ vi.mock('@studio/util/sseStream', () => ({
   streamSse: mocks.streamSse,
 }));
 
-const deployment = {
-  name: 'calc-dep',
-  status: 'running',
-} as AgentDeployment;
-
 const renderView = (props: Partial<ComponentProps<typeof DeploymentLogsView>> = {}) =>
   render(
-    <MemoryRouter>
-      <DeploymentLogsView workspace="default" deployment={deployment} {...props} />
-    </MemoryRouter>
+    <DeploymentLogsView workspace="default" deploymentName="calc-dep" status="running" {...props} />
   );
 
 const streamOptions = () => vi.mocked(streamSse).mock.calls.at(-1)?.[1] as StreamSseOptions;
@@ -77,8 +66,6 @@ describe('DeploymentLogsView', () => {
     mocks.logViewerLogs.length = 0;
     mocks.streamSse.mockReset();
     mocks.streamSse.mockResolvedValue(undefined);
-    mocks.useAgentsGetDeployment.mockReset();
-    mocks.useAgentsGetDeployment.mockReturnValue({ data: undefined });
     mocks.useAgentsGetDeploymentLogs.mockReset();
     mocks.useAgentsGetDeploymentLogs.mockReturnValue({
       data: { data: [], next_offset: 7 },
@@ -163,7 +150,7 @@ describe('DeploymentLogsView', () => {
         isLoading: false,
       });
 
-      renderView({ deployment: { ...deployment, status } });
+      renderView({ status });
 
       await waitFor(() => expect(streamSse).toHaveBeenCalled());
       act(() => {
@@ -182,18 +169,10 @@ describe('DeploymentLogsView', () => {
     expect(screen.getByTestId('log-viewer')).toHaveTextContent(/may not have started writing/i);
   });
 
-  it('shows the failure reason without actions when a failed deployment has no logs', async () => {
-    mocks.streamSse.mockReturnValue(new Promise(() => {}));
-    mocks.useAgentsGetDeployment.mockReturnValue({ data: { error: 'Image pull failed' } });
+  it('explains that a failed deployment wrote no logs', () => {
+    renderView({ status: 'failed' });
 
-    renderView({ deployment: { ...deployment, status: 'failed' } });
-
-    await waitFor(() => expect(streamSse).toHaveBeenCalled());
-    expect(screen.getByText('Deployment failed')).toBeInTheDocument();
-    expect(screen.getByText(/no logs are available/i)).toBeInTheDocument();
-    expect(screen.getByText('Image pull failed')).toBeInTheDocument();
-    expect(screen.queryByTestId('log-viewer')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+    expect(screen.getByTestId('log-viewer')).toHaveTextContent(/failed before writing any output/i);
   });
 
   it('drops the live badge once the stream gives up, e.g. on a 401', async () => {

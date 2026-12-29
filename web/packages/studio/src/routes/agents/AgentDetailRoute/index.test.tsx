@@ -46,6 +46,7 @@ const currentLocation = () => screen.getByTestId(LOCATION_DISPLAY_TEST_ID).textC
 
 const BUILT_IMAGE = 'nemo-agents/default/react-agent:1.0';
 const agentsUrl = '*/apis/agents/v2/workspaces/:workspace/agents';
+const deploymentsUrl = '*/apis/agents/v2/workspaces/:workspace/deployments';
 const jobsUrl = '*/apis/agents/v2/workspaces/:workspace/jobs/package';
 
 /** A Fabric agent whose most recent packaging job already produced BUILT_IMAGE. */
@@ -73,6 +74,15 @@ const mockPreviouslyPackagedAgent = () => {
 };
 
 describe('AgentDetailRoute', () => {
+  beforeEach(() => {
+    server.use(
+      http.get(`${deploymentsUrl}/:name/logs`, () =>
+        HttpResponse.json({ data: [], next_offset: 0 })
+      ),
+      http.get(`${deploymentsUrl}/:name/logs/stream`, () => delay('infinite'))
+    );
+  });
+
   it('renders the agent as a full page with tabs and header actions', async () => {
     renderDetail();
 
@@ -80,7 +90,7 @@ describe('AgentDetailRoute', () => {
     expect(screen.getByRole('tab', { name: 'Overview' })).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByRole('tab', { name: 'Deployment' })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Evaluations' })).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: 'Logs' })).toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: 'Logs' })).not.toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Chat' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Agent config' })).toBeInTheDocument();
     expect(screen.queryByRole('tab', { name: 'Configuration' })).not.toBeInTheDocument();
@@ -128,11 +138,7 @@ describe('AgentDetailRoute', () => {
         })
       )
     );
-    server.use(
-      http.get('*/apis/agents/v2/workspaces/:workspace/deployments', () =>
-        HttpResponse.json({ data: [], total: 0 })
-      )
-    );
+    server.use(http.get(deploymentsUrl, () => HttpResponse.json({ data: [], total: 0 })));
     renderDetail();
 
     await user.click(await screen.findByRole('tab', { name: 'Deployment' }));
@@ -168,6 +174,39 @@ describe('AgentDetailRoute', () => {
     expect(await screen.findByRole('button', { name: 'Optimize' })).toBeDisabled();
   });
 
+  it('shows the logs of the deployment picked in the header', async () => {
+    const user = userEvent.setup();
+    const logRequests: string[] = [];
+    server.use(
+      http.get(`${deploymentsUrl}/:name/logs`, ({ params }) => {
+        logRequests.push(String(params['name']));
+        return HttpResponse.json({ data: [], next_offset: 0 });
+      }),
+      http.get(deploymentsUrl, () =>
+        HttpResponse.json({
+          data: ['dep-a', 'dep-b'].map((name) => ({
+            name,
+            workspace,
+            agent: agentName,
+            status: 'running',
+          })),
+          total: 2,
+        })
+      )
+    );
+    renderDetail();
+    await user.click(await screen.findByRole('tab', { name: 'Deployment' }));
+
+    const panel = within(await screen.findByRole('tabpanel', { name: 'Deployment' }));
+    expect(await panel.findByText('dep-a')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Deployment' }));
+    await user.click(await screen.findByRole('menuitem', { name: /dep-b/ }));
+    expect(await panel.findByText('dep-b')).toBeInTheDocument();
+    expect(panel.queryByText('dep-a')).not.toBeInTheDocument();
+    await waitFor(() => expect(logRequests).toEqual(['dep-a', 'dep-b']));
+  });
+
   it('switches to the chat tab', async () => {
     const user = userEvent.setup();
     renderDetail();
@@ -198,7 +237,7 @@ describe('AgentDetailRoute', () => {
     mockPreviouslyPackagedAgent();
     let body: unknown;
     server.use(
-      http.post('*/apis/agents/v2/workspaces/:workspace/deployments', async ({ request }) => {
+      http.post(deploymentsUrl, async ({ request }) => {
         body = await request.json();
         return HttpResponse.json({ name: 'dep-1', workspace, status: 'pending' });
       })

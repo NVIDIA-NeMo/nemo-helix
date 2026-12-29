@@ -33,7 +33,6 @@ import {
   type PendingImageBuild,
 } from '@studio/routes/agents/AgentDetailRoute/BuildThenDeploy';
 import { ChatPlaygroundContent } from '@studio/routes/agents/AgentDetailRoute/ChatPlaygroundContent';
-import { DeploymentLogsView } from '@studio/routes/agents/AgentDetailRoute/DeploymentLogsView';
 import { DeploymentsTab } from '@studio/routes/agents/AgentDetailRoute/DeploymentsTab';
 import { EvaluationsTab } from '@studio/routes/agents/AgentDetailRoute/EvaluationsTab';
 import { HeaderDeploymentSelect } from '@studio/routes/agents/AgentDetailRoute/HeaderDeploymentSelect';
@@ -178,11 +177,6 @@ export const AgentDetailRoute: FC = () => {
   const switchToChat = (deployment: AgentDeployment) => {
     setSelectedDeploymentName(deployment.name);
     setSelectedTab('chat');
-  };
-
-  const viewLogs = (deployment: AgentDeployment) => {
-    setSelectedDeploymentName(deployment.name);
-    setSelectedTab('logs');
   };
 
   const modelNames = useMemo(() => getAgentModelNames(agent?.config), [agent?.config]);
@@ -481,13 +475,12 @@ export const AgentDetailRoute: FC = () => {
           >
             <DeploymentsTab
               agentName={agentName}
-              deployments={agentDeployments}
+              selectedDeployment={selectedDeployment}
               isDeploymentsLoading={isDeploymentsLoading}
               isDeploying={isDeploying}
               onDeploy={onDeploy}
               onChat={switchToChat}
               onDelete={setDeleteDeploymentTarget}
-              onViewLogs={viewLogs}
               canDeploy={canDeploy}
               isAgentPending={isAgentPending}
               specSource={specSource}
@@ -496,16 +489,6 @@ export const AgentDetailRoute: FC = () => {
               buildError={buildErrorForAgent}
               onDismissBuildError={() => setBuildError(undefined)}
             />
-          </RequiresAgentSource>
-        </TabsContent>
-
-        <TabsContent className="min-h-0 flex-1 overflow-auto p-0 pt-6" value="logs">
-          <RequiresAgentSource
-            tab="logs"
-            isTracesOnly={isTracesOnly}
-            onCompleteRegistration={completeRegistration}
-          >
-            <DeploymentLogsView workspace={workspace} deployment={selectedDeployment} />
           </RequiresAgentSource>
         </TabsContent>
 

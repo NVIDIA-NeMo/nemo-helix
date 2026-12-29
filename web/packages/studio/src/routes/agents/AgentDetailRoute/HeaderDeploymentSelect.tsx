@@ -22,7 +22,7 @@ interface HeaderDeploymentSelectProps {
   onCreate: () => void;
 }
 
-/** Picks the deployment the Chat and Logs tabs target. */
+/** Picks the deployment the Chat and Deployment tabs target. */
 export const HeaderDeploymentSelect: FC<HeaderDeploymentSelectProps> = ({
   deployments,
   selected,
