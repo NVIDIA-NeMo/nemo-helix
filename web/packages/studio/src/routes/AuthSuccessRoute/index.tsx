@@ -113,5 +113,5 @@ export const AuthSuccessRoute: FC = () => {
     handleAuthenticated();
   }, [handleAuthenticated]);
 
-  return <Loading />;
+  return <Loading description="Completing sign-in..." />;
 };

@@ -4,7 +4,6 @@
 import { UnauthorizedWorkspace } from '@studio/components/Layouts/UnauthorizedWorkspace';
 import { TestProviders } from '@studio/tests/util/TestProviders';
 import { render, screen } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 
 const renderComponent = () =>
@@ -35,20 +34,12 @@ describe('UnauthorizedWorkspace', () => {
     ).toBeInTheDocument();
   });
 
-  // The access check can go stale (for example, right after a first-login workspace
-  // creation), so the user needs a way out of this screen without hand-reloading.
-  it('offers recovery actions', async () => {
-    const reload = vi.fn();
-    vi.spyOn(window, 'location', 'get').mockReturnValue({
-      ...window.location,
-      reload,
-    } as unknown as Location);
-
+  // A 403 is terminal for this workspace, so the only action leaves it for the user's own one.
+  it('offers a single Go to Dashboard action and no retry', () => {
     renderComponent();
 
-    expect(screen.getByRole('button', { name: 'Go Back' })).toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole('button', { name: 'Refresh Page' }));
-    expect(reload).toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Go to Dashboard' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Go Back' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Refresh Page' })).not.toBeInTheDocument();
   });
 });

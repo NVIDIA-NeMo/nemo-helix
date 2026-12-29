@@ -1,111 +1,23 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
-import { IconError, Enter, Refresh } from '@nemo/icons/icons';
-import { Button, Flex, Spinner, Text } from '@nvidia/foundations-react-core';
 import { CommandPaletteRoot } from '@studio/components/CommandPalette';
 import { HelixAssistant } from '@studio/components/HelixAssistant';
 import { AssistantAvailabilityGate } from '@studio/components/HelixAssistant/AssistantAvailabilityGate';
+import { AuthError } from '@studio/components/Layouts/AuthError';
+import { AuthPending } from '@studio/components/Layouts/AuthPending';
 import { ConnectionBanner } from '@studio/components/Layouts/ConnectionBanner';
 import { GlobalNav } from '@studio/components/Layouts/GlobalNav';
+import { SignedOut } from '@studio/components/Layouts/SignedOut';
 import { SuspenseOutlet } from '@studio/components/Layouts/SuspenseOutlet';
 import { ASSISTANT_STUDIO_ENABLED, COMMAND_PALETTE_ENABLED } from '@studio/constants/environment';
 import { useWorkspaceFromPathIfExists } from '@studio/hooks/useWorkspaceFromPath';
-import { useAuthAutoLogin, useAuthSignOut } from '@studio/providers/auth';
+import { useAuthAutoLogin } from '@studio/providers/auth';
 import { useAuthTokenStatus } from '@studio/providers/auth/useAuthTokenStatus';
 import { useSelectedWorkspace } from '@studio/providers/workspace';
 import { AssistantChatProvider } from '@studio/routes/agents/AssistantChatRoute/context/AssistantChatProvider';
 import { WorkspaceGuard } from '@studio/routes/RootLayout/WorkspaceGuard';
-import { useState, type ReactNode } from 'react';
-
-const SignedOutView = ({ onSignIn }: { onSignIn: () => void }) => (
-  <main className="flex min-h-screen items-center justify-center bg-surface-sunken px-6 text-primary">
-    <Flex className="w-full max-w-[420px] flex-col items-center gap-4 text-center">
-      <Text asChild kind="body/bold/2xl">
-        <h1>Signed out</h1>
-      </Text>
-      <Text kind="body/regular/md" color="secondary">
-        Your Studio session has ended.
-      </Text>
-      <Button color="brand" onClick={onSignIn}>
-        <Enter size="16" />
-        Sign in
-      </Button>
-    </Flex>
-  </main>
-);
-
-const AuthErrorView = ({
-  canSignIn,
-  canSignOut,
-  onSignIn,
-}: {
-  canSignIn: boolean;
-  canSignOut: boolean;
-  onSignIn: () => void;
-}) => {
-  const signOut = useAuthSignOut();
-  const [isSigningOut, setIsSigningOut] = useState(false);
-
-  const handleSignOut = async () => {
-    setIsSigningOut(true);
-    try {
-      await signOut();
-    } finally {
-      setIsSigningOut(false);
-    }
-  };
-
-  return (
-    <main className="min-h-0 flex-1 overflow-y-auto bg-surface-sunken text-primary">
-      <ErrorMessage
-        height="100%"
-        header="Unable to verify session"
-        message={
-          canSignIn
-            ? "Studio couldn't check your sign-in status. Refresh the page to try again, or sign in again."
-            : "Studio couldn't check your sign-in status. Refresh the page to try again."
-        }
-        slotMedia={<IconError className="size-16 stroke-2 text-feedback-danger" />}
-        slotFooter={
-          <Flex gap="density-sm" justify="center" className="flex-wrap">
-            <Button color="brand" disabled={isSigningOut} onClick={() => window.location.reload()}>
-              <Refresh size="16" />
-              Refresh Page
-            </Button>
-            {canSignIn && (
-              <Button color="neutral" kind="secondary" disabled={isSigningOut} onClick={onSignIn}>
-                <Enter size="16" />
-                Sign in
-              </Button>
-            )}
-            {canSignOut && (
-              <Button
-                color="neutral"
-                kind="secondary"
-                loading={isSigningOut}
-                disabled={isSigningOut}
-                onClick={handleSignOut}
-              >
-                {isSigningOut ? 'Signing out…' : 'Sign out'}
-              </Button>
-            )}
-          </Flex>
-        }
-      />
-    </main>
-  );
-};
-
-const AuthPendingView = () => (
-  <main
-    aria-busy="true"
-    className="flex min-h-screen items-center justify-center bg-surface-sunken text-primary"
-  >
-    <Spinner size="large" description="Checking sign-in status..." />
-  </main>
-);
+import type { ReactNode } from 'react';
 
 export const PageLayout = ({ sideNav }: { sideNav?: (collapsed: boolean) => ReactNode }) => {
   const { canSignIn, canSignOut, isAuthError, isAuthPending, isSignedOut, signIn } =
@@ -115,7 +27,7 @@ export const PageLayout = ({ sideNav }: { sideNav?: (collapsed: boolean) => Reac
   const workspace = useWorkspaceFromPathIfExists();
 
   if (isSignedOut) {
-    return <SignedOutView onSignIn={signIn} />;
+    return <SignedOut onSignIn={signIn} />;
   }
 
   if (isAuthError) {
@@ -124,13 +36,13 @@ export const PageLayout = ({ sideNav }: { sideNav?: (collapsed: boolean) => Reac
     return (
       <div className="flex h-screen flex-col">
         <ConnectionBanner />
-        <AuthErrorView canSignIn={canSignIn} canSignOut={canSignOut} onSignIn={signIn} />
+        <AuthError canSignIn={canSignIn} canSignOut={canSignOut} onSignIn={signIn} />
       </div>
     );
   }
 
   if (isAuthPending) {
-    return <AuthPendingView />;
+    return <AuthPending />;
   }
 
   const workspaceCheckActive = isTokenActive && !!selectedWorkspace;
