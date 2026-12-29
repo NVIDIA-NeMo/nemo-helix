@@ -5,12 +5,15 @@ import { modelsListAdapters } from '@nemo/sdk/generated/platform/adapters';
 import { modelsListModels } from '@nemo/sdk/generated/platform/models';
 import { RESOURCE_TYPES } from '@studio/components/CommandPalette/useResourceSearch';
 
-const env = vi.hoisted(() => ({ detailsEnabled: true }));
+const env = vi.hoisted(() => ({ detailsEnabled: true, customizerEnabled: true }));
 
 vi.mock('@studio/constants/environment', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@studio/constants/environment')>()),
   get MODEL_DETAILS_ENABLED() {
     return env.detailsEnabled;
+  },
+  get CUSTOMIZER_ENABLED() {
+    return env.customizerEnabled;
   },
 }));
 
@@ -39,6 +42,7 @@ const sentParams = () => {
 describe('model resource search', () => {
   beforeEach(() => {
     env.detailsEnabled = true;
+    env.customizerEnabled = true;
     vi.mocked(modelsListModels).mockReset();
     vi.mocked(modelsListAdapters).mockReset();
   });
@@ -62,6 +66,8 @@ describe('model resource search', () => {
       { name: 'lora-a', model: 'default/llama', updated_at: '2026-12-03T00:00:00Z' },
       { name: 'shared-a', model: 'team/mistral', updated_at: '2026-12-01T00:00:00Z' },
       { name: 'orphan-a', updated_at: '2026-12-04T00:00:00Z' },
+      // The API falls back to the parent's bare entity ID when the parent can't be found.
+      { name: 'lost-a', model: 'model-7f3a', updated_at: '2026-12-05T00:00:00Z' },
     ]);
     const results = await find('fine-tuned').search('default', 'a', signal);
     expect(results.map((r) => r.path)).toEqual([
@@ -111,5 +117,41 @@ describe('model resource search', () => {
       '/workspaces/default/fine-tune/models/tuned/details',
       '/workspaces/team/fine-tune/models/llama/adapters/a1/details',
     ]);
+  });
+
+  it('keeps model results when the adapters request fails', async () => {
+    respond([{ name: 'tuned', base_model: 'default/llama' }]);
+    vi.mocked(modelsListAdapters).mockRejectedValue(new Error('adapters down'));
+    const results = await find('fine-tuned').search('default', '', signal);
+    expect(results.map((r) => r.name)).toEqual(['tuned']);
+  });
+
+  it('fails when both requests fail', async () => {
+    vi.mocked(modelsListModels).mockRejectedValue(new Error('models down'));
+    vi.mocked(modelsListAdapters).mockRejectedValue(new Error('adapters down'));
+    await expect(find('fine-tuned').search('default', '', signal)).rejects.toThrow('models down');
+  });
+
+  it('lists every model in Model Catalog when Customizer is off', async () => {
+    env.customizerEnabled = false;
+    vi.resetModules();
+    const { RESOURCE_TYPES: types } =
+      await import('@studio/components/CommandPalette/useResourceSearch');
+    const { modelsListModels: listModels } = await import('@nemo/sdk/generated/platform/models');
+    vi.mocked(listModels).mockResolvedValue({
+      data: [{ name: 'llama' }, { name: 'tuned', base_model: 'default/llama' }],
+    } as never);
+
+    expect(types.map((type) => type.key)).not.toContain('fine-tuned');
+    const models = types.find((type) => type.key === 'models')!;
+    expect(models.label).toBe('Models');
+    const results = await models.search('default', 'l', signal);
+    expect(results.map((r) => r.path)).toEqual([
+      '/workspaces/default/base-models/llama',
+      '/workspaces/default/base-models/tuned',
+    ]);
+    expect(JSON.parse(vi.mocked(listModels).mock.calls[0][1]!.filter as unknown as string)).toEqual(
+      { name: { $like: 'l' } }
+    );
   });
 });
