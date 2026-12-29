@@ -16,7 +16,7 @@ producing a block Fabric ignores.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
@@ -274,12 +274,15 @@ def build_failed_trial(
     measurements: TrialMeasurements | None = None,
     atif: Path | None = None,
     otlp: Path | None = None,
+    secrets: Iterable[str] = (),
 ) -> AgentEvalTrial:
     """Persist ``error.json`` and build a FAILED trial with the standard error evidence + metadata.
 
     ``error`` is either a raised exception or a Fabric error mapping (``stage``/``code``/``message``).
     ``atif`` and ``otlp`` are the traces the run left behind, filed as they are for a completed trial:
     an agent that stopped early has usually recorded what it did up to that point.
+    ``secrets`` are values the harness was given and may have printed. They are taken out of the message,
+    which is shown in the run summary and in Intake.
     """
     if isinstance(error, Mapping):
         # A trial error needs a non-blank type, and a blank code must not cost the whole batch.
@@ -288,6 +291,9 @@ def build_failed_trial(
     else:
         error_type = error.__class__.__name__
         error_message = str(error)
+    # Longest first, so a secret that contains a shorter one is removed whole.
+    for secret in sorted(filter(None, secrets), key=len, reverse=True):
+        error_message = error_message.replace(secret, "<redacted>")
     error_path = evidence_dir / "error.json"
     error_path.write_text(json.dumps({"error_type": error_type, "error": error_message}) + "\n", encoding="utf-8")
     descriptors = {"error": EvidenceDescriptor(kind="error", format="json", ref=str(error_path))}

@@ -384,8 +384,8 @@ workspace = trial.evidence.descriptors["workspace"]
 ```
 
 A trial that stops on an error or a timeout carries `error` instead: the error type and message as
-JSON. With trajectory capture on, it also keeps the `trace` of what the agent did up to that point, if
-the harness wrote one.
+JSON, with the values of `env_secrets` replaced by `<redacted>`. With trajectory capture on, it also keeps
+the `trace` of what the agent did up to that point, if the harness wrote one.
 
 The `workspace` tree is what lets a metric grade artifacts the agent produced on disk, and `trace`
 is what lets it grade the process. See

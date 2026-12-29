@@ -317,6 +317,27 @@ async def test_no_run_result_fails_trial(tmp_path: Path) -> None:
     assert provider.closed == 1
 
 
+async def test_a_failure_does_not_repeat_a_secret_the_harness_printed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("RESOLVED_SECRET", "boom")  # the fake harness prints "stderr-boom"
+    runtime = _runtime(
+        _FakeProvider(return_code=1, write_result=False),
+        env_secrets={"NVIDIA_API_KEY": SecretRef(root="nvidia-build-api-key")},
+        secret_resolver=_FakeEnvSource(),
+    )
+
+    (trial,) = await _run(runtime, [_task()], tmp_path)
+
+    # The message reaches the run summary and Intake, and the same text is in the metadata and in error.json.
+    message = "fabric run failed in the sandbox: stderr-<redacted>"
+    assert trial.error is not None and trial.error.message == message
+    assert trial.metadata["error"] == message
+    assert trial.evidence is not None
+    error_file = Path(trial.evidence.require("error").ref or "")
+    assert json.loads(error_file.read_text(encoding="utf-8"))["error"] == message
+
+
 async def test_fabric_error_status_fails_trial(tmp_path: Path) -> None:
     provider = _FakeProvider(status="failed")
     (trial,) = await _run(_runtime(provider), [_task()], tmp_path)

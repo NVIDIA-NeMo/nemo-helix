@@ -655,6 +655,7 @@ class FabricAgentRuntime:
             measurements=measurements,
             atif=atif_path,
             otlp=otlp_trace_path(evidence_dir),
+            secrets=env_secret_values(self._env_secrets, self._secret_resolver).values(),
         )
 
     def _start_trace_receiver(self, evidence_dir: Path) -> OTLPReceiver | None:
