@@ -1105,6 +1105,23 @@ async def _validate_task_mcp_servers(dataset_path: Path, task_names: Sequence[st
             )
 
 
+def _refuse_agent_without_mcp_servers_argument(errors: ExceptionGroup) -> None:
+    """Say that an agent takes no MCP servers when its constructor has no ``mcp_servers`` argument.
+
+    Harbor checks an agent's capabilities after creating it, and reports that per trial. An agent it can't
+    create ends the whole job instead, as a task group error whose message names no cause.
+    """
+    rejected = errors.subgroup(
+        lambda error: isinstance(error, TypeError) and "unexpected keyword argument 'mcp_servers'" in str(error)
+    )
+    while isinstance(rejected, ExceptionGroup):
+        rejected = rejected.exceptions[0]
+    if rejected is not None:
+        raise ValueError(
+            f"the Harbor agent does not support MCP servers, which the run or a task gives it: {rejected}"
+        ) from errors
+
+
 def _build_native_job(
     config: HarborRuntimeConfig,
     dataset_path: Path,
@@ -1236,7 +1253,11 @@ def _build_native_job(
                 async with contextlib.AsyncExitStack() as scopes:
                     for scope in job_scopes:
                         await scopes.enter_async_context(scope(job))
-                    await job.run()
+                    try:
+                        await job.run()
+                    except ExceptionGroup as exc:
+                        _refuse_agent_without_mcp_servers_argument(exc)
+                        raise
 
             try:
                 await _attempt()
