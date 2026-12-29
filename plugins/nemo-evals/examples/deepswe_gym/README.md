@@ -93,6 +93,17 @@ Use `--live` only with spending approval, a qualified `deepswe-live` profile and
 - Read the filtered JSON and JUnit reports in `DEEPSWE_REPORTS/<run-id>/public`. Keep the SDK bundle and private reports restricted. Missing delivery evidence for a scored task fails reconciliation.
 - After a driver failure, retain the original Job and claim. Use `--report-only --run-id <run-id>` with the same approval and report volume for live recovery. Recovery skips both preflight and submission.
 
+### Run weekly from a CronJob
+
+Pass only `--live --weekly`. The driver takes the run ID, slot and claim expiry from its Job, so it refuses `--run-id`, `--slot-at`, `--expires-at` and `--report-only` alongside `--weekly`. It needs the live settings above and:
+
+- A live package built with `--full`. The driver requires all 113 tasks.
+- A CronJob named `weekly-deepswe-gym` that owns the Job and runs at `17 7 * * 0` UTC. The run must be claimed within an hour of that slot.
+- `DEEPSWE_CRON_UID` set to the CronJob’s UID. Update it if the CronJob is recreated. If it is unset, the driver prints only `driver_failed`.
+- The Job’s `activeDeadlineSeconds` set to `manual_timing(...).driver_active_s`. It depends on the collection window, which `DEEPSWE_WINDOW_S` sets in seconds (default 9000).
+
+A weekly run that scores at least 80% of its tasks can finish as `partial`. Recover one with `--report-only --run-id <run-id>`, using the `weekly-…` ID from its report.
+
 ### Interrupted live runs
 
 The driver may repeat a registered result GET once after a transport interruption. It checks the remaining deadline again and reads from byte zero. This applies only to the registered SDK bundle. A download retry cannot repeat an evaluation POST, a model request or a probe.
