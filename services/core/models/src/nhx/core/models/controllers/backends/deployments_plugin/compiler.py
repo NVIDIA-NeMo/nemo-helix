@@ -504,7 +504,7 @@ def compile_model_deployment(
         labels=server_labels,
         restartPolicy="Always",
         backendConfig=backend_config or DeploymentBackendConfig(),
-        workloadIdentity=workload_identity,
+        workloadIdentity=workload_identity if config.server_workload_identity else None,
     )
     if engine == ENGINE_NIM:
         apply_nim_override_config(

@@ -21,7 +21,7 @@ from nemo_deployments_plugin.backends.runai.config import RunaiExecutorConfig
 from nemo_deployments_plugin.entities import DeploymentConfig
 from nemo_deployments_plugin.secrets import SecretResolutionError, resolve_deployment_secret_env
 from nemo_deployments_plugin.types import DeploymentStatus, Endpoint
-from nemo_helix_plugin.auth import AuthContext, platform_auth_enabled
+from nemo_helix_plugin.auth import AuthContext
 from nemo_helix_plugin.entity_client import NemoEntityNotFoundError
 from nemo_helix_plugin.k8s_naming import k8s_safe_name
 
@@ -34,15 +34,22 @@ def runai_workload_name(workspace: str, name: str) -> str:
 
 
 def without_platform_auth(config: DeploymentConfig) -> DeploymentConfig:
-    """The config without what platform auth stamps onto every deployment.
+    """The config without the auth settings the platform adds to every deployment.
 
     Run:ai cannot run an auth proxy sidecar or workload identity, and authenticates callers itself
-    (`authorization_type`), so only an explicit request for them is rejected. Jobs, which run on the Kubernetes
-    backend, never go through this: it needs both.
+    (`authorization_type`). The platform adds both whenever platform auth is on. Callers cannot request the auth
+    proxy, so it is always removed. A workload identity is removed only if the platform added it. One the
+    caller asked for stays, and the compiler rejects it. Jobs, which run on the Kubernetes backend, never go
+    through this: it needs both.
     """
-    return config.model_copy(
-        update={"auth_proxy_sidecar": False, "auth_proxy_sidecar_identity": None, "workload_identity": None}
-    )
+    update: dict[str, Any] = {
+        "auth_proxy_sidecar": False,
+        "auth_proxy_sidecar_identity": None,
+        "auth_proxy_sidecar_on_behalf_of": None,
+    }
+    if not config.explicit_workload_identity:
+        update["workload_identity"] = None
+    return config.model_copy(update=update)
 
 
 def knative_endpoints(ksvc: m.KnativeService, *, external: bool) -> list[Endpoint]:
@@ -172,8 +179,7 @@ class RunaiDeploymentBackend(K8sDeploymentBackend):
                 backend_config=backend_config,
                 auth_context=auth_context,
             )
-        if platform_auth_enabled():
-            config = without_platform_auth(config)
+        config = without_platform_auth(config)
         workload_name = runai_workload_name(workspace, name)
         try:
             secret_env = await resolve_deployment_secret_env(self._nemo_client, config)

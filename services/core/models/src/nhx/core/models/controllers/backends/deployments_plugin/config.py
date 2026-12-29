@@ -18,6 +18,14 @@ class DeploymentsPluginConfig(BaseModel):
         description="Maximum seconds a deployment may stay PENDING before ERROR.",
     )
     max_restart_count: int = 5
+    server_workload_identity: bool = Field(
+        default=True,
+        description=(
+            "Give the serving deployment a workload identity when the platform exchanges workload tokens. The "
+            "weights puller always gets it. Turn this off for an executor that cannot honor it (the `runai` "
+            "executor rejects an explicit one)."
+        ),
+    )
     default_storage_class: str | None = None
     default_pvc_size: str = "200Gi"
     default_pod_annotations: dict[str, str] = Field(

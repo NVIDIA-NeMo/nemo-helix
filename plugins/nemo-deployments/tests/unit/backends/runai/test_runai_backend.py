@@ -101,15 +101,30 @@ async def test_platform_auth_overlay_does_not_block_runai(backend: be.RunaiDeplo
     backend._entities = MagicMock(get=AsyncMock(return_value=make_config()))
     with (
         patch("nemo_deployments_plugin.deployment_auth.platform_auth_enabled", return_value=True),
-        patch.object(be, "platform_auth_enabled", return_value=True),
+        patch("nemo_deployments_plugin.deployment_auth.is_workload_identity_token_exchange_enabled", return_value=True),
     ):
         stamped = await K8sDeploymentBackend._load_deployment_config(backend, "default", "cfg")
-        assert (stamped.auth_proxy_sidecar, stamped.workload_identity) != (False, None)
+        assert stamped.auth_proxy_sidecar and stamped.workload_identity
         with pytest.raises(RunaiConfigError, match="auth proxy sidecar"):
             compile_dict(stamped)
         backend._load_deployment_config = AsyncMock(return_value=stamped)  # type: ignore[method-assign]
         assert (await _create(backend)).status == "STARTING"  # the stamped sidecar is not reported as unsupported
     runai.create_inference.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_an_explicit_workload_identity_is_rejected_not_dropped(
+    backend: be.RunaiDeploymentBackend, runai: AsyncMock
+) -> None:
+    # Even the bare spec the platform would have added anyway: the caller asked for it.
+    config = make_config().model_copy(
+        update={"workload_identity": ent.WorkloadIdentitySpec(enabled=True), "explicit_workload_identity": True}
+    )
+    backend._load_deployment_config = AsyncMock(return_value=config)  # type: ignore[method-assign]
+    with patch("nemo_deployments_plugin.deployment_auth.platform_auth_enabled", return_value=True):
+        update = await _create(backend)
+    assert (update.status, "workload identity" in update.status_message) == ("FAILED", True)
+    runai.create_inference.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -119,7 +134,6 @@ async def test_jobs_keep_the_kubernetes_backend_and_its_platform_auth(
 ) -> None:
     backend._load_deployment_config = AsyncMock(return_value=make_config(restart_policy))  # type: ignore[method-assign]
     with (
-        patch("nemo_deployments_plugin.backends.runai.backend.platform_auth_enabled", return_value=True),
         patch.object(K8sDeploymentBackend, "create_deployment", AsyncMock(return_value="k8s")) as k8s_create,
         patch.object(be, "without_platform_auth") as strip,
     ):

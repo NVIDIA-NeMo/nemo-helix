@@ -956,6 +956,19 @@ def test_compile_model_deployment_adds_workload_identity_when_auth_context_prese
     assert compiled.server_config.workload_identity.token_audience == "model-audience"
 
 
+def test_server_workload_identity_can_be_left_to_the_puller() -> None:
+    resolved = _resolved("vllm")
+    resolved.deployment.auth_context = AuthContext(principal_id="user:alice", principal_groups=["research"])
+    with patch(
+        "nhx.core.models.controllers.backends.deployments_plugin.compiler.is_workload_identity_token_exchange_enabled",
+        return_value=True,
+    ):
+        compiled = compile_model_deployment(resolved, DeploymentsPluginConfig(server_workload_identity=False))
+
+    assert compiled.server_config.workload_identity is None
+    assert compiled.puller_config is not None and compiled.puller_config.workload_identity is not None
+
+
 @pytest.mark.parametrize("engine", ["vllm", "nim", "generic"])
 @pytest.mark.parametrize("runtime", [Runtime.KUBERNETES, Runtime.DOCKER])
 @pytest.mark.parametrize("exchange", [False, True])

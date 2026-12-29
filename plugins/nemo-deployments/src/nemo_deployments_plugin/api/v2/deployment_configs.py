@@ -59,6 +59,7 @@ async def create_deployment_config(
         workspace=workspace,
         containers=[_container_from_request(item) for item in body.containers],
         initContainers=[_container_from_request(item) for item in body.init_containers],
+        explicit_workload_identity=bool(body.workload_identity and body.workload_identity.enabled),
         **payload,
     )
     try:
