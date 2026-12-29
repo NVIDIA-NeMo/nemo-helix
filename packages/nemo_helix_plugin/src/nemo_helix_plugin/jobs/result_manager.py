@@ -90,10 +90,14 @@ class ResultManager(BaseResultManager):
         ignore_patterns: list[str] | str | None = None,
         *,
         stage: bool = False,
+        require_new: bool = False,
     ) -> HelixJobResultResponse:
         attempt_id = self.attempt_id
         file_manager = self._create_file_manager(self.fileset_name)
-        file_manager.validate_storage()
+        # Single-write checkpoints use a preallocated FileSet. A PUT already fails if
+        # it is absent, so avoid listing every previous result for each new row.
+        if not require_new:
+            file_manager.validate_storage()
         artifact_local_path = self._validate_local_path(artifact_local_path)
         remote_path = self._result_remote_path(attempt_id, result_name, base=self.artifact_base_path)
         artifact_url = file_manager.upload(
@@ -111,6 +115,8 @@ class ResultManager(BaseResultManager):
                 ),
             ).data()
         except ClientConflictError:
+            if require_new:
+                raise
             # Result already exists - fetch and return the existing one
             # This supports the use case of saving partial results across multiple batches
             job_result = self.jobs_client.get_job_result(
@@ -119,6 +125,8 @@ class ResultManager(BaseResultManager):
                 workspace=self.workspace,
             ).data()
         except NemoClientError as e:
+            if require_new:
+                raise
             msg = f"Error creating job result: {str(e)}"
             logger.exception(msg)
             raise CreateJobResultError(msg) from e

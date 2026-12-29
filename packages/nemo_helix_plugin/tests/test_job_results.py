@@ -25,6 +25,7 @@ from unittest.mock import MagicMock, patch
 import httpx
 import pytest
 from nemo_helix_plugin.client.client import NemoClient
+from nemo_helix_plugin.client.types import RetryPolicy
 from nemo_helix_plugin.files.client import AsyncFilesClient, FilesClient
 from nemo_helix_plugin.job_results import (
     HelixJobResults,
@@ -567,3 +568,57 @@ class TestRestrictedPolicyResultSave:
             ("POST", "/apis/jobs/v2/workspaces/ws/jobs/job-a/results/summary"),
         ]
         assert ref.artifact_url == "ws/job-fileset#jobs/job-a/results/attempt-a/summary"
+
+
+@pytest.mark.parametrize("failure", ["upload", "registration", "lost_reply", "foreign_attempt", "conflict", "ok"])
+def test_save_once_never_replays_a_write(tmp_path: Path, failure: str) -> None:
+    artifact = tmp_path / "row"
+    artifact.write_bytes(b"{}")
+    writes = []
+    registration = {
+        "name": "row",
+        "job": "job",
+        "workspace": "ws",
+        "attempt_id": "other" if failure == "foreign_attempt" else "attempt",
+        "artifact_url": "ws/output#results/attempt/row",
+        "artifact_storage_type": "fileset",
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            if request.url.path.endswith("/files"):
+                return httpx.Response(200, json={"data": []})
+            if failure in {"upload", "registration"}:
+                return httpx.Response(404, json={})
+            if request.url.path.endswith("/download"):
+                return httpx.Response(200, content=b"foreign" if failure == "conflict" else b"{}")
+            return httpx.Response(200, json=registration)
+        writes.append(request.method)
+        if request.method == "PUT":
+            if failure == "upload":
+                return httpx.Response(503, json={})
+            return httpx.Response(200, json={"file_ref": "f", "file_url": "u", "path": "p", "size": 2})
+        if failure == "ok":
+            return httpx.Response(200, json=registration)
+        if failure == "conflict":
+            return httpx.Response(409, json={})
+        if failure == "registration":
+            return httpx.Response(503, json={})
+        raise httpx.ReadError("reply lost", request=request)
+
+    with NemoClient(
+        base_url="http://platform.test",
+        workspace="ws",
+        retry=RetryPolicy(max_retries=2),
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        owns_http_client=True,
+    ) as client:
+        sink = HelixJobResults(
+            job_name="job", workspace="ws", client=client, attempt_id="attempt", fileset_name="output"
+        )
+        if failure in {"lost_reply", "ok"}:
+            assert sink.save_once("row", artifact).name == "row"
+        else:
+            with pytest.raises(RuntimeError, match="unconfirmed"):
+                sink.save_once("row", artifact)
+    assert writes == (["PUT"] if failure == "upload" else ["PUT", "POST"])

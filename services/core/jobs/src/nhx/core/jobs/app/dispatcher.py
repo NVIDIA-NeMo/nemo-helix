@@ -769,9 +769,11 @@ class JobDispatcher:
         *,
         filter_obj: dict[str, Any],
         workspace: str,
+        verify_total: bool = False,
     ) -> list[EntityT]:
         """Return every page for a filtered entity query."""
         page = 1
+        expected_total = None
         entities: list[EntityT] = []
         while True:
             response = await self.store.list(
@@ -781,10 +783,18 @@ class JobDispatcher:
                 page_size=_DELETE_PAGE_SIZE,
                 workspace=workspace,
             )
+            pagination = response.pagination
+            if verify_total:
+                if page == 1:
+                    expected_total = pagination.total_results
+                if pagination.page != page or pagination.total_results != expected_total:
+                    raise JobOperationConflictError("Job results changed while listing registrations")
             entities.extend(response.data)
-            if response.pagination.page >= response.pagination.total_pages:
+            if pagination.page >= pagination.total_pages:
+                if verify_total and len(entities) != expected_total:
+                    raise JobOperationConflictError("Incomplete job result listing")
                 return entities
-            page = response.pagination.page + 1
+            page = pagination.page + 1
 
     # =========================================================================
     # Attempt Operations
@@ -2435,15 +2445,14 @@ class JobDispatcher:
         filter_obj = {"job": job_id}
         if attempt_id is not None:
             filter_obj["attempt_id"] = attempt_id
-        response = await self.store.list(
+        results = await self._list_all_entities(
             HelixJobResult,
             filter_obj=filter_obj,
-            page_size=1000,
             workspace=workspace,
+            verify_total=True,
         )
-        results = list(response.data)
         if sort:
             reverse = sort.get_sort_direction() == "desc"
             results.sort(key=lambda r: getattr(r, sort.get_field_name()), reverse=reverse)
 
-        return results, response.pagination.total_results
+        return results, len(results)

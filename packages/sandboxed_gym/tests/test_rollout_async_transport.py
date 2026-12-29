@@ -120,12 +120,32 @@ def test_a_batch_runs_through_submit_and_results(rollout_url: str, helper: _Help
     assert runtime._ASYNC_ROLLOUTS._entries == {}
 
 
-def test_a_lost_submit_answer_does_not_run_the_batch_twice(
-    rollout_url: str, helper: _Helper, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("fail_checkpoint", [False, True])
+def test_lost_submit_answer_checkpoints_once_before_progress(
+    rollout_url: str, helper: _Helper, monkeypatch: pytest.MonkeyPatch, fail_checkpoint: bool
 ) -> None:
-    _fail_first(monkeypatch, "/rollouts/submit", times=1)
-    results = run_coro_sync(_session(rollout_url).arun_rollouts([{"id": 1}]))
-    assert [row["id"] for row in results] == [1]
+    calls = _fail_first(monkeypatch, "/rollouts/submit", times=1)
+    events: list[str] = []
+
+    async def checkpoint(chunk: list[dict[str, Any]], results: list[Any]) -> None:
+        assert chunk == [{"id": 1}]
+        assert [row["id"] for row in results] == [1]
+        events.append("checkpoint")
+        if fail_checkpoint:
+            raise RuntimeError("checkpoint unavailable")
+
+    async def progress(results: list[Any]) -> None:
+        events.append("progress")
+
+    batch = _session(rollout_url).arun_rollouts([{"id": 1}], checkpoint=checkpoint, on_results=progress)
+    if fail_checkpoint:
+        with pytest.raises(RuntimeError, match="checkpoint unavailable"):
+            run_coro_sync(batch)
+        assert events == ["checkpoint"]
+    else:
+        assert [row["id"] for row in run_coro_sync(batch)] == [1]
+        assert events == ["checkpoint", "progress"]
+    assert sum(url.endswith("/rollouts/submit") for url in calls) == 2
     assert len(helper.batches) == 1
 
 

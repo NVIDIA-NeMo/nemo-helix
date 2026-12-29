@@ -4,7 +4,7 @@
 import asyncio
 import logging
 import tarfile
-from datetime import datetime
+from datetime import datetime, timedelta
 from io import BytesIO
 from pathlib import Path
 from typing import Any, Dict
@@ -16,6 +16,7 @@ from fastapi import FastAPI, HTTPException, Request
 from httpx import ASGITransport, AsyncClient
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import NotFoundError as ClientNotFoundError
+from nemo_helix_plugin.entities import ListResponse, PaginationInfo
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.jobs.client import AsyncJobsClient
 from nemo_helix_plugin.jobs.file_manager import TmpDirPath
@@ -1466,6 +1467,102 @@ async def test_job_paging(test_client: AsyncClient):
     # Invalid filter field name is rejected
     response = await test_client.get("/apis/jobs/v2/workspaces/default/jobs?page=1&page_size=5&filter[bogus]=test")
     assert response.status_code == 400
+
+
+def _job_result_page(registrations: list[HelixJobResult], page: int, page_size: int) -> ListResponse[HelixJobResult]:
+    data = registrations[(page - 1) * page_size : page * page_size]
+    return ListResponse(
+        data=data,
+        pagination=PaginationInfo(
+            page=page,
+            page_size=page_size,
+            current_page_size=len(data),
+            total_pages=(len(registrations) + page_size - 1) // page_size,
+            total_results=len(registrations),
+        ),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [1000, 1001])
+async def test_job_results_return_all_pages_in_global_order(
+    async_client, mock_dispatcher, mock_store, sample_platform_job_request, size
+):
+    jobs = AsyncJobsClient.from_client(async_client)
+    job = await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE)
+    first = await mock_store.add(
+        HelixJobResult(
+            name="result-0",
+            workspace=DEFAULT_WORKSPACE,
+            job=job.id,
+            attempt_id=job.attempt_id,
+            artifact_url="default/results#first",
+            artifact_storage_type=FileStorageType.FILESET,
+        )
+    )
+    results = []
+    for i in range(size):
+        result = first.model_copy(update={"name": f"result-{i}"})
+        result._created_at = first.created_at + timedelta(seconds=i)
+        results.append(result)
+
+    async def list_page(entity_type, *, filter_obj, workspace, page, page_size):
+        assert entity_type is HelixJobResult
+        assert workspace == DEFAULT_WORKSPACE
+        assert filter_obj == {"job": job.id, "attempt_id": job.attempt_id}
+        assert page_size == 1000
+        return _job_result_page(results, page, page_size)
+
+    with patch.object(mock_store, "list", side_effect=list_page) as pages:
+        response = (
+            await jobs.list_job_results(
+                name=job.id, workspace=DEFAULT_WORKSPACE, query_params={"attempt_id": job.attempt_id}
+            )
+        ).data()
+    assert [call.kwargs["page"] for call in pages.await_args_list] == ([1] if size == 1000 else [1, 2])
+    assert [item.name for item in response.data] == [result.name for result in reversed(results)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("problem", ["page-error", "insert-marker", "count-mismatch"])
+async def test_job_results_never_return_an_incomplete_listing(
+    test_client, mock_dispatcher, mock_store, sample_platform_job_request, problem
+):
+    job = await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE)
+    summary = HelixJobResult(
+        name="summary",
+        workspace=DEFAULT_WORKSPACE,
+        job=job.id,
+        attempt_id=job.attempt_id,
+        artifact_url="default/results#summary",
+        artifact_storage_type=FileStorageType.FILESET,
+    )
+    registrations = [summary.model_copy(update={"name": f"result-{i}"}) for i in range(999)] + [
+        summary,
+        summary.model_copy(update={"name": "last"}),
+    ]
+
+    async def list_page(entity_type, *, page, page_size, **kwargs):
+        if page == 2:
+            if problem == "page-error":
+                raise RuntimeError("page two unavailable")
+            if problem == "insert-marker":
+                # An insertion ahead of the offset repeats the boundary row and hides the marker.
+                registrations.insert(0, summary.model_copy(update={"name": "validation-failed-pod"}))
+        response = _job_result_page(registrations, page, page_size)
+        if page == 2 and problem == "count-mismatch":
+            response.data.clear()
+            response.pagination.current_page_size = 0
+        return response
+
+    url = f"/apis/jobs/v2/workspaces/{DEFAULT_WORKSPACE}/jobs/{job.id}/results"
+    with patch.object(mock_store, "list", side_effect=list_page):
+        if problem == "page-error":
+            with pytest.raises(RuntimeError, match="page two unavailable"):
+                await test_client.get(url)
+        else:
+            response = await test_client.get(url)
+            assert response.status_code == 409
 
 
 @pytest.mark.asyncio

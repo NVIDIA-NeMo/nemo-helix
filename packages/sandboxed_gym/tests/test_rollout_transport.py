@@ -689,3 +689,21 @@ def test_a_bug_in_this_process_is_not_disguised_as_a_transport_failure(
 
     with pytest.raises(AttributeError, match="no such method"):
         _session().run_rollouts([{"id": 1}])
+
+
+def test_checkpoint_precedes_progress_and_failure_is_fatal(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = _session(rollout_chunk_size=1)
+    events = []
+    monkeypatch.setattr(session, "_post_chunk", lambda rows: [{"id": rows[0]["id"]}])
+
+    async def checkpoint(chunk, results):
+        assert chunk == results == [{"id": 1}]
+        events.append("checkpoint")
+        raise RuntimeError("checkpoint unavailable")
+
+    async def progress(results):
+        events.append("progress")
+
+    with pytest.raises(RuntimeError, match="checkpoint unavailable"):
+        run_coro_sync(session.arun_rollouts([{"id": 1}], checkpoint=checkpoint, on_results=progress))
+    assert events == ["checkpoint"]
