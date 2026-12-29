@@ -25,13 +25,31 @@ Generic HTTP providers accept nested connection settings:
 
 The secret reference and header format are optional. Create the referenced secret before registering the provider. Request defaults, required body/header overrides, model selection, and caller delegation remain top-level provider fields.
 
-Existing clients can continue using top-level `host_url`, `api_key_secret_name`, and `auth_header_format`. Omitted `backend_type` means `generic_http`. POST creation accepts either legacy or nested configuration, not both populated. Every create/update stores nested configuration; reads expose both forms for compatibility, including for old records that have not yet been updated.
+Older clients send `host_url`, `api_key_secret_name`, and `auth_header_format` as top-level fields instead. That still works, and `backend_type` defaults to `generic_http`. The service always stores the connection in `backend_config`, and reads return it in both places. A record saved in the older form is converted the next time it is updated. POST accepts only one of the two forms.
 
-To update a provider, send a `PUT` request to `/apis/models/v2/workspaces/{workspace}/providers/{name}` with the complete configuration you want to save. Include the endpoint and any optional settings you want to retain. Omitting the API-key secret reference removes it; omitting the authentication-header format restores the default. If the named provider does not exist, PUT creates it.
+### Update a provider
 
-Supply connection settings either inside `backend_config` or through the legacy top-level fields. Prefer sending only one representation.
+Both methods use `/apis/models/v2/workspaces/{workspace}/providers/{name}`.
 
-Provider reads return both representations for compatibility. PUT accepts both only when the complete connection settings agree: endpoint, secret reference, and authentication-header format. Conflicting copies are rejected with 422, regardless of what is currently stored. This rule applies to both creation and updates, so retrying the same request cannot select a different connection. POST creation still requires only one representation. Updates of old records migrate storage automatically; reads do not modify storage.
+| | PUT | PATCH |
+| --- | --- | --- |
+| Provider does not exist | Creates it | Returns 404 |
+| Setting left out | Goes back to its default. `calls_back_as_caller` and `status` keep their value | Keeps its value |
+| `null` | Same as leaving it out | Clears a setting that can be empty. Returns 422 for one that cannot, such as `host_url` |
+| Older top-level connection fields | Can be sent along with `backend_config` if all three settings match, otherwise 422 | Can be sent, but not for a setting that is also in `backend_config` |
+| `status` and `status_message` | Can be sent | Cannot be sent |
+
+PATCH merges `backend_config`, and `model_discovery` inside it, with the stored settings. It replaces other lists and objects as a whole. To change `backend_type`, send a complete `backend_config` for the new type; nothing is carried over from the old connection.
+
+With both methods:
+
+- The caller needs access to the secret the provider will use after the update, even if a PATCH does not mention it. Otherwise someone who cannot read the secret could point `host_url` at their own web server and capture it from the auth header.
+- Changing the connection resets the status to `CREATED`, so the provider is checked again.
+- If someone else updates the provider at the same moment, the request returns 409.
+
+The deployment controller uses PATCH when a deployment's URL changes. `nemo inference providers update` uses PUT, and there is no CLI command for PATCH.
+
+`nemo setup` checks what the server supports before it changes a secret or a provider. It reads `/openapi.json` and uses PATCH if the server has it. Otherwise it uses PUT and sends the provider's existing settings back. If the server does not publish `/openapi.json`, setup reads the version from `/cluster-info` and continues only for the 0.11 and 0.12 releases, which need the older top-level fields. In every other case it stops without changing anything.
 
 The CLI accepts `--backend-type generic_http --backend-config '{"host_url":"https://api.example.com/v1"}'` on provider create/update, as well as nested configuration through `--input-data` or `--input-file`.
 

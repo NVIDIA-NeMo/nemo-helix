@@ -24,6 +24,7 @@ from nhx.core.models.schemas import (
     GetModelProviderRequest,
     ModelProvider,
     ModelProviderStatus,
+    PatchModelProviderRequest,
     UpdateModelProviderStatusRequest,
     UpsertModelProviderRequest,
     _validate_auth_header_format,
@@ -279,49 +280,7 @@ class ModelProviderService:
             status_message = "Model provider created"
 
         if existing_entity:
-            # If the credential or endpoint changed, the previously-computed status no longer
-            # describes the new (key, host_url) pair — a rotated key or a re-pointed host must
-            # be re-evaluated by the reconciler from scratch. Reset to CREATED and IGNORE any
-            # incoming status (Studio's edit modal re-sends the old status verbatim, which would
-            # otherwise re-assert a stale READY on a provider whose key was just rotated).
-            previous_connection = existing_entity.connection_config
-            if isinstance(previous_connection, GenericHTTPBackendConfig) and isinstance(
-                connection, GenericHTTPBackendConfig
-            ):
-                connection_changed = (
-                    previous_connection.host_url != connection.host_url
-                    or previous_connection.api_key_secret_name != connection.api_key_secret_name
-                )
-            else:
-                connection_changed = previous_connection != connection
-            if connection_changed:
-                status = ModelProviderStatus.CREATED
-                status_message = "Model provider connection changed; re-evaluating"
-
-            existing_entity.project = request.project
-            existing_entity.description = request.description
-            existing_entity.backend_type = request.backend_type
-            existing_entity.backend_config = connection
-            existing_entity.request_path_rewrite_rules = request.request_path_rewrite_rules
-            existing_entity.host_url = None
-            existing_entity.api_key_secret_name = None
-            existing_entity.enabled_models = request.enabled_models
-            existing_entity.default_extra_body = request.default_extra_body
-            existing_entity.default_extra_headers = request.default_extra_headers
-            existing_entity.required_extra_body = request.required_extra_body
-            existing_entity.required_extra_headers = request.required_extra_headers
-            existing_entity.model_deployment_id = request.model_deployment_id
-            existing_entity.auth_header_format = None
-            if request.calls_back_as_caller is not None:
-                existing_entity.calls_back_as_caller = request.calls_back_as_caller
-            existing_entity.status = status
-            existing_entity.status_message = status_message
-            if auth_context:
-                existing_entity.with_auth_context(auth_context)
-
-            updated = await self.entity_client.update(existing_entity)
-            logger.info("Model provider updated", extra={"workspace": updated.workspace, "provider_name": updated.name})
-            return _entity_to_schema(updated)
+            return await self._update_existing_provider(existing_entity, request, connection, auth_context)
         else:
             entity = ModelProviderEntity(
                 name=name,
@@ -345,6 +304,85 @@ class ModelProviderService:
             created = await self.entity_client.create(entity)
             logger.info("Model provider created", extra={"workspace": created.workspace, "provider_name": created.name})
             return _entity_to_schema(created)
+
+    async def patch_model_provider(
+        self,
+        workspace: str,
+        name: str,
+        request: PatchModelProviderRequest,
+        auth_context: AuthContext | None = None,
+        authorize_connection: Callable[[ModelProviderBackendConfig], Awaitable[None]] | None = None,
+    ) -> ModelProvider:
+        """Merge and authorize against one entity snapshot, then persist with its CAS version."""
+        entity = await self.entity_client.get(ModelProviderEntity, workspace=workspace, name=name)
+        try:
+            connection = request.resolve_connection(entity.backend_type, entity.connection_config)
+            # The API model repeats the stored connection in these older top-level fields. Drop them
+            # so that only the merged backend_config is validated. If both are present, a new HTTP
+            # connection is not validated, and a switch to an AWS backend is rejected.
+            fields = _entity_to_schema(entity).model_dump(include=set(UpsertModelProviderRequest.model_fields))
+            for field in ("host_url", "api_key_secret_name", "auth_header_format"):
+                fields.pop(field, None)
+            changes = request.model_dump(exclude_unset=True)
+            for field in ("backend_config", "host_url", "api_key_secret_name", "auth_header_format"):
+                changes.pop(field, None)
+            fields.update(changes)
+            fields["backend_config"] = connection.model_dump()
+            merged = UpsertModelProviderRequest.model_validate(fields)
+        except ValueError as exc:
+            raise ModelProviderConnectionError(str(exc)) from exc
+        _validate_extra_headers(merged.default_extra_headers, "default_extra_headers")
+        _validate_extra_headers(merged.required_extra_headers, "required_extra_headers")
+        # The caller needs access to the secret the provider will use after this update, even if
+        # the request does not mention it. Otherwise someone who cannot read the secret could point
+        # host_url at their own web server and capture it from the auth header.
+        if authorize_connection is not None:
+            await authorize_connection(connection)
+        return await self._update_existing_provider(entity, merged, connection, auth_context)
+
+    async def _update_existing_provider(
+        self,
+        existing_entity: ModelProviderEntity,
+        request: UpsertModelProviderRequest,
+        connection: ModelProviderBackendConfig,
+        auth_context: AuthContext | None,
+    ) -> ModelProvider:
+        status = request.status if request.status is not None else existing_entity.status
+        status_message = request.status_message or "" if request.status is not None else existing_entity.status_message
+        # If the connection changed, the previously-computed status no longer describes it: a
+        # rotated key, a re-pointed host or a new auth header format must be re-evaluated by the
+        # reconciler from scratch. Reset to CREATED and IGNORE any incoming status (Studio's edit
+        # modal re-sends the old status verbatim, which would otherwise re-assert a stale READY
+        # on a provider whose key was just rotated).
+        if existing_entity.connection_config != connection:
+            status = ModelProviderStatus.CREATED
+            status_message = "Model provider connection changed; re-evaluating"
+
+        existing_entity.project = request.project
+        existing_entity.description = request.description
+        existing_entity.backend_type = request.backend_type
+        existing_entity.backend_config = connection
+        existing_entity.request_path_rewrite_rules = request.request_path_rewrite_rules
+        # The connection is stored only in backend_config, so clear the older top-level copies.
+        existing_entity.host_url = None
+        existing_entity.api_key_secret_name = None
+        existing_entity.auth_header_format = None
+        existing_entity.enabled_models = request.enabled_models
+        existing_entity.default_extra_body = request.default_extra_body
+        existing_entity.default_extra_headers = request.default_extra_headers
+        existing_entity.required_extra_body = request.required_extra_body
+        existing_entity.required_extra_headers = request.required_extra_headers
+        existing_entity.model_deployment_id = request.model_deployment_id
+        if request.calls_back_as_caller is not None:
+            existing_entity.calls_back_as_caller = request.calls_back_as_caller
+        existing_entity.status = status
+        existing_entity.status_message = status_message
+        if auth_context:
+            existing_entity.with_auth_context(auth_context)
+
+        updated = await self.entity_client.update(existing_entity)
+        logger.info("Model provider updated", extra={"workspace": updated.workspace, "provider_name": updated.name})
+        return _entity_to_schema(updated)
 
     async def delete_model_provider(self, request: DeleteModelProviderRequest) -> bool:
         """Delete a provider and the models only it serves, unless it is a deployment's provider."""

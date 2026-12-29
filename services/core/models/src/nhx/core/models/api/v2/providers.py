@@ -32,6 +32,7 @@ from nhx.core.models.schemas import (
     ModelProvider,
     ModelProviderFilter,
     ModelProviderSort,
+    PatchModelProviderRequest,
     UpdateModelProviderStatusRequest,
     UpsertModelProviderRequest,
 )
@@ -173,13 +174,7 @@ async def upsert_provider(
     request: Annotated[
         UpsertModelProviderRequest,
         Body(
-            description=(
-                "PUT replaces the provider configuration. When updating, first read the existing provider and "
-                "preserve every configuration field you intend to keep, including its API-key secret reference. "
-                "Supply one HTTP connection representation, or both with identical settings. Conflicting flat "
-                "and nested settings return 422 for both creation and updates. "
-                "The example assumes the named API-key secret already exists."
-            ),
+            description="The complete provider configuration. The example needs its API key secret to exist first.",
             openapi_examples={
                 "provider": {
                     "value": {
@@ -198,13 +193,15 @@ async def upsert_provider(
     """
     Create or replace a model provider.
 
-    PUT replaces the configuration, including optional fields. For an existing
-    provider, first read its current configuration and preserve all fields you
-    intend to keep, especially api_key_secret_name. Supply one HTTP connection
-    representation, or both with identical settings. Conflicting flat and nested
-    settings return 422, even when one matches storage. The same rule applies when
-    PUT creates a missing provider. The NVIDIA API example requires the named
-    API-key secret to exist before this request.
+    PUT replaces the whole configuration. Settings you leave out, including the API key secret,
+    go back to their defaults, so send everything you want to keep. Only calls_back_as_caller and
+    status keep their current value when left out. To change only some settings, use PATCH.
+
+    Send an HTTP connection in backend_config. The older top-level fields (host_url,
+    api_key_secret_name and auth_header_format) still work. If you send both, they must match,
+    otherwise the request fails with 422.
+
+    Changing the connection resets the status to CREATED, so the provider is checked again.
     """
     logger.debug(f"Upserting model provider: {workspace}/{name}")
     auth_context = AuthContext.from_principal(auth_client.principal)
@@ -242,6 +239,61 @@ async def upsert_provider(
     except Exception as e:
         logger.exception("Failed to upsert model provider")
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+
+
+@provider_routes.patch(
+    "/v2/workspaces/{workspace}/providers/{name}",
+    summary="Patch ModelProvider",
+    response_description="Update only supplied fields of an existing model provider",
+    status_code=status.HTTP_200_OK,
+    responses={404: {"description": "Provider not found"}, 409: {"description": "Concurrent provider update"}},
+)
+async def patch_provider(
+    workspace: Annotated[str, Path(pattern=REGEX_WORD_CHARACTER_DOT_DASH, max_length=MAX_LENGTH_255)],
+    name: str,
+    request: PatchModelProviderRequest,
+    service: ModelProviderService = Depends(get_model_provider_service),
+    auth_client: AuthClient = Depends(get_auth_client),
+    secrets: AsyncSecretsClient = Depends(get_secrets_client),
+) -> ModelProvider:
+    """
+    Change only the settings you send on an existing model provider.
+
+    Settings you leave out keep their value, and null clears a setting that can be empty.
+    backend_config, and model_discovery inside it, are merged with the stored settings. To change
+    any other list or object, send its complete new value. To change backend_type, send a complete
+    backend_config for the new type; nothing is carried over from the old connection.
+
+    If the provider will still use an API key secret after the change, you need access to that
+    secret, even if the request does not mention it.
+
+    Changing the connection resets the status to CREATED, so the provider is checked again.
+    """
+    auth_context = AuthContext.from_principal(auth_client.principal)
+
+    async def authorize_connection(connection: ModelProviderBackendConfig) -> None:
+        if isinstance(connection, GenericHTTPBackendConfig) and connection.api_key_secret_name:
+            await check_secret_access(secrets, connection.api_key_secret_name, workspace)
+
+    try:
+        if request.model_deployment_id:
+            await check_deployment_access(auth_client, request.model_deployment_id, workspace)
+        return await service.patch_model_provider(
+            workspace, name, request, auth_context=auth_context, authorize_connection=authorize_connection
+        )
+    except (ModelProviderConnectionError, EntityValidationError) as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+    except ModelProviderValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except CLIENT_ERRORS:
+        raise
+    except Exception as exc:
+        logger.exception("Failed to patch model provider")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc
 
 
 @provider_routes.put(
