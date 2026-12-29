@@ -34,32 +34,42 @@ function holdResponse() {
   return { gate, release, started: vi.fn() };
 }
 
+function useEvaluationPage(group: string, page = 1) {
+  return useExperimentEvaluations({
+    workspace: DEFAULT_WORKSPACE,
+    experimentId: group,
+    filter: undefined,
+    search: '',
+    page,
+    pageSize: 20,
+  });
+}
+
 function renderEvaluations() {
-  return renderHook(
-    ({ page }) =>
-      useExperimentEvaluations({
-        workspace: DEFAULT_WORKSPACE,
-        experimentId,
-        filter: undefined,
-        search: '',
-        page,
-        pageSize: 20,
-      }),
-    { wrapper: TestProviders, initialProps: { page: 1 } }
-  );
+  return renderHook(({ page }) => useEvaluationPage(experimentId, page), {
+    wrapper: TestProviders,
+    initialProps: { page: 1 },
+  });
 }
 
 function mockLists(
   read: (
     isPinned: boolean,
-    page: number
+    page: number,
+    group: string | null
   ) => EvaluationResponsesPage | Promise<EvaluationResponsesPage>
 ) {
   server.use(
     http.get(listUrl, async ({ request }) => {
       const { searchParams } = new URL(request.url);
       const isPinned = searchParams.get('filter[is_pinned]') === 'true';
-      return HttpResponse.json(await read(isPinned, Number(searchParams.get('page'))));
+      return HttpResponse.json(
+        await read(
+          isPinned,
+          Number(searchParams.get('page')),
+          searchParams.get('filter[experiment_id]')
+        )
+      );
     })
   );
 }
@@ -262,5 +272,103 @@ describe('useExperimentEvaluations optimistic pinning', () => {
       unmount();
       mutation.release();
     }
+  });
+});
+
+describe('useExperimentEvaluations optimistic removal', () => {
+  it.each([
+    { outcome: 'adopts the authoritative list on success', succeeds: true },
+    { outcome: 'restores the original row and shows one error on rejection', succeeds: false },
+  ])('hides the row only in the source group and $outcome', async ({ succeeds }) => {
+    const otherGroup = mockExperiment('other-group').id;
+    const member = {
+      ...target,
+      experiment_ids: [experimentId, otherGroup],
+      pinned_at: succeeds ? '2026-02-01T00:00:00Z' : null,
+    };
+    const original = succeeds ? [member, pinned, first, last] : [pinned, first, member, last];
+    const remainingNames = [pinned.name, first.name, last.name];
+    const updatedFirst = { ...first, dataset_name: 'refetched-dataset' };
+    const saved = { ...member, experiment_ids: [otherGroup] };
+    const mutation = holdResponse();
+    let committed = false;
+    mockLists((isPinned, _page, group) => {
+      const rows =
+        group === otherGroup
+          ? [committed ? saved : member]
+          : committed
+            ? [pinned, updatedFirst, last]
+            : original;
+      return { data: rows.filter((row) => (row.pinned_at != null) === isPinned) };
+    });
+    server.use(
+      http.patch(`${listUrl}/${member.name}`, async ({ request }) => {
+        mutation.started(await request.json());
+        await mutation.gate;
+        if (!succeeds) {
+          return HttpResponse.json({ detail: 'Removal rejected' }, { status: 422 });
+        }
+        committed = true;
+        return HttpResponse.json(saved);
+      })
+    );
+
+    const { result, unmount } = renderHook(
+      () => ({
+        source: useEvaluationPage(experimentId),
+        other: useEvaluationPage(otherGroup),
+      }),
+      { wrapper: TestProviders }
+    );
+    const sourceNames = () => result.current.source.rows.map(({ name }) => name);
+    try {
+      await waitFor(() => {
+        expect(sourceNames()).toEqual(original.map(({ name }) => name));
+        expect(result.current.other.rows).toMatchObject([member]);
+      });
+
+      const row = result.current.source.rows.find(({ name }) => name === member.name);
+      if (!row) {
+        throw new Error(`Missing evaluation ${member.name}`);
+      }
+      act(() => result.current.source.removeFromGroup(row));
+      await waitFor(() =>
+        expect(mutation.started).toHaveBeenCalledExactlyOnceWith({ experiment_ids: [otherGroup] })
+      );
+      expect(sourceNames()).toEqual(remainingNames);
+      expect(result.current.other.rows).toMatchObject([member]);
+
+      mutation.release();
+      if (succeeds) {
+        await waitFor(() => {
+          expect(result.current.source.rows[1]).toMatchObject(updatedFirst);
+          expect(sourceNames()).toEqual(remainingNames);
+        });
+      } else {
+        expect(await screen.findByTestId('mock-toast-error')).toHaveTextContent(
+          'Failed to remove the evaluation from this experiment.'
+        );
+        await waitFor(() => expect(result.current.source.rows).toMatchObject(original));
+        expect(screen.getAllByTestId('mock-toast-error')).toHaveLength(1);
+      }
+      expect(result.current.other.rows.map(({ name }) => name)).toEqual([member.name]);
+    } finally {
+      unmount();
+      mutation.release();
+    }
+  });
+
+  it('does not remove an evaluation from its only group', async () => {
+    const patch = vi.fn(() => HttpResponse.json(target));
+    mockLists((isPinned) => ({ data: isPinned ? [] : [target] }));
+    server.use(http.patch(`${listUrl}/${target.name}`, patch));
+
+    const { result } = renderEvaluations();
+    await waitFor(() => expect(result.current.rows).toMatchObject([target]));
+
+    await act(async () => result.current.removeFromGroup(result.current.rows[0]));
+
+    expect(result.current.rows).toMatchObject([target]);
+    expect(patch).not.toHaveBeenCalled();
   });
 });
