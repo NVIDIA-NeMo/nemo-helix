@@ -9,7 +9,6 @@ import {
   useFilesRetrieveFileset,
 } from '@nemo/sdk/generated/platform/files';
 import type { FilesetOutput as Dataset } from '@nemo/sdk/generated/platform/schema';
-import { queryClient as appQueryClient } from '@studio/api/queryClient';
 import { DatasetCreateModal } from '@studio/components/DatasetCreateModal';
 import { DatasetCreateModalMode } from '@studio/components/DatasetCreateModal/constants';
 import { useOwnedFirstFilesets } from '@studio/components/FilesetsTable/useOwnedFirstFilesets';
@@ -20,9 +19,10 @@ import { mockApiUrl } from '@studio/mocks/mockApiUrl';
 import { server } from '@studio/mocks/node';
 import { mockUseNavigate, mockUseParams } from '@studio/tests/util/mockUseParams';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
+import { useState } from 'react';
 import { BrowserRouter } from 'react-router';
 
 vi.mock('@studio/api/datasets/useDatasetCreate', () => ({
@@ -34,13 +34,7 @@ vi.mock('@studio/api/datasets/useDatasetCreate', () => ({
   }),
 }));
 
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      retry: false,
-    },
-  },
-});
+let queryClient: QueryClient;
 
 const ownerId = 'fileset-owner';
 const original = {
@@ -77,50 +71,61 @@ function FilesetDescriptions() {
   );
 }
 
-function mockDescriptionUpdate(succeeds: boolean) {
+function holdResponse() {
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
   });
-  const started = vi.fn();
+  return { started: vi.fn(), release, gate };
+}
+
+function mockDescriptionUpdate(succeeds: boolean) {
+  const patch = holdResponse();
+  const refetch = holdResponse();
   let stored = original;
+  let responded = false;
   server.use(
-    http.get(listUrl, ({ request }) => {
+    http.get(listUrl, async ({ request }) => {
+      if (responded) {
+        await refetch.gate;
+      }
       const params = new URL(request.url).searchParams;
       const isOthersList = params.has('filter');
       const data = isOthersList ? [] : [stored];
       return HttpResponse.json({ data, pagination: { total_results: data.length } });
     }),
-    http.get(detailUrl, () => HttpResponse.json(stored)),
+    http.get(detailUrl, async () => {
+      if (responded) {
+        refetch.started();
+        await refetch.gate;
+      }
+      return HttpResponse.json(stored);
+    }),
     http.patch(detailUrl, async ({ request }) => {
-      started(await request.json());
-      await gate;
-      if (!succeeds) {
+      patch.started(await request.json());
+      await patch.gate;
+      responded = true;
+      if (!succeeds && patch.started.mock.calls.length === 1) {
         return HttpResponse.json({ detail: rejected }, { status: 422 });
       }
       stored = { ...original, description: authoritative };
       return HttpResponse.json({ ...stored, description: edited });
     })
   );
-  return { started, release };
+  return { patch, refetch };
 }
 
 describe('DatasetCreateModal', () => {
   beforeEach(() => {
+    queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     mockUseParams({
       [ROUTE_PARAMS.workspace]: 'test-workspace',
     });
     mockUseNavigate();
   });
-  const Wrapper = ({
-    children,
-    client = queryClient,
-  }: {
-    children: React.ReactNode;
-    client?: QueryClient;
-  }) => (
+  const Wrapper = ({ children }: { children: React.ReactNode }) => (
     <MockToastProvider>
-      <QueryClientProvider client={client}>
+      <QueryClientProvider client={queryClient}>
         <BrowserRouter>{children}</BrowserRouter>
       </QueryClientProvider>
     </MockToastProvider>
@@ -190,10 +195,10 @@ describe('DatasetCreateModal', () => {
       { outcome: 'reconciles to the server description', succeeds: true },
       { outcome: 'restores the previous description and shows one error', succeeds: false },
     ])('optimistically updates all three views and $outcome', async ({ succeeds }) => {
-      const patch = mockDescriptionUpdate(succeeds);
+      const { patch, refetch } = mockDescriptionUpdate(succeeds);
       const onClose = vi.fn();
       const { unmount } = render(
-        <Wrapper client={appQueryClient}>
+        <Wrapper>
           <FilesetDescriptions />
           <DatasetCreateModal
             open
@@ -225,15 +230,90 @@ describe('DatasetCreateModal', () => {
         await waitFor(() => expectDescription(edited));
 
         patch.release();
+        await waitFor(() => expect(refetch.started).toHaveBeenCalled());
         if (!succeeds) {
           expect(await screen.findByTestId('mock-toast-error')).toHaveTextContent(rejected);
           expect(screen.getAllByTestId('mock-toast-error')).toHaveLength(1);
+          expectDescription(original.description);
         }
-        await waitFor(() => expectDescription(succeeds ? authoritative : original.description));
+        refetch.release();
+        await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+        expectDescription(succeeds ? authoritative : original.description);
+        if (!succeeds) {
+          expect(screen.getByRole('dialog', { name: 'Edit Dataset' })).toBeVisible();
+          expect(input).toHaveValue(edited);
+          await user.click(screen.getByRole('button', { name: /save/i }));
+          await waitFor(() =>
+            expect(patch.started).toHaveBeenNthCalledWith(2, { description: edited })
+          );
+          await waitFor(() => {
+            expectDescription(authoritative);
+            expect(onClose).toHaveBeenCalledOnce();
+          });
+        }
       } finally {
         unmount();
         patch.release();
-        appQueryClient.clear();
+        refetch.release();
+        queryClient.clear();
+      }
+    });
+
+    it('does not close a reopened edit dialog when the earlier save finishes refetching', async () => {
+      const { patch, refetch } = mockDescriptionUpdate(true);
+      const close = vi.fn();
+      function ReopenEditor() {
+        const [open, setOpen] = useState(true);
+        return (
+          <>
+            <FilesetDescriptions />
+            <button type="button" onClick={() => setOpen(true)}>
+              Reopen editor
+            </button>
+            <DatasetCreateModal
+              open={open}
+              onClose={() => {
+                close();
+                setOpen(false);
+              }}
+              onDatasetUpdated={() => setOpen(false)}
+              mode={DatasetCreateModalMode.Edit}
+              dataset={original}
+            />
+          </>
+        );
+      }
+
+      const { unmount } = render(
+        <Wrapper>
+          <ReopenEditor />
+        </Wrapper>
+      );
+      try {
+        await screen.findByText(`Detail: ${original.description}`);
+        const user = userEvent.setup();
+        const input = screen.getByPlaceholderText('Provide a useful description for this dataset');
+        await user.clear(input);
+        await user.type(input, edited);
+        await user.click(screen.getByRole('button', { name: /save/i }));
+        await waitFor(() => expect(patch.started).toHaveBeenCalledOnce());
+
+        patch.release();
+        await waitFor(() => expect(refetch.started).toHaveBeenCalled());
+        await user.click(screen.getByRole('button', { name: 'Reopen editor' }));
+        expect(await screen.findByRole('dialog', { name: 'Edit Dataset' })).toBeVisible();
+
+        await act(async () => refetch.release());
+        expect(await screen.findByTestId('mock-toast-success')).toHaveTextContent(
+          'Dataset updated successfully'
+        );
+        expect(close).not.toHaveBeenCalled();
+        expect(screen.getByRole('dialog', { name: 'Edit Dataset' })).toBeVisible();
+      } finally {
+        unmount();
+        patch.release();
+        refetch.release();
+        queryClient.clear();
       }
     });
 
