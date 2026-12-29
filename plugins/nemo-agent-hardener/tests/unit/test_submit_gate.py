@@ -8,16 +8,19 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 from _doubles import SecretsStore
 from nemo_agent_hardener_plugin.config import AgentHardenerConfig
 from nemo_agent_hardener_plugin.entities import AgentHardenerManifest
-from nemo_agent_hardener_plugin.jobs import _common
+from nemo_agent_hardener_plugin.jobs import _common, synth_benign
 from nemo_agent_hardener_plugin.jobs import run as run_module
 from nemo_agent_hardener_plugin.model_config import ANALYSIS_DEFAULT_BASE_URL, ModelChoice, WarGameModels
-from nemo_helix_plugin.client.errors import InternalServerError
+from nemo_helix_plugin.auth import AuthContext
+from nemo_helix_plugin.client.client import AsyncNemoClient
+from nemo_helix_plugin.client.errors import InternalServerError, PermissionDeniedError
 from nemo_helix_plugin.entity_client import NemoEntityNotFoundError
 from nemo_helix_plugin.jobs import executor as executor_module
 from nemo_helix_plugin.jobs.exceptions import HelixJobCompilationError, HelixJobDependencyUnavailableError
@@ -105,15 +108,21 @@ async def test_an_unreachable_secrets_store_is_a_dependency_outage_not_missing_s
 
 
 async def test_a_store_refusing_the_model_key_read_is_a_dependency_outage(monkeypatch: pytest.MonkeyPatch) -> None:
-    def refused(*_a: Any, **_k: Any) -> str:
+    async def refused(*_a: Any, **_k: Any) -> dict[str | None, str | None]:
         raise InternalServerError(httpx.Response(503, request=httpx.Request("GET", "http://secrets")))
 
-    monkeypatch.setattr(run_module, "get_nemo_client", lambda **_k: object())
-    monkeypatch.setattr(_common, "resolve_model_key", refused)
+    monkeypatch.setattr(_common, "resolve_probe_model_keys", refused)
     models = WarGameModels(analysis=ModelChoice(model="m", base_url=ANALYSIS_DEFAULT_BASE_URL))
 
     with pytest.raises(HelixJobDependencyUnavailableError):
         await _compile(_manifest(), models=models)
+
+
+async def test_empty_model_secret_is_bad_input(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_common, "platform_auth_enabled", lambda: False)
+    choice = ModelChoice(model="m", api_key_secret="key")
+    message = await _rejection(_manifest(models=WarGameModels(analysis=choice)), SecretsStore({"default/key"}))
+    assert "Secret 'default/key' is empty" in message
 
 
 async def test_a_declared_secret_no_source_provides_is_rejected_with_the_fix() -> None:
@@ -165,8 +174,7 @@ async def test_a_container_job_leaves_declared_secrets_to_the_task_pod(
 
 
 async def test_an_unavailable_model_is_rejected_listing_what_the_key_reaches(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(run_module, "get_nemo_client", lambda **_k: object())
-    monkeypatch.setattr(_common, "resolve_model_key", lambda *_a, **_k: "k")
+    monkeypatch.setattr(_common, "resolve_probe_model_keys", AsyncMock(return_value={None: "k"}))
     monkeypatch.setattr(
         run_module,
         "validate_choice",
@@ -184,8 +192,7 @@ async def test_compile_probes_the_merged_models(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     probes: list[str] = []
-    monkeypatch.setattr(run_module, "get_nemo_client", lambda **_k: object())
-    monkeypatch.setattr(_common, "resolve_model_key", lambda *_a, **_k: "k")
+    monkeypatch.setattr(_common, "resolve_probe_model_keys", AsyncMock(return_value={None: "k"}))
     monkeypatch.setattr(
         run_module, "validate_choice", lambda model, *_a, **_k: probes.append(model) or SimpleNamespace(ok=True)
     )
@@ -212,9 +219,8 @@ async def test_a_custom_endpoint_without_its_own_key_is_rejected_before_any_prob
 
 async def test_a_custom_endpoint_with_its_own_key_is_probed_with_that_key(monkeypatch: pytest.MonkeyPatch) -> None:
     keys: list[str | None] = []
-    monkeypatch.setattr(run_module, "get_nemo_client", lambda **_k: object())
-    monkeypatch.setattr(_common, "resolve_model_key", lambda *_a, **_k: "workspace-key")
-    monkeypatch.setattr(_common, "_resolve_secret", lambda _sdk, name, _ws: f"value-of-{name}")
+    resolve = AsyncMock(return_value={"other-key": "value-of-other-key"})
+    monkeypatch.setattr(_common, "resolve_probe_model_keys", resolve)
     monkeypatch.setattr(
         run_module, "validate_choice", lambda _m, _u, key, **_k: keys.append(key) or SimpleNamespace(ok=True)
     )
@@ -223,12 +229,238 @@ async def test_a_custom_endpoint_with_its_own_key_is_probed_with_that_key(monkey
     await _compile(_manifest(), SecretsStore({"default/other-key"}), models=models)
 
     assert keys == ["value-of-other-key"]
+    assert resolve.await_args is not None
+    assert resolve.await_args.args[1] == {"other-key"}
+
+
+@pytest.mark.parametrize("synthesis", [False, True])
+async def test_explicit_keys_skip_the_denied_default_at_submit_and_runtime(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, synthesis: bool
+) -> None:
+    choice = ModelChoice(model="model", base_url="https://custom.example", api_key_secret="own/key")
+    models = WarGameModels(analysis=choice, attack=None if synthesis else choice)
+    manifest = _manifest(models=models)
+    store = SecretsStore({"own/key"})
+    resolve = AsyncMock(return_value={"own/key": "synthetic-key"})
+    monkeypatch.setattr(_common, "resolve_probe_model_keys", resolve)
+    monkeypatch.setattr(run_module, "validate_choice", lambda *_a, **_k: SimpleNamespace(ok=True))
+    original = _common.missing_secret_refs
+
+    async def check(client: AsyncNemoClient, refs: dict[str, str], workspace: str) -> list[str]:
+        if "inference key" in refs:
+            raise PermissionDeniedError(httpx.Response(403))
+        return await original(client, refs, workspace)
+
+    monkeypatch.setattr(_common, "missing_secret_refs", check)
+    async with store.client() as client:
+        if synthesis:
+            job = await synth_benign.AgentHardenerSynthBenignJob.compile(
+                workspace="default",
+                spec=synth_benign.SynthBenignSpec(manifest_id="m1"),
+                entity_client=_Entities(manifest),
+                job_name=None,
+                async_sdk=client,
+            )
+        else:
+            job = await run_module.AgentHardenerRunJob.compile(
+                workspace="default",
+                spec=run_module.WarGameSpec(manifest_id="m1"),
+                entity_client=_Entities(manifest),
+                job_name=None,
+                async_sdk=client,
+            )
+            assert resolve.await_args is not None
+            assert resolve.await_args.args[1] == {"own/key"}
+    (step,) = list(job["steps"])
+    assert step["secret_refs"] == ["own/key"]
+    assert step["config"]["use_default_key"] is False
+    monkeypatch.setattr(_common, "resolve_model_key", lambda *_a, **_k: pytest.fail("unexpected default read"))
+    env = _common.job_runtime_env(
+        AgentHardenerConfig.get(),
+        sdk=None,
+        workspace="default",
+        openshell_home=tmp_path,
+        use_default_key=step["config"]["use_default_key"],
+    )
+    assert "INFERENCE_API_KEY" not in env
+
+
+@pytest.mark.parametrize("needs_key", [True, False])
+async def test_local_victim_controls_default_grant_with_explicit_model_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, needs_key: bool
+) -> None:
+    config = tmp_path / "agent.yaml"
+    config.write_text("agent:\n  secrets: [INFERENCE_API_KEY]\n" if needs_key else "agent: {}\n")
+    models = WarGameModels(attack=ModelChoice(api_key_secret="attack"), analysis=ModelChoice(api_key_secret="analysis"))
+    default = AgentHardenerConfig.get().inference_secret_name
+    store = SecretsStore({"default/attack", "default/analysis", f"default/{default}"})
+    async with store.client() as client:
+        job = await run_module.AgentHardenerRunJob.compile(
+            workspace="default",
+            spec=run_module.WarGameSpec(config=str(config), models=models),
+            entity_client=None,
+            job_name=None,
+            async_sdk=client,
+        )
+    (step,) = list(job["steps"])
+    assert (default in step["secret_refs"]) is needs_key
+    assert step["config"]["use_default_key"] is needs_key
+    monkeypatch.setattr(_common, "resolve_model_key", lambda *_a, **_k: "victim-key")
+    runtime = _common.job_runtime_env(
+        AgentHardenerConfig.get(),
+        sdk=None,
+        workspace="default",
+        openshell_home=tmp_path,
+        use_default_key=step["config"]["use_default_key"],
+    )
+    _, env_file = _common.prepare_victim_env(str(config), runtime, None)
+    if needs_key:
+        assert env_file and Path(env_file).read_text().strip() == "INFERENCE_API_KEY=victim-key"
+    else:
+        assert env_file is None
+
+
+async def test_invalid_local_victim_yaml_does_not_echo_file_contents(tmp_path: Path) -> None:
+    config = tmp_path / "invalid.yaml"
+    config.write_text("agent: [private-content\n")
+    models = WarGameModels(attack=ModelChoice(api_key_secret="attack"), analysis=ModelChoice(api_key_secret="analysis"))
+    async with SecretsStore(set()).client() as client:
+        with pytest.raises(HelixJobCompilationError, match="local victim manifest") as error:
+            await run_module.AgentHardenerRunJob.compile(
+                workspace="default",
+                spec=run_module.WarGameSpec(config=str(config), models=models),
+                entity_client=None,
+                job_name=None,
+                async_sdk=client,
+            )
+    assert "private-content" not in str(error.value)
+
+
+async def test_required_default_denial_is_not_a_retryable_dependency_failure() -> None:
+    with pytest.raises(PermissionError, match="cannot read"):
+        await _compile(_manifest(), SecretsStore(set(), status=403))
+
+
+async def test_named_and_default_probes_each_receive_their_own_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    resolve = AsyncMock(return_value={None: "synthetic-default", "provider-key": "synthetic-named"})
+    monkeypatch.setattr(_common, "resolve_probe_model_keys", resolve)
+    probes: list[tuple[str, str, str]] = []
+
+    def probe(model: str, base_url: str, key: str, **_kwargs: object) -> run_module.Validation:
+        probes.append((model, base_url, key))
+        return run_module.Validation(ok=True)
+
+    monkeypatch.setattr(run_module, "validate_choice", probe)
+    models = WarGameModels(
+        attack=ModelChoice(model="attack", base_url="https://other.example/v1", api_key_secret="provider-key"),
+        analysis=ModelChoice(model="analysis"),
+        safety=ModelChoice(model="safety"),
+    )
+    await _compile(_manifest(), SecretsStore({"default/provider-key"}), models=models)
+
+    assert resolve.await_count == 1
+    assert resolve.await_args is not None
+    assert resolve.await_args.args[1] == {None, "provider-key"}
+    assert set(probes) == {
+        ("attack", "https://other.example/v1", "synthetic-named"),
+        ("analysis", ANALYSIS_DEFAULT_BASE_URL, "synthetic-default"),
+        ("safety", ANALYSIS_DEFAULT_BASE_URL, "synthetic-default"),
+    }
+
+
+async def test_compile_skips_key_resolution_when_no_model_group_needs_a_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    resolve = AsyncMock(side_effect=AssertionError("no model keys needed"))
+    monkeypatch.setattr(_common, "resolve_probe_model_keys", resolve)
+    await _compile(_manifest())
+    resolve.assert_not_awaited()
+
+
+async def test_compile_refuses_a_provisioned_key_at_a_custom_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    resolve = AsyncMock(side_effect=AssertionError("the provisioned key must not be fetched"))
+    monkeypatch.setattr(_common, "resolve_probe_model_keys", resolve)
+    models = WarGameModels(
+        attack=ModelChoice(
+            model="m", base_url="https://other.example/v1", api_key_secret="default/agent-hardener-inference-key"
+        )
+    )
+    assert "provisioned inference key only at the default endpoint" in await _rejection(_manifest(), models=models)
+    resolve.assert_not_awaited()
+
+
+async def test_workload_without_provisioned_key_stops_before_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    caller = AuthContext(principal_id="job-actor", principal_on_behalf_of="creator")
+    for module in (run_module, _common):
+        monkeypatch.setattr(module, "platform_auth_enabled", lambda: True)
+        monkeypatch.setattr(module, "current_auth_context", lambda: caller)
+    monkeypatch.setenv("INFERENCE_API_KEY", "synthetic-operator-key")
+    monkeypatch.setattr(run_module, "_preflight_models", lambda *_: pytest.fail("unexpected model probe"))
+    models = WarGameModels(analysis=ModelChoice(model="m"))
+    assert "No provisioned inference key" in await _rejection(_manifest(models=models))
+
+
+async def test_refused_workload_never_reads_or_probes_model_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    caller = AuthContext(principal_id="job-actor", principal_on_behalf_of="creator")
+    monkeypatch.setattr(run_module, "platform_auth_enabled", lambda: True)
+    monkeypatch.setattr(run_module, "current_auth_context", lambda: caller)
+    resolve = AsyncMock(return_value={"key": "synthetic"})
+    monkeypatch.setattr(_common, "resolve_probe_model_keys", resolve)
+    monkeypatch.setattr(run_module, "_preflight_models", lambda *_: pytest.fail("unexpected model probe"))
+    choice = ModelChoice(base_url="https://example.org/v1", api_key_secret="key")
+    manifest = _manifest(models=WarGameModels(attack=choice))
+    store = SecretsStore({"default/key"})
+    with pytest.raises(PermissionError, match="needs Secret grants"):
+        await _compile(manifest, store)
+    resolve.assert_not_called()
+    assert not any(path.endswith("/access") for path in store.paths)
+
+
+@pytest.mark.parametrize("refs", [{}, {"NAMED": "default/key"}], ids=["no-secrets", "needs-grant"])
+async def test_workload_submission_requires_a_safe_worker_grant(
+    monkeypatch: pytest.MonkeyPatch, refs: dict[str, str]
+) -> None:
+    monkeypatch.setattr(run_module, "platform_auth_enabled", lambda: True)
+    monkeypatch.setattr(
+        run_module,
+        "current_auth_context",
+        lambda: AuthContext(principal_id="job-actor", principal_on_behalf_of="creator"),
+    )
+    manifest = _manifest(secret_refs=refs)
+    entities = _Entities(manifest)
+    if refs:
+        with pytest.raises(PermissionError, match="needs Secret grants"):
+            await _compile(manifest, SecretsStore(set(refs.values())), entities)
+        assert entities.created == []
+    else:
+        assert (await _compile(manifest, entities=entities))["run_name"] == "run-1"
+
+
+@pytest.mark.parametrize("key", [None, "other/private"], ids=["no-grants", "ungranted-model-key"])
+async def test_synthesis_cannot_expand_a_workload_grant(monkeypatch: pytest.MonkeyPatch, key: str | None) -> None:
+    monkeypatch.setattr(run_module, "platform_auth_enabled", lambda: True)
+    caller = AuthContext(principal_id="job-actor", principal_on_behalf_of="creator")
+    monkeypatch.setattr(run_module, "current_auth_context", lambda: caller)
+    manifest = _manifest(models=WarGameModels(analysis=ModelChoice(api_key_secret=key)))
+    entities = _Entities(manifest)
+    async with SecretsStore({"other/private"}).client() as client:
+        submission = synth_benign.AgentHardenerSynthBenignJob.compile(
+            workspace="default",
+            spec=synth_benign.SynthBenignSpec(manifest_id="m1"),
+            entity_client=entities,
+            job_name=None,
+            async_sdk=client,
+        )
+        if key:
+            with pytest.raises(PermissionError, match="needs Secret grants"):
+                await submission
+        else:
+            result = await submission
+            assert not result["steps"][0]["secret_refs"]
+    assert entities.created == []
 
 
 async def test_a_busy_model_endpoint_does_not_block_submit(monkeypatch: pytest.MonkeyPatch) -> None:
     # A 429/5xx means the key was accepted; the run itself waits a rate limit out.
-    monkeypatch.setattr(run_module, "get_nemo_client", lambda **_k: object())
-    monkeypatch.setattr(_common, "resolve_model_key", lambda *_a, **_k: "k")
+    monkeypatch.setattr(_common, "resolve_probe_model_keys", AsyncMock(return_value={None: "k"}))
     monkeypatch.setattr(
         run_module,
         "validate_choice",
