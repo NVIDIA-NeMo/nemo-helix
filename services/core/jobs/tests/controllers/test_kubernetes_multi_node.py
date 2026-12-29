@@ -153,7 +153,9 @@ def test_the_preemptibility_label_follows_whether_the_step_can_pause(
 def test_indexed_job_sets_gpu_limit_only_for_positive_counts(kai_backend, test_step_pending, num_gpus):
     kai_backend.schedule(_provider(num_gpus=num_gpus), test_step_pending)
 
-    spec = _created_job(kai_backend).spec
+    job = _created_job(kai_backend)
+    assert job.metadata.annotations["kai.scheduler/batch-min-member"] == str(NODES)
+    spec = job.spec
     assert spec.completion_mode == "Indexed"
     assert spec.completions == spec.parallelism == NODES
     task = next(c for c in spec.template.spec.containers if c.name == NEMO_JOB_TASK_CONTAINER_NAME)
