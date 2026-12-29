@@ -16,7 +16,7 @@ import type {
   ListEvaluationsParams,
 } from '@nemo/sdk/generated/platform/schema';
 import { keepPreviousData, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useMemo, useRef } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 
 /** An API response plus the stable `id` the data view needs. */
 export type EvaluationRow = EvaluationResponse & { id: string };
@@ -37,6 +37,12 @@ const toRows = (experiments: EvaluationResponse[] | undefined): EvaluationRow[] 
  * well under the API's max page size (1000) while covering any realistic number of pins.
  */
 const MAX_PINNED_ROWS = 100;
+
+interface OptimisticPin {
+  workspace: string;
+  experimentId: string;
+  pinnedAt: string | null;
+}
 
 export interface UseExperimentEvaluationsParams {
   workspace: string;
@@ -80,8 +86,8 @@ export interface ExperimentEvaluations {
  * Loads one experiment group's experiments as two queries — the full pinned set (`is_pinned=true`,
  * sorted `-pinned_at`) and the current page of unpinned (`is_pinned=false`) — and concatenates them
  * so pinned rows top every page. Pagination covers only the unpinned set; the pinned set is fetched
- * once and repeated atop every page rather than paginated. A pin/unpin persists through the API,
- * then invalidates both lists so the new state is refetched (no optimistic update).
+ * once and repeated atop every page rather than paginated. A pin/unpin moves the visible row
+ * immediately and reconciles both lists with the API result.
  */
 export function useExperimentEvaluations({
   workspace,
@@ -112,6 +118,7 @@ export function useExperimentEvaluations({
     data: pinnedResponse,
     isLoading: isPinnedLoading,
     isFetching: isPinnedFetching,
+    isPlaceholderData: isPinnedPlaceholder,
     error: pinnedError,
   } = useListEvaluations(
     workspace,
@@ -148,6 +155,17 @@ export function useExperimentEvaluations({
   // Synchronous guard so a row can't fire a second pin/unpin while one is already in flight; the
   // name is cleared once the mutation settles.
   const pendingRef = useRef<Set<string>>(new Set());
+  const [optimisticPins, setOptimisticPins] = useState(() => new Map<string, OptimisticPin>());
+  const clearOptimisticPin = useCallback((name: string) => {
+    setOptimisticPins((current) => {
+      if (!current.has(name)) {
+        return current;
+      }
+      const next = new Map(current);
+      next.delete(name);
+      return next;
+    });
+  }, []);
 
   // Scope invalidation to this group's experiment lists (any page/sort/filter, pinned and unpinned)
   // via a partial key match on experiment_id, so a pin/unpin doesn't refetch other groups'
@@ -163,22 +181,28 @@ export function useExperimentEvaluations({
     [queryClient, workspace, experimentId]
   );
 
+  const finishPin = (name: string) => {
+    clearOptimisticPin(name);
+    pendingRef.current.delete(name);
+  };
+  const failPin = (name: string, message: string) => {
+    clearOptimisticPin(name);
+    toast.error(message);
+    return invalidateList();
+  };
+
   const { mutate: pinEvaluation } = usePinEvaluation({
     mutation: {
       onSuccess: invalidateList,
-      onError: () => toast.error('Failed to pin evaluation.'),
-      onSettled: (_data, _error, { name }) => {
-        pendingRef.current.delete(name);
-      },
+      onError: (_error, { name }) => failPin(name, 'Failed to pin evaluation.'),
+      onSettled: (_data, _error, { name }) => finishPin(name),
     },
   });
   const { mutate: unpinEvaluation } = useUnpinEvaluation({
     mutation: {
       onSuccess: invalidateList,
-      onError: () => toast.error('Failed to unpin evaluation.'),
-      onSettled: (_data, _error, { name }) => {
-        pendingRef.current.delete(name);
-      },
+      onError: (_error, { name }) => failPin(name, 'Failed to unpin evaluation.'),
+      onSettled: (_data, _error, { name }) => finishPin(name),
     },
   });
 
@@ -189,13 +213,17 @@ export function useExperimentEvaluations({
         return;
       }
       pendingRef.current.add(name);
-      if (row.pinned_at != null) {
+      const pinnedAt = row.pinned_at != null ? null : new Date().toISOString();
+      setOptimisticPins((current) =>
+        new Map(current).set(name, { workspace, experimentId, pinnedAt })
+      );
+      if (pinnedAt === null) {
         unpinEvaluation({ workspace, name });
       } else {
         pinEvaluation({ workspace, name });
       }
     },
-    [workspace, pinEvaluation, unpinEvaluation]
+    [workspace, experimentId, pinEvaluation, unpinEvaluation]
   );
 
   const { mutate: patchEvaluation } = usePatchEvaluation({
@@ -232,12 +260,59 @@ export function useExperimentEvaluations({
     [workspace, experimentId, patchEvaluation]
   );
 
-  // Pinned first, then the current page of unpinned. Drop any unpinned row already shown as pinned —
-  // it can appear in both server lists during the brief window where the two queries refetch out of step.
   const rows = useMemo<EvaluationRow[]>(() => {
-    const pinnedNames = new Set(pinned.map((row) => row.name));
-    return [...pinned, ...unpinned.filter((row) => !pinnedNames.has(row.name))];
-  }, [pinned, unpinned]);
+    const pinFor = (name: string) => {
+      const pin = optimisticPins.get(name);
+      return pin?.workspace === workspace && pin.experimentId === experimentId ? pin : undefined;
+    };
+
+    // Project only rows from the current queries; never insert a row from a previous group,
+    // search, or unpinned page. Prefer the destination's server row once it arrives.
+    const movedToUnpinned: EvaluationRow[] = [];
+    const displayedPinned = pinned.filter((row) => {
+      if (isPinnedPlaceholder || pinFor(row.name)?.pinnedAt !== null) {
+        return true;
+      }
+      movedToUnpinned.push({ ...row, pinned_at: null });
+      return false;
+    });
+    const pinnedNames = new Set(displayedPinned.map((row) => row.name));
+    const movedToPinned = new Map<string, EvaluationRow>();
+    const displayedUnpinned = unpinned.filter((row) => {
+      // The lists can briefly contain the same row when they refetch out of step.
+      if (pinnedNames.has(row.name)) {
+        return false;
+      }
+      const pinnedAt = isUnpinnedPlaceholder ? undefined : pinFor(row.name)?.pinnedAt;
+      if (pinnedAt != null) {
+        movedToPinned.set(row.name, { ...row, pinned_at: pinnedAt });
+        return false;
+      }
+      return true;
+    });
+    const unpinnedNames = new Set(displayedUnpinned.map((row) => row.name));
+    const newestPinned: EvaluationRow[] = [];
+    for (const name of optimisticPins.keys()) {
+      const row = movedToPinned.get(name);
+      if (row) {
+        newestPinned.push(row);
+      }
+    }
+    return [
+      ...newestPinned.reverse(),
+      ...displayedPinned,
+      ...displayedUnpinned,
+      ...movedToUnpinned.filter((row) => !unpinnedNames.has(row.name)),
+    ];
+  }, [
+    experimentId,
+    isPinnedPlaceholder,
+    isUnpinnedPlaceholder,
+    optimisticPins,
+    pinned,
+    unpinned,
+    workspace,
+  ]);
 
   // Pagination covers the unpinned set only — pinned rows are a fixed header repeated atop every
   // page, so counting them would inflate the page count and add trailing pages that show nothing
