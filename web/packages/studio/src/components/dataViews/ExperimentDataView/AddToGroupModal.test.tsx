@@ -2,12 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { MockToastProvider } from '@nemo/common/src/tests/MockToastProvider';
+import { getGetEvaluationQueryKey } from '@nemo/sdk/generated/platform/evaluations';
 import type { ExperimentResponse } from '@nemo/sdk/generated/platform/schema';
 import { AddToGroupModal } from '@studio/components/dataViews/ExperimentDataView/AddToGroupModal';
 import type { EvaluationRow } from '@studio/components/dataViews/ExperimentDataView/useExperimentEvaluations';
+import { mockApiUrl } from '@studio/mocks/mockApiUrl';
+import { server } from '@studio/mocks/node';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { http, HttpResponse } from 'msw';
 
 // Hoisted mocks for the SDK hooks the modal calls.
 const { mockMutateAsync, mockCreateMutateAsync, mockUseListExperiments } = vi.hoisted(() => ({
@@ -130,6 +134,30 @@ describe('AddToGroupModal', () => {
       data: { experiment_ids: ['g1', 'g2', 'g3'] },
     });
     await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
+  });
+
+  it('adds to the server memberships rather than the captured selection memberships', async () => {
+    const user = userEvent.setup();
+    const evaluation = makeEvaluation('eval-1', ['g1']);
+    let serverMemberships = ['g1'];
+    server.use(
+      http.get(mockApiUrl(getGetEvaluationQueryKey, 'default', evaluation.name), () =>
+        HttpResponse.json({ ...evaluation, experiment_ids: serverMemberships })
+      )
+    );
+    const { onSuccess } = renderModal([evaluation]);
+
+    await user.click(screen.getByRole('combobox', { name: /experiment/i }));
+    await user.click(await screen.findByRole('option', { name: 'Gamma benchmarks' }));
+    serverMemberships = ['g2'];
+    await user.click(screen.getByRole('button', { name: 'Add' }));
+
+    await waitFor(() => expect(onSuccess).toHaveBeenCalledOnce());
+    expect(mockMutateAsync).toHaveBeenCalledExactlyOnceWith({
+      workspace: 'default',
+      name: evaluation.name,
+      data: { experiment_ids: ['g2', 'g3'] },
+    });
   });
 
   it('creates a new group then adds every selected evaluation to it', async () => {

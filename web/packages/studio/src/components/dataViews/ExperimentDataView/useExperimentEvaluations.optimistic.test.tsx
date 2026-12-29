@@ -9,7 +9,7 @@ import { mockEvaluationsPage, mockExperiment } from '@studio/mocks/intake/experi
 import { mockApiUrl } from '@studio/mocks/mockApiUrl';
 import { server } from '@studio/mocks/node';
 import { TestProviders } from '@studio/tests/util/TestProviders';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import { act, renderHook, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import type { PropsWithChildren } from 'react';
@@ -432,6 +432,69 @@ describe('useExperimentEvaluations optimistic removal', () => {
       unmountSource();
       mutation.release();
       client.clear();
+    }
+  });
+
+  it('preserves a newer membership already fetched by another group when removal settles', async () => {
+    const otherGroup = mockExperiment('other-group').id;
+    const newGroup = mockExperiment('new-group').id;
+    const member = { ...target, experiment_ids: [experimentId, otherGroup] };
+    const newer = { ...member, experiment_ids: [otherGroup, newGroup] };
+    const updatedFirst = { ...first, dataset_name: 'refetched-after-removal' };
+    const mutation = holdResponse();
+    const reconciliation = holdResponse();
+    let committed = false;
+    let otherRow = member;
+    mockLists(async (isPinned, _page, group) => {
+      if (group === otherGroup) {
+        if (committed && !isPinned) {
+          await reconciliation.gate;
+        }
+        return { data: isPinned ? [] : [otherRow] };
+      }
+      return { data: isPinned ? [] : committed ? [updatedFirst] : [first, member] };
+    });
+    server.use(
+      http.patch(`${listUrl}/${member.name}`, async () => {
+        mutation.started();
+        await mutation.gate;
+        committed = true;
+        return HttpResponse.json({ ...member, experiment_ids: [otherGroup] });
+      })
+    );
+    const { result, unmount } = renderHook(
+      () => ({
+        source: useEvaluationPage(experimentId),
+        other: useEvaluationPage(otherGroup),
+        client: useQueryClient(),
+      }),
+      { wrapper: TestProviders }
+    );
+    try {
+      await waitFor(() => {
+        expect(result.current.source.rows).toMatchObject([first, member]);
+        expect(result.current.other.rows).toMatchObject([member]);
+      });
+      act(() => result.current.source.removeFromGroup(result.current.source.rows[1]));
+      await waitFor(() => expect(mutation.started).toHaveBeenCalledOnce());
+
+      otherRow = newer;
+      await act(async () => {
+        await result.current.client.refetchQueries({
+          queryKey: getListEvaluationsQueryKey(DEFAULT_WORKSPACE, {
+            filter: { experiment_id: otherGroup },
+          }),
+        });
+      });
+      await waitFor(() => expect(result.current.other.rows).toMatchObject([newer]));
+
+      mutation.release();
+      await waitFor(() => expect(result.current.source.rows).toMatchObject([updatedFirst]));
+      expect(result.current.other.rows).toMatchObject([newer]);
+    } finally {
+      unmount();
+      mutation.release();
+      reconciliation.release();
     }
   });
 
