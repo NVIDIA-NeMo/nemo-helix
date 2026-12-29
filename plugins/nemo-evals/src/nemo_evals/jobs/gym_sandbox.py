@@ -39,6 +39,7 @@ from nemo_evals.jobs.gym_environment_package import (
 )
 from nemo_evals.jobs.secret_env import GYM_SANDBOX_PLAN_ENVVAR, JobEnvSecretSource
 from nemo_evals.sandbox_quantity import host_disk_request_gib, quantity_bytes
+from nemo_helix_plugin.client.tls import NHX_CLIENT_SSL_CERT_FILE_ENVVAR, client_certificate_authority_from_env
 from nemo_helix_plugin.jobs.constants import NEMO_JOB_UID_ENVVAR
 from nemo_helix_plugin.jobs.exceptions import HelixJobCompilationError
 from nemo_helix_plugin.jobs.execution_profiles import (
@@ -51,6 +52,7 @@ from nhx_evals_sdk.agent_eval.progress import tell
 from nhx_evals_sdk.agent_eval.runtimes.gym.progress import RolloutProgress
 from nhx_evals_sdk.agent_eval.runtimes.secrets import env_secret_values
 from nhx_sandbox.harbor_opensandbox_services import SandboxAgentBundle
+from nhx_sandbox.trusted_ca import TRUSTED_CA_ENV_NAMES
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sandboxed_gym.host import models as gym_host_models
 from sandboxed_gym.runtime.gym_host_runtime import UV_OFFLINE_ENV_KEY
@@ -602,6 +604,12 @@ def serve_config(
         environment_sub_path = ENVIRONMENT_STORAGE_DIR
         workspace_sub_path = WORKSPACE_STORAGE_DIR
 
+    # A sandbox-backend host may run off this cluster and reach the platform, such as its inference gateway, over
+    # HTTPS. When this job trusts a private CA for the platform, the host trusts it too, as Harbor trials do. It's
+    # trusted runtime config like root_dir, so it never comes from the target.
+    if plan.host_provider == SANDBOX_BACKEND_PROVIDER and (ca_file := _platform_ca_file()) is not None:
+        host_provider_options["trusted_ca_file"] = ca_file
+
     chunk_size, max_in_flight = rollout_parallelism(target.concurrency)
     if target.collection_timeout_s is None:
         chunk_deadline_s = float(gym_host_models.DEFAULT_HOST_TTL_S)
@@ -615,6 +623,12 @@ def serve_config(
         raise SandboxUnavailableError(
             f"`env_vars` sets {UV_OFFLINE_ENV_KEY}, but the deployment runs this wheels-v1 environment offline "
             "and owns that setting; remove it from the target"
+        )
+    if "trusted_ca_file" in host_provider_options and (claimed := sorted(TRUSTED_CA_ENV_NAMES & env.keys())):
+        # The host applies the job's variables last, so these would replace the bundles that hold the platform's CA.
+        raise SandboxUnavailableError(
+            f"the target sets {', '.join(claimed)}, but the platform sets the Gym host's CA bundles so it can reach "
+            "the platform over HTTPS; remove them from the target"
         )
     if ROUTE_FAILURES_TO_SIDECAR_ENV_KEY in env:
         raise SandboxUnavailableError(
@@ -884,3 +898,8 @@ def sandbox_plan_from_environment() -> SandboxPlan | None:
     if not raw:
         return None
     return SandboxPlan.model_validate_json(raw)
+
+
+def _platform_ca_file() -> str | None:
+    """The CA bundle this job trusts for the platform, as Harbor's task Jobs find it, or ``None`` for the default roots."""
+    return client_certificate_authority_from_env(cert_file_envvars=(NHX_CLIENT_SSL_CERT_FILE_ENVVAR, "SSL_CERT_FILE"))

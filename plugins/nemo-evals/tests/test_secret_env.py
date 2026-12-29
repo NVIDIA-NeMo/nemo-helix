@@ -31,6 +31,12 @@ def test_sandbox_plan_cannot_be_sourced_from_a_secret() -> None:
         build_task_environment([("NEMO_EVALS_GYM_SANDBOX_PLAN", "ws/plan")])
 
 
+def test_the_platforms_ca_file_cannot_be_sourced_from_a_secret() -> None:
+    """Sandboxes get a copy of the file it names, so a job author would choose which worker file is copied."""
+    with pytest.raises(ValueError, match="SSL_CERT_FILE.*reserved"):
+        build_task_environment([("SSL_CERT_FILE", "ws/attacker-controlled")])
+
+
 def test_job_resolver_reads_only_injected_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     ref = SecretRef(root="my-workspace/openai-key")
     resolver = JobEnvSecretSource(workspace="dev")
