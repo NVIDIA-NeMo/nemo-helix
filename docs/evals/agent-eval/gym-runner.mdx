@@ -412,7 +412,8 @@ runs together, and the runner raises rather than clearing a previous run's resul
 
 Gym's own artifacts land in a `gym_run/` subdirectory — `rollouts.jsonl`,
 `rollouts_failures.jsonl`, `rollouts_aggregate_metrics.json`, and the materialized
-`gym_input.jsonl` handed to collection.
+`gym_input.jsonl` handed to collection. `result.persist()` adds up the tokens of every trial and model in
+[`usage.json`](/documentation/evaluate-models/agent-eval/reading-results#token-usage).
 
 To keep files an environment produces, such as generated media or checkpoints, have its servers write
 them to the directory named by the `NHX_GYM_OUTPUT_DIR` environment variable. The runner creates it as

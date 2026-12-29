@@ -49,6 +49,7 @@ from nhx_evals_sdk.agent_eval.trials import (
     TrialError,
     TrialMeasurements,
 )
+from nhx_evals_sdk.agent_eval.usage import EVIDENCE_USAGE_BY_MODEL, ModelUsage, UsageByModel
 from nhx_evals_sdk.agent_eval.usage_keys import (
     CACHE_CREATION_INPUT_TOKENS_KEY,
     CACHE_READ_INPUT_TOKENS_KEY,
@@ -66,6 +67,7 @@ from nhx_evals_sdk.metrics.utils import as_finite_float
 from nhx_evals_sdk.ng_trajectory_otlp import recorded_model_calls, rollout_to_resource_spans
 from nhx_evals_sdk.ng_trajectory_otlp.convert import response_output_text
 from nhx_evals_sdk.values.evidence import (
+    EVIDENCE_FORMAT_JSON,
     EVIDENCE_FORMAT_OTLP,
     EVIDENCE_TRACE,
     CandidateEvidence,
@@ -112,6 +114,8 @@ _NG_FAILURE_PREFIX = "_ng_failure_"
 #: What the server answered a failed ``/run`` with. A NeMo Gym server answers 500 with its handler's
 #: exception, so this holds the cause that the transport message only gives the status of.
 _NG_FAILURE_RESPONSE_BODY = "_ng_failure_response_body"
+#: ``error_category`` of a streamed call that closed before its last event, so its token counts may be partial.
+_CUT_OFF_STREAM = "stream_truncated"
 #: Cap on each reason in ``TrialError.message``. The message goes onto the trace's root span, and Intake takes
 #: no span over its request limit. ``metadata["gym_failure_record"]`` keeps the full text.
 _MAX_FAILURE_REASON_CHARS = 8192
@@ -291,6 +295,80 @@ def _usage_measurements(record: Mapping[str, Any]) -> TrialMeasurements:
     )
 
 
+def _call_usage(calls: Sequence[Mapping[str, Any]], record: Mapping[str, Any]) -> UsageByModel:
+    """Add up one rollout's recorded model calls by model, and time them from the first to the last."""
+    models: dict[str, ModelUsage] = {}
+    for call in calls:
+        usage = ModelUsage.from_measurements(_call_measurements(call, record))
+        usage.calls = 1
+        if usage.total_tokens is None and _was_refused(call):
+            usage.input_tokens = usage.output_tokens = 0
+        elif usage.input_tokens is None or usage.output_tokens is None or call.get("error_category") == _CUT_OFF_STREAM:
+            usage.calls_missing_usage = 1
+        models.setdefault(_call_model(call), ModelUsage()).add(usage)
+    starts = [start for call in calls if (start := as_finite_float(call.get("started_at"))) is not None]
+    ends = [end for call in calls if (end := as_finite_float(call.get("completed_at"))) is not None]
+    timed = starts and ends and max(ends) >= min(starts)
+    return UsageByModel(
+        models=models,
+        complete=not _missed_a_call(record),
+        runtime_sec=round(max(ends) - min(starts), 3) if timed else None,
+    )
+
+
+def _missed_a_call(record: Mapping[str, Any]) -> bool:
+    """Whether Gym noted on the rollout record that it couldn't record or read back one of its model calls."""
+    capture = record.get("ng_model_call_capture")
+    gaps = capture.get("gaps") if isinstance(capture, Mapping) else None
+    codes = [gap.get("code") for gap in gaps if isinstance(gap, Mapping)] if isinstance(gaps, list) else []
+    # Gaps with another prefix are about the trajectory, not about the calls.
+    return any(isinstance(code, str) and code.startswith("model_call_capture_") for code in codes)
+
+
+def _was_refused(call: Mapping[str, Any]) -> bool:
+    """Whether a recorded call was turned away before the model ran, so it used no tokens.
+
+    A stream that was already open keeps status 200, and Gym records the refusal in one of the other two keys.
+    After a timeout (408) or a dropped connection (499) the model may have run, so those don't count as refused.
+    """
+    statuses = (call.get(key) for key in ("status_code", "upstream_status_code", "local_status_code"))
+    return any(isinstance(status, int) and 400 <= status < 500 and status not in (408, 499) for status in statuses)
+
+
+def _call_measurements(call: Mapping[str, Any], record: Mapping[str, Any]) -> TrialMeasurements:
+    """One recorded call's token counts, whether Gym already normalized them or kept the provider's own."""
+    if "tokens_in" in call or "tokens_out" in call:
+        # ``tokens_in`` is the whole prompt: the tokens read from and written to the cache are part of it.
+        return TrialMeasurements(
+            prompt_tokens=_first_nonnegative_int(call, "tokens_in"),
+            completion_tokens=_first_nonnegative_int(call, "tokens_out"),
+            cache_creation_tokens=_first_nonnegative_int(call, "cache_creation_tokens"),
+            cache_read_tokens=_first_nonnegative_int(call, CACHED_TOKENS_KEY),
+        )
+    response = call.get("response")
+    measured = _usage_measurements({**record, "response": response})
+    usage = response.get("usage") if isinstance(response, Mapping) else None
+    details = _first_usage_details(usage) if isinstance(usage, Mapping) else None
+    if details is not None and measured.cache_creation_tokens is None:
+        # OpenAI's name for cache writes, then LiteLLM's.
+        written = _first_nonnegative_int(details, "cache_write_tokens", "cache_creation_tokens")
+        measured = measured.model_copy(update={"cache_creation_tokens": written})
+    return measured
+
+
+def _call_model(call: Mapping[str, Any]) -> str:
+    """The model that answered a recorded call, else the one asked for."""
+    response, request, server = call.get("response"), call.get("request"), call.get("model_ref")
+    names = (
+        call.get("model"),
+        response.get("model") if isinstance(response, Mapping) else None,
+        request.get("model") if isinstance(request, Mapping) else None,
+        # Only Gym's name for the server it called, such as "policy_model".
+        server.get("name") if isinstance(server, Mapping) else None,
+    )
+    return next((name for name in names if isinstance(name, str) and name), "unknown")
+
+
 def _warn_invalid_usage_counts(record: Mapping[str, Any], usage: Mapping[str, Any]) -> None:
     trial_label = f"task={record.get(NG_TASK_INDEX)!r} rollout={record.get(NG_ROLLOUT_INDEX)!r}"
     for key in USAGE_COUNT_KEYS:
@@ -411,7 +489,7 @@ def _rollout_evidence(
     capture_dir: Path | None = None,
     failed: bool = False,
 ) -> CandidateEvidence:
-    """The Gym output file the record came from, plus this rollout's own trace.
+    """The Gym output file the record came from, plus this rollout's own trace and token usage.
 
     A declared trace file wins over the projection built from the rollout record. The trace is
     registered under the format-qualified key as well as the plain one, so a metric asking for
@@ -440,6 +518,11 @@ def _rollout_evidence(
             trial_id,
             capture_dir,
         )
+    model_calls = recorded_model_calls(record, _read_model_calls(capture_path, trial_id=trial_id))
+    if model_calls:
+        descriptors[EVIDENCE_USAGE_BY_MODEL] = EvidenceDescriptor(
+            kind="usage", format=EVIDENCE_FORMAT_JSON, data=_call_usage(model_calls, record).model_dump(mode="json")
+        )
     otlp, atif = _declared_fabric_trace(
         record.get(FABRIC_RESULT_KEY),
         run_dir=records_path.parent,
@@ -448,7 +531,6 @@ def _rollout_evidence(
     if otlp is not None:
         register_trace_evidence(descriptors, atif=atif, otlp=otlp)
         return CandidateEvidence(descriptors=descriptors)
-    model_calls = recorded_model_calls(record, _read_model_calls(capture_path, trial_id=trial_id))
     if failed and not model_calls and not _reached_the_model(record.get("response")):
         return CandidateEvidence(descriptors=descriptors)
     resource_spans = _rollout_resource_spans(

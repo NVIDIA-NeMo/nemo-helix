@@ -364,6 +364,7 @@ defaults to the run's `work_dir` (`AgentEvalRunConfig.work_dir`); pass
 | `tasks.jsonl` | Tasks included in the run |
 | `run.json` | Run ID and artifact manifest |
 | `metadata.json` | Run provenance — labels, target identity, timings, and SDK version |
+| `usage.json` | Tokens used by each trial and model, for NeMo Gym runs |
 | `report.html` | Browsable dashboard when dashboard generation is enabled |
 
 Use the in-memory result for programmatic follow-up and the bundle for

@@ -704,7 +704,13 @@ def test_a_failed_attempt_keeps_its_diagnostic_and_model_calls(
     # The record keeps every diagnostic verbatim, including what the error drops or is too odd to hold.
     assert trial.metadata[GYM_FAILURE_RECORD] == failure
     assert trial.evidence is not None
-    assert trial.evidence.descriptors.keys() == {"rollout_failures", "ng_trajectory", "trace", "trace:otlp"}
+    assert trial.evidence.descriptors.keys() == {
+        "rollout_failures",
+        "ng_trajectory",
+        "usage_by_model",
+        "trace",
+        "trace:otlp",
+    }
     assert trial.evidence.require("rollout_failures").ref == str(failures)
 
 

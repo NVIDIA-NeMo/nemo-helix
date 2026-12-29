@@ -389,14 +389,14 @@ def test_persist_registers_additional_json_artifacts(tmp_path: Path) -> None:
         scores=[],
         summary=AgentEvalSummary.from_scores([], tasks=[]),
     )
-    result.persist(tmp_path, write_dashboard=False, extra_artifacts={"usage": {"0": {"calls": 2}}})
-    assert json.loads((tmp_path / "usage.json").read_text()) == {"0": {"calls": 2}}
+    result.persist(tmp_path, write_dashboard=False, extra_artifacts={"model_usage": {"0": {"calls": 2}}})
+    assert json.loads((tmp_path / "model_usage.json").read_text()) == {"0": {"calls": 2}}
     manifest = json.loads((tmp_path / "run.json").read_text())
-    assert manifest["artifacts"]["usage"] == "usage.json"
+    assert manifest["artifacts"]["model_usage"] == "model_usage.json"
     assert manifest["artifacts"]["summary"] == "summary.json"
 
 
-@pytest.mark.parametrize("name", ["run", "metadata", "trials", "../escape", "a/b", ""])
+@pytest.mark.parametrize("name", ["run", "metadata", "trials", "usage", "../escape", "a/b", ""])
 def test_extra_artifacts_cannot_replace_bundle_files_or_escape(tmp_path: Path, name: str) -> None:
     result = AgentEvalResult(
         run_id="r",
