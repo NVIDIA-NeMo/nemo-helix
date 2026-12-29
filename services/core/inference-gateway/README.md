@@ -69,10 +69,11 @@ the actual outgoing URL and bytes. Signed requests never follow redirects. AWS e
 only safe status, recognized error-code and request-ID diagnostics, never raw upstream error
 bodies or SDK/transport exception messages.
 
-For now, supply the complete upstream operation path, such as
-`provider/bedrock/-/openai/v1/chat/completions`. No model-specific path rewriting or API
-translation is performed. Model/VirtualModel routes also support explicit operation
-paths. A direct provider request does not require discovery, READY status, or a registered
+Supply the upstream operation, such as `provider/bedrock/-/v1/chat/completions`.
+The model-specific prefixes described below apply to provider, model, and virtual-model
+routes before signing. Native operations without a body model, such as
+`provider/bedrock/-/model/{encoded-model-id}/converse`, retain their path by default.
+No API translation is performed. A direct provider request does not require discovery, READY status, or a registered
 model, and passes the supplied upstream model ID through unchanged.
 
 Discovery synthesizes `GET provider/bedrock/-/v1/models` from `ListFoundationModels`
@@ -110,10 +111,11 @@ configured or SDK-resolved region for signing. Ambient endpoint URL overrides ar
 ignored. Actual service/model availability in a region is determined by AWS, not a
 hardcoded gateway region matrix.
 
-Supply the complete inference path, such as `provider/mantle/-/v1/responses` or
-`provider/mantle/-/openai/v1/chat/completions`. The gateway does not choose a path based
-on the model. The typed client's OpenAI provider URL helper explicitly uses `/v1`;
-callers whose model needs `/openai/v1` must select that path themselves.
+Supply the upstream operation, such as `provider/mantle/-/v1/responses` or
+`provider/mantle/-/v1/chat/completions`. Model-specific prefixes below also work with
+the typed client's OpenAI provider URL helper, which uses `/v1`. Choose an operation
+the model supports; prefix selection does not translate Chat Completions to Responses
+or Messages.
 
 Discovery sends one signed `GET /v1/models` to the Mantle origin, ignoring any inference
 path prefix in `endpoint_url`. AWS documents the unpaginated OpenAI Models list; no
@@ -132,3 +134,94 @@ Endpoint and catalog contracts:
 
 Validation uses synthetic SDK credentials and mocked transport; live AWS/IRSA behavior
 has not been tested with an AWS account.
+
+
+## Request path rewrite rules
+
+Some upstreams serve different models under different path prefixes. Bedrock Mantle, for
+example, serves most models under `/v1` and some under `/openai/v1`.
+`request_path_rewrite_rules` tells the gateway which prefix to add for which model. It is
+a top-level provider field and works with every backend.
+
+```json
+{
+  "default_prefix": "/v1",
+  "model_prefix_overrides": [
+    {"model_pattern": "vendor.special-model", "prefix": "/custom/v1"},
+    {"model_pattern": "vendor.*", "prefix": "/openai/v1"}
+  ]
+}
+```
+
+### How a prefix is chosen
+
+- The gateway compares each `model_pattern` with the `model` in the body it sends
+  upstream. That is the upstream model ID, not the Helix model name.
+- Patterns are case-sensitive globs, not regexes: `*`, `?`, `[seq]` and `[!seq]`. An exact
+  model ID also works.
+- The first match wins. Its prefix replaces `default_prefix`.
+- If nothing matches, or the body has no `model`, the gateway uses `default_prefix`. It
+  does not look for a model in the path.
+
+### What each value does
+
+| Value | Generic HTTP | AWS |
+| --- | --- | --- |
+| Omitted or `null` | No prefix | The built-in prefixes below |
+| `{}` | No prefix | No prefix |
+| Your own rules | Your rules | Your rules only, not merged with the built-in ones |
+
+PUT replaces the whole provider, so include the rules to keep them. Studio's edit form
+keeps existing rules but cannot change them.
+
+A prefix is empty or a path that starts with `/`. It cannot contain a host, a query, a
+fragment, `//`, `.` or `..` segments, spaces, or an encoded slash, backslash, percent sign
+or space.
+
+### How the path is built
+
+The gateway sends the endpoint path, then the prefix, then the request path. Whole
+segments that repeat where two parts meet are sent once.
+
+| Endpoint path | Prefix | Request path | Sent path |
+| --- | --- | --- | --- |
+| `/proxy` | `/openai/v1` | `chat/completions` | `/proxy/openai/v1/chat/completions` |
+| `/proxy` | `/openai/v1` | `v1/chat/completions` | `/proxy/openai/v1/chat/completions` |
+| `/proxy/openai` | `/openai/v1` | `openai/v1/chat/completions` | `/proxy/openai/v1/chat/completions` |
+| `/proxy/v1` | `/openai/v1` | `v1/chat/completions` | `/proxy/v1/openai/v1/chat/completions` |
+| `/proxy` | `/openai/v1` | `anthropic/v1/messages` | `/proxy/openai/v1/anthropic/v1/messages` |
+
+The last two keep both prefixes, because the gateway cannot tell a version prefix from a
+deployment path. To avoid this, leave the version out of the endpoint URL or set your own
+rules. Sending a full path does not turn the rules off.
+
+The rules change only the path. The operation and the body must still be ones the model
+supports. Model discovery ignores the rules.
+
+### Built-in AWS prefixes
+
+The gateway has its own list of prefixes for Bedrock models. It uses this list when a provider
+does not set `request_path_rewrite_rules`.
+
+| Backend | Default | Overrides, in order |
+| --- | --- | --- |
+| Runtime | None | `openai.*` → `/openai/v1`; `anthropic.*` → `/anthropic/v1`. Both also match IDs with a region prefix such as `us.` or `global.` |
+| Mantle | `/v1` | `openai.gpt-oss*` → `/v1`; `openai.*`, `google.gemma-4*`, `xai.grok-4*` → `/openai/v1`; `anthropic.*` → `/anthropic/v1` |
+
+Other models use the default. AWS may add models that need a different prefix; set your
+own rules for those. The table follows the AWS pages for the
+[Responses API](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-responses-api.html),
+[Messages API](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-messages-api.html),
+[GPT-OSS](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-oss-120b.html),
+[GPT-5.5](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-55.html),
+[Gemma 4](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-google-gemma-4-31b.html),
+[Grok 4.3](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-xai-grok-4-3.html) and
+[region prefixes](https://docs.aws.amazon.com/bedrock/latest/userguide/cross-region-inference.html).
+
+### Setting rules from the CLI
+
+```bash
+nemo inference providers update my-provider \
+  --backend-config '{"host_url":"https://api.example.com/deployment"}' \
+  --request-path-rewrite-rules '{"default_prefix":"/v1","model_prefix_overrides":[{"model_pattern":"vendor.*","prefix":"/openai/v1"}]}'
+```

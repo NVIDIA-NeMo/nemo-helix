@@ -133,7 +133,13 @@ async def test_proxy_forwards_the_models_own_reasoning_controls(
         _answer_with_a_stream(mock_proxy_response)
 
     response = await virtual_model_proxy(
-        request=Mock(spec=Request, method="POST", headers={"content-type": "application/json"}, query_params={}),
+        request=Mock(
+            spec=Request,
+            method="POST",
+            headers={"content-type": "application/json"},
+            query_params={},
+            scope={"query_string": b""},
+        ),
         workspace=WORKSPACE,
         vm_name=ENTITY_NAME,
         virtual_model=virtual_model,

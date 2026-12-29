@@ -1140,6 +1140,7 @@ async def test_refresh_secret_keeps_cached_value_on_failure(mock_client):
     with patch.object(model_cache_module, "retrieve_secret_value", boom):
         await refresh_model_cache(cache, provider_getter, client=mock_client)
 
+    boom.assert_awaited_once()
     assert cache.get_from_provider("test", "provider1").secret_value == "sk-old"
 
 

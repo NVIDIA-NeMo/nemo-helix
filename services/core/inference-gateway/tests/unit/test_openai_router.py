@@ -252,8 +252,8 @@ def _model_cache_serving(model_entity_id: str) -> ModelCache:
                 workspace="ws",
                 name="nim-provider",
                 host_url="http://nim.example.com",
-                created_at=datetime.now(),
-                updated_at=datetime.now(),
+                created_at=datetime(2026, 1, 1),
+                updated_at=datetime(2026, 1, 1),
                 served_models=[
                     ServedModelMapping(model_entity_id=model_entity_id, served_model_name="adder-backend-id"),
                 ],
@@ -318,8 +318,8 @@ def _model_cache_serving_ids(*model_entity_ids: str) -> ModelCache:
                 workspace="ws",
                 name="nim-provider",
                 host_url="http://nim.example.com",
-                created_at=datetime.now(),
-                updated_at=datetime.now(),
+                created_at=datetime(2026, 1, 1),
+                updated_at=datetime(2026, 1, 1),
                 served_models=[
                     ServedModelMapping(model_entity_id=model_entity_id, served_model_name=model_entity_id)
                     for model_entity_id in model_entity_ids
@@ -530,8 +530,8 @@ def test_get_model_success_with_custom_provider(app: FastAPI, client: TestClient
             workspace="ns1",
             name="provider1",
             host_url="http://provider1.com",
-            created_at=datetime.now(),
-            updated_at=datetime.now(),
+            created_at=datetime(2026, 1, 1),
+            updated_at=datetime(2026, 1, 1),
             served_models=[
                 ServedModelMapping(
                     model_entity_id="ns1/my-model",
@@ -576,8 +576,8 @@ def test_proxy_chat_completions_success(client: TestClient, mock_proxy_client, m
     call_args = mock_proxy_client.request.call_args
 
     # Verify URL was constructed correctly
-    assert "localhost:11434" in call_args.kwargs["url"]
-    assert "v1/chat/completions" in call_args.kwargs["url"]
+    assert "localhost:11434" in str(call_args.kwargs["url"])
+    assert "v1/chat/completions" in str(call_args.kwargs["url"])
 
     # Verify the body was modified to use the served_model_name (resolved from cache)
     body_data = json.loads(call_args.kwargs["data"])
@@ -704,8 +704,8 @@ def test_proxy_body_bare_lora_composite_routes(
                 workspace="ws",
                 name="nim-provider",
                 host_url="http://nim.example.com",
-                created_at=datetime.now(),
-                updated_at=datetime.now(),
+                created_at=datetime(2026, 1, 1),
+                updated_at=datetime(2026, 1, 1),
                 served_models=[
                     ServedModelMapping(
                         model_entity_id="ws/base&adapters/ws/adder",
@@ -755,8 +755,8 @@ def test_proxy_body_cross_workspace_lora_routes(
                 workspace="ws-a",
                 name="nim-provider",
                 host_url="http://nim.workspace-a.example.com",
-                created_at=datetime.now(),
-                updated_at=datetime.now(),
+                created_at=datetime(2026, 1, 1),
+                updated_at=datetime(2026, 1, 1),
                 served_models=[
                     ServedModelMapping(
                         model_entity_id="ws-a/base&adapters/ws-b/adapter",
@@ -783,8 +783,8 @@ def test_proxy_body_cross_workspace_lora_routes(
     # The proxied body carries the served_model_name (flat-dir encoding) resolved
     # via the cross-workspace composite key.
     call_args = mock_proxy_client.request.call_args
-    assert urlparse(call_args.kwargs["url"]).hostname == "nim.workspace-a.example.com"
-    assert "workspace-b" not in call_args.kwargs["url"]
+    assert urlparse(str(call_args.kwargs["url"])).hostname == "nim.workspace-a.example.com"
+    assert "workspace-b" not in str(call_args.kwargs["url"])
     body_data = json.loads(call_args.kwargs["data"])
     assert body_data["model"] == "ws-b--adapter"
 
@@ -809,8 +809,8 @@ def test_proxy_body_bare_cross_workspace_lora_routes(
                 workspace="ws-a",
                 name="nim-provider",
                 host_url="http://nim.workspace-a.example.com",
-                created_at=datetime.now(),
-                updated_at=datetime.now(),
+                created_at=datetime(2026, 1, 1),
+                updated_at=datetime(2026, 1, 1),
                 served_models=[
                     ServedModelMapping(
                         model_entity_id="ws-a/base&adapters/ws-b/adapter",
@@ -835,7 +835,7 @@ def test_proxy_body_bare_cross_workspace_lora_routes(
     assert mock_proxy_client.request.called
 
     call_args = mock_proxy_client.request.call_args
-    assert urlparse(call_args.kwargs["url"]).hostname == "nim.workspace-a.example.com"
+    assert urlparse(str(call_args.kwargs["url"])).hostname == "nim.workspace-a.example.com"
     body_data = json.loads(call_args.kwargs["data"])
     assert body_data["model"] == "ws-b--adapter"
 
@@ -859,8 +859,8 @@ def test_proxy_adapter_routes_through_base_vm_middleware_and_splices_suffix(
                 workspace="ws",
                 name="nim-provider",
                 host_url="http://nim.example.com",
-                created_at=datetime.now(),
-                updated_at=datetime.now(),
+                created_at=datetime(2026, 1, 1),
+                updated_at=datetime(2026, 1, 1),
                 served_models=[
                     ServedModelMapping(
                         model_entity_id="ws/base&adapters/ws/adder",
@@ -917,8 +917,8 @@ def test_proxy_adapter_served_name_restored_in_response(
                 workspace="ws",
                 name="nim-provider",
                 host_url="http://nim.example.com",
-                created_at=datetime.now(),
-                updated_at=datetime.now(),
+                created_at=datetime(2026, 1, 1),
+                updated_at=datetime(2026, 1, 1),
                 served_models=[
                     ServedModelMapping(
                         model_entity_id="ws/base&adapters/ws/adder",
@@ -1017,8 +1017,8 @@ def test_proxy_custom_vm_pointed_at_adapter_composite_escape_hatch(
                 workspace="ws",
                 name="nim-provider",
                 host_url="http://nim.example.com",
-                created_at=datetime.now(),
-                updated_at=datetime.now(),
+                created_at=datetime(2026, 1, 1),
+                updated_at=datetime(2026, 1, 1),
                 served_models=[
                     ServedModelMapping(
                         model_entity_id="ws/base&adapters/ws/adder",
@@ -1112,8 +1112,8 @@ def test_proxy_with_unresolved_provider_secret(app: FastAPI, client: TestClient)
             name="secure-provider",
             host_url="http://secure.com",
             api_key_secret_name="some-secret-id",  # Requires auth
-            created_at=datetime.now(),
-            updated_at=datetime.now(),
+            created_at=datetime(2026, 1, 1),
+            updated_at=datetime(2026, 1, 1),
             served_models=[
                 ServedModelMapping(
                     model_entity_id="ns1/secure-model",
@@ -1212,8 +1212,8 @@ def test_proxy_resolves_served_model_name_with_slashes(app: FastAPI, client: Tes
             workspace="ns1",
             name="provider1",
             host_url="http://provider1.com",
-            created_at=datetime.now(),
-            updated_at=datetime.now(),
+            created_at=datetime(2026, 1, 1),
+            updated_at=datetime(2026, 1, 1),
             served_models=[
                 ServedModelMapping(
                     model_entity_id="ns1/my-model",
@@ -1529,7 +1529,7 @@ def test_openai_proxy_request_middleware_path_rewrite_reaches_backend(
     )
 
     assert response.status_code == 200
-    assert mock_proxy_client.request.call_args.kwargs["url"] == f"http://localhost:11434/{rewritten_path}"
+    assert str(mock_proxy_client.request.call_args.kwargs["url"]) == f"http://localhost:11434/{rewritten_path}"
     assert request_plugin.called is True
     assert response_plugin.called is True
 
@@ -1630,8 +1630,8 @@ def test_virtual_model_proxy_mock_provider_keeps_qualified_body_model(app: FastA
         workspace=workspace,
         name=f"igw-mock-{served_name}",
         host_url="http://mock.local",
-        created_at=datetime.now(),
-        updated_at=datetime.now(),
+        created_at=datetime(2026, 1, 1),
+        updated_at=datetime(2026, 1, 1),
         served_models=[ServedModelMapping(model_entity_id=qualified_id, served_model_name=served_name)],
         default_extra_headers={
             MOCK_RESPONSE_MAP_HEADER: json.dumps(response_map),
@@ -1687,8 +1687,8 @@ def test_virtual_model_proxy_streaming_mock_provider_runs_response_middleware(ap
         workspace=workspace,
         name=f"igw-mock-{served_name}",
         host_url="http://mock.local",
-        created_at=datetime.now(),
-        updated_at=datetime.now(),
+        created_at=datetime(2026, 1, 1),
+        updated_at=datetime(2026, 1, 1),
         served_models=[ServedModelMapping(model_entity_id=qualified_id, served_model_name=served_name)],
         default_extra_headers={
             MOCK_RESPONSE_MAP_HEADER: json.dumps(response_map),

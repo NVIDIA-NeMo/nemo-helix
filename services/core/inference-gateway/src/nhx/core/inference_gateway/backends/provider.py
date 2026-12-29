@@ -3,7 +3,10 @@
 
 """Backend dispatch; transport, middleware and response processing remain shared."""
 
+import json
+import logging
 from collections.abc import Mapping
+from urllib.parse import urlsplit, urlunsplit
 
 from fastapi import HTTPException, Request
 from nemo_helix_plugin.models.backends import (
@@ -17,6 +20,10 @@ from nhx.core.inference_gateway.backends import aws, generic_http
 from nhx.core.inference_gateway.backends.aws import AWSBackendSession
 from nhx.core.inference_gateway.backends.generic_http import build_next_request
 from nhx.core.inference_gateway.backends.request import NextRequestInfo
+from nhx.core.inference_gateway.backends.request_path_rewrite import effective_rules, rewrite_url, select_prefix
+from yarl import URL
+
+logger = logging.getLogger(__name__)
 
 aws_session = AWSBackendSession()
 
@@ -35,18 +42,27 @@ def sanitize_exception(request: NextRequestInfo, exc: Exception) -> Exception:
 
 
 def error_log_target(request: NextRequestInfo) -> str:
-    return request.url if request.backend_type == ModelProviderBackendType.GENERIC_HTTP else request.backend_type.value
+    if request.backend_type != ModelProviderBackendType.GENERIC_HTTP:
+        return request.backend_type.value
+    try:
+        url = urlsplit(request.url)
+        if not url.hostname:
+            return request.backend_type.value
+        return urlunsplit(url._replace(netloc=url.netloc.rsplit("@", 1)[-1], query="", fragment=""))
+    except ValueError:
+        return request.backend_type.value
 
 
 def _encoded_request_path(request: Request, trailing_uri: str) -> str:
-    """Reuse wire encoding only while middleware has left the incoming proxy suffix unchanged."""
+    """The path to forward, percent-encoded. A path middleware left alone keeps the caller's exact bytes."""
     _, separator, incoming_suffix = request.scope.get("path", "").partition("/-/")
     raw_path = request.scope.get("raw_path", b"")
-    if separator and incoming_suffix == trailing_uri.lstrip("/") and isinstance(raw_path, bytes):
+    if separator and incoming_suffix == trailing_uri and isinstance(raw_path, bytes):
         _, raw_separator, suffix = raw_path.partition(b"/-/")
         if raw_separator:
             return suffix.decode("ascii")
-    return trailing_uri
+    # URL() encodes only what is not already encoded, so an existing %2F stays %2F.
+    return URL(f"http://path/{trailing_uri}").raw_path_qs[1:]
 
 
 async def build_provider_request(
@@ -62,6 +78,7 @@ async def build_provider_request(
     config = provider.connection_config
     try:
         service = "bedrock"
+        encoded_path = _encoded_request_path(request, trailing_uri)
         if isinstance(config, GenericHTTPBackendConfig):
             endpoint = config.host_url
             region = None
@@ -73,7 +90,7 @@ async def build_provider_request(
                 assert isinstance(config, BedrockRuntimeBackendConfig)
                 endpoint, region = await aws_session.runtime_endpoint(config.region)
                 endpoint = config.endpoint_url or endpoint
-            trailing_uri = _encoded_request_path(request, trailing_uri)
+            trailing_uri = encoded_path
         prepared = await build_next_request(
             request,
             host_url=endpoint,
@@ -87,9 +104,30 @@ async def build_provider_request(
             default_extra_headers=provider.default_extra_headers,
             required_extra_headers=provider.required_extra_headers,
         )
+        # Model discovery (GET v1/models) never gets a prefix.
+        rules = effective_rules(provider.backend_type, provider.request_path_rewrite_rules)
+        if rules is not None and not (request.method == "GET" and trailing_uri.strip("/") == "v1/models"):
+            model = None
+            if rules.model_prefix_overrides:
+                try:
+                    payload = json.loads(prepared.body) if prepared.body is not None else None
+                except (ValueError, UnicodeDecodeError):
+                    logger.debug("Request body is not JSON, using the default path prefix")
+                    payload = None
+                model = payload.get("model") if isinstance(payload, dict) else None
+            prepared.url = rewrite_url(endpoint, select_prefix(rules, model), encoded_path)
+        elif region is None:
+            prepared.url = str(URL(prepared.url))
+        if region is None:
+            # Forward the caller's query as sent, including duplicate keys.
+            query = request.scope.get("query_string", b"").decode("ascii")
+            if query:
+                url = urlsplit(prepared.url)
+                prepared.url = urlunsplit(url._replace(query=f"{url.query}&{query}" if url.query else query))
+            prepared.query_params = {}
         prepared.headers.update(context_headers or {})
         if region is not None:
-            # Unlike legacy HTTP, signed requests preserve duplicate query parameters.
+            # AWS canonicalizes query parameters before signing, retaining duplicates.
             prepared.query_params = list(request.query_params.multi_items())
             return await aws_session.sign(prepared, region, service)
         return prepared

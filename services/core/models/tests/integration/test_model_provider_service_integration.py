@@ -535,3 +535,51 @@ async def test_mantle_storage_replacement_and_backend_transitions(model_provider
     assert http.host_url == http.backend_config.host_url == "https://http.example/v1"
     stored = await client_context.entity_client.get(ModelProviderEntity, name="mantle", workspace="default")
     assert stored.host_url is None  # HTTP storage stays canonical, reads mirror it.
+
+
+@pytest.mark.parametrize("backend_type", ["generic_http", "aws_bedrock_runtime", "aws_bedrock_mantle"])
+async def test_request_path_rules_storage_get_list_update_delete(model_provider_service, client_context, backend_type):
+    connection = {"host_url": "https://example.com"} if backend_type == "generic_http" else {"region": "us-west-2"}
+    rules = {"default_prefix": "/v1", "model_prefix_overrides": [{"model_pattern": "family-*", "prefix": "/custom/v1"}]}
+    base = {"backend_type": backend_type, "backend_config": connection}
+    created = await model_provider_service.create_model_provider(
+        CreateModelProviderRequest.model_validate(
+            {"name": "rewrite-provider", **base, "request_path_rewrite_rules": rules}
+        ),
+        "default",
+    )
+    stored = await client_context.entity_client.get(ModelProviderEntity, name="rewrite-provider", workspace="default")
+    assert stored.model_dump()["request_path_rewrite_rules"] == rules
+    retrieved = await model_provider_service.get_model_provider(
+        GetModelProviderRequest(workspace="default", name="rewrite-provider")
+    )
+    listed = await model_provider_service.list_model_providers("default")
+    assert (
+        retrieved.request_path_rewrite_rules
+        == created.request_path_rewrite_rules
+        == listed.data[0].request_path_rewrite_rules
+    )
+    for replacement in ({"default_prefix": "/repaired"}, {}, None):
+        await model_provider_service.upsert_model_provider(
+            "default",
+            "rewrite-provider",
+            UpsertModelProviderRequest.model_validate({**base, "request_path_rewrite_rules": replacement}),
+        )
+        stored = await client_context.entity_client.get(
+            ModelProviderEntity, name="rewrite-provider", workspace="default"
+        )
+        if replacement is None:
+            assert stored.request_path_rewrite_rules is None
+        else:
+            assert stored.request_path_rewrite_rules is not None
+            assert stored.request_path_rewrite_rules.default_prefix == replacement.get("default_prefix", "")
+            assert stored.request_path_rewrite_rules.model_prefix_overrides == []
+    assert await model_provider_service.delete_model_provider(
+        DeleteModelProviderRequest(workspace="default", name="rewrite-provider")
+    )
+    assert (
+        await model_provider_service.get_model_provider(
+            GetModelProviderRequest(workspace="default", name="rewrite-provider")
+        )
+        is None
+    )
