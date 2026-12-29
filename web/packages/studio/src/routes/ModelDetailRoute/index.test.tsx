@@ -19,10 +19,6 @@ vi.mock('@studio/hooks/useModelLineage', async (importOriginal) => ({
 }));
 vi.mock('@studio/hooks/useCustomizationJob');
 vi.mock('@studio/components/CommandPalette/pageCommands', () => ({ usePageCommands: vi.fn() }));
-vi.mock('@studio/constants/environment', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@studio/constants/environment')>()),
-  CUSTOMIZER_ENABLED: true,
-}));
 vi.mock('@studio/providers/breadcrumbs/useBreadcrumbs', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@studio/providers/breadcrumbs/useBreadcrumbs')>()),
   useBreadcrumbs: vi.fn(),

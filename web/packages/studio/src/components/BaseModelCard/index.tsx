@@ -22,7 +22,6 @@ import { useMemo } from 'react';
 export interface BaseModelCardProps {
   model: ModelEntity;
   isChatAvailable?: boolean;
-  showCustomizationBadges?: boolean;
   onClick?: () => void;
 }
 
@@ -45,12 +44,7 @@ const formatContextSize = (contextSize: number): string => {
 
 const STAT_ICON = 'w-4 h-4 text-secondary';
 
-export const BaseModelCard = ({
-  model,
-  isChatAvailable = false,
-  showCustomizationBadges = true,
-  onClick,
-}: BaseModelCardProps) => {
+export const BaseModelCard = ({ model, isChatAvailable = false, onClick }: BaseModelCardProps) => {
   const metadata = useMemo(() => getModelMetadata(model), [model]);
 
   const creator = metadata?.creator;
@@ -77,7 +71,7 @@ export const BaseModelCard = ({
       }
       description={description}
       badges={
-        showCustomizationBadges && isFineTuneable ? (
+        isFineTuneable ? (
           <Badge color="purple" kind="solid">
             Fine-tunable
           </Badge>

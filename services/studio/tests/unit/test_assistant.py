@@ -1038,7 +1038,7 @@ async def test_stream_claude_hides_startup_oserror(monkeypatch: pytest.MonkeyPat
 
 
 def test_mcp_initialize_and_tools_list(monkeypatch: pytest.MonkeyPatch):
-    service_client = service_client_with_feature_flags(monkeypatch, {"customizer_enabled": False})
+    service_client = service_client_with_feature_flags(monkeypatch, {})
     session_id = str(uuid.uuid4())
 
     initialize_response = service_client.post(
@@ -1076,18 +1076,16 @@ def test_mcp_initialize_and_tools_list(monkeypatch: pytest.MonkeyPatch):
     supported_destinations = supported_destinations_from_description(destination_description)
     assert "base_models" in supported_destinations
     assert "evaluation_results" in supported_destinations
-    assert "customizations" not in supported_destinations
+    assert "customizations" in supported_destinations
     assert "settings" in supported_destinations
 
 
-def test_mcp_tools_list_includes_feature_flag_enabled_destinations(monkeypatch: pytest.MonkeyPatch):
-    service_client = service_client_with_feature_flags(
-        monkeypatch,
-        {
-            "customizer_enabled": "preview",
-        },
-    )
+def test_removed_customizer_flag_in_config_is_ignored(monkeypatch: pytest.MonkeyPatch):
+    """Fine-tuning is always on: a deployment that still sets the old flag keeps its pages."""
+    service_client = service_client_with_feature_flags(monkeypatch, {"customizer_enabled": False})
     session_id = str(uuid.uuid4())
+
+    assert "VITE_FF_CUSTOMIZER_ENABLED" not in StudioConfig().runtime_config
 
     tools_response = service_client.post(
         f"/v2/assistant/mcp/{session_id}",
@@ -1098,7 +1096,8 @@ def test_mcp_tools_list_includes_feature_flag_enabled_destinations(monkeypatch: 
     studio_link_tool = next(tool for tool in tools_response.json()["result"]["tools"] if tool["name"] == "studio_link")
     destination_description = studio_link_tool["inputSchema"]["properties"]["destination"]["description"]
     supported_destinations = supported_destinations_from_description(destination_description)
-    assert "customizations" in supported_destinations
+    for destination in ("customizations", "customization_new", "customization", "prompt_tuning"):
+        assert destination in supported_destinations
     assert "model_chat" in supported_destinations
     assert "chat with or try a model" in studio_link_tool["description"]
 
@@ -1342,7 +1341,7 @@ def test_mcp_studio_link_returns_agents_page_markdown(service_client: TestClient
 
 
 def test_mcp_studio_link_returns_custom_models_full_url(monkeypatch: pytest.MonkeyPatch):
-    service_client = service_client_with_feature_flags(monkeypatch, {"customizer_enabled": True})
+    service_client = service_client_with_feature_flags(monkeypatch, {})
     session_id = str(uuid.uuid4())
 
     response = service_client.post(

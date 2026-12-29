@@ -5,15 +5,12 @@ import { modelsListAdapters } from '@nemo/sdk/generated/platform/adapters';
 import { modelsListModels } from '@nemo/sdk/generated/platform/models';
 import { RESOURCE_TYPES } from '@studio/components/CommandPalette/useResourceSearch';
 
-const env = vi.hoisted(() => ({ detailsEnabled: true, customizerEnabled: true }));
+const env = vi.hoisted(() => ({ detailsEnabled: true }));
 
 vi.mock('@studio/constants/environment', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@studio/constants/environment')>()),
   get MODEL_DETAILS_ENABLED() {
     return env.detailsEnabled;
-  },
-  get CUSTOMIZER_ENABLED() {
-    return env.customizerEnabled;
   },
 }));
 
@@ -42,7 +39,6 @@ const sentParams = () => {
 describe('model resource search', () => {
   beforeEach(() => {
     env.detailsEnabled = true;
-    env.customizerEnabled = true;
     vi.mocked(modelsListModels).mockReset();
     vi.mocked(modelsListAdapters).mockReset();
   });
@@ -130,28 +126,5 @@ describe('model resource search', () => {
     vi.mocked(modelsListModels).mockRejectedValue(new Error('models down'));
     vi.mocked(modelsListAdapters).mockRejectedValue(new Error('adapters down'));
     await expect(find('fine-tuned').search('default', '', signal)).rejects.toThrow('models down');
-  });
-
-  it('lists every model in Model Catalog when Customizer is off', async () => {
-    env.customizerEnabled = false;
-    vi.resetModules();
-    const { RESOURCE_TYPES: types } =
-      await import('@studio/components/CommandPalette/useResourceSearch');
-    const { modelsListModels: listModels } = await import('@nemo/sdk/generated/platform/models');
-    vi.mocked(listModels).mockResolvedValue({
-      data: [{ name: 'llama' }, { name: 'tuned', base_model: 'default/llama' }],
-    } as never);
-
-    expect(types.map((type) => type.key)).not.toContain('fine-tuned');
-    const models = types.find((type) => type.key === 'models')!;
-    expect(models.label).toBe('Models');
-    const results = await models.search('default', 'l', signal);
-    expect(results.map((r) => r.path)).toEqual([
-      '/workspaces/default/base-models/llama',
-      '/workspaces/default/base-models/tuned',
-    ]);
-    expect(JSON.parse(vi.mocked(listModels).mock.calls[0][1]!.filter as unknown as string)).toEqual(
-      { name: { $like: 'l' } }
-    );
   });
 });

@@ -45,7 +45,7 @@ The sidebar is a flat list of pages under task-named section headings. Select a 
 | **Agent Development** | **Traces**            | Inspect ingested traces, spans, and session details; see [NeMo Studio Traces](/documentation/studio/traces). |
 | **Models**           | **Model Catalog**      | Opens the base-model list; see [Models](#models). |
 | **Models**           | **Model Evaluations**  | Opens the Model Evaluations page; see [NeMo Studio Model Evaluations](/documentation/studio/model-evaluations). |
-| **Models**           | **Fine-tuning**        | Opens the fine-tuned models list. Enabled by default; see [NeMo Studio Fine-tuning](/documentation/studio/customization). |
+| **Models**           | **Fine-tuning**        | Opens the fine-tuned models list; see [NeMo Studio Fine-tuning](/documentation/studio/customization). |
 | **Models**           | **Deployments**        | Lists model deployments. Shown when that capability is enabled. |
 | **Models**           | **Virtual Models**     | Inspect Inference Gateway routes. Shown by default; hidden only when both the Guardrails preview feature and agent optimizations are disabled. |
 | **Resources**        | **Datasets**           | Browse and create dataset-purpose filesets; see [Datasets](#datasets). |
@@ -87,7 +87,7 @@ You can dismiss the Quickstart section. In a sample sandbox workspace, a sample-
 | **Status**       | A status badge; see the statuses under [Jobs](#jobs).                                                                                                                |
 | **Elapsed time** | Time since the job was created, including while it's pending. The value counts up live while the job is active, and stops at the job's last update once it finishes. |
 
-The list refreshes automatically, so there's no refresh button. Selecting a row opens the job's service-specific detail page, or the generic job detail view when that service isn't enabled. When no jobs match, the empty state offers a **Fine-tune** call to action if fine-tuning is enabled (`studio.feature_flags.customizer_enabled`).
+The list refreshes automatically, so there's no refresh button. Selecting a row opens the job's service-specific detail page, or the generic job detail view when that service isn't enabled. When no jobs match, the empty state offers a **Fine-tune** call to action.
 
 ### Agents
 
@@ -127,11 +127,11 @@ For the full workflow, see [Studio Virtual Models](/documentation/studio/virtual
 
 Select **Models > Model Catalog** to browse base-model entities available in the current workspace. **Model Catalog** is the base-model list. Base models include models registered in the workspace and default platform models.
 
-The Model Catalog page supports searching by model name, sorting alphabetically or by creation time, and showing only customizable models with the **Fine-tunable** checkbox when fine-tuning is enabled. The **Filter** panel narrows the list by:
+The Model Catalog page supports searching by model name, sorting alphabetically or by creation time, and showing only customizable models on the **Fine-tunable** tab. The **Filter** panel narrows the list by:
 
 | Filter | Narrows to |
 | ------ | ---------- |
-| **LoRA** | **Has adapters** (shown when fine-tuning is enabled) or **Serving enabled**. |
+| **LoRA** | **Has adapters** or **Serving enabled**. |
 | **Family** | Models whose family contains the text you enter. Family comes from the checkpoint configuration, so it's only set on models registered with a checkpoint fileset. |
 | **Model Provider** | Models served by one inference provider. |
 | **Capabilities** | Models with any selected capability: **Tool calling**, **Reasoning**, **Structured output**, **Embedding**, or **Reranking**. |
@@ -149,13 +149,13 @@ Other model lists in Studio offer a different set of filters:
 | Model selectors in forms, such as a judge, evaluation, or Insights model picker | Search by name, plus **Provider**, **Size**, and **Capabilities**. The **Capabilities** list has a **Features** group (the capabilities above) and an **Input** group (the input modalities above). |
 | **Models > Fine-tuning** | Search by name, plus **Base Model**, **Finetuning Type**, and created or updated date. |
 
-The model details side panel has **Model Details** and **Chat Playground** tabs. **Model Details** shows model metadata, parameters, and available actions, such as **Customize this Model** when fine-tuning is enabled. **Chat Playground** lets you chat with chat-capable models.
+The model details side panel has **Model Details** and **Chat Playground** tabs. **Model Details** shows model metadata, parameters, and available actions, such as **Customize this Model**. **Chat Playground** lets you chat with chat-capable models.
 
 In the chat, a model's streamed reasoning appears live in a collapsible **Thinking** block, which is relabeled **Thought process** when the response completes. After the response completes, its tool calls and reasoning collapse together into a single **View work** group, and the final answer stays visible. Expand **View work** to inspect them.
 
 ### Fine-tuning
 
-Select **Models > Fine-tuning** to open the fine-tuned models list, start a fine-tuning job against an eligible base model, and track job progress. Enabled by default; see [NeMo Studio Fine-tuning](/documentation/studio/customization).
+Select **Models > Fine-tuning** to open the fine-tuned models list, start a fine-tuning job against an eligible base model, and track job progress. See [NeMo Studio Fine-tuning](/documentation/studio/customization).
 
 ### Workspaces
 

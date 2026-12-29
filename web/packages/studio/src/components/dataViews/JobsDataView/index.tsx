@@ -22,8 +22,7 @@ import type {
 } from '@nemo/sdk/generated/platform/schema';
 import { Flex } from '@nvidia/foundations-react-core';
 import {
-  getHiddenJobSources,
-  JOB_SOURCE,
+  HIDDEN_JOB_SOURCES,
   SOURCE_OPTIONS,
 } from '@studio/components/dataViews/JobsDataView/constants';
 import {
@@ -32,7 +31,6 @@ import {
 } from '@studio/components/dataViews/JobsDataView/sourceDisplay';
 import { SourceTag } from '@studio/components/dataViews/JobsDataView/SourceTag';
 import { getJobDetailRoute } from '@studio/components/dataViews/JobsDataView/utils';
-import { CUSTOMIZER_ENABLED } from '@studio/constants/environment';
 import { STATUS_FILTER_OPTIONS } from '@studio/constants/platformJobs';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { keepPreviousData } from '@tanstack/react-query';
@@ -50,14 +48,6 @@ export const JobsDataView = () => {
   });
 
   const userFilter = { ...(dataViewState.apiFilter.filter ?? {}) };
-  if (!CUSTOMIZER_ENABLED && userFilter.source === JOB_SOURCE.CUSTOMIZATION) {
-    delete userFilter.source;
-  }
-
-  const hiddenJobSources = getHiddenJobSources();
-  const sourceFilterOptions = SOURCE_OPTIONS.filter(
-    (option) => CUSTOMIZER_ENABLED || option.value !== JOB_SOURCE.CUSTOMIZATION
-  );
   const hasUserSourceFilter = userFilter.source !== undefined && userFilter.source !== '';
 
   const {
@@ -75,7 +65,7 @@ export const JobsDataView = () => {
         ...userFilter,
         ...(hasUserSourceFilter
           ? {}
-          : withOperators<HelixJobsListFilter>({ source: { $nin: hiddenJobSources } })),
+          : withOperators<HelixJobsListFilter>({ source: { $nin: HIDDEN_JOB_SOURCES } })),
         ...(dataViewState.apiFilter.searchText
           ? withOperators<HelixJobsListFilter>({
               name: { $like: dataViewState.apiFilter.searchText },
@@ -94,10 +84,7 @@ export const JobsDataView = () => {
     }
   );
 
-  const jobs =
-    CUSTOMIZER_ENABLED || !jobsData?.data
-      ? (jobsData?.data ?? [])
-      : jobsData.data.filter((job) => job.source !== JOB_SOURCE.CUSTOMIZATION);
+  const jobs = jobsData?.data ?? [];
 
   // Surface plugin sources not in the static list (e.g. nemo-agents-plugin).
   const seenSourcesRef = useRef<Set<string>>(new Set());
@@ -107,12 +94,12 @@ export const JobsDataView = () => {
     }
   }
 
-  const staticSourceValues = new Set(sourceFilterOptions.map((option) => option.value));
+  const staticSourceValues = new Set(SOURCE_OPTIONS.map((option) => option.value));
   const dynamicSourceOptions = [...seenSourcesRef.current]
-    .filter((source) => !staticSourceValues.has(source) && !hiddenJobSources.includes(source))
+    .filter((source) => !staticSourceValues.has(source) && !HIDDEN_JOB_SOURCES.includes(source))
     .sort()
     .map((source) => ({ label: getSourceDisplay(source).label, value: source }));
-  const mergedSourceOptions = [...sourceFilterOptions, ...dynamicSourceOptions];
+  const mergedSourceOptions = [...SOURCE_OPTIONS, ...dynamicSourceOptions];
 
   const makeColumns: ComponentProps<typeof StudioDataView<HelixJobResponse>>['makeColumns'] = ({
     accessor,
@@ -211,7 +198,7 @@ export const JobsDataView = () => {
         },
         DataViewRoot: {
           data: jobs,
-          totalCount: CUSTOMIZER_ENABLED ? jobsData?.pagination?.total_results || 0 : jobs.length,
+          totalCount: jobsData?.pagination?.total_results || 0,
           requestStatus: isLoading || isPlaceholderData ? 'loading' : undefined,
         },
         DataViewTableContent: {

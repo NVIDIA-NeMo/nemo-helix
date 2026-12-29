@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { JOB_SOURCE } from '@studio/components/dataViews/JobsDataView/constants';
-import { CUSTOMIZER_ENABLED, EVALS_ENABLED } from '@studio/constants/environment';
+import { EVALS_ENABLED } from '@studio/constants/environment';
 import {
   getDataDesignerJobDetailsRoute,
   getEvaluationResultDetailsRoute,
@@ -21,7 +21,7 @@ const SOURCE_DETAIL_ROUTE: Record<
   { readonly enabled: boolean; readonly getRoute: (workspace: string, jobName: string) => string }
 > = {
   [JOB_SOURCE.CUSTOMIZATION]: {
-    enabled: CUSTOMIZER_ENABLED,
+    enabled: true,
     getRoute: getWorkspaceCustomizationJobDetailsRoute,
   },
   [JOB_SOURCE.DATA_DESIGNER]: {

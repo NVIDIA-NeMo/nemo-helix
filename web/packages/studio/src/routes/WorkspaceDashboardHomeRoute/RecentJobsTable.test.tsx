@@ -21,15 +21,6 @@ import { http, HttpResponse } from 'msw';
 import { useState } from 'react';
 import { generatePath, Link } from 'react-router';
 
-const mockEnvironment = vi.hoisted(() => ({ customizerEnabled: true }));
-
-vi.mock('@studio/constants/environment', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@studio/constants/environment')>()),
-  get CUSTOMIZER_ENABLED() {
-    return mockEnvironment.customizerEnabled;
-  },
-}));
-
 const JOBS_URL = `${PLATFORM_BASE_URL}/apis/jobs/v2/workspaces/:workspace/jobs`;
 const WORKSPACE = workspace1.workspace;
 const NOW = Date.now();
@@ -96,10 +87,6 @@ const renderComponent = (search = '') =>
   });
 
 describe('RecentJobsTable', () => {
-  beforeEach(() => {
-    mockEnvironment.customizerEnabled = true;
-  });
-
   afterEach(() => {
     vi.useRealTimers();
     focusManager.setFocused(undefined);
@@ -259,8 +246,7 @@ describe('RecentJobsTable', () => {
     expect(await screen.findByText('fresh-run')).toBeInTheDocument();
   });
 
-  it('leaves fine-tuning jobs out of the request when fine-tuning is disabled', async () => {
-    mockEnvironment.customizerEnabled = false;
+  it('hides only system jobs from the request, keeping fine-tuning jobs', async () => {
     let filterParam: string | null = null;
     server.use(
       http.get(JOBS_URL, ({ request }) => {
@@ -273,9 +259,7 @@ describe('RecentJobsTable', () => {
     await screen.findByText('my-job');
 
     const [sourceClause] = JSON.parse(filterParam ?? '').$and;
-    expect(sourceClause.source.$nin).toEqual(
-      expect.arrayContaining(['models-system', 'customization'])
-    );
+    expect(sourceClause.source.$nin).toEqual(['models-system']);
   });
 
   it('shows cached rows right away when the table remounts within the cutoff bucket', async () => {
@@ -500,16 +484,6 @@ describe('RecentJobsTable', () => {
     expect(await screen.findByTestId(LOCATION_DISPLAY_TEST_ID)).toHaveTextContent(
       getNewCustomizationJobRoute(WORKSPACE)
     );
-  });
-
-  it('leaves the fine-tuning button out of the empty state when fine-tuning is disabled', async () => {
-    mockEnvironment.customizerEnabled = false;
-    server.use(http.get(JOBS_URL, () => HttpResponse.json(makeJobsPage([]))));
-
-    renderComponent();
-
-    expect(await screen.findByText(ENTITY_EMPTY_STATES.recentJobs.heading)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Fine-tune a Model' })).not.toBeInTheDocument();
   });
 
   it('shows the error at once without retrying when the request fails with a client error', async () => {

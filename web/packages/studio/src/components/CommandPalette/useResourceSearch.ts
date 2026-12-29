@@ -11,7 +11,7 @@ import { jobsListJobs } from '@nemo/sdk/generated/platform/jobs';
 import { modelsListModels } from '@nemo/sdk/generated/platform/models';
 import type { Adapter, ModelEntity } from '@nemo/sdk/generated/platform/schema';
 import { HAS_BASE_MODEL } from '@studio/components/dataViews/CustomModelsDataView/constants';
-import { CUSTOMIZER_ENABLED, MODEL_DETAILS_ENABLED } from '@studio/constants/environment';
+import { MODEL_DETAILS_ENABLED } from '@studio/constants/environment';
 import {
   getAgentDetailRoute,
   getBaseModelDetailRoute,
@@ -189,25 +189,20 @@ export const RESOURCE_TYPES: readonly ResourceType[] = [
   },
   {
     key: 'models',
-    // Without Customizer there's no Fine-tuning page, so every model is listed here and opens in
-    // Model Catalog.
-    label: CUSTOMIZER_ENABLED ? 'Base models' : 'Models',
+    label: 'Base models',
     noun: 'model',
     icon: ENTITY_ICONS.baseModels,
     search: async (workspace, term, signal) => {
       // Models with `base_model` are fine-tuning output and are listed under Fine-tuned models.
       // A base model that merely carries LoRA adapters is still a base model, so it stays here.
-      const filter = modelsFilter(
-        nameFilter(term),
-        CUSTOMIZER_ENABLED ? { 'data.base_model': { $eq: null } } : undefined
-      );
+      const filter = modelsFilter(nameFilter(term), { 'data.base_model': { $eq: null } });
       const { data } = await modelsListModels(
         workspace,
         { page_size: RESOURCE_SEARCH_LIMIT, sort: SORT, ...(filter ? { filter } : {}) },
         signal
       );
       return (data ?? [])
-        .filter((model) => !CUSTOMIZER_ENABLED || !model.base_model)
+        .filter((model) => !model.base_model)
         .map((model) => ({
           id: `resource.model.${model.name}`,
           name: model.name,
@@ -216,7 +211,7 @@ export const RESOURCE_TYPES: readonly ResourceType[] = [
         }));
     },
   },
-  ...(CUSTOMIZER_ENABLED ? [FINE_TUNED_TYPE] : []),
+  FINE_TUNED_TYPE,
   {
     key: 'datasets',
     label: 'Datasets',

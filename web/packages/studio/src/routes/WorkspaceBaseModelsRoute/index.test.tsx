@@ -22,7 +22,6 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 
 const mockNavigate = vi.fn();
 const mockEnvironment = vi.hoisted(() => ({
-  customizerEnabled: false,
   modelDetailsEnabled: false,
 }));
 const mockCatalog = vi.hoisted(() => ({ tab: 'all', filter: undefined as unknown }));
@@ -31,9 +30,6 @@ vi.mock('@studio/constants/environment', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@studio/constants/environment')>();
   return {
     ...actual,
-    get CUSTOMIZER_ENABLED() {
-      return mockEnvironment.customizerEnabled;
-    },
     get MODEL_DETAILS_ENABLED() {
       return mockEnvironment.modelDetailsEnabled;
     },
@@ -268,7 +264,6 @@ describe('WorkspaceBaseModelsRoute deep linking', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    mockEnvironment.customizerEnabled = false;
     suppressConsoleError('was not wrapped in act');
   });
 
@@ -509,7 +504,6 @@ describe('WorkspaceBaseModelsRoute Fine-tunable tab', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    mockEnvironment.customizerEnabled = false;
     suppressConsoleError('was not wrapped in act');
   });
 
@@ -517,19 +511,7 @@ describe('WorkspaceBaseModelsRoute Fine-tunable tab', () => {
     mockCatalog.tab = 'all';
   });
 
-  it('hides the tabs when customizer is disabled', () => {
-    render(
-      <TestWrapper initialEntry="/workspaces/ws1/base-models">
-        <WorkspaceBaseModelsRoute />
-      </TestWrapper>
-    );
-
-    expect(screen.queryByRole('tab', { name: 'Fine-tunable' })).not.toBeInTheDocument();
-  });
-
-  it('shows All and Fine-tunable tabs when customizer is enabled', async () => {
-    mockEnvironment.customizerEnabled = true;
-
+  it('shows All and Fine-tunable tabs', async () => {
     render(
       <TestWrapper initialEntry="/workspaces/ws1/base-models">
         <WorkspaceBaseModelsRoute />
@@ -541,7 +523,6 @@ describe('WorkspaceBaseModelsRoute Fine-tunable tab', () => {
   });
 
   it('lists only fine-tunable models on the Fine-tunable tab', async () => {
-    mockEnvironment.customizerEnabled = true;
     mockCatalog.tab = 'fine-tunable';
 
     render(
@@ -553,18 +534,6 @@ describe('WorkspaceBaseModelsRoute Fine-tunable tab', () => {
     await screen.findByRole('tab', { name: 'Fine-tunable' });
     expect(mockCatalog.filter).toEqual({ fileset: true });
   });
-
-  it('ignores the Fine-tunable tab when customizer is disabled', () => {
-    mockCatalog.tab = 'fine-tunable';
-
-    render(
-      <TestWrapper initialEntry="/workspaces/ws1/base-models">
-        <WorkspaceBaseModelsRoute />
-      </TestWrapper>
-    );
-
-    expect(mockCatalog.filter).toBeUndefined();
-  });
 });
 
 describe('WorkspaceBaseModelsRoute card prop wiring', () => {
@@ -575,7 +544,6 @@ describe('WorkspaceBaseModelsRoute card prop wiring', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    mockEnvironment.customizerEnabled = false;
     mockRows = [{ original: mockModel }];
     suppressConsoleError('was not wrapped in act');
   });

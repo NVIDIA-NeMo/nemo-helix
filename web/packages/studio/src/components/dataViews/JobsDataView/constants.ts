@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { CUSTOMIZER_ENABLED } from '@studio/constants/environment';
-
 export const JOB_SOURCE = {
   CUSTOMIZATION: 'customization',
   DATA_DESIGNER: 'nemo-data-designer-plugin',
@@ -19,7 +17,4 @@ export const SOURCE_OPTIONS = [
   { label: 'Evaluator', value: JOB_SOURCE.EVALUATOR_METRICS },
 ];
 
-const HIDDEN_JOB_SOURCES: readonly string[] = [JOB_SOURCE.MODELS_SYSTEM];
-
-export const getHiddenJobSources = (): readonly string[] =>
-  CUSTOMIZER_ENABLED ? HIDDEN_JOB_SOURCES : [...HIDDEN_JOB_SOURCES, JOB_SOURCE.CUSTOMIZATION];
+export const HIDDEN_JOB_SOURCES: readonly string[] = [JOB_SOURCE.MODELS_SYSTEM];

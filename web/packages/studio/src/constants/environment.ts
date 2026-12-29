@@ -40,7 +40,6 @@ export const AGENT_OPTIMIZATION_FORM_ENABLED = featureFlags.agentOptimizationFor
 export const ANONYMIZER_ENABLED = featureFlags.anonymizerEnabled !== false;
 export const COMMAND_PALETTE_ENABLED = featureFlags.commandPaletteEnabled === true;
 export const ASSISTANT_STUDIO_ENABLED = featureFlags.assistantStudioEnabled !== false;
-export const CUSTOMIZER_ENABLED = featureFlags.customizerEnabled !== false;
 export const DASHBOARD_SANDBOX_ENABLED = featureFlags.dashboardSandboxEnabled !== false;
 // The /dashboard route is reachable when the dashboard is enabled — kept as one derived constant
 // so the route table, the side-nav link, and the default-landing redirect can't drift apart.

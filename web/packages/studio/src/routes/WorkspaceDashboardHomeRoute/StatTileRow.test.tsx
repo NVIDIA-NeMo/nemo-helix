@@ -106,17 +106,6 @@ describe('StatTileRow', () => {
     expect(screen.getByText('Agents')).toBeInTheDocument();
   });
 
-  it('renders nothing when every backing flag is disabled', () => {
-    const { container } = renderStatTileRow({
-      agentsEnabled: false,
-      evalsEnabled: false,
-      experimentEnabled: false,
-      customizerEnabled: false,
-    });
-
-    expect(container).toBeEmptyDOMElement();
-  });
-
   it('scopes the Custom Models count to models with a base_model or adapters', () => {
     renderStatTileRow();
 

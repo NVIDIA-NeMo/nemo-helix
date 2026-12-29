@@ -8,7 +8,6 @@ import {
 } from '@studio/components/sidePanels/ModelPanels/ModelPanel/constants';
 import {
   ANONYMIZER_ENABLED,
-  CUSTOMIZER_ENABLED,
   DASHBOARD_ROUTE_ENABLED,
   EVALS_BENCHMARKS_ENABLED,
   EVALS_ENABLED,
@@ -49,9 +48,6 @@ const gateRoutes = (enabled: boolean, routes: RouteObject | RouteObject[]) => {
   }
   return Array.isArray(routes) ? routes : [routes];
 };
-
-export const gateCustomizationRoutes = (routes: RouteObject | RouteObject[]) =>
-  gateRoutes(CUSTOMIZER_ENABLED, routes);
 
 export const gateModelDetailsRoutes = (routes: RouteObject | RouteObject[]) =>
   gateRoutes(MODEL_DETAILS_ENABLED, routes);

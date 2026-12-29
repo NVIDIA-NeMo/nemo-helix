@@ -36,7 +36,7 @@ import {
   isModelPanelTab,
   MODEL_PANEL_DEFAULT_TAB,
 } from '@studio/components/sidePanels/ModelPanels/ModelPanel/constants';
-import { CUSTOMIZER_ENABLED, MODEL_DETAILS_ENABLED } from '@studio/constants/environment';
+import { MODEL_DETAILS_ENABLED } from '@studio/constants/environment';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
 import { getBaseModelDetailRoute, getWorkspaceBaseModelsRoute } from '@studio/routes/utils';
@@ -77,7 +77,7 @@ export const WorkspaceBaseModelsRoute: FC = () => {
 
   const nameSearch = dataViewState.apiFilter.searchText;
   const allColumnFilters = dataViewState.apiFilter.filter;
-  const isFineTunableTab = CUSTOMIZER_ENABLED && dataViewState.tab.state === FINE_TUNABLE_TAB;
+  const isFineTunableTab = dataViewState.tab.state === FINE_TUNABLE_TAB;
   const filter = useMemo(
     () => toModelEntityFilter(allColumnFilters, nameSearch, isFineTunableTab),
     [allColumnFilters, nameSearch, isFineTunableTab]
@@ -167,14 +167,13 @@ export const WorkspaceBaseModelsRoute: FC = () => {
         overviewProps={{
           slotActions: (
             <Flex gap="density-md" align="center">
-              {CUSTOMIZER_ENABLED && selectedModel && (
+              {selectedModel && (
                 <CustomizeModelButton model={selectedModel} workspace={workspace} />
               )}
             </Flex>
           ),
         }}
         model={selectedModel ?? undefined}
-        showCustomizationDetails={CUSTOMIZER_ENABLED}
         defaultTab={modelTab}
         onTabChange={(tab) =>
           navigate(

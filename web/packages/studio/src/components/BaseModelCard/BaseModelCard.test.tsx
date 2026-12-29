@@ -31,18 +31,6 @@ describe('BaseModelCard', () => {
     expect(screen.queryByText('Fine-tunable')).not.toBeInTheDocument();
   });
 
-  it('does not render customization badges when customization badges are hidden', () => {
-    render(
-      <BaseModelCard
-        model={makeModel({ fileset: 'meta/llama-checkpoint' })}
-        isChatAvailable
-        showCustomizationBadges={false}
-      />
-    );
-
-    expect(screen.queryByText('Fine-tunable')).not.toBeInTheDocument();
-  });
-
   it('renders the Chat indicator iff isChatAvailable is true', () => {
     const { rerender } = render(<BaseModelCard model={makeModel()} isChatAvailable />);
     expect(screen.getByText('Chat')).toBeInTheDocument();

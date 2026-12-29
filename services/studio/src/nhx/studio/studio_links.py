@@ -375,10 +375,6 @@ _STUDIO_LINK_DESTINATION_FEATURE_FLAGS: dict[str, tuple[str, ...]] = {
     "evaluation_benchmark": ("evals_enabled", "evals_benchmarks_enabled"),
     "evaluation_results": ("evals_enabled",),
     "evaluation_result": ("evals_enabled",),
-    "customizations": ("customizer_enabled",),
-    "customization_new": ("customizer_enabled",),
-    "customization": ("customizer_enabled",),
-    "prompt_tuning": ("customizer_enabled",),
     # Studio only mounts the Monitor route behind MONITOR_ENABLED, not the agents gate.
     "agent_monitor": ("monitor_enabled",),
     "guardrails": ("guardrails_enabled",),

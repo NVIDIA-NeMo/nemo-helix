@@ -4,12 +4,7 @@
 import { ENTITY_ICONS } from '@nemo/common/src/constants/entityIcons';
 import { Sparkle, ScmBranch, Upload, Close } from '@nemo/icons/icons';
 import { Button, Flex, Grid, Stack, Text } from '@nvidia/foundations-react-core';
-import {
-  CUSTOMIZER_ENABLED,
-  EVALS_ENABLED,
-  EXPERIMENT_ENABLED,
-  INTAKE_ENABLED,
-} from '@studio/constants/environment';
+import { EVALS_ENABLED, EXPERIMENT_ENABLED, INTAKE_ENABLED } from '@studio/constants/environment';
 import {
   getAgentsListRoute,
   getEvaluationResultsRoute,
@@ -45,7 +40,6 @@ export interface QuickstartSectionProps {
   evalsEnabled?: boolean;
   intakeEnabled?: boolean;
   experimentEnabled?: boolean;
-  customizerEnabled?: boolean;
   datasetsEnabled?: boolean;
   deploymentsEnabled?: boolean;
 }
@@ -70,7 +64,6 @@ export const QuickstartSection: FC<QuickstartSectionProps> = ({
   evalsEnabled = EVALS_ENABLED,
   intakeEnabled = INTAKE_ENABLED,
   experimentEnabled = EXPERIMENT_ENABLED,
-  customizerEnabled = CUSTOMIZER_ENABLED,
   datasetsEnabled = true,
   deploymentsEnabled = true,
 }) => {
@@ -131,7 +124,7 @@ export const QuickstartSection: FC<QuickstartSectionProps> = ({
     },
     {
       key: 'customize-models',
-      enabled: customizerEnabled,
+      enabled: true,
       icon: <ENTITY_ICONS.customModels className="w-8 h-8" />,
       title: 'Customize Models',
       description:
@@ -166,10 +159,6 @@ export const QuickstartSection: FC<QuickstartSectionProps> = ({
       ...panel,
       actions: panel.actions.filter((action) => action.enabled),
     }));
-
-  if (visiblePanels.length === 0) {
-    return null;
-  }
 
   const handleDismiss = () => {
     // Move focus off this section's own button before it unmounts, so the

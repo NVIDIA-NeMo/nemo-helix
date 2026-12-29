@@ -19,7 +19,6 @@ import { FINE_TUNABLE_MODEL_FILTER } from '@nemo/common/src/utils/models';
 import type { ModelEntity } from '@nemo/sdk/generated/platform/schema';
 import { MetadataFilterField } from '@studio/components/dataViews/ModelCatalogDataView/MetadataFilterField';
 import { ModelProviderFilterField } from '@studio/components/dataViews/ModelCatalogDataView/ModelProviderFilterField';
-import { CUSTOMIZER_ENABLED } from '@studio/constants/environment';
 import type { ComponentProps } from 'react';
 
 const LEGACY_CUSTOMIZABLE_FILTER_ID = 'customizable';
@@ -32,22 +31,21 @@ const LEGACY_CUSTOMIZABLE_FILTER_ID = 'customizable';
 const LORA_FILTER_ID = 'lora';
 const LORA_ADAPTERS = 'adapters';
 const LORA_ENABLED = 'lora_enabled';
-// Adapters come from Customizer runs, so hide that option while it's disabled.
-const getLoraOptions = () => [
-  ...(CUSTOMIZER_ENABLED ? [{ value: LORA_ADAPTERS, label: 'Has adapters' }] : []),
+const LORA_OPTIONS = [
+  { value: LORA_ADAPTERS, label: 'Has adapters' },
   { value: LORA_ENABLED, label: 'Serving enabled' },
 ];
 
 /**
  * Whether toModelEntityFilter applies this filter. Shared URLs can carry ones it ignores (e.g.
- * Customizer-only filters while Customizer is disabled); drop those so no stale chip shows.
+ * the legacy `customizable` filter or an unknown LoRA value); drop those so no stale chip shows.
  */
 export const isSupportedFilter = ({ id, value }: { id: string; value: unknown }) => {
   if (id === LEGACY_CUSTOMIZABLE_FILTER_ID) {
     return false;
   }
   if (id === LORA_FILTER_ID) {
-    return getLoraOptions().some((option) => option.value === value);
+    return LORA_OPTIONS.some((option) => option.value === value);
   }
   return true;
 };
@@ -108,7 +106,7 @@ export const makeFilterColumns =
       id: LORA_FILTER_ID,
       header: 'LoRA',
       enableSorting: false,
-      meta: { filter: { type: 'single-select', label: 'LoRA', options: getLoraOptions() } },
+      meta: { filter: { type: 'single-select', label: 'LoRA', options: LORA_OPTIONS } },
     }),
     // `spec.family` is only set on models with a checkpoint fileset, once spec analysis has run.
     accessor(() => '', {
@@ -189,11 +187,11 @@ export const toModelEntityFilter = (
     [SIZE_FILTER_ID]: size,
     ...filter
   } = supportedFilters;
-  // Fine-tunable means "has a checkpoint fileset"; ignored while Customizer is disabled.
-  if (CUSTOMIZER_ENABLED && fineTunableOnly) {
+  // Fine-tunable means "has a checkpoint fileset".
+  if (fineTunableOnly) {
     Object.assign(filter, FINE_TUNABLE_MODEL_FILTER);
   }
-  if (CUSTOMIZER_ENABLED && lora === LORA_ADAPTERS) {
+  if (lora === LORA_ADAPTERS) {
     filter.adapters = true;
   }
   if (lora === LORA_ENABLED) {
