@@ -2,17 +2,21 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { snakeCaseToTitleCase } from '@nemo/common/src/utils/formatters';
-import { Add, Close } from '@nemo/icons/icons';
+import { Add } from '@nemo/icons/icons';
 import {
-  Button,
-  FormField,
+  KeyValueEditor,
+  KeyValueEditorAddButton,
+  KeyValueEditorDragHandle,
+  type KeyValueEditorMove,
+  KeyValueEditorRemoveButton,
+  KeyValueEditorRow,
+  KeyValueEditorRowMenu,
   SegmentedControl,
   SelectContent,
   SelectItem,
   SelectListbox,
   SelectRoot,
   SelectTrigger,
-  Stack,
   Text,
 } from '@nvidia/foundations-react-core';
 import {
@@ -25,7 +29,7 @@ import {
   isEvaluatorField,
   parseSortList,
 } from '@studio/components/DefaultSortControl/util';
-import type { FC } from 'react';
+import { type FC, useState } from 'react';
 
 /**
  * A group's **default sort**: a comma-separated, ordered list of `sort`-param fields (e.g.
@@ -39,27 +43,46 @@ interface SortEntry {
   desc: boolean;
 }
 
+interface SortRow extends SortEntry {
+  id: number;
+}
+
+let lastRowId = 0;
+
+const createRow = (entry: SortEntry): SortRow => {
+  lastRowId += 1;
+  return { ...entry, id: lastRowId };
+};
+
+const parseEntries = (value: string): SortEntry[] => {
+  const parsed = parseSortList(value);
+  return parsed.length ? parsed : parseSortList(DEFAULT_SORT);
+};
+
 interface SortFieldRowProps {
   field: string;
   desc: boolean;
+  position: number;
+  count: number;
   /** Evaluator names to offer as first-class options (union of discovered + currently-selected). */
   evaluators: string[];
   disabled?: boolean;
-  /** Removing the last row is disallowed — a default sort always has at least one field. */
-  canRemove: boolean;
   onFieldChange: (field: string) => void;
   onDescChange: (desc: boolean) => void;
+  onMove: (move: KeyValueEditorMove) => void;
   onRemove: () => void;
 }
 
 const SortFieldRow: FC<SortFieldRowProps> = ({
   field,
   desc,
+  position,
+  count,
   evaluators,
   disabled,
-  canRemove,
   onFieldChange,
   onDescChange,
+  onMove,
   onRemove,
 }) => {
   // Map a stored field to the Select's option value (static id or `evaluator:<name>`).
@@ -82,13 +105,15 @@ const SortFieldRow: FC<SortFieldRowProps> = ({
     }
   };
 
+  const index = position - 1;
+
   return (
-    <div className="flex items-center gap-2">
+    <KeyValueEditorRow>
+      <KeyValueEditorDragHandle aria-label={`Move row ${position}`} disabled={disabled} />
       <SelectRoot value={selectValueFor(field)} onValueChange={onSelectField} disabled={disabled}>
         <SelectTrigger
-          className="w-48"
           placeholder="Select field"
-          aria-label="Sort field"
+          aria-label={`Sort field ${position}`}
           renderValue={(v) => (typeof v === 'string' && v ? labelForOption(v) : undefined)}
         />
         <SelectContent className="w-(--radix-popper-anchor-width)">
@@ -108,26 +133,40 @@ const SortFieldRow: FC<SortFieldRowProps> = ({
       </SelectRoot>
 
       <SegmentedControl
-        size="tiny"
+        aria-label={`Sort direction ${position}`}
+        className="h-full py-[3px]"
         value={desc ? 'desc' : 'asc'}
         onValueChange={(d: string) => onDescChange(d === 'desc')}
         items={[
-          { value: 'asc', children: 'Asc' },
-          { value: 'desc', children: 'Desc' },
+          { value: 'asc', children: 'Asc', disabled },
+          { value: 'desc', children: 'Desc', disabled },
         ]}
       />
 
-      <Button
-        kind="tertiary"
-        color="neutral"
-        size="small"
-        aria-label="Remove sort field"
+      <KeyValueEditorRemoveButton
+        type="button"
+        aria-label={`Remove row ${position}`}
+        disabled={disabled || count <= 1}
         onClick={onRemove}
-        disabled={disabled || !canRemove}
-      >
-        <Close className="size-4" />
-      </Button>
-    </div>
+      />
+
+      <KeyValueEditorRowMenu
+        aria-label={`Actions for row ${position}`}
+        disabled={disabled}
+        items={[
+          {
+            children: 'Move up',
+            disabled: index === 0,
+            onSelect: () => onMove({ from: index, to: index - 1 }),
+          },
+          {
+            children: 'Move down',
+            disabled: position === count,
+            onSelect: () => onMove({ from: index, to: index + 1 }),
+          },
+        ]}
+      />
+    </KeyValueEditorRow>
   );
 };
 
@@ -145,9 +184,12 @@ export const DefaultSortControl: FC<DefaultSortControlProps> = ({
   evaluatorOptions = [],
   disabled,
 }) => {
-  // A default sort always has at least one field; fall back to a single default row if empty.
-  const parsed = parseSortList(value);
-  const rows: SortEntry[] = parsed.length ? parsed : parseSortList(DEFAULT_SORT);
+  const [rows, setRows] = useState(() => parseEntries(value).map(createRow));
+
+  const entries = parseEntries(value);
+  if (formatSortList(entries) !== formatSortList(rows)) {
+    setRows(entries.map(createRow));
+  }
 
   // Keep every currently-selected evaluator selectable even if it wasn't among the discovered options
   // (e.g. a saved sort whose evaluator isn't in the sampled experiments), so it stays visible.
@@ -156,48 +198,62 @@ export const DefaultSortControl: FC<DefaultSortControlProps> = ({
     .map((row) => evaluatorNameOf(row.field));
   const evaluators = Array.from(new Set([...evaluatorOptions, ...selectedEvaluators]));
 
-  const emit = (next: SortEntry[]) => onChange(next.length ? formatSortList(next) : DEFAULT_SORT);
-  const updateRow = (index: number, patch: Partial<SortEntry>) =>
-    emit(rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
-  const removeRow = (index: number) => emit(rows.filter((_, i) => i !== index));
+  const updateRows = (next: SortRow[]) => {
+    setRows(next);
+    onChange(formatSortList(next));
+  };
+
+  const updateRow = (id: number, patch: Partial<SortEntry>) => {
+    updateRows(rows.map((row) => (row.id === id ? { ...row, ...patch } : row)));
+  };
+
+  const moveRow = ({ from, to }: KeyValueEditorMove) => {
+    if (disabled) {
+      return;
+    }
+    updateRows(rows.toSpliced(from, 1).toSpliced(to, 0, rows[from]));
+  };
+
   const addRow = () => {
     // Default the new row to a static field not already used, so it isn't a duplicate of an existing row.
     const used = new Set(rows.map((row) => row.field));
     const nextField =
       STATIC_FIELDS.find((f) => !used.has(f.value))?.value ?? STATIC_FIELDS[0].value;
-    emit([...rows, { field: nextField, desc: true }]);
+    updateRows([...rows, createRow({ field: nextField, desc: true })]);
   };
 
   return (
-    <FormField slotLabel="Default Sort">
-      <Stack gap="density-md">
-        <Text kind="body/regular/sm" className="text-secondary">
-          Sets the default sort order for all users when they open this group. The first field is
-          the primary sort; add more fields to break ties.
+    <KeyValueEditor
+      columns={[{ children: 'Field' }, { children: 'Direction', size: 'auto' }]}
+      onRowMove={moveRow}
+      slotHeading={
+        <Text kind="label/bold/sm" className="text-secondary">
+          Default Sort
         </Text>
-        <Stack gap="density-sm">
-          {rows.map((row, index) => (
-            <SortFieldRow
-              // Rows are fully controlled by props (no internal state), so an index key is stable here.
-              key={index}
-              field={row.field}
-              desc={row.desc}
-              evaluators={evaluators}
-              disabled={disabled}
-              canRemove={rows.length > 1}
-              onFieldChange={(field) => updateRow(index, { field })}
-              onDescChange={(desc) => updateRow(index, { desc })}
-              onRemove={() => removeRow(index)}
-            />
-          ))}
-        </Stack>
-        <div>
-          <Button kind="tertiary" color="neutral" size="small" onClick={addRow} disabled={disabled}>
-            <Add className="size-4" />
-            Add sort field
-          </Button>
-        </div>
-      </Stack>
-    </FormField>
+      }
+      slotDescription="Sets the default sort order for all users when they open this group. The first field is the primary sort; add more fields to break ties."
+      slotFooter={
+        <KeyValueEditorAddButton type="button" onClick={addRow} disabled={disabled}>
+          <Add aria-hidden />
+          Add Sort Field
+        </KeyValueEditorAddButton>
+      }
+    >
+      {rows.map((row, index) => (
+        <SortFieldRow
+          key={row.id}
+          field={row.field}
+          desc={row.desc}
+          position={index + 1}
+          count={rows.length}
+          evaluators={evaluators}
+          disabled={disabled}
+          onFieldChange={(field) => updateRow(row.id, { field })}
+          onDescChange={(desc) => updateRow(row.id, { desc })}
+          onMove={moveRow}
+          onRemove={() => updateRows(rows.filter(({ id }) => id !== row.id))}
+        />
+      ))}
+    </KeyValueEditor>
   );
 };
