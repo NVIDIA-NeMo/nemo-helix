@@ -15,7 +15,7 @@ import {
   useRowClick,
 } from '@nemo/common/src/components/DataView/useRowClick';
 import { TableEmptyState } from '@nemo/common/src/components/TableEmptyState';
-import { Flex, Block, Spinner, Stack } from '@nvidia/foundations-react-core';
+import { Flex, Block, Grid, Spinner, Stack } from '@nvidia/foundations-react-core';
 import { type ComponentProps, type ReactNode, type RefObject, useMemo, useState } from 'react';
 
 const PREBUILT_COLUMN_IDS = new Set(['row-selection', 'row-actions', 'row-expansion']);
@@ -270,8 +270,8 @@ export const StudioDataView = <DataType,>({
                 className={`studio-data-view-table flex-1 min-w-0 ${rowClickClassName} ${attributes?.DataViewTableContent?.className ?? ''}`}
               />
               {showCards && (
-                <div
-                  className="flex flex-col flex-1 min-h-0 overflow-auto"
+                <Stack
+                  className="flex-1 min-h-0 overflow-auto"
                   data-testid="studio-data-view-card-scroll-container"
                 >
                   <DataView.CustomContent<DataType>
@@ -280,8 +280,11 @@ export const StudioDataView = <DataType,>({
                     renderErrorState={attributes?.DataViewTableContent?.renderErrorState}
                   >
                     {({ rows }) => (
-                      <div
-                        className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-3 p-density-lg"
+                      <Grid
+                        colMinWidth="min(100%, 280px)"
+                        colBehavior="static"
+                        gap="density-lg"
+                        padding="density-lg"
                         data-testid="studio-data-view-card-grid"
                         onClick={rowClickHandler}
                         onAuxClick={rowAuxClickHandler}
@@ -291,10 +294,10 @@ export const StudioDataView = <DataType,>({
                         {rows
                           .filter((row) => row.depth === 0)
                           .map((row) => (
-                            <div
+                            <Grid
                               key={row.id}
                               data-card-index={row.index}
-                              className={`relative grid min-w-0 rounded ${onRowClick ? 'cursor-pointer' : ''}`}
+                              className={`relative min-w-0 rounded ${onRowClick ? 'cursor-pointer' : ''}`}
                             >
                               {onRowClick && (
                                 <RowKeyboardTarget
@@ -303,12 +306,12 @@ export const StudioDataView = <DataType,>({
                                 />
                               )}
                               {renderCard ? renderCard(row) : <StudioDataViewCard row={row} />}
-                            </div>
+                            </Grid>
                           ))}
-                      </div>
+                      </Grid>
                     )}
                   </DataView.CustomContent>
-                </div>
+                </Stack>
               )}
               <StudioDataViewPagination isEmpty={isEmpty} {...attributes?.DataViewPagination} />
             </div>
