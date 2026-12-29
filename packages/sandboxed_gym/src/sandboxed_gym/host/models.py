@@ -264,6 +264,17 @@ class SandboxConfig(BaseModel):
     rollout_chunk_size: int = Field(default=DEFAULT_ROLLOUT_CHUNK_SIZE, gt=0)
     rollout_max_in_flight: int = Field(default=DEFAULT_ROLLOUT_MAX_IN_FLIGHT, gt=0)
     rollout_max_attempts: int = Field(default=DEFAULT_ROLLOUT_MAX_ATTEMPTS, ge=1)
+    rollout_admission_window_s: float | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Seconds from the start of a batch during which new rollouts may be sent. Rollouts already running "
+            "when it ends continue, and those never sent are returned as skipped. Setting it also keeps completed "
+            "results when a reply is lost, and reuses a slot only once its reply shows the slot is free. Requires "
+            "rollout_chunk_size=1 and rollout_max_attempts=1. Unset, rollouts have no start cutoff and one failed "
+            "chunk fails the batch."
+        ),
+    )
     rollout_retry_backoff_s: float = Field(default=DEFAULT_ROLLOUT_RETRY_BACKOFF_S, ge=0)
     # How a chunk reaches the host. "sync" holds one request open per chunk until its results return.
     # "async" submits the chunk under a request id and asks for its results in short requests, so a dropped
