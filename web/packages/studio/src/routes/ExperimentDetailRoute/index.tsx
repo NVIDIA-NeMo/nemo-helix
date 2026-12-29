@@ -15,11 +15,9 @@ import {
 } from '@studio/components/charts/ExperimentTrendChart/visibility';
 import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { ExperimentDataView } from '@studio/components/dataViews/ExperimentDataView';
+import { experimentSettingsMutationKey } from '@studio/components/evaluation/experimentSettings';
 import { ExperimentDeleteButton } from '@studio/components/ExperimentDeleteButton';
-import {
-  ExperimentEditModal,
-  experimentSettingsMutationKey,
-} from '@studio/components/ExperimentEditModal';
+import { ExperimentEditModal } from '@studio/components/ExperimentEditModal';
 import { OriginatingInsightLink } from '@studio/components/OriginatingInsightLink';
 import { OPTIMIZER_ENABLED } from '@studio/constants/environment';
 import { ROUTE_PARAMS } from '@studio/constants/routes';
@@ -90,7 +88,7 @@ export const ExperimentDetailRoute: FC = () => {
   const toggleCompare = () => setCompareVisible(!compareVisible);
 
   // Same gates as the buttons: Edit needs the experiment, the view toggles render with its evaluations.
-  const showsEvaluations = !!group && !error;
+  const showsEvaluations = !!group;
   usePageCommands([
     {
       id: 'experiment.edit',
@@ -166,7 +164,7 @@ export const ExperimentDetailRoute: FC = () => {
             </Flex>
           }
         />
-        {error ? (
+        {error && !group ? (
           <ErrorMessage message="Failed to load experiment." />
         ) : (
           <>

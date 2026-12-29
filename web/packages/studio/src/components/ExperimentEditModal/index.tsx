@@ -7,13 +7,13 @@ import { useListEvaluations } from '@nemo/sdk/generated/platform/evaluations';
 import {
   getGetExperimentQueryKey,
   getListExperimentsQueryKey,
-  getUpdateExperimentMutationKey,
   useUpdateExperiment,
   type UpdateExperimentMutationError,
 } from '@nemo/sdk/generated/platform/experiments';
 import type {
   ExperimentResponse,
   ExperimentResponsesPage,
+  ExperimentUpdateRequest,
 } from '@nemo/sdk/generated/platform/schema';
 import { FormField, Stack, TextInput } from '@nvidia/foundations-react-core';
 import { trendVisibilityStorageKey } from '@studio/components/charts/ExperimentTrendChart/visibility';
@@ -21,20 +21,17 @@ import {
   EXPERIMENT_SETTINGS_NAMES,
   type ExperimentSettingsValues,
   experimentSettingsFrom,
+  experimentSettingsMutationKey,
   experimentSettingsPayload,
 } from '@studio/components/evaluation/experimentSettings';
 import { ExperimentSettingsFields } from '@studio/components/evaluation/ExperimentSettingsFields';
 import { useLocalStorage } from '@studio/util/hooks/useLocalStorage';
-import { useQueryClient } from '@tanstack/react-query';
+import { useIsMutating, useQueryClient } from '@tanstack/react-query';
 import { AxiosError } from 'axios';
-import { type FC, type FormEvent, useEffect, useMemo, useRef } from 'react';
+import { type FC, type FormEvent, useMemo } from 'react';
 import { useForm } from 'react-hook-form';
 
-// eslint-disable-next-line react-refresh/only-export-components -- Shared with the detail route's pending guard.
-export const experimentSettingsMutationKey = (workspace: string, name: string) =>
-  [...getUpdateExperimentMutationKey(), workspace, name] as const;
-
-const editableFields = [
+const EDITABLE_FIELDS = [
   'type',
   'description',
   'default_sort',
@@ -42,15 +39,49 @@ const editableFields = [
   'show_evaluations_over_time',
 ] as const satisfies readonly (keyof ExperimentResponse)[];
 
-type EditableField = (typeof editableFields)[number];
+type EditableField = (typeof EDITABLE_FIELDS)[number];
+
+function planSettingsEdit(
+  row: ExperimentResponse,
+  data: Pick<ExperimentUpdateRequest, EditableField>
+) {
+  const fields = EDITABLE_FIELDS.filter((key) => data[key] !== undefined && row[key] !== data[key]);
+  if (!fields.length) {
+    return;
+  }
+
+  const next = { ...row };
+  for (const key of fields) {
+    Object.assign(next, { [key]: data[key] });
+  }
+
+  const restore = (current: ExperimentResponse) => {
+    // Do not overwrite a field that another cache update has already changed.
+    let restored = current;
+    const restoreField = <K extends EditableField>(key: K) => {
+      if (current[key] === next[key]) {
+        if (restored === current) {
+          restored = { ...current };
+        }
+        restored[key] = row[key];
+      }
+    };
+    fields.forEach(restoreField);
+    return restored;
+  };
+  return { next, restore };
+}
 
 export interface ExperimentEditModalProps extends Pick<FormModalProps, 'open' | 'onClose'> {
   workspace: string;
   group: ExperimentResponse;
 }
 
-export const ExperimentEditModal: FC<ExperimentEditModalProps> = ({
-  open,
+export const ExperimentEditModal: FC<ExperimentEditModalProps> = ({ open, ...props }) =>
+  open ? <ExperimentEditForm key={props.group.id} {...props} /> : null;
+
+// Each open session starts with the cached settings and keeps its draft through cache changes.
+const ExperimentEditForm: FC<Omit<ExperimentEditModalProps, 'open'>> = ({
   onClose,
   workspace,
   group,
@@ -58,26 +89,15 @@ export const ExperimentEditModal: FC<ExperimentEditModalProps> = ({
   const toast = useToast();
   const queryClient = useQueryClient();
 
-  const { control, handleSubmit, reset } = useForm<ExperimentSettingsValues>({
+  const { control, handleSubmit } = useForm<ExperimentSettingsValues>({
     defaultValues: experimentSettingsFrom(group),
   });
 
-  // A cache update or rollback must not erase the open form's values before a retry.
-  const formTarget = useRef<string | undefined>(undefined);
-  useEffect(() => {
-    const target = open ? group.id : undefined;
-    if (target && target !== formTarget.current) {
-      reset(experimentSettingsFrom(group));
-    }
-    formTarget.current = target;
-  }, [open, group, reset]);
-
-  // Offer the group's discovered evaluators as first-class sort fields (only fetched while open).
-  const { data: experimentsPage } = useListEvaluations(
-    workspace,
-    { filter: { experiment_id: group.id }, page_size: 100 },
-    { query: { enabled: open && !!group.id } }
-  );
+  // Offer the group's discovered evaluators as first-class sort fields.
+  const { data: experimentsPage } = useListEvaluations(workspace, {
+    filter: { experiment_id: group.id },
+    page_size: 100,
+  });
   const evaluatorOptions = useMemo(
     () =>
       [
@@ -97,12 +117,15 @@ export const ExperimentEditModal: FC<ExperimentEditModalProps> = ({
 
   const listQueries = { queryKey: getListExperimentsQueryKey(workspace) };
   const detailQuery = { queryKey: getGetExperimentQueryKey(workspace, group.name), exact: true };
-  const { mutateAsync: updateExperiment, isPending } = useUpdateExperiment<
+  const mutationKey = experimentSettingsMutationKey(workspace, group.name);
+  const mutationFilter = { mutationKey, exact: true };
+  const isPending = useIsMutating(mutationFilter) > 0;
+  const { mutateAsync: updateExperiment } = useUpdateExperiment<
     UpdateExperimentMutationError,
     (() => void)[]
   >({
     mutation: {
-      mutationKey: experimentSettingsMutationKey(workspace, group.name),
+      mutationKey,
       onMutate: async ({ data }) => {
         await Promise.all([
           queryClient.cancelQueries(listQueries),
@@ -113,36 +136,6 @@ export const ExperimentEditModal: FC<ExperimentEditModalProps> = ({
         const matches = (row: ExperimentResponse) =>
           row.workspace === workspace && row.name === group.name && row.id === group.id;
 
-        const edit = (row: ExperimentResponse) => {
-          const fields = editableFields.filter(
-            (key) => (data[key] !== undefined || key === 'description') && row[key] !== data[key]
-          );
-          if (!fields.length) {
-            return;
-          }
-
-          const next = { ...row };
-          for (const key of fields) {
-            Object.assign(next, { [key]: data[key] });
-          }
-
-          const restore = (current: ExperimentResponse) => {
-            // Do not overwrite a field that another cache update has already changed.
-            let restored = current;
-            const restoreField = <K extends EditableField>(key: K) => {
-              if (current[key] === next[key]) {
-                if (restored === current) {
-                  restored = { ...current };
-                }
-                restored[key] = row[key];
-              }
-            };
-            fields.forEach(restoreField);
-            return restored;
-          };
-          return { next, restore };
-        };
-
         for (const [queryKey, page] of queryClient.getQueriesData<ExperimentResponsesPage>(
           listQueries
         )) {
@@ -151,7 +144,7 @@ export const ExperimentEditModal: FC<ExperimentEditModalProps> = ({
           }
           const index = page.data.findIndex(matches);
           const row = page.data[index];
-          const change = row && edit(row);
+          const change = row && planSettingsEdit(row, data);
           if (!change) {
             continue;
           }
@@ -175,7 +168,7 @@ export const ExperimentEditModal: FC<ExperimentEditModalProps> = ({
         }
 
         const detail = queryClient.getQueryData<ExperimentResponse>(detailQuery.queryKey);
-        const change = detail && matches(detail) && edit(detail);
+        const change = detail && matches(detail) && planSettingsEdit(detail, data);
         if (change) {
           queryClient.setQueryData(detailQuery.queryKey, change.next);
           undo.push(() => {
@@ -190,16 +183,17 @@ export const ExperimentEditModal: FC<ExperimentEditModalProps> = ({
       onError: (_error, _variables, undo) => {
         undo?.forEach((restore) => restore());
       },
-      onSettled: async () => {
-        await Promise.all([
-          queryClient.invalidateQueries(listQueries),
-          queryClient.invalidateQueries(detailQuery),
-        ]);
+      onSettled: () => {
+        void queryClient.invalidateQueries(listQueries);
+        void queryClient.invalidateQueries(detailQuery);
       },
     },
   });
 
   const submit = async (values: ExperimentSettingsValues) => {
+    if (queryClient.isMutating(mutationFilter)) {
+      return;
+    }
     try {
       await updateExperiment({
         workspace,
@@ -207,12 +201,8 @@ export const ExperimentEditModal: FC<ExperimentEditModalProps> = ({
         data: {
           // Name is immutable for a group; send it unchanged so the update isn't treated as a rename.
           name: group.name,
-          // The endpoint replaces the whole group, so resend the producer-owned fields this
-          // form doesn't edit; omitting them clears the group's summary and insight link.
-          insight_id: group.insight_id,
-          summary: group.summary,
-          metadata: group.metadata,
           ...experimentSettingsPayload(values),
+          description: values.description,
         },
       });
       if (values.showEvaluationsOverTime !== (group.show_evaluations_over_time ?? false)) {
@@ -245,7 +235,7 @@ export const ExperimentEditModal: FC<ExperimentEditModalProps> = ({
       loading={isPending}
       onSubmit={onSubmit}
       onClose={onClose}
-      open={open}
+      open
       className="w-[800px] min-h-[400px]"
     >
       <Stack gap="density-2xl" className="w-full">
