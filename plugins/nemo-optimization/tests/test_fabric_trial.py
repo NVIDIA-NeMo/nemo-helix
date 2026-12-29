@@ -292,7 +292,7 @@ def test_build_agent_eval_tasks_resolves_judge_completion_limit(
     assert isinstance(metric, TunableRagEvaluatorMetric)
     assert metric.inference is not None
     assert metric.inference.model_dump(exclude_none=True) == expected
-    # The metric adds its own default when no limit is set, so check the request it would send.
+    # Check the request too, so the metric's own default can't add a second limit.
     request = metric._build_request("q?", "a", "a")
     limits = {key: request[key] for key in ("max_tokens", "max_completion_tokens") if key in request}
     assert limits == {key: value for key, value in expected.items() if key != "top_p"}
