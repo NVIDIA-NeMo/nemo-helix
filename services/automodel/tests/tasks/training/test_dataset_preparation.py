@@ -60,12 +60,34 @@ def test_prepare_dataset_accepts_stage1_artifacts(tmp_path: Path) -> None:
     assert prepared.train_samples + prepared.validation_samples == 20
 
 
-def test_discover_keeps_json_when_no_jsonl_present(tmp_path: Path) -> None:
-    _write_jsonl(tmp_path / "train.json", _retrieval_rows(3))
+def test_prepare_dataset_reads_json_arrays(tmp_path: Path) -> None:
+    rows = _retrieval_rows(4)
+    (tmp_path / "train.json").write_text(json.dumps(rows[:2], indent=2), encoding="utf-8")
+    _write_jsonl(tmp_path / "train_more.jsonl", rows[2:3])
+    (tmp_path / "validation.json").write_text(json.dumps(rows[3]) + "\n", encoding="utf-8")  # JSON Lines
 
-    train_files, _ = discover_dataset_files(tmp_path)
+    prepared = prepare_dataset(tmp_path, output_dir=tmp_path / "merged")
 
-    assert [f.name for f in train_files] == ["train.json"]
+    assert (prepared.train_samples, prepared.validation_samples) == (3, 1)
+    assert [json.loads(line) for line in prepared.train_file.read_text().splitlines()] == rows[:3]
+
+    (tmp_path / "train.json").write_text(json.dumps([1]), encoding="utf-8")
+    with pytest.raises(ValueError, match="must be a JSON array of objects"):
+        prepare_dataset(tmp_path, output_dir=tmp_path / "merged")
+
+
+def test_prepare_dataset_splits_merged_training_files_in_place(tmp_path: Path) -> None:
+    rows = _retrieval_rows(10)
+    _write_jsonl(tmp_path / "train_a.jsonl", rows[:5])
+    _write_jsonl(tmp_path / "train_b.jsonl", rows[5:])
+
+    prepared = prepare_dataset(tmp_path, output_dir=tmp_path / "merged")
+
+    train = [json.loads(line) for line in prepared.train_file.read_text().splitlines()]
+    val = [json.loads(line) for line in prepared.validation_file.read_text().splitlines()]
+    assert (len(train), len(val)) == (prepared.train_samples, prepared.validation_samples) == (9, 1)
+    assert sorted(train + val, key=lambda r: r["query"]) == sorted(rows, key=lambda r: r["query"])
+    assert not (tmp_path / "merged" / "train.jsonl.tmp").exists()
 
 
 def test_discover_requires_a_training_file(tmp_path: Path) -> None:
@@ -81,7 +103,7 @@ def test_discover_requires_a_training_file(tmp_path: Path) -> None:
         (["train.jsonl", "validation.jsonl"], (["train.jsonl"], ["validation.jsonl"])),
         (["/training/a.jsonl", "/val/b.jsonl", "README.md"], (["training/a.jsonl"], ["val/b.jsonl"])),
         (["data.jsonl"], (["data.jsonl"], [])),
-        (["train.json", "training.jsonl"], (["training.jsonl"], [])),
+        (["train.json", "training.jsonl"], (["train.json", "training.jsonl"], [])),
         (["nested/deep/train.jsonl", "train.jsonl"], (["train.jsonl"], [])),
         (["train_part-0.jsonl", "dev.jsonl", "eval.jsonl", "test.jsonl"], (["train_part-0.jsonl"], ["dev.jsonl"])),
         (["data.jsonl", "data.json", "nested/rows.jsonl"], (["data.jsonl"], [])),
