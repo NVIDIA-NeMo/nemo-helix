@@ -333,6 +333,16 @@ def test_resource_requests_beyond_the_cap_are_refused(client, resources):
     assert response.json()["code"] == "quota_exceeded"
 
 
+def test_a_cpu_request_below_one_millicore_is_refused(client, backend):
+    # It would round down to a zero limit, which every cap allows.
+    def create(cpu):
+        return client.post("/episodes", json={"image": APPROVED_IMAGE, "resources": {"cpu": cpu}})
+
+    assert create(0.0009).status_code == 422
+    assert backend.specs == []
+    assert create(0.001).status_code == 201
+
+
 def test_gpu_requests_are_refused_by_default(client, backend):
     # max_gpu defaults to 0: episode graders are CPU work unless a deployment says otherwise.
     assert client.post("/episodes", json={"image": APPROVED_IMAGE, "resources": {"gpu": 1}}).status_code == 400
