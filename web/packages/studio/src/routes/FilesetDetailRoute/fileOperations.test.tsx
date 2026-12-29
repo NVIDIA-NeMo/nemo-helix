@@ -7,6 +7,10 @@ import {
   getFilesListFilesetFilesQueryKey,
   useFilesDownloadFile,
 } from '@nemo/sdk/generated/platform/files';
+import type {
+  FilesetFileOutput,
+  ListFilesetFilesResponse,
+} from '@nemo/sdk/generated/platform/schema';
 import { queryClient } from '@studio/api/queryClient';
 import { ROUTES } from '@studio/constants/routes';
 import { dataset } from '@studio/mocks/datasets';
@@ -34,7 +38,7 @@ const fileUrl = (path: string) =>
   );
 const conflict = 'File is protected by a retention policy';
 
-function holdDelete() {
+function holdResponse() {
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
@@ -44,7 +48,7 @@ function holdDelete() {
 }
 
 function mockDelete(succeeds: boolean, target = selected, other = unrelated) {
-  const deletion = holdDelete();
+  const deletion = holdResponse();
   let files = [target, other];
   server.use(
     http.get(mockApiUrl(getFilesListFilesetFilesQueryKey, DEFAULT_WORKSPACE, dataset.name), () =>
@@ -103,6 +107,13 @@ async function deleteFromRow(user: ReturnType<typeof userEvent.setup>, path: str
   await user.click(within(row).getByTestId('quick-actions-menu-trigger'));
   await user.click(within(row).getByRole('menuitem', { name: 'Delete' }));
   await confirmDelete(user, path);
+}
+
+async function submitUpload(user: ReturnType<typeof userEvent.setup>, files: File[]) {
+  await user.click(screen.getByRole('button', { name: 'Upload File' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Upload files' });
+  await user.upload(within(dialog).getByLabelText('Upload files'), files);
+  await user.click(within(dialog).getByRole('button', { name: 'Upload' }));
 }
 
 describe('FilesetDetailRoute file deletion', () => {
@@ -165,8 +176,8 @@ describe('FilesetDetailRoute file deletion', () => {
   });
 
   it('does not reveal a second pending delete when the first delete refetches the list', async () => {
-    const firstDelete = holdDelete();
-    const secondDelete = holdDelete();
+    const firstDelete = holdResponse();
+    const secondDelete = holdResponse();
     const refetched = { ...selected, path: 'server-added.zip' };
     let files = [selected, unrelated];
     server.use(
@@ -228,13 +239,10 @@ describe('FilesetDetailRoute file deletion', () => {
       await deleteFromRow(user, selected.path);
       await waitFor(() => expect(deletion.started).toHaveBeenCalledOnce());
 
-      await user.click(screen.getByRole('button', { name: 'Upload File' }));
-      const dialog = await screen.findByRole('dialog', { name: 'Upload files' });
-      await user.upload(within(dialog).getByLabelText('Upload files'), [
+      await submitUpload(user, [
         new File(['replacement'], selected.path),
         new File(['independent upload'], newFile.path),
       ]);
-      await user.click(within(dialog).getByRole('button', { name: 'Upload' }));
 
       await waitFor(() => expect(uploadNewFile).toHaveBeenCalledOnce());
       await waitFor(() =>
@@ -311,6 +319,109 @@ describe('FilesetDetailRoute file deletion', () => {
     } finally {
       unmount();
       deletion.release();
+      queryClient.clear();
+    }
+  });
+});
+
+describe('FilesetDetailRoute file uploads', () => {
+  const listUrl = mockApiUrl(getFilesListFilesetFilesQueryKey, DEFAULT_WORKSPACE, dataset.name);
+
+  it('filters pending uploads by search and reconciles successful and rejected files', async () => {
+    const success: FilesetFileOutput = { ...selected, path: 'keep-upload.zip' };
+    const failure: FilesetFileOutput = { ...unrelated, path: 'failed-upload.zip' };
+    const fromServer: FilesetFileOutput = { ...unrelated, path: 'server-added.zip' };
+    const successfulPut = holdResponse();
+    const failedPut = holdResponse();
+    let files = [selected, unrelated];
+    server.use(
+      http.get(listUrl, () => HttpResponse.json<ListFilesetFilesResponse>({ data: files })),
+      http.put(fileUrl(success.path), async () => {
+        successfulPut.started();
+        await successfulPut.gate;
+        files = [...files, success, fromServer];
+        return HttpResponse.json<FilesetFileOutput>(success);
+      }),
+      http.put(fileUrl(failure.path), async () => {
+        failedPut.started();
+        await failedPut.gate;
+        return HttpResponse.json({ detail: 'Rejected upload' }, { status: 409 });
+      })
+    );
+    const { unmount } = renderFiles();
+    const user = userEvent.setup();
+    try {
+      await screen.findByText(selected.path);
+      await submitUpload(user, [
+        new File(['successful file'], success.path),
+        new File(['rejected file'], failure.path),
+      ]);
+      await waitFor(() => {
+        expect(successfulPut.started).toHaveBeenCalledOnce();
+        expect(failedPut.started).toHaveBeenCalledOnce();
+      });
+      const successLabel = `Select path ${success.path}`;
+      const failureLabel = `Select path ${failure.path}`;
+      expect(await screen.findByRole('checkbox', { name: successLabel })).toBeVisible();
+      expect(screen.getByRole('checkbox', { name: failureLabel })).toBeVisible();
+
+      const search = screen.getByPlaceholderText('Search');
+      await user.type(search, 'keep-upload');
+      expect(await screen.findByRole('checkbox', { name: successLabel })).toBeVisible();
+      await waitFor(() =>
+        expect(screen.queryByRole('checkbox', { name: failureLabel })).not.toBeInTheDocument()
+      );
+
+      await user.clear(search);
+      expect(await screen.findByRole('checkbox', { name: failureLabel })).toBeVisible();
+      successfulPut.release();
+      failedPut.release();
+
+      expect(await screen.findByText(fromServer.path)).toBeVisible();
+      expect(screen.getByRole('checkbox', { name: successLabel })).toBeVisible();
+      expect(screen.queryByRole('checkbox', { name: failureLabel })).not.toBeInTheDocument();
+      expect(await screen.findByTestId('mock-toast-error')).toBeVisible();
+    } finally {
+      unmount();
+      successfulPut.release();
+      failedPut.release();
+      queryClient.clear();
+    }
+  });
+
+  it('keeps one overwrite row and does not open its preview while the upload is pending', async () => {
+    const overwrite = holdResponse();
+    server.use(
+      http.get(listUrl, () =>
+        HttpResponse.json<ListFilesetFilesResponse>({ data: [selected, unrelated] })
+      ),
+      http.put(fileUrl(selected.path), async () => {
+        overwrite.started();
+        await overwrite.gate;
+        return HttpResponse.json<FilesetFileOutput>(selected);
+      })
+    );
+    const { router, unmount } = renderFiles();
+    const user = userEvent.setup();
+    try {
+      await screen.findByText(selected.path);
+      await submitUpload(user, [new File(['replacement'], selected.path)]);
+      await user.click(await screen.findByRole('button', { name: 'Replace' }));
+      await waitFor(() => expect(overwrite.started).toHaveBeenCalledOnce());
+
+      expect(
+        screen.getAllByRole('checkbox', { name: `Select path ${selected.path}` })
+      ).toHaveLength(1);
+      const row = screen.getByRole('row', { name: /Select path archive\.zip/ });
+      await user.click(within(row).getByText(selected.path));
+      expect(new URLSearchParams(router.state.location.search).has('file')).toBe(false);
+      expect(screen.queryByTestId('fileset-files-tab-preview')).not.toBeInTheDocument();
+
+      overwrite.release();
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    } finally {
+      unmount();
+      overwrite.release();
       queryClient.clear();
     }
   });
