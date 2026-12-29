@@ -1247,17 +1247,37 @@ async def test_inline_reasoning_in_text_parts_can_be_rejected(text: str, finish_
 _IMAGE_PART = {"type": "image_url", "image_url": {"url": "https://image.test/a.png"}}
 
 
+def _text_part(text: str) -> dict[str, Any]:
+    return {"type": "text", "text": text}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("text", "stored"),
+    ("content", "stored"),
     [
-        ("Paris", [_IMAGE_PART, {"type": "text", "text": "Paris"}]),
-        ("<think>thought</think>Paris", [{"type": "text", "text": "Paris"}, _IMAGE_PART]),
+        pytest.param([_IMAGE_PART, _text_part("Paris")], [_IMAGE_PART, _text_part("Paris")], id="no-reasoning"),
+        pytest.param(
+            [_IMAGE_PART, _text_part("<think>thought</think>Paris")],
+            [_IMAGE_PART, _text_part("Paris")],
+            id="image-first",
+        ),
+        pytest.param(
+            [_text_part("<think>thought</think>Par"), _IMAGE_PART, _text_part("is"), _IMAGE_PART],
+            [_text_part("Par"), _IMAGE_PART, _text_part("is"), _IMAGE_PART],
+            id="interleaved",
+        ),
+        pytest.param(
+            [_text_part("<think>thought</th"), _IMAGE_PART, _text_part("ink>Paris")],
+            [_IMAGE_PART, _text_part("Paris")],
+            id="split-end-token",
+        ),
     ],
 )
-async def test_removing_inline_reasoning_keeps_other_parts(text: str, stored: list[dict[str, Any]]) -> None:
+async def test_removing_inline_reasoning_keeps_other_parts(
+    content: list[dict[str, Any]], stored: list[dict[str, Any]]
+) -> None:
     result, metric = await _run_live_message(
-        {"content": [_IMAGE_PART, {"type": "text", "text": text}]},
+        {"content": content},
         reasoning=ReasoningParams(end_token="</think>"),
         allow_reasoning_fallback=False,
     )

@@ -670,7 +670,7 @@ class _KeepResponse(inference.PostprocessResponse):
 class _TransformTextParts(inference.PostprocessResponse):
     """Move inline reasoning out of text parts, as ``TransformReasoningOutput`` does for string content.
 
-    Content that holds only text parts becomes a string. Other parts, such as images, are kept.
+    Content that holds only text parts becomes a string. Otherwise every part keeps its place.
     """
 
     def __init__(self, end_token: str) -> None:
@@ -687,20 +687,21 @@ class _TransformTextParts(inference.PostprocessResponse):
         content = message.get("content") if isinstance(message, dict) else None
         if not isinstance(message, dict) or not isinstance(content, list):
             return choice
-        other_parts = [part for part in content if not _is_text_part(part)]
-        if len(other_parts) == len(content):
+        text_parts = [part for part in content if _is_text_part(part)]
+        if not text_parts:
             return choice
         text = _joined_text_parts(content)
         # The transform edits the message in place, so give it a copy.
         message = {**message, "content": text}
         choice_with_text = {**choice, "message": message}
         self._transform.postprocess({"choices": [choice_with_text]})
-        if not other_parts:
+        if len(text_parts) == len(content):
             return choice_with_text
         answer = message["content"]
         if answer == text:
             return choice
-        message["content"] = [*([{"type": "text", "text": answer}] if answer else []), *other_parts]
+        # The answer is the end of the joined text. Reasoning can span parts, so remove it across them.
+        message["content"] = _without_leading_text(content, len(text) - len(answer))
         return choice_with_text
 
 
@@ -743,6 +744,20 @@ def _is_text_part(part: Any) -> bool:
 def _joined_text_parts(content: Any) -> str:
     """Join the ``text`` parts of list content. Other part types can hold reasoning, so skip them."""
     return "".join(part["text"] for part in content if _is_text_part(part)) if isinstance(content, list) else ""
+
+
+def _without_leading_text(content: list[Any], length: int) -> list[Any]:
+    """Remove the first ``length`` characters of text from list content, and text parts left empty."""
+    kept = []
+    for part in content:
+        if _is_text_part(part):
+            text = part["text"]
+            part = {**part, "text": text[length:]}
+            length = max(0, length - len(text))
+            if not part["text"]:
+                continue
+        kept.append(part)
+    return kept
 
 
 def _reject_reasoning_output(sample: Mapping[str, Any]) -> None:
