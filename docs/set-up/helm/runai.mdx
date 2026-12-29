@@ -36,6 +36,7 @@ platformConfig:
           k8s_executor: runai # the deployments_plugin executor that serves model deployments
           default_executor: runai
           server_fs_group: false # required for vLLM and NIM: Run:ai rejects fsGroup, see "Unsupported settings"
+          server_workload_identity: false # Run:ai rejects workload identity, see below
 ```
 
 `k8s_executor` names an entry of `deployments.executors`. It stays `local-k8s` unless you set it to `runai`,
@@ -56,9 +57,13 @@ written, the deployment shows as pending with the renewal error in its status me
 succeeds. It fails only if that pending state lasts longer than `pending_timeout_seconds`
 (`platformConfig.models.controller.backends.deployments_plugin.pending_timeout_seconds`, default 7200).
 
-With platform authentication enabled, the auth proxy sidecar and workload identity that the platform adds to other
-executors are not applied to Run:ai workloads, which have no platform identity of their own; callers are
-authenticated by `authorization_type`.
+With platform authentication enabled, the auth proxy sidecar and workload identity that the platform adds to every
+deployment config are not applied to Run:ai workloads, which have no platform identity of their own; callers are
+authenticated by `authorization_type`. Only what the platform adds is dropped. A deployment config that itself
+requests a workload identity is rejected like any other unsupported setting. Model deployments request one when
+the platform exchanges workload tokens, so set
+`platformConfig.models.controller.backends.deployments_plugin.server_workload_identity: false` (the weights puller
+keeps its own).
 
 ## Credentials
 
