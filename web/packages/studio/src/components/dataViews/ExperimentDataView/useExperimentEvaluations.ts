@@ -325,9 +325,17 @@ export function useExperimentEvaluations({
     const unpinnedNames = movedToUnpinned.length
       ? new Set(displayedUnpinned.map((row) => row.name))
       : undefined;
+    // The server already orders its pinned bucket. Sort only when adding local pins, preserving
+    // the order of ties within each list.
+    const orderedPinned = newestPinned.length
+      ? [...newestPinned.reverse(), ...displayedPinned].sort(
+          (a, b) =>
+            (b.pinned_at ? Date.parse(b.pinned_at) : -Infinity) -
+            (a.pinned_at ? Date.parse(a.pinned_at) : -Infinity)
+        )
+      : displayedPinned;
     return [
-      ...newestPinned.reverse(),
-      ...displayedPinned,
+      ...orderedPinned,
       ...displayedUnpinned,
       ...movedToUnpinned.filter((row) => !unpinnedNames?.has(row.name)),
     ];
