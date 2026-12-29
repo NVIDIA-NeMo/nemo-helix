@@ -36,31 +36,37 @@ function holdResponse() {
 
 function renderEvaluations() {
   return renderHook(
-    () =>
+    ({ page }) =>
       useExperimentEvaluations({
         workspace: DEFAULT_WORKSPACE,
         experimentId,
         filter: undefined,
         search: '',
-        page: 1,
+        page,
         pageSize: 20,
       }),
-    { wrapper: TestProviders }
+    { wrapper: TestProviders, initialProps: { page: 1 } }
   );
 }
 
-function mockLists(read: (isPinned: boolean) => EvaluationResponsesPage) {
+function mockLists(
+  read: (
+    isPinned: boolean,
+    page: number
+  ) => EvaluationResponsesPage | Promise<EvaluationResponsesPage>
+) {
   server.use(
-    http.get(listUrl, ({ request }) => {
-      const isPinned = new URL(request.url).searchParams.get('filter[is_pinned]') === 'true';
-      return HttpResponse.json(read(isPinned));
+    http.get(listUrl, async ({ request }) => {
+      const { searchParams } = new URL(request.url);
+      const isPinned = searchParams.get('filter[is_pinned]') === 'true';
+      return HttpResponse.json(await read(isPinned, Number(searchParams.get('page'))));
     })
   );
 }
 
 describe('useExperimentEvaluations optimistic pinning', () => {
   it.each(['pin', 'unpin'] as const)(
-    'moves a row once while %s is pending and then adopts the refetched row',
+    'keeps a row visible through %s and staggered refetches, then adopts the refetched row',
     async (action) => {
       const initiallyPinned = action === 'unpin';
       const before = initiallyPinned ? { ...target, pinned_at: pinned.pinned_at } : target;
@@ -68,16 +74,22 @@ describe('useExperimentEvaluations optimistic pinning', () => {
       const authoritative = { ...saved, dataset_name: 'server-dataset' };
       let committed = false;
       const mutation = holdResponse();
-      mockLists((isPinned) => {
+      const destination = holdResponse();
+      const sourceNeighbor = initiallyPinned ? pinned : first;
+      const refreshedNeighbor = { ...sourceNeighbor, dataset_name: 'refreshed-source' };
+      mockLists(async (isPinned) => {
+        if (committed && isPinned !== initiallyPinned) {
+          destination.started();
+          await destination.gate;
+        }
         const current = committed ? authoritative : before;
+        const otherPinned = committed && initiallyPinned ? refreshedNeighbor : pinned;
+        const otherUnpinned = committed && !initiallyPinned ? refreshedNeighbor : first;
+        if (isPinned) {
+          return { data: current.pinned_at != null ? [current, otherPinned] : [otherPinned] };
+        }
         return {
-          data: isPinned
-            ? current.pinned_at != null
-              ? [current, pinned]
-              : [pinned]
-            : current.pinned_at != null
-              ? [first, last]
-              : [first, current, last],
+          data: current.pinned_at != null ? [otherUnpinned, last] : [otherUnpinned, current, last],
         };
       });
       const mutate = initiallyPinned ? http.delete : http.post;
@@ -101,7 +113,10 @@ describe('useExperimentEvaluations optimistic pinning', () => {
           )
         );
 
-        const row = result.current.rows.find(({ name }) => name === target.name)!;
+        const row = result.current.rows.find(({ name }) => name === target.name);
+        if (!row) {
+          throw new Error(`Missing evaluation ${target.name}`);
+        }
         act(() => result.current.togglePin(row));
         await waitFor(() => expect(mutation.started).toHaveBeenCalledOnce());
 
@@ -118,6 +133,15 @@ describe('useExperimentEvaluations optimistic pinning', () => {
         ).toBe(!initiallyPinned);
 
         mutation.release();
+        await waitFor(() => expect(destination.started).toHaveBeenCalled());
+        await waitFor(() =>
+          expect(
+            result.current.rows.find(({ name }) => name === sourceNeighbor.name)
+          ).toMatchObject(refreshedNeighbor)
+        );
+        expect(rowNames().filter((name) => name === target.name)).toEqual([target.name]);
+
+        destination.release();
         await waitFor(() => {
           expect(result.current.rows.find(({ name }) => name === target.name)).toMatchObject(
             authoritative
@@ -131,9 +155,43 @@ describe('useExperimentEvaluations optimistic pinning', () => {
       } finally {
         unmount();
         mutation.release();
+        destination.release();
       }
     }
   );
+
+  it('does not add a pending unpin to a different page', async () => {
+    const before = { ...target, pinned_at: pinned.pinned_at };
+    const mutation = holdResponse();
+    mockLists((isPinned, page) => ({
+      data: isPinned ? [before, pinned] : page === 1 ? [first] : [last],
+    }));
+    server.use(
+      http.delete(pinUrl, async () => {
+        mutation.started();
+        await mutation.gate;
+        return HttpResponse.json({ ...target, pinned_at: null });
+      })
+    );
+
+    const { result, rerender, unmount } = renderEvaluations();
+    const rowNames = () => result.current.rows.map(({ name }) => name);
+    try {
+      await waitFor(() => expect(rowNames()).toEqual([target.name, pinned.name, first.name]));
+
+      act(() => result.current.togglePin(result.current.rows[0]));
+      await waitFor(() => expect(mutation.started).toHaveBeenCalledOnce());
+      expect(rowNames()[0]).toBe(pinned.name);
+
+      rerender({ page: 2 });
+      expect(rowNames()).not.toContain(target.name);
+      await waitFor(() => expect(rowNames()).toContain(last.name));
+      expect(rowNames()).toEqual([pinned.name, last.name]);
+    } finally {
+      unmount();
+      mutation.release();
+    }
+  });
 
   it('restores a rejected pin to its original position and shows an error', async () => {
     const mutation = holdResponse();
