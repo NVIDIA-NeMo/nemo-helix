@@ -90,9 +90,18 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "NeMo-RL checkout, submodules included, at the commit NEMO_RL_REF pins in "
-            "docker-bake.hcl. The whole agent closure is derived from it: nemo-gym from the "
-            "Gym submodule, ray and openai from its uv.lock. Without it the package needs "
-            "sandbox egress to start."
+            "docker-bake.hcl. nemo-gym is built from its Gym submodule, the Gym the sandbox "
+            "image runs. Without it or --gym-root the package needs sandbox egress to start."
+        ),
+    )
+    parser.add_argument(
+        "--host-lock-root",
+        type=Path,
+        default=None,
+        help=(
+            "The Gym host image's lock project (pyproject.toml and uv.lock), docker/locks/nhx-gym-host "
+            "at the commit the platform runs. The closure resolves to its versions and uv limits, which "
+            "the sandbox installs it under. Defaults to the copy this CLI ships."
         ),
     )
     parser.add_argument(
@@ -113,13 +122,13 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--ray-version",
         default=None,
-        help="Override the ray pin from --nemo-rl-root's uv.lock. Gym appends "
+        help="Override the ray pin from the Gym host lock. Gym appends "
         "'ray[default]==<this>' to every per-server venv install.",
     )
     parser.add_argument(
         "--openai-version",
         default=None,
-        help="Override the openai pin from --nemo-rl-root's uv.lock. Appended the same way.",
+        help="Override the openai pin from the Gym host lock. Appended the same way.",
     )
     parser.add_argument(
         "--validate-only",
@@ -186,6 +195,7 @@ def main(argv: list[str] | None = None) -> int:
         wheels_dir=args.wheels_dir.resolve() if args.wheels_dir else None,
         nemo_rl_root=args.nemo_rl_root.resolve() if args.nemo_rl_root else None,
         gym_root=args.gym_root.resolve() if args.gym_root else None,
+        host_lock_root=args.host_lock_root.resolve() if args.host_lock_root else None,
         nemo_gym_version=args.nemo_gym_version,
         ray_version=args.ray_version,
         openai_version=args.openai_version,

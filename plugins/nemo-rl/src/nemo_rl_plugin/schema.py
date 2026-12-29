@@ -23,6 +23,7 @@ from nemo_helix_plugin.integrations import IntegrationsSpec
 from nhx.rl.schemas import (
     DPOTraining,
     GRPOTraining,
+    GymEnvironmentImage,
     LoRAParams,
     OutputResponse,
     ParallelismParams,
@@ -37,6 +38,7 @@ __all__ = [
     "DPOTraining",
     "DeploymentParams",
     "GRPOTraining",
+    "GymEnvironmentImage",
     "LoRAParams",
     "OutputRequest",
     "OutputResponse",
@@ -74,7 +76,14 @@ class RlJobInput(RlSchema):
     )
     environment: str | None = Field(
         default=None,
-        description="Environment fileset reference (required when training.type is grpo).",
+        description=("Environment fileset reference. A GRPO job sets this or environment_image, not both."),
+    )
+    environment_image: GymEnvironmentImage | None = Field(
+        default=None,
+        description=(
+            "GRPO environment built into a container image, in place of an environment fileset: an image "
+            "pinned by digest that the platform operator approved, or one the platform's image builder built."
+        ),
     )
     training: TrainingMethod = Field(description="Training method and hyperparameters (DPO or GRPO).")
     integrations: IntegrationsSpec | None = None

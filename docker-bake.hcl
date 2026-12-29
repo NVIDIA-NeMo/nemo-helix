@@ -141,7 +141,7 @@ variable "NEMO_RL_REPO" {
 # RL pins Gym as a git submodule (-> soluwalana/Gym over https), so Gym rides in with the RL git ADD
 # - no separate Gym pin needed.
 variable "NEMO_RL_REF" {
-  default = "a302cf6df854f69e9eeb770a21942a32e09d4f3c" # soluwalana/RL nhx/rl-20261110
+  default = "2b7825b8045e0edf50500debada4de24fddd20a7" # soluwalana/RL nhx/rl-20261221
 }
 variable "RL_BASE_CONTEXT" {
   default = ""
@@ -572,7 +572,7 @@ target "nhx-rl-base-builder" {
   platforms  = get_platforms()
 }
 
-# GPU DPO + GRPO training image (also the Gym environment runtime): base + platform glue.
+# GPU DPO + GRPO training image: base + platform glue. GRPO's Gym sandbox runs nhx-gym-host.
 # Bootstraps Ray at runtime.
 target "nhx-rl-training" {
   target     = "runtime"

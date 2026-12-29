@@ -65,9 +65,10 @@ _TARGET_PLATFORM_TAG_RE = re.compile(r"^(any|linux_x86_64|manylinux[0-9_.]*_x86_
 # Gym rebuilds each per-server venv from empty and installs the agent before the environment,
 # so an offline package has to carry the agent side too. Values mirror scripts/grpo-examples/
 # gym_to_env_package.py, which already does this for wheels-v1.
-SETUPTOOLS_PKG_RESOURCES_CEILING = "81"  # 81 dropped pkg_resources, which Gym's hydra 1.3 imports
-HYDRA_CORE_SPEC = ">=1.3,<1.4"
-OMEGACONF_SPEC = ">=2.2,<2.4"
+SETUPTOOLS_PKG_RESOURCES_CEILING = "81"  # 81 dropped pkg_resources
+# The Gym host lock's range: Gym requires hydra-core>=1.4.0rc3 and omegaconf>=2.4.1rc2.
+HYDRA_CORE_SPEC = ">=1.4.0rc3,<1.5"
+OMEGACONF_SPEC = ">=2.4.1rc2,<2.5"
 # Resolved for every package: pip is what `uv venv --seed` installs, setuptools/setuptools-scm are
 # Gym's build-system.requires for building the agent from the image's source tree.
 GYM_VENV_REQUIREMENTS = (
@@ -100,14 +101,17 @@ class ConvertEnvironmentSpec:
     verifiers_spec: str = DEFAULT_VERIFIERS_SPEC
     extra_wheels: tuple[str, ...] = ()
     wheels_dir: Path | None = None  # pre-vendored *.whl; required non-empty if set
-    # The agent side of the closure. Gym pins each venv to the versions the training image has
+    # The agent side of the closure. Gym pins each venv to the versions the sandbox image has
     # installed, and nemo-gym is not on an index, so these cannot be inferred from the hub id.
     # A NeMo-RL checkout at the commit docker-bake.hcl pins (NEMO_RL_REF), submodules included.
-    # Everything the agent closure needs is in there, so nothing has to be looked up by hand.
+    # Only its Gym submodule is used, the Gym the sandbox image runs.
     nemo_rl_root: Path | None = None
     gym_root: Path | None = None  # defaults to nemo_rl_root's Gym submodule; built, not downloaded
     nemo_gym_version: str | None = None  # fail unless gym_root builds exactly this
-    ray_version: str | None = None  # defaults to the nemo_rl_root lock pin
+    # The Gym host image's lock project (pyproject.toml and uv.lock): the versions and uv limits
+    # the host installs the wheelhouse under. Defaults to the copy this package ships.
+    host_lock_root: Path | None = None
+    ray_version: str | None = None  # defaults to the host lock pin
     openai_version: str | None = None
 
 
@@ -119,29 +123,30 @@ def _run_build_step(cmd: list[str]) -> None:
     run(cmd, check=True, stdout=sys.stderr)
 
 
-def rl_dependency_policy(nemo_rl_root: Path) -> tuple[list[str], list[str]]:
+#: The Gym host image's lock project, as docker/locks/nhx-gym-host holds it. A test keeps the copy equal.
+GYM_HOST_LOCK_ROOT = Path(__file__).with_name("gym_host_lock")
+
+
+def host_dependency_policy(lock_root: Path) -> tuple[list[str], list[str]]:
     """Read the uv limits the Gym host applies when it installs the wheelhouse.
 
-    The host starts in the NeMo-RL tree, so ``uv pip install`` honors that checkout's
-    ``[tool.uv]`` override-dependencies and constraint-dependencies. A closure resolved
-    without them installs versions the host then rejects.
+    The host's venv is resolved under its lock project's ``[tool.uv]`` override-dependencies and
+    constraint-dependencies. A closure resolved without them installs versions the host does not have.
     """
-    pyproject = nemo_rl_root / "pyproject.toml"
+    pyproject = lock_root / "pyproject.toml"
     if not pyproject.is_file():
         raise ValueError(
-            f"--nemo-rl-root has no pyproject.toml: {nemo_rl_root}. "
-            "Point it at the NeMo-RL checkout NEMO_RL_REF pins. The training image is built "
-            "from that commit, and the Gym host installs this wheelhouse under its uv policy."
+            f"{lock_root} has no pyproject.toml. Point --host-lock-root at the Gym host's lock project, "
+            "docker/locks/nhx-gym-host at the commit the platform runs."
         )
     uv_config = tomllib.loads(pyproject.read_text(encoding="utf-8")).get("tool", {}).get("uv", {})
-    missing = [key for key in ("override-dependencies", "constraint-dependencies") if not uv_config.get(key)]
-    if missing:
+    if not uv_config.get("constraint-dependencies"):
         raise ValueError(
-            f"{pyproject} has no [tool.uv] {', '.join(missing)}. Those tables are what the Gym "
-            "host applies during the offline install."
+            f"{pyproject} has no [tool.uv] constraint-dependencies. That table is what the Gym "
+            "host's venv was resolved under."
         )
     return (
-        _keep_pkg_resources_setuptools(_requirement_strings(uv_config["override-dependencies"])),
+        _keep_pkg_resources_setuptools(_requirement_strings(uv_config.get("override-dependencies") or [])),
         _requirement_strings(uv_config["constraint-dependencies"]),
     )
 
@@ -178,16 +183,16 @@ def _keep_pkg_resources_setuptools(overrides: list[str]) -> list[str]:
     return clamped
 
 
-def locked_package_versions(rl_root: Path) -> dict[str, str]:
+def locked_package_versions(lock_root: Path) -> dict[str, str]:
     """Every version ``uv.lock`` resolved for the image.
 
     A library locked once is pinned to that version. A library locked more than once uses
     the version recorded on the nemo-gym dependency edge. Packages the lock does not give
     a single version for are left out, so the constraint file stays solvable.
     """
-    lock = rl_root / "uv.lock"
+    lock = lock_root / "uv.lock"
     if not lock.is_file():
-        raise ValueError(f"{rl_root} has no uv.lock; expected a NeMo-RL checkout")
+        raise ValueError(f"{lock_root} has no uv.lock; expected the Gym host's lock project")
     packages = tomllib.loads(lock.read_text(encoding="utf-8")).get("package", [])
     nemo_gym = next((pkg for pkg in packages if pkg.get("name") == "nemo-gym"), None)
     if nemo_gym is None:
@@ -218,7 +223,7 @@ def locked_package_versions(rl_root: Path) -> dict[str, str]:
     return pins
 
 
-def environment_lock_versions(rl_root: Path, requirements: list[str]) -> dict[str, str]:
+def environment_lock_versions(lock_root: Path, requirements: list[str]) -> dict[str, str]:
     """Keep image pins only for dependencies of the environment being packaged.
 
     Gym builds isolated server venvs, not the entire NeMo-RL environment. In
@@ -226,7 +231,7 @@ def environment_lock_versions(rl_root: Path, requirements: list[str]) -> dict[st
     environment that does not request them (e2b and prime-sandboxes use different
     connectrpc releases). Explicit RL uv policy still applies separately.
     """
-    packages = tomllib.loads((rl_root / "uv.lock").read_text(encoding="utf-8")).get("package", [])
+    packages = tomllib.loads((lock_root / "uv.lock").read_text(encoding="utf-8")).get("package", [])
     by_name: dict[str, list[dict[str, Any]]] = {}
     for package in packages:
         by_name.setdefault(canonicalize_name(package["name"]), []).append(package)
@@ -250,7 +255,7 @@ def environment_lock_versions(rl_root: Path, requirements: list[str]) -> dict[st
                 for dependency in dependencies
             )
 
-    return {name: version for name, version in locked_package_versions(rl_root).items() if name in needed}
+    return {name: version for name, version in locked_package_versions(lock_root).items() if name in needed}
 
 
 def lock_requirement_lines(
@@ -304,19 +309,19 @@ def _compile_pinned_requirements(
     packages: list[str],
     *,
     extra_index_url: str | None = None,
-    nemo_rl_root: Path | None = None,
+    lock_root: Path | None = None,
 ) -> Path:
     """Pin ``packages`` before download so ``pip download --no-deps`` cannot vendor duplicates."""
     work_dir.mkdir(parents=True, exist_ok=True)
     requirement_lines = list(packages)
-    if nemo_rl_root is not None:
-        pins = locked_package_versions(nemo_rl_root)
+    if lock_root is not None:
+        pins = locked_package_versions(lock_root)
         requirement_lines = [align_requirement_to_lock(line, pins) for line in requirement_lines]
     requirements_in = work_dir / "requirements.in"
     requirements_in.write_text("\n".join(requirement_lines) + "\n", encoding="utf-8")
     pinned = work_dir / "requirements.txt"
-    # --no-config ignores this repo's [tool.uv]. The Gym host applies the NeMo-RL
-    # checkout's override-dependencies and constraint-dependencies, passed explicitly.
+    # --no-config ignores this repo's [tool.uv]. The Gym host's lock project limits apply instead,
+    # passed explicitly.
     cmd = [
         "uv",
         "pip",
@@ -331,11 +336,9 @@ def _compile_pinned_requirements(
         "--python-version",
         TARGET_PYTHON_VERSION,
     ]
-    if nemo_rl_root is not None:
-        overrides, constraints = rl_dependency_policy(nemo_rl_root)
-        constraints.extend(
-            lock_requirement_lines(environment_lock_versions(nemo_rl_root, requirement_lines), overrides)
-        )
+    if lock_root is not None:
+        overrides, constraints = host_dependency_policy(lock_root)
+        constraints.extend(lock_requirement_lines(environment_lock_versions(lock_root, requirement_lines), overrides))
         override = work_dir / "override.txt"
         constraint = work_dir / "constraint.txt"
         override.write_text("\n".join(overrides) + "\n", encoding="utf-8")
@@ -481,14 +484,37 @@ def assert_wheels_target_platform(wheels_dir: Path) -> None:
 GYM_SUBMODULE_PATH = "3rdparty/Gym-workspace/Gym"
 
 
-def _lock_pin(nemo_rl_root: Path, distribution: str) -> str | None:
-    """Version Gym stamps into every server venv, from the image lock."""
-    return locked_package_versions(nemo_rl_root).get(distribution)
+def _host_lock_root(spec: ConvertEnvironmentSpec) -> Path:
+    return spec.host_lock_root or GYM_HOST_LOCK_ROOT
+
+
+def _lock_pin(lock_root: Path, distribution: str) -> str | None:
+    """Version Gym stamps into every server venv, from the Gym host's lock."""
+    return locked_package_versions(lock_root).get(distribution)
+
+
+def _host_pinned_version(flag: str, explicit: str | None, pinned: str | None) -> str | None:
+    """The host lock's version, or an explicit one where the lock pins none.
+
+    The sandbox installs every server venv with the host's version, so a package built for another
+    one cannot install offline.
+    """
+    if explicit and pinned and explicit != pinned:
+        raise ValueError(
+            f"{flag} {explicit} differs from the Gym host's {pinned}. The sandbox installs every server "
+            f"venv with {pinned}, so the package could not start offline. Drop {flag}, or pass "
+            "--host-lock-root for the image you target."
+        )
+    return explicit or pinned
 
 
 def _resolve_image_pins(spec: ConvertEnvironmentSpec) -> tuple[Path | None, str | None, str | None]:
-    """Fill gym_root/ray/openai from ``nemo_rl_root``, leaving explicit values untouched."""
-    gym_root, ray_version, openai_version = spec.gym_root, spec.ray_version, spec.openai_version
+    """Fill gym_root from ``nemo_rl_root`` and ray/openai from the host lock, leaving explicit values untouched."""
+    gym_root = spec.gym_root
+    ray_version = _host_pinned_version("--ray-version", spec.ray_version, _lock_pin(_host_lock_root(spec), "ray"))
+    openai_version = _host_pinned_version(
+        "--openai-version", spec.openai_version, _lock_pin(_host_lock_root(spec), "openai")
+    )
     if spec.nemo_rl_root is None:
         return gym_root, ray_version, openai_version
 
@@ -500,8 +526,6 @@ def _resolve_image_pins(spec: ConvertEnvironmentSpec) -> tuple[Path | None, str 
                 "or pass --gym-root explicitly."
             )
         gym_root = candidate
-    ray_version = ray_version or _lock_pin(spec.nemo_rl_root, "ray")
-    openai_version = openai_version or _lock_pin(spec.nemo_rl_root, "openai")
     return gym_root, ray_version, openai_version
 
 
@@ -614,10 +638,10 @@ def _agent_closure_requirements(spec: ConvertEnvironmentSpec, *, work_dir: Path)
     ]
     if incomplete:
         logger.warning(
-            "Building without %s. Gym pins each per-server venv to the versions the training "
+            "Building without %s. Gym pins each per-server venv to the versions the sandbox "
             "image runs, so without them the package needs sandbox egress to start. Pass "
-            "--nemo-rl-root pointing at a NeMo-RL checkout (with submodules) at the commit "
-            "NEMO_RL_REF pins, and all of them are derived from it.",
+            "--nemo-rl-root at the commit NEMO_RL_REF pins (with submodules) for the Gym tree; "
+            "ray and openai come from the Gym host lock (--host-lock-root).",
             ", ".join(incomplete),
         )
     return requirements
@@ -640,7 +664,7 @@ def _vendor_missing_agent_wheels(wheels_dir: Path, spec: ConvertEnvironmentSpec,
     # No extra index: these come from PyPI, and uv gives --extra-index-url priority for
     # every package it resolves.
     requirements = _agent_closure_requirements(spec, work_dir=work_dir)
-    pinned = _compile_pinned_requirements(work_dir / "agent", requirements, nemo_rl_root=spec.nemo_rl_root)
+    pinned = _compile_pinned_requirements(work_dir / "agent", requirements, lock_root=_host_lock_root(spec))
     _run_pip_download(wheels_dir, requirements_file=pinned)
     # omegaconf's antlr4-python3-runtime publishes no wheel, so the closure is incomplete
     # until the source artifacts are built -- same as the download path.
@@ -681,7 +705,7 @@ def download_hub_wheels(
         *_agent_closure_requirements(spec, work_dir=work_dir),
     ]
     pinned = _compile_pinned_requirements(
-        work_dir, packages, extra_index_url=PRIME_HUB_SIMPLE_INDEX, nemo_rl_root=spec.nemo_rl_root
+        work_dir, packages, extra_index_url=PRIME_HUB_SIMPLE_INDEX, lock_root=_host_lock_root(spec)
     )
     _run_pip_download(wheels_dir, requirements_file=pinned, extra_index_url=PRIME_HUB_SIMPLE_INDEX)
     _build_downloaded_sdists(wheels_dir)

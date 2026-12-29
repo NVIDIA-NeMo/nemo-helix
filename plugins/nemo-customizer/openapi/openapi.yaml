@@ -5973,6 +5973,48 @@ components:
       - value: 1.0e-05
         when:
           finetuning_type: lora_merged
+    RlGymEnvironmentImage:
+      properties:
+        image:
+          title: Image
+          description: Image pinned by digest (registry/repo@sha256:<64 hex>), built
+            FROM the nhx-gym-host image of this release with the environment's servers
+            under /opt/gym-environment and their venvs prefetched. The platform operator
+            approves it in platformConfig.rl.gym_environment_images. Set this or container_image;
+            for a container_image, submit sets it to the image the builder recorded.
+          examples:
+          - nvcr.io/my-org/math-env@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          type: string
+          pattern: '@sha256:[0-9a-f]{64}$'
+        container_image:
+          title: Container Image
+          description: 'The same image built by the platform''s image builder: its
+            ContainerImage name, ''name'' or ''workspace/name''. Submit pins image
+            to the digest the builder recorded, and the image needs no operator approval.
+            Set this or image.'
+          examples:
+          - math-env-1
+          type: string
+          pattern: ^([^/]+/)?[^/]+$
+        config_paths:
+          items:
+            type: string
+          type: array
+          minItems: 1
+          title: Config Paths
+          description: Gym config YAMLs to load, relative to /opt/gym-environment
+            or to Gym's built-ins. Include the policy model server's config, such
+            as responses_api_models/vllm_model/configs/vllm_model_for_training.yaml.
+          examples:
+          - - responses_api_models/vllm_model/configs/vllm_model_for_training.yaml
+            - resources_servers/math_with_judge/configs/math_with_judge.yaml
+      additionalProperties: false
+      type: object
+      required:
+      - config_paths
+      title: RlGymEnvironmentImage
+      description: A NeMo Gym environment built into a container image, which the
+        job's Gym sandbox runs.
     RlJobInput:
       properties:
         name:
@@ -5993,9 +6035,15 @@ components:
             except in a sandboxed GRPO run, which skips validation.'
         environment:
           title: Environment
-          description: Environment fileset reference (required when training.type
-            is grpo).
+          description: Environment fileset reference. A GRPO job sets this or environment_image,
+            not both.
           type: string
+        environment_image:
+          allOf:
+          - $ref: '#/components/schemas/RlGymEnvironmentImage'
+          description: 'GRPO environment built into a container image, in place of
+            an environment fileset: an image pinned by digest that the platform operator
+            approved, or one the platform''s image builder built.'
         training:
           oneOf:
           - $ref: '#/components/schemas/RlDPOTraining'
@@ -6051,7 +6099,14 @@ components:
           description: Dataset fileset reference ('name' or 'workspace/name').
         environment:
           title: Environment
+          description: Environment fileset reference. A GRPO job sets this or environment_image,
+            not both.
           type: string
+        environment_image:
+          allOf:
+          - $ref: '#/components/schemas/RlGymEnvironmentImage'
+          description: GRPO environment built into a container image, in place of
+            an environment fileset.
         training:
           oneOf:
           - $ref: '#/components/schemas/RlDPOTraining'

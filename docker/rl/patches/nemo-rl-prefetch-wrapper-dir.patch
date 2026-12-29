@@ -1,21 +1,32 @@
 diff --git a/nemo_rl/utils/prefetch_venvs.py b/nemo_rl/utils/prefetch_venvs.py
+index d2f884d0..c75855e9 100755
 --- a/nemo_rl/utils/prefetch_venvs.py
 +++ b/nemo_rl/utils/prefetch_venvs.py
-@@ -153,3 +153,3 @@
+@@ -151,7 +151,7 @@ def create_frozen_environment_symlinks(venv_configs):
+                 continue
+ 
      # Create wrapper scripts
 -    wrapper_dir = Path("/usr/local/bin")
 +    wrapper_dir = Path("/opt/nemo_rl_venv/bin")
      created_wrappers = []
+ 
+     for class_name, python_path in sorted(wrapper_mappings.items()):
 diff --git a/nemo_rl/utils/venvs.py b/nemo_rl/utils/venvs.py
+index 7818034a..418bbf65 100644
 --- a/nemo_rl/utils/venvs.py
 +++ b/nemo_rl/utils/venvs.py
-@@ -145,8 +145,9 @@ def create_local_venv(
+@@ -159,15 +159,16 @@ def create_local_venv(
+     # Command doesn't matter, since `uv` syncs the environment no matter the command.
+     exec_cmd.extend(["echo", f"Finished creating venv {venv_path}"])
+ 
 -    # Run uv sync first to ensure build requirements are set (for --no-build-isolation packages).
 -    # --inexact: this base-set sync must not prune extras out of a venv that was
 -    # pre-materialized in the image; pruning and re-adding hardlinked packages would copy
 -    # them up into the image's final layer.
 -    subprocess.run(
--        ["uv", "sync", "--inexact", "--directory", git_root], env=env, check=True
+-        ["uv", "sync", uv_lock_flag(), "--inexact", "--directory", git_root],
+-        env=env,
+-        check=True,
 -    )
 +    if not os.environ.get("NRL_PREFETCH_SKIP_INITIAL_SYNC"):
 +        # Run uv sync first to ensure build requirements are set (for --no-build-isolation packages).
@@ -23,6 +34,10 @@ diff --git a/nemo_rl/utils/venvs.py b/nemo_rl/utils/venvs.py
 +        # pre-materialized in the image; pruning and re-adding hardlinked packages would copy
 +        # them up into the image's final layer.
 +        subprocess.run(
-+            ["uv", "sync", "--inexact", "--directory", git_root], env=env, check=True
++            ["uv", "sync", uv_lock_flag(), "--inexact", "--directory", git_root],
++            env=env,
++            check=True,
 +        )
      subprocess.run(exec_cmd, env=env, check=True)
+ 
+     # Return the path to the python executable in the virtual environment

@@ -107,6 +107,7 @@ from nhx.rl.images import (
     FILE_IO_TASK_COMMAND,
     MODEL_ENTITY_TASK_COMMAND,
     RL_PYTHON_ENTRYPOINT,
+    get_gym_host_image,
     get_tasks_image,
     get_training_image,
 )
@@ -172,7 +173,8 @@ def _build_download_config(job_spec: RlJobOutput, me: ModelEntity, *, workspace:
         DownloadItem(src=dataset_ref, dest=DEFAULT_DATASET_PATH),
     ]
 
-    if job_spec.training_type == TrainingType.GRPO:
+    # An environment_image job has no environment fileset: the environment is in its sandbox image.
+    if job_spec.training_type == TrainingType.GRPO and job_spec.environment_image is None:
         env_ref = FileSetRef.model_validate(_require_fileset(job_spec.environment, label="Environment"))
         if env_ref.workspace is None:
             env_ref = FileSetRef(workspace=workspace, name=env_ref.name)
@@ -470,7 +472,7 @@ def _build_grpo_training_step_config(
     sandboxed = config.sandboxed_gym_default
     if sandboxed and not platform_config.sandbox_cluster_capable:
         raise HelixJobCompilationError(
-            "GRPO jobs with custom environment filesets require sandboxed Gym (platform default). "
+            "GRPO jobs with custom environments require sandboxed Gym (platform default). "
             "OpenSandbox is not yet available on this cluster (sandbox_cluster_capable=false). "
             "Set sandboxClusterCapable=true (platform.sandbox_cluster_capable) once OpenSandbox "
             "is installed, or NHX_RL_SANDBOXED_GYM_DEFAULT=false for trusted dev smoke tests only."
@@ -485,6 +487,26 @@ def _build_grpo_training_step_config(
             "mount the downloaded environment and dataset. Set NHX_RL_JOB_STORAGE_PVC_CLAIM "
             "to the same claim the Jobs controller mounts for job storage."
         )
+
+    image_environment = job_spec.environment_image
+    if image_environment is not None:
+        if not sandboxed:
+            raise HelixJobCompilationError(
+                "environment_image runs in the Gym sandbox, and this platform runs Gym unsandboxed "
+                "(NHX_RL_SANDBOXED_GYM_DEFAULT=false). Use an environment fileset instead."
+            )
+        if image_environment.image is None:
+            raise HelixJobCompilationError(
+                f"environment_image names container image {image_environment.container_image}, which was not "
+                "resolved to a digest at submit. Submit the job again."
+            )
+        # Submit resolved a container_image from the builder's own record, so the platform built it.
+        if image_environment.container_image is None and image_environment.image not in config.gym_environment_images:
+            raise HelixJobCompilationError(
+                f"environment_image {image_environment.image} is not approved on this platform. "
+                "Ask the platform operator to add it to platformConfig.rl.gym_environment_images, or build it "
+                "with the platform's image builder and name it in environment_image.container_image."
+            )
 
     recorded = traits or CheckpointTraits()
     # GRPO trains a vision-tower checkpoint as a VLM, even on text-only rows, and
@@ -518,11 +540,12 @@ def _build_grpo_training_step_config(
         ),
         dataset=TrainingStepConfig.DatasetConfig(path=DEFAULT_DATASET_PATH),
         gym=TrainingStepConfig.GymConfig(
-            environment_path=DEFAULT_ENVIRONMENT_PATH,
-            sandbox_environment_path=SANDBOX_ENVIRONMENT_PATH if sandboxed else None,
+            environment_path=None if image_environment else DEFAULT_ENVIRONMENT_PATH,
+            sandbox_environment_path=SANDBOX_ENVIRONMENT_PATH if sandboxed and not image_environment else None,
             sandbox_dataset_path=SANDBOX_DATASET_PATH if sandboxed else None,
             sandboxed=sandboxed,
-            gym_runtime_image=config.gym_runtime_image or get_training_image(),
+            gym_runtime_image=image_environment.image if image_environment else get_gym_host_image(),
+            config_paths=list(image_environment.config_paths) if image_environment else None,
             allow_internet=config.sandbox_allow_internet,
             public_dns_allow=config.sandbox_public_dns_allow,
             sandbox_server_protocol=platform_config.sandbox_server_protocol,

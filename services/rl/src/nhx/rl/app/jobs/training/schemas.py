@@ -224,6 +224,9 @@ class TrainingStepConfig(BaseModel):
         sandbox_dataset_path: str | None = None
         sandboxed: bool = True
         gym_runtime_image: str | None = None
+        # Set for an environment built into gym_runtime_image, relative to that image's Gym tree.
+        # A FileSet environment's manifest supplies them instead.
+        config_paths: list[str] | None = None
         allow_internet: bool = False
         public_dns_allow: list[str] = Field(default_factory=list)
         # Scheme the cluster's OpenSandbox server speaks. Operator-scoped like the egress

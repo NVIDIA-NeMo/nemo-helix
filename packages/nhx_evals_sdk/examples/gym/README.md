@@ -17,7 +17,7 @@ See [Migrate to native Gym routing and replies](../../../../docs/evals/agent-eva
 uv venv ~/gym-env --python 3.13.15
 # tiktoken is mcqa's own dependency; each resources_server ships a requirements.txt
 uv pip install --no-config --python ~/gym-env/bin/python \
-  "nemo-gym[ray] @ git+https://github.com/NVIDIA-NeMo/Gym.git@b4c8b03daf3f531ee0e43ab6bcbbd0306c013e25" tiktoken
+  "nemo-gym[ray] @ git+https://github.com/soluwalana/Gym.git@157924d2aba4f552f375933e666f7a7c8250af9b" tiktoken
 export PATH="$HOME/gym-env/bin:$PATH"
 ```
 

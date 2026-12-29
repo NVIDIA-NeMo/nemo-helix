@@ -2,7 +2,9 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-# Sandboxed Gym host runtime for Evaluator agent-evaluation jobs.
+# Sandboxed Gym host runtime for Evaluator agent-evaluation jobs and GRPO training: one Gym, one image, so
+# an environment runs alike in training and in evaluation. The Gym commit is named twice, by
+# docker/locks/nhx-gym-host and by the Gym submodule of NEMO_RL_REF; keep them in step.
 #
 ARG NHX_PYTHON_BASE=nhx-python-base
 ARG NHX_PYTHON_IMAGE=python:3.13.18-slim-trixie
@@ -74,7 +76,9 @@ ENV PATH="/opt/gym-host-venv/bin:$PATH" \
     UV_OVERRIDE=/opt/gym-host-overrides.txt \
     UV_CACHE_DIR=/home/ubuntu/.cache/uv
 RUN mkdir -p "${NEMO_GYM_VENV_DIR}" "${UV_CACHE_DIR}"
-# Both models are named policy_model, so resolve their configurations separately.
+# Both models are named policy_model, so resolve their configurations separately. The last is
+# GRPO's policy model server, which every training job runs: image environments run offline and
+# bring none of their own, so they cannot build that venv at run time.
 RUN set -eu; \
     prefetch() { \
       UV_LINK_MODE=copy gym env prefetch "$@" \
@@ -90,6 +94,7 @@ RUN set -eu; \
       "++codex_agent.responses_api_agents.codex_agent.resources_server.name=mcqa" \
       "++single_agent_turn_legacy.environment_servers.single_agent_turn_legacy.agent_server.name=codex_agent" \
       "++single_agent_turn_legacy.environment_servers.single_agent_turn_legacy.resources_server.name=mcqa"; \
+    prefetch "+config_paths=[responses_api_models/vllm_model/configs/vllm_model_for_training.yaml]"; \
     uv cache clean mlflow ray
 
 # Full MLflow carries gateway server CVEs, while this image only needs Gym's client-side imports.
@@ -166,6 +171,9 @@ from nemo_gym.cli.env import RunHelper
 from nemo_gym.global_config import GlobalConfigDictParserConfig, get_global_config_dict
 from nemo_gym.rollout_collection import RolloutCollectionHelper
 from nemo_gym.server_utils import BaseServerConfig, HEAD_SERVER_KEY_NAME
+# The host starts a loopback Ray head by Gym's own rule for which servers use Ray.
+from nemo_gym.config.global_config import RAY_HEAD_NODE_ADDRESS_KEY_NAME
+from nemo_gym.server_runtime.supervisor.server_supervisor import _configured_servers, _ray_server_names
 from sandboxed_gym.runtime import gym_host_runtime
 if not gym_host_runtime.image_gym_revision():
     raise SystemExit("Missing Gym commit provenance")
@@ -178,7 +186,8 @@ PY
 RUN --network=none set -eu; \
     for component in responses_api_agents/simple_agent responses_api_models/inference_provider \
         resources_servers/mcqa environment_servers/legacy_agent responses_api_agents/codex_agent \
-        responses_api_models/openai_model environment_servers/single_agent_turn_legacy; do \
+        responses_api_models/openai_model environment_servers/single_agent_turn_legacy \
+        responses_api_models/vllm_model; do \
       venv="${NEMO_GYM_VENV_DIR}/${component}/.venv"; \
       test -f "${venv}/bin/activate"; \
       "${venv}/bin/python" -I -c \
@@ -186,8 +195,11 @@ RUN --network=none set -eu; \
         "${component}"; \
     done
 
+# Environment images built FROM this one put their servers under /opt/gym-environment as <kind>/<name>/.
+# Gym searches NEMO_GYM_EXTRA_ROOTS before its built-ins, and the host keeps this root behind a mounted package.
+ENV NEMO_GYM_EXTRA_ROOTS=/opt/gym-environment
 # Create the mount points used by the OpenSandbox provider.
-RUN mkdir -p /job/environment /job/work
+RUN mkdir -p /job/environment /job/work /opt/gym-environment
 WORKDIR /job/work
 
 EXPOSE 8080

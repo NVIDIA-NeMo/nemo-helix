@@ -146,6 +146,21 @@ Notes on these values:
 
 Turning internet on does not open a public address range, and it does not open the cluster. Private, link-local, and metadata addresses stay denied, including the platform database, the Files service, the platform API, and Ray.
 
+## Environment images
+
+The Gym sandbox runs the release's `nhx-gym-host` image, the one evaluations run. A job may instead name an environment image in `environment_image`, which then runs as the sandbox in its place, so approve each one explicitly. List the approved images, pinned by digest, in `platformConfig.rl.gym_environment_images`:
+
+```yaml
+platformConfig:
+  rl:
+    gym_environment_images:
+      - registry.example.com/team/math-env@sha256:<64 hex digits>
+```
+
+The list is empty by default, which approves none. A job naming an image that is not on it, or not pinned by digest, fails at submit. The node pulls the image when the sandbox starts, so it must be in a registry the cluster nodes can pull from.
+
+Images that Builder built (`builder.enabled: true`) need no entry. A job names one by its ContainerImage name in `environment_image.container_image`, and submit pins it to the digest Builder recorded. The nodes must be able to pull from Builder's registry.
+
 ## How the sandbox is isolated
 
 Two boundaries apply. OpenSandbox's egress sidecar is on every Gym sandbox the documented server creates. The per-step NetworkPolicy is ingress to the training pod, and the jobs controller creates it only when both network-policy flags are on.

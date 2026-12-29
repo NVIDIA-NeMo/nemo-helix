@@ -443,7 +443,7 @@ The `rl` backend runs two methods on a Ray cluster, selected by `training.type`.
 
 </Note>
 
-Unlike the other backends, `model`, `dataset`, and (for GRPO) `environment` are plain string references rather than objects:
+Unlike the other backends, `model`, `dataset`, and (for GRPO) `environment` are plain string references rather than objects. A GRPO job can instead set `environment_image`, an object naming a container image with the environment built in; see [Run an environment from a container image](/documentation/customizer-reference/grpo-and-reward-environments#run-an-environment-from-a-container-image).
 
 ```json
 {

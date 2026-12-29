@@ -129,8 +129,8 @@ def test_library_gym_project_copies_the_library_only(tmp_path: Path) -> None:
 def test_required_wheel_versions_accept_supported_hydra_stack(tmp_path: Path) -> None:
     _touch_wheels(
         tmp_path,
-        "hydra_core-1.3.2-py3-none-any.whl",
-        "omegaconf-2.3.0-py3-none-any.whl",
+        "hydra_core-1.4.0rc3-py3-none-any.whl",
+        "omegaconf-2.4.1rc4-py3-none-any.whl",
     )
 
     MODULE.validate_required_wheel_versions(tmp_path)
@@ -145,63 +145,6 @@ def test_required_wheel_versions_reject_backtracked_hydra_stack(tmp_path: Path) 
 
     with pytest.raises(SystemExit, match="hydra-core.*0.11.3.*omegaconf.*1.4.1"):
         MODULE.validate_required_wheel_versions(tmp_path)
-
-
-def test_rl_dependency_policy_reads_uv_tables(tmp_path: Path) -> None:
-    (tmp_path / "pyproject.toml").write_text(
-        """
-[tool.uv]
-override-dependencies = ["fastapi[standard]>=0.133.0,<0.137.0"]
-constraint-dependencies = ["urllib3>=2.7.0"]
-""",
-        encoding="utf-8",
-    )
-
-    overrides, constraints = MODULE.rl_dependency_policy(tmp_path)
-
-    assert overrides == ["fastapi[standard]>=0.133.0,<0.137.0"]
-    assert constraints == ["urllib3>=2.7.0"]
-
-
-def test_setuptools_override_keeps_the_pkg_resources_ceiling(tmp_path: Path) -> None:
-    (tmp_path / "pyproject.toml").write_text(
-        """
-[tool.uv]
-override-dependencies = ["setuptools>=80.10.2"]
-constraint-dependencies = ["urllib3>=2.7.0"]
-""",
-        encoding="utf-8",
-    )
-
-    overrides, _constraints = MODULE.rl_dependency_policy(tmp_path)
-
-    assert overrides == ["setuptools<81,>=80.10.2"]
-
-
-def test_rl_dependency_policy_skips_package_scoped_overrides(tmp_path: Path) -> None:
-    (tmp_path / "pyproject.toml").write_text(
-        """
-[tool.uv]
-override-dependencies = [
-  "setuptools>=80.10.2",
-  { package = { name = "vllm", version = "0.29.0" }, dependencies = ["flashinfer-python==0.6.18.post1"] },
-]
-constraint-dependencies = ["urllib3>=2.7.0"]
-""",
-        encoding="utf-8",
-    )
-
-    overrides, constraints = MODULE.rl_dependency_policy(tmp_path)
-
-    assert overrides == ["setuptools<81,>=80.10.2"]
-    assert constraints == ["urllib3>=2.7.0"]
-
-
-def test_rl_dependency_policy_rejects_a_checkout_without_uv_limits(tmp_path: Path) -> None:
-    (tmp_path / "pyproject.toml").write_text("[tool.uv]\nmanaged = true\n", encoding="utf-8")
-
-    with pytest.raises(SystemExit, match="override-dependencies"):
-        MODULE.rl_dependency_policy(tmp_path)
 
 
 def test_package_info_version_keeps_the_prerelease_suffix(tmp_path: Path) -> None:

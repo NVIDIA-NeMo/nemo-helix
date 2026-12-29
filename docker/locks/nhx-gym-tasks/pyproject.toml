@@ -14,7 +14,7 @@ dependencies = [
 ]
 
 [tool.uv.sources]
-nemo-gym = { git = "https://github.com/NVIDIA-NeMo/Gym.git", rev = "b4c8b03daf3f531ee0e43ab6bcbbd0306c013e25" }
+nemo-gym = { git = "https://github.com/soluwalana/Gym.git", rev = "157924d2aba4f552f375933e666f7a7c8250af9b" }
 
 [tool.uv]
 constraint-dependencies = [

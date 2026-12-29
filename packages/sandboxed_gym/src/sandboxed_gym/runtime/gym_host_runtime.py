@@ -558,6 +558,59 @@ def _allocate_head_server_port(global_config: dict[str, Any]) -> None:
     global_config[HEAD_SERVER_KEY_NAME] = {"host": "0.0.0.0", "port": port}
 
 
+#: Where a Ray head this host starts listens. Loopback only: Ray's ports take no authentication, the
+#: sandbox's routable address would expose them to other pods, and deny-default egress drops Ray's own
+#: traffic to that address.
+RAY_HEAD_HOST = "127.0.0.1"
+
+
+def _free_loopback_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind((RAY_HEAD_HOST, 0))
+        return sock.getsockname()[1]
+
+
+def _gym_ray_server_names(global_config: Any) -> list[str]:
+    """The configured servers that use Ray, by Gym's own rule: each declares ``ray_enabled`` in its entrypoint."""
+    from nemo_gym.server_runtime.supervisor.server_supervisor import _configured_servers, _ray_server_names
+
+    return _ray_server_names(list(_configured_servers(global_config)))
+
+
+def _start_loopback_ray_head(global_config: Any) -> None:
+    """Start a single-node Ray on loopback when a configured server uses Ray, and point Gym at it.
+
+    Gym starts or joins Ray only for servers that declare ``ray_enabled``. A cluster Gym starts itself
+    binds the sandbox's routable address; with ``ray_head_node_address`` set, Gym joins this one instead.
+    Nothing starts when no server uses Ray, or when a launcher such as ``gym_host.sh`` already named a head.
+    """
+    from nemo_gym.config.global_config import RAY_HEAD_NODE_ADDRESS_KEY_NAME
+    from omegaconf import open_dict
+
+    if global_config.get(RAY_HEAD_NODE_ADDRESS_KEY_NAME):
+        return
+    names = _gym_ray_server_names(global_config)
+    if not names:
+        return
+    port = _free_loopback_port()
+    ray = Path(sys.executable).with_name("ray")
+    print(f"gym-host: starting Ray on {RAY_HEAD_HOST}:{port} for {', '.join(names)}", flush=True)
+    subprocess.run(
+        [
+            str(ray) if ray.exists() else "ray",
+            "start",
+            "--head",
+            "--disable-usage-stats",
+            "--include-dashboard=false",
+            f"--node-ip-address={RAY_HEAD_HOST}",
+            f"--port={port}",
+        ],
+        check=True,
+    )
+    with open_dict(global_config):
+        global_config[RAY_HEAD_NODE_ADDRESS_KEY_NAME] = f"{RAY_HEAD_HOST}:{port}"
+
+
 def model_call_capture_dir(work_path: str) -> str:
     """Absolute directory Gym writes this host's model-call captures into. Gym requires it absolute."""
     return os.path.abspath(os.path.join(work_path, MODEL_CALL_CAPTURE_SUBDIR))
@@ -1337,13 +1390,15 @@ def bootstrap_gym_host() -> tuple[Any, Any, Any]:
         skip_load_from_cli=True,
         skip_load_from_dotenv=True,
     )
+    # Gym parses the config once and caches the result for RunHelper, so changes made here reach it.
+    resolved = get_global_config_dict(parser_config)
     if overrides := os.environ.get(HOST_OVERRIDES_ENV_KEY):
-        # Gym generates the Ray pin during parsing and caches the result for RunHelper.
-        # Its explicit uv --overrides replaces UV_OVERRIDE, so include the image pins there too.
+        # Gym generates the Ray pin during parsing. Its explicit uv --overrides replaces UV_OVERRIDE,
+        # so include the image pins there too.
         from nemo_gym.config.global_config import HEAD_SERVER_CONSTRAINTS_KEY_NAME
 
-        resolved = get_global_config_dict(parser_config)
         resolved[HEAD_SERVER_CONSTRAINTS_KEY_NAME].extend(Path(overrides).read_text().splitlines())
+    _start_loopback_ray_head(resolved)
 
     run_helper = RunHelper()
     run_helper.start(parser_config)

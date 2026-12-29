@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 
+from nemo_builder_plugin.client import AsyncBuilderClient
 from nhx.customization_common.contributor.transform import generated_output_name, require_output_fileset_name
 from nhx.customization_common.schemas.values import OutputNameType
 from nhx.customization_common.service.platform_client import (
@@ -23,7 +24,7 @@ from nhx.customization_common.service.platform_client import (
 from nhx.rl.entities.values import TrainingType
 from nhx.rl.schemas import OutputResponse, RlJobOutput
 
-from nemo_rl_plugin.environment import check_environment_package
+from nemo_rl_plugin.environment import check_environment_package, resolve_environment_image
 from nemo_rl_plugin.schema import OutputRequest, RlJobInput
 
 
@@ -49,8 +50,11 @@ async def transform_input_to_output(
     input_spec: RlJobInput,
     workspace: str,
     platform: AsyncCustomizationHelixClients,
+    builder: AsyncBuilderClient | None = None,
 ) -> RlJobOutput:
     """Enrich submitter input into a canonical :class:`RlJobOutput`.
+
+    ``builder`` resolves an ``environment_image.container_image``; a job that names one needs it.
 
     Raises:
         ValueError: When the model entity or dataset fileset cannot be resolved.
@@ -62,11 +66,20 @@ async def transform_input_to_output(
     await check_dataset_access(platform, input_spec.dataset, workspace)
 
     if training_type == TrainingType.GRPO:
-        if not input_spec.environment:
-            raise ValueError("GRPO jobs require an environment fileset reference.")
-        await check_environment_access(platform, input_spec.environment, workspace)
-        await check_environment_package(platform, input_spec.environment, workspace)
+        if bool(input_spec.environment) == (input_spec.environment_image is not None):
+            raise ValueError("GRPO jobs take exactly one of environment (a fileset reference) and environment_image.")
+        if input_spec.environment:
+            await check_environment_access(platform, input_spec.environment, workspace)
+            await check_environment_package(platform, input_spec.environment, workspace)
         await check_gym_dataset_layout(platform, input_spec.dataset, workspace)
+    elif input_spec.environment_image is not None:
+        raise ValueError("environment_image applies only to GRPO jobs.")
+
+    environment_image = input_spec.environment_image
+    if environment_image is not None and environment_image.container_image is not None:
+        if builder is None:
+            raise ValueError("environment_image.container_image needs the platform's image builder.")
+        environment_image = await resolve_environment_image(builder, environment_image, workspace)
 
     model_spec = model_entity.spec
     head_type = getattr(model_spec, "head_type", None) if model_spec else None
@@ -92,6 +105,7 @@ async def transform_input_to_output(
         model=input_spec.model,
         dataset=input_spec.dataset,
         environment=input_spec.environment,
+        environment_image=environment_image,
         training=input_spec.training,
         integrations=input_spec.integrations,
         output=output,

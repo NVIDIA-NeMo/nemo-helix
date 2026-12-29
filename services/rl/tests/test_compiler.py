@@ -35,6 +35,7 @@ from nhx.rl.entities.values import FinetuningType
 from nhx.rl.schemas import (
     DPOTraining,
     GRPOTraining,
+    GymEnvironmentImage,
     OutputResponse,
     ParallelismParams,
     RlJobOutput,
@@ -83,12 +84,14 @@ def _make_job_output(
     integrations: IntegrationsSpec | None = None,
     *,
     environment: str | None = None,
+    environment_image: GymEnvironmentImage | None = None,
 ) -> RlJobOutput:
     training = training or DPOTraining(type="dpo")
     return RlJobOutput(
         model="default/base-model",
         dataset="default/prefs",
         environment=environment,
+        environment_image=environment_image,
         training=training,
         integrations=integrations,
         output=OutputResponse(name="my-dpo", type=OutputNameType.MODEL, fileset="my-dpo-fs"),
@@ -480,12 +483,25 @@ async def test_compiler_rejects_model_without_fileset(
         await platform_job_config_compiler("default", _make_job_output(), platform_clients)
 
 
-def test_grpo_download_includes_environment() -> None:
-    job = _make_job_output(GRPOTraining(type="grpo"), environment="default/my-env")
+IMAGE_ENV = GymEnvironmentImage(
+    image="registry.example.com/envs/math@sha256:" + "a" * 64,
+    config_paths=["resources_servers/math/configs/math.yaml"],
+)
+
+
+@pytest.mark.parametrize(
+    ("environment", "environment_image", "downloads_environment"),
+    [("default/my-env", None, True), (None, IMAGE_ENV, False)],
+    ids=["fileset", "image"],
+)
+def test_grpo_download_includes_environment(
+    environment: str | None, environment_image: GymEnvironmentImage | None, downloads_environment: bool
+) -> None:
+    job = _make_job_output(GRPOTraining(type="grpo"), environment=environment, environment_image=environment_image)
     cfg = _build_download_config(job, _make_model_entity(), workspace="default")
     dests = [item.dest for item in cfg.download]
-    assert "/var/run/scratch/job/environment" in dests
-    assert len(cfg.download) == 3
+    assert ("/var/run/scratch/job/environment" in dests) is downloads_environment
+    assert len(cfg.download) == (3 if downloads_environment else 2)
 
 
 def test_grpo_training_step_copies_recorded_vision_traits(sandbox_capable: None) -> None:
@@ -566,10 +582,61 @@ def test_grpo_training_step_config_sandboxed(sandbox_capable: None) -> None:
     assert sc.gym is not None
     assert sc.gym.sandboxed is True
     assert sc.gym.sandbox_environment_path == "/job/environment"
+    # FileSet environments run on the platform's own Gym host image.
+    assert sc.gym.gym_runtime_image is not None
+    assert "/nhx-gym-host:" in sc.gym.gym_runtime_image
+    assert sc.gym.config_paths is None
     assert sc.training.grpo is not None
     assert sc.training.grpo.num_generations_per_prompt == 8
     assert sc.training.finetuning_type is FinetuningType.ALL_WEIGHTS
     assert sc.training.lora is None
+
+
+BUILT_ENV = IMAGE_ENV.model_copy(update={"container_image": "default/math-env-1"})
+UNRESOLVED_ENV = GymEnvironmentImage(container_image="math-env-1", config_paths=IMAGE_ENV.config_paths)
+
+
+@pytest.mark.parametrize(
+    ("environment_image", "approved", "sandboxed", "error"),
+    [
+        (IMAGE_ENV, [IMAGE_ENV.image], True, None),
+        (IMAGE_ENV, ["registry.example.com/envs/other@sha256:" + "b" * 64], True, "not approved"),
+        (IMAGE_ENV, [IMAGE_ENV.image], False, "runs in the Gym sandbox"),
+        # Submit pinned it from the builder's record: no operator entry needed.
+        (BUILT_ENV, [], True, None),
+        (UNRESOLVED_ENV, [], True, "not resolved"),
+    ],
+    ids=["approved", "unapproved", "unsandboxed", "builder", "builder-unresolved"],
+)
+def test_grpo_environment_image_training_step_config(
+    sandbox_capable: None,
+    monkeypatch: pytest.MonkeyPatch,
+    environment_image: GymEnvironmentImage,
+    approved: list[str],
+    sandboxed: bool,
+    error: str | None,
+) -> None:
+    monkeypatch.setattr("nhx.rl.app.jobs.compiler.config.gym_environment_images", approved, raising=False)
+    monkeypatch.setattr("nhx.rl.app.jobs.compiler.config.sandboxed_gym_default", sandboxed, raising=False)
+    job = _make_job_output(GRPOTraining(type="grpo"), environment_image=environment_image)
+    if error is not None:
+        with pytest.raises(HelixJobCompilationError, match=error):
+            _build_training_step_config(job, trust_remote_code=False)
+        return
+    sc = _build_training_step_config(job, trust_remote_code=False)
+    assert sc.gym is not None
+    assert sc.gym.gym_runtime_image == IMAGE_ENV.image
+    assert sc.gym.config_paths == IMAGE_ENV.config_paths
+    assert sc.gym.environment_path is None
+    assert sc.gym.sandbox_environment_path is None
+
+
+def test_gym_environment_images_must_be_pinned() -> None:
+    from nhx.rl.config import RlConfig
+
+    assert RlConfig(gym_environment_images=[IMAGE_ENV.image]).gym_environment_images == [IMAGE_ENV.image]
+    with pytest.raises(ValueError, match="pinned by digest"):
+        RlConfig(gym_environment_images=["registry.example.com/envs/math:latest"])
 
 
 def test_grpo_lora_training_step_config(sandbox_capable: None) -> None:

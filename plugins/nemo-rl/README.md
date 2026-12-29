@@ -27,7 +27,10 @@ Thin contributor layer only — the heavy compile glue and container tasks live 
 - **DPO is full-weight** (no PEFT).
 - **GRPO** trains against a NeMo Gym environment supplied as an environment FileSet
   using any environment you author, in any of the three packaging formats described
-  in Environments section below.
+  in Environments section below, or as `environment_image`: a container image built
+  `FROM` `nhx-gym-host`, pinned by digest and approved in
+  `NHX_RL_GYM_ENVIRONMENT_IMAGES`, or built by the platform's Builder and named in
+  `environment_image.container_image`, which submit pins to the recorded digest.
 - **GRPO sandboxed mode** defaults from platform config (`sandboxed_gym_default=true`).
   Compile fails closed when OpenSandbox is unavailable (set
   `NHX_PLATFORM_SANDBOX_CLUSTER_CAPABLE=true` once installed) or when
@@ -153,9 +156,10 @@ selects code that already exists in the image rather than shipping it.
 
 `submit` → `RlJobInput` → transform → `RlJobOutput` → compiled `HelixJobSpec`:
 
-1. **download** — model fileset + dataset (+ environment for GRPO) → PVC (CPU, `nhx-customizer-tasks`)
+1. **download** — model fileset + dataset (+ environment fileset for GRPO) → PVC (CPU, `nhx-customizer-tasks`)
 2. **dpo-training** / **grpo-training** — Ray step (GPU, `nhx-rl-training`); single-node `gpu` or
-   multi-node `gpu_distributed` executor, selected by `parallelism.num_nodes`
+   multi-node `gpu_distributed` executor, selected by `parallelism.num_nodes`. GRPO's Gym
+   sandbox runs `nhx-gym-host` (the image evaluations run), or the job's `environment_image`
 3. **upload** — trained checkpoint → output fileset (CPU)
 4. **model-entity** — register the full-weight output `ModelEntity`
 
@@ -169,4 +173,5 @@ selects code that already exists in the image rather than shipping it.
 - **GPU e2e smoke test:** [`scripts/gpu-dpo-smoke/`](../../scripts/gpu-dpo-smoke).
 - **Images:** [`docker/rl/Dockerfile.nhx-rl-base`](../../docker/rl/Dockerfile.nhx-rl-base),
   [`docker/rl/Dockerfile.nhx-rl-training`](../../docker/rl/Dockerfile.nhx-rl-training),
+  [`docker/gym-host/Dockerfile`](../../docker/gym-host/Dockerfile) (`nhx-gym-host`),
   `docker/Dockerfile.nhx-customizer-tasks`.

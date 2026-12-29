@@ -9,12 +9,13 @@ Contract module (M1 story 5) plus M2 story 6a's ``HarborTaskJobSpec`` and pure i
 from datetime import datetime
 
 from nemo_evals.harbor.remote.images import PreparedHarborEnvironment, PreparedImage
-from nemo_evals.harbor.remote.profile import PINNED_IMAGE_REF_PATTERN, ResolvedHarborSandboxPolicy
+from nemo_evals.harbor.remote.profile import ResolvedHarborSandboxPolicy
 from nemo_evals.jobs.agent_spec import AgentEvalSpec
 from nemo_evals.jobs.publication_spec import IntakePublicationSpec, PublicationSpec
 from nemo_evals.taskset_runs.entities import TasksetRunEntity
 from nemo_evals.taskset_runs.identifiers import member_name
 from nemo_evals.taskset_runs.specs import TasksetRunPlan
+from nemo_helix_plugin.jobs.image import PINNED_IMAGE_REF_PATTERN
 from pydantic import BaseModel, ConfigDict, Field
 
 __all__ = [
