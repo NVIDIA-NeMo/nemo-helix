@@ -197,6 +197,9 @@ export const useAssistantChatRuntime = ({
       let finishReason: string | null | undefined;
 
       try {
+        const requestHeaders =
+          typeof extraHeaders === 'function' ? await extraHeaders() : extraHeaders;
+        runController.signal.throwIfAborted();
         const result = await sendModelRequest({
           model,
           workspace,
@@ -205,7 +208,7 @@ export const useAssistantChatRuntime = ({
           promptData,
           reasoning,
           tools,
-          extraHeaders,
+          extraHeaders: requestHeaders,
           signal: runController.signal,
         });
 

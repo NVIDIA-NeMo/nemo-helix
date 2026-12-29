@@ -56,6 +56,8 @@ export interface AssistantChatThreadProps {
   minInputRows?: number;
 }
 
+export type ExtraHeaders = Record<string, string>;
+
 export interface AssistantChatProps {
   /**
    * The model name to route through inference gateway.
@@ -81,8 +83,8 @@ export interface AssistantChatProps {
    * Optional OpenAI-compatible tools for the request.
    */
   tools?: ChatCompletionTool[];
-  /** Extra headers sent with every completion request; memoize it. */
-  extraHeaders?: Record<string, string>;
+  /** Extra headers sent with every completion request, or a function resolving them per send; memoize it. */
+  extraHeaders?: ExtraHeaders | (() => Promise<ExtraHeaders | undefined>);
   /**
    * Display name used in the composer placeholder.
    */

@@ -9,22 +9,24 @@ import { agentsCloseSession, agentsCreateSession } from '@nemo/sdk/generated/age
 import type { AgentDeployment } from '@nemo/sdk/generated/agents/schema/AgentDeployment';
 import type { AgentSession } from '@nemo/sdk/generated/agents/schema/AgentSession';
 import { isAxiosError, isCancel } from 'axios';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 
 const CREATE_RETRY_DELAY_MS = 500;
 const CREATE_TIMEOUT_MS = 10_000;
 
 export interface AgentChatSession {
-  extraHeaders?: Record<string, string>;
-  isPending: boolean;
+  /** Opens the session on first call; resolves without headers when the chat has no session. */
+  getSessionHeaders: () => Promise<Record<string, string> | undefined>;
+  /** Closes the session; the next send opens a new one. */
   resetSession: () => void;
-  /** Recreates the session when `error` says the gateway can't use it; reports whether it did. */
+  /** Resets the session when `error` says the gateway can't use it; reports whether it did. */
   recoverFromError: (error: Error) => boolean;
 }
 
-interface OpenedSession {
-  key: string;
-  session: AgentSession;
+interface SessionHandle {
+  closed: boolean;
+  opening: Promise<AgentSession | undefined>;
+  session?: AgentSession;
 }
 
 const isFabricDeployment = (deployment?: AgentDeployment): boolean =>
@@ -86,84 +88,60 @@ const statusAllowsEndedSession = (error: Error): boolean => {
   return typeof status !== 'number' || status === 404 || status === 409;
 };
 
-/** Opened eagerly; a failed create retries on Reset or remount, since a send can't wait for it. */
+const openSession = (workspace: string, deploymentId: string): SessionHandle => {
+  const handle: SessionHandle = { closed: false, opening: Promise.resolve(undefined) };
+  handle.opening = (async () => {
+    try {
+      handle.session = await createSession(workspace, deploymentId, () => handle.closed);
+      if (handle.closed) {
+        void closeQuietly(workspace, handle.session);
+      }
+      return handle.session;
+    } catch (error) {
+      if (!handle.closed) {
+        reportCreateFailure(error);
+      }
+      return undefined;
+    }
+  })();
+  return handle;
+};
+
+/** Opened by the first send, so a chat nobody uses leaves no session; a failed create retries on Reset. */
 export function useAgentChatSession(
   workspace: string,
   deployment?: AgentDeployment
 ): AgentChatSession {
   const deploymentId = isFabricDeployment(deployment) ? deployment?.id : undefined;
-  const [generation, setGeneration] = useState(0);
-  const key = deploymentId ? `${workspace}/${deploymentId}/${generation}` : undefined;
-  const [opened, setOpened] = useState<OpenedSession>();
-  const [failedKey, setFailedKey] = useState<string>();
+  const handleRef = useRef<SessionHandle | undefined>(undefined);
 
-  useEffect(() => {
-    if (!key || !deploymentId) {
+  const resetSession = useCallback(() => {
+    const handle = handleRef.current;
+    handleRef.current = undefined;
+    if (!handle) {
       return;
     }
+    handle.closed = true;
+    if (handle.session) {
+      void closeQuietly(workspace, handle.session);
+    }
+  }, [workspace]);
 
-    let cancelled = false;
-    let created: AgentSession | undefined;
+  useEffect(() => resetSession, [resetSession, deploymentId]);
 
-    void (async () => {
-      try {
-        const session = await createSession(workspace, deploymentId, () => cancelled);
-        created = session;
-        if (cancelled) {
-          void closeQuietly(workspace, session);
-          return;
-        }
-        setOpened({ key, session });
-      } catch (error) {
-        if (!cancelled) {
-          reportCreateFailure(error);
-          setFailedKey(key);
-        }
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-      setOpened((current) => {
-        if (current?.key === key) {
-          return undefined;
-        }
-        return current;
-      });
-      setFailedKey((current) => {
-        if (current === key) {
-          return undefined;
-        }
-        return current;
-      });
-      if (created) {
-        void closeQuietly(workspace, created);
-      }
-    };
-  }, [key, workspace, deploymentId]);
-
-  const session = key && opened?.key === key ? opened.session : undefined;
-  const isPending = Boolean(key) && !session && failedKey !== key;
-
-  const headerValue = session?.session_uuid || session?.id;
-  const extraHeaders = useMemo(() => {
-    if (!headerValue) {
+  const getSessionHeaders = useCallback(async () => {
+    if (!deploymentId) {
       return undefined;
     }
-    return { [AGENT_SESSION_ID_HEADER]: headerValue };
-  }, [headerValue]);
-
-  const resetSession = useCallback(() => setGeneration((value) => value + 1), []);
-
-  // Gateway rejections name the entity id, not the UUID we send.
-  const currentSessionEntityId = useRef<string | undefined>(undefined);
-  useEffect(() => {
-    currentSessionEntityId.current = session?.id;
-  }, [session?.id]);
+    handleRef.current ??= openSession(workspace, deploymentId);
+    const session = await handleRef.current.opening;
+    const headerValue = session?.session_uuid || session?.id;
+    return headerValue ? { [AGENT_SESSION_ID_HEADER]: headerValue } : undefined;
+  }, [workspace, deploymentId]);
 
   const recoverFromError = useCallback(
     (error: Error) => {
-      const sessionEntityId = currentSessionEntityId.current;
+      const sessionEntityId = handleRef.current?.session?.id;
       if (!sessionEntityId || !statusAllowsEndedSession(error)) {
         return false;
       }
@@ -176,5 +154,5 @@ export function useAgentChatSession(
     [resetSession]
   );
 
-  return { extraHeaders, isPending, resetSession, recoverFromError };
+  return { getSessionHeaders, resetSession, recoverFromError };
 }

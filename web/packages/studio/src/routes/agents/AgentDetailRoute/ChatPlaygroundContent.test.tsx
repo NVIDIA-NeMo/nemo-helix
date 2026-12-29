@@ -8,7 +8,7 @@ import type { AgentDeployment } from '@nemo/sdk/generated/agents/schema/AgentDep
 import { useAgentModelsChatStatus } from '@studio/hooks/useAgentModelsChatStatus';
 import { ChatPlaygroundContent } from '@studio/routes/agents/AgentDetailRoute/ChatPlaygroundContent';
 import { mockAgentSessions } from '@studio/tests/util/mockAgentSessions';
-import { act, renderRoute, screen, waitFor } from '@studio/tests/util/render';
+import { renderRoute, screen, waitFor } from '@studio/tests/util/render';
 import userEvent from '@testing-library/user-event';
 import type { ComponentProps } from 'react';
 import { Link } from 'react-router';
@@ -132,63 +132,48 @@ describe('ChatPlaygroundContent', () => {
     expect(screen.getByRole('textbox', { name: /Task prompt/i })).toBeDisabled();
   });
 
-  it('opens a chat session for a running Fabric deployment only', async () => {
-    vi.useFakeTimers();
+  it('opens a chat session on the first message, not on load', async () => {
+    const user = userEvent.setup({ delay: null });
     const requests = mockAgentSessions();
-
+    mocks.createChatCompletion.mockReturnValue(new Promise(() => {}));
     const { unmount } = renderContent({
-      deployment: fabricDeployment('failed'),
+      deployment: fabricDeployment(),
       hasHealthyDeployments: true,
     });
-    await act(() => vi.advanceTimersByTimeAsync(1_000));
-    expect(agentsCreateSession).not.toHaveBeenCalled();
+    expect(screen.getByRole('textbox', { name: /Task prompt/i })).toBeEnabled();
     unmount();
-    vi.useRealTimers();
-
     renderContent({ deployment: fabricDeployment(), hasHealthyDeployments: true });
-    await waitFor(() => expect(requests.created).toEqual(['deployment-1']));
-  });
-
-  it('disables the composer while the chat session is being opened', () => {
-    mockAgentSessions({ createGate: new Promise<void>(() => {}) });
-
-    renderContent({ deployment: fabricDeployment(), hasHealthyDeployments: true });
-
-    expect(screen.getByRole('textbox', { name: /Task prompt/i })).toBeDisabled();
-  });
-
-  it('opens no chat session while the model is unavailable', async () => {
-    vi.useFakeTimers();
-    mockAgentSessions();
-    vi.mocked(useAgentModelsChatStatus).mockReturnValue({
-      status: 'disabled',
-      reason: 'Provider default/build is ERROR: 401 Unauthorized',
-    });
-
-    renderContent({ deployment: fabricDeployment(), hasHealthyDeployments: true });
-    await act(() => vi.advanceTimersByTimeAsync(1_000));
-
     expect(agentsCreateSession).not.toHaveBeenCalled();
+
+    await sendMessage(user);
+
+    await waitFor(() =>
+      expect(mocks.createChatCompletion).toHaveBeenCalledWith(sessionHeader('uuid-1'))
+    );
+    expect(requests.created).toEqual(['deployment-1']);
   });
 
-  it('enables the composer once a session create that never answers times out', async () => {
-    mockAgentSessions({ createGate: new Promise<void>(() => {}) });
-    const deadline = new AbortController();
-    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
-    renderContent({ deployment: fabricDeployment(), hasHealthyDeployments: true });
-    const prompt = screen.getByRole('textbox', { name: /Task prompt/i });
-    await waitFor(() => expect(agentsCreateSession).toHaveBeenCalledTimes(1));
-    expect(prompt).toBeDisabled();
-
-    act(() => {
-      deadline.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+  it('sends nothing when the user stops while the session is still opening', async () => {
+    const user = userEvent.setup({ delay: null });
+    let release = () => {};
+    const requests = mockAgentSessions({
+      createGate: new Promise<void>((resolve) => {
+        release = resolve;
+      }),
     });
+    renderContent({ deployment: fabricDeployment(), hasHealthyDeployments: true });
+    await sendMessage(user);
+    await waitFor(() => expect(requests.attempts).toHaveLength(1));
 
-    await waitFor(() => expect(prompt).toBeEnabled());
-    expect(screen.getByRole('button', { name: /Reset/i })).toBeEnabled();
+    await user.click(screen.getByRole('button', { name: /Reset/i }));
+    release();
+
+    await waitFor(() => expect(requests.closed).toEqual(['session-1']));
+    expect(mocks.createChatCompletion).not.toHaveBeenCalled();
+    expect(handleGenericError).not.toHaveBeenCalled();
   });
 
-  it('sends the session header and opens a new session when the gateway ends it', async () => {
+  it('drops a session the gateway ended and opens a new one on the next message', async () => {
     const user = userEvent.setup({ delay: null });
     const requests = mockAgentSessions();
     mocks.createChatCompletion.mockRejectedValueOnce(
@@ -198,13 +183,18 @@ describe('ChatPlaygroundContent', () => {
 
     await sendMessage(user);
 
-    expect(mocks.createChatCompletion).toHaveBeenCalledWith(sessionHeader('uuid-1'));
     expect(
       await screen.findByText(/Your chat session ended\. Send your message again/)
     ).toBeInTheDocument();
-    await waitFor(() => expect(requests.created).toHaveLength(2));
-    expect(requests.closed).toEqual(['session-1']);
+    await waitFor(() => expect(requests.closed).toEqual(['session-1']));
+    expect(requests.created).toHaveLength(1);
     expect(handleGenericError).not.toHaveBeenCalled();
+
+    mocks.createChatCompletion.mockReturnValue(new Promise(() => {}));
+    await sendMessage(user);
+    await waitFor(() =>
+      expect(mocks.createChatCompletion).toHaveBeenLastCalledWith(sessionHeader('uuid-2'))
+    );
   });
 
   it('reports a failure that does not end the session and keeps the session', async () => {
@@ -221,16 +211,18 @@ describe('ChatPlaygroundContent', () => {
     expect(requests.closed).toEqual([]);
   });
 
-  it('closes the session and opens a new one on Reset', async () => {
+  it('closes the session on Reset', async () => {
     const user = userEvent.setup({ delay: null });
     const requests = mockAgentSessions();
+    mocks.createChatCompletion.mockRejectedValueOnce(new Error('boom'));
     renderContent({ deployment: fabricDeployment(), hasHealthyDeployments: true });
-    await waitFor(() => expect(requests.created).toHaveLength(1));
+    await sendMessage(user);
+    await waitFor(() => expect(handleGenericError).toHaveBeenCalled());
 
     await user.click(screen.getByRole('button', { name: /Reset/i }));
 
     await waitFor(() => expect(requests.closed).toEqual(['session-1']));
-    await waitFor(() => expect(requests.created).toHaveLength(2));
+    expect(requests.created).toHaveLength(1);
   });
 
   it('asks before leaving while the agent is running', async () => {
