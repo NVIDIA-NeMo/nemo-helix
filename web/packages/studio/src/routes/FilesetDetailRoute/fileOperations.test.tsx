@@ -213,6 +213,45 @@ describe('FilesetDetailRoute file deletion', () => {
     }
   });
 
+  it('blocks upload and Replace for a pending delete without blocking a different file', async () => {
+    const deletion = mockDelete(true);
+    const newFile = { ...unrelated, path: 'new-upload.txt' };
+    const uploadDeletingFile = vi.fn(() => HttpResponse.json(selected));
+    const uploadNewFile = vi.fn(() => HttpResponse.json(newFile));
+    server.use(
+      http.put(fileUrl(selected.path), uploadDeletingFile),
+      http.put(fileUrl(newFile.path), uploadNewFile)
+    );
+    const { unmount } = renderFiles();
+    const user = userEvent.setup();
+    try {
+      await deleteFromRow(user, selected.path);
+      await waitFor(() => expect(deletion.started).toHaveBeenCalledOnce());
+
+      await user.click(screen.getByRole('button', { name: 'Upload File' }));
+      const dialog = await screen.findByRole('dialog', { name: 'Upload files' });
+      await user.upload(within(dialog).getByLabelText('Upload files'), [
+        new File(['replacement'], selected.path),
+        new File(['independent upload'], newFile.path),
+      ]);
+      await user.click(within(dialog).getByRole('button', { name: 'Upload' }));
+
+      await waitFor(() => expect(uploadNewFile).toHaveBeenCalledOnce());
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: 'Upload files' })).not.toBeInTheDocument()
+      );
+      expect(uploadDeletingFile).not.toHaveBeenCalled();
+      expect(screen.queryByRole('button', { name: 'Replace' })).not.toBeInTheDocument();
+
+      deletion.release();
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    } finally {
+      unmount();
+      deletion.release();
+      queryClient.clear();
+    }
+  });
+
   it('does not close a newer preview when an earlier preview deletion succeeds', async () => {
     const newer = { ...unrelated, path: 'newer.zip' };
     const deletion = mockDelete(true, selected, newer);
