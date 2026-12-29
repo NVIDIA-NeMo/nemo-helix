@@ -6,6 +6,7 @@ import { FormModal, type FormModalProps } from '@nemo/common/src/components/Form
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { Add } from '@nemo/icons/icons';
 import {
+  getEvaluation,
   getListEvaluationsQueryKey,
   usePatchEvaluation,
 } from '@nemo/sdk/generated/platform/evaluations';
@@ -119,7 +120,8 @@ export const AddToGroupModal: FC<AddToGroupModalProps> = ({
     [groups]
   );
 
-  const { mutateAsync: patchEvaluation, isPending: isAdding } = usePatchEvaluation();
+  const { mutateAsync: patchEvaluation } = usePatchEvaluation();
+  const [isAdding, setIsAdding] = useState(false);
   const { mutateAsync: createExperiment, isPending: isCreatingGroup } = useCreateExperiment();
 
   const busy = isAdding || isCreatingGroup;
@@ -131,16 +133,25 @@ export const AddToGroupModal: FC<AddToGroupModalProps> = ({
   // the evaluation already belongs to is a no-op. Best-effort: returns how many failed rather than
   // throwing on the first error.
   const associateEvaluations = async (groupId: string): Promise<number> => {
-    const results = await Promise.allSettled(
-      evaluations.map((evaluation) =>
-        patchEvaluation({
-          workspace,
-          name: evaluation.name,
-          data: { experiment_ids: [...new Set([...evaluation.experiment_ids, groupId])] },
+    setIsAdding(true);
+    try {
+      const results = await Promise.allSettled(
+        evaluations.map(async ({ name }) => {
+          // The dialog may have been open while another board changed the memberships.
+          const { experiment_ids } = await getEvaluation(workspace, name);
+          if (!experiment_ids.includes(groupId)) {
+            await patchEvaluation({
+              workspace,
+              name,
+              data: { experiment_ids: [...experiment_ids, groupId] },
+            });
+          }
         })
-      )
-    );
-    return results.filter((result) => result.status === 'rejected').length;
+      );
+      return results.filter((result) => result.status === 'rejected').length;
+    } finally {
+      setIsAdding(false);
+    }
   };
 
   const refreshEvaluationBoards = () => {

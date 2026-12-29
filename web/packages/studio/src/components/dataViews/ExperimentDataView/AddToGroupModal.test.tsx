@@ -89,6 +89,13 @@ function renderModal(evaluations: EvaluationRow[] = EVALUATIONS) {
 
 describe('AddToGroupModal', () => {
   beforeEach(() => {
+    server.use(
+      ...EVALUATIONS.map((evaluation) =>
+        http.get(mockApiUrl(getGetEvaluationQueryKey, 'default', evaluation.name), () =>
+          HttpResponse.json(evaluation)
+        )
+      )
+    );
     mockMutateAsync.mockReset();
     mockMutateAsync.mockResolvedValue(undefined);
     mockCreateMutateAsync.mockReset();
@@ -122,7 +129,7 @@ describe('AddToGroupModal', () => {
     await user.click(screen.getByRole('button', { name: 'Add' }));
 
     expect(mockCreateMutateAsync).not.toHaveBeenCalled();
-    expect(mockMutateAsync).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(mockMutateAsync).toHaveBeenCalledTimes(2));
     expect(mockMutateAsync).toHaveBeenCalledWith({
       workspace: 'default',
       name: 'eval-1',
@@ -174,7 +181,7 @@ describe('AddToGroupModal', () => {
       data: expect.objectContaining({ name: 'regression-suite' }),
     });
     // Added to the id returned by the create call.
-    expect(mockMutateAsync).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(mockMutateAsync).toHaveBeenCalledTimes(2));
     expect(mockMutateAsync).toHaveBeenCalledWith({
       workspace: 'default',
       name: 'eval-1',

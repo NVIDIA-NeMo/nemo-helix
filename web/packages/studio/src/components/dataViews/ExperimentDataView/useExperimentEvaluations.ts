@@ -291,16 +291,24 @@ export function useExperimentEvaluations({
         const remainingLists = experiment_ids.map((experiment_id) => ({
           queryKey: getListEvaluationsQueryKey(workspace, { filter: { experiment_id } }),
         }));
-        // Keep cached memberships current even for inactive boards or if a refetch fails.
+        // Apply just the removal: another board may already have fetched newer memberships.
         for (const list of remainingLists) {
           queryClient.setQueriesData<EvaluationResponsesPage>(list, (page) => {
             const index = page?.data.findIndex((row) => row.name === name) ?? -1;
             if (!page || index < 0) {
               return page;
             }
-            const data = page.data.slice();
-            data[index] = { ...data[index], experiment_ids };
-            return { ...page, data };
+            const row = page.data[index];
+            if (!row.experiment_ids.includes(sourceExperimentId)) {
+              return page;
+            }
+            return {
+              ...page,
+              data: page.data.toSpliced(index, 1, {
+                ...row,
+                experiment_ids: row.experiment_ids.filter((id) => id !== sourceExperimentId),
+              }),
+            };
           });
         }
         return Promise.all([
