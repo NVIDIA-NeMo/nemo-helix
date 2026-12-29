@@ -1369,7 +1369,7 @@ NG_ATTEMPT_INDEX = "_ng_attempt_index"
 #: on the way out.
 SG_EXAMPLE_ID = "_sg_example_id"
 
-_ROW_IDENTITY_KEYS = (NG_TASK_INDEX, NG_ROLLOUT_INDEX, NG_ATTEMPT_INDEX, SG_EXAMPLE_ID)
+_ROW_IDENTITY_KEYS = (NG_TASK_INDEX, NG_ROLLOUT_INDEX, NG_ATTEMPT_INDEX, SG_EXAMPLE_ID, "_ng_rollout_id")
 
 
 def _with_row_identity(result: Any, row: Any) -> Any:
