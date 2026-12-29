@@ -61,7 +61,7 @@ nemo guardrail configs create content-safety \
   --description "Content-safety task LLM on input and output" \
   --input-file content-safety.json
 
-nemo virtual-models create vm-content-safety \
+nemo inference virtual-models create vm-content-safety \
   --workspace default \
   --models '[{"model":"default/<backend-model>","backend_format":"OPENAI_CHAT"}]' \
   --request-middleware '[{"name":"nemo-guardrails","config_type":"guardrail_config","config_id":"default/content-safety"}]' \

@@ -3,14 +3,14 @@
 
 # Guardrails Troubleshooting
 
-The plugin runs on the IGW path under the entry-point key `nemo-guardrails`. Customer-facing surfaces are `nemo guardrail configs`, `nemo guardrail check`, and `nemo virtual-models`.
+The plugin runs on the IGW path under the entry-point key `nemo-guardrails`. Customer-facing surfaces are `nemo guardrail configs`, `nemo guardrail check`, and `nemo inference virtual-models`.
 
 ## Quick checks
 
 ```bash
 nemo guardrail --help
 nemo guardrail configs list
-nemo virtual-models --help
+nemo inference virtual-models --help
 ```
 
 Verify a config against the `/checks` endpoint before binding it to a production VirtualModel:
@@ -27,16 +27,15 @@ A blocked response has `"status": "blocked"` in the output JSON. An unblocked re
 
 ## Detecting blocked responses
 
-When a rail triggers, the response content is exactly:
-
-```
-I'm sorry, I can't respond to that.
-```
-
 - **`nemo guardrail check`** — look for `"status": "blocked"` in the JSON.
-- **Chat completions through IGW** — check `response.choices[0].message.content == "I'm sorry, I can't respond to that."`.
+- **JSON chat completions through IGW** — check `response.choices[0].finish_reason == "content_filter"`. The default refusal text is `I'm sorry, I can't respond to that.`, but do not rely on matching that text. An input-rail block returns plain JSON even when the request has `"stream": true`; inspect the response content type before parsing it as SSE.
+- **Streaming output rails** — a block terminates the SSE output with an error object, rather than an assistant refusal chunk:
 
-For streaming responses, the canned refusal arrives as a single non-streamed chunk when an output rail blocks mid-stream.
+  ```text
+  data: {"error":{"message":"Blocked by self check output rails.","type":"guardrails_violation","param":"self check output","code":"content_blocked"}}
+  ```
+
+  Treat `error.code == "content_blocked"` as blocked; `error.param` identifies the rail. Other errors are request failures. With `stream_first: true` (the stored-config default), content can reach the client before it is checked. Set `stream_first: false` to check each chunk before forwarding it; earlier allowed chunks may still precede a later block.
 
 ## Common issues
 
@@ -45,11 +44,11 @@ For streaming responses, the canned refusal arrives as a single non-streamed chu
 | Input rails don't fire on a config with `rails.input.flows` set | The `MiddlewareCall` was attached to `--response-middleware` only | Add the same call to `--request-middleware`. Each list dispatches its own hook independently. |
 | Output rails don't fire on a config with `rails.output.flows` set | The `MiddlewareCall` was attached to `--request-middleware` only | Add the same call to `--response-middleware`. |
 | Chat request rejected with `422` | Body included `guardrails.config_id`, `guardrails.config`, or other unsupported `guardrails.*` fields | The body's `guardrails` field is options-only (`options.log`, `return_choice`). Set the config via the VirtualModel's `MiddlewareCall`, not the request body. |
-| `400` rejection when streaming | `stream: true` was sent against a config with `rails.output.streaming` but `streaming.enabled` is unset or `false` | Set `rails.output.streaming.enabled: true` in the config (and confirm `chunk_size` is set). |
+| `400` rejection when streaming | Output rails are configured with `rails.output.streaming.enabled: false` | Set `rails.output.streaming.enabled: true`. Stored configs default to `enabled: true` and `chunk_size: 200`; configure streaming explicitly for inline configs. |
 | `400` rejection with `n > 1` | Output rails reject completion requests with `n > 1` | Use `n=1` on guardrailed VirtualModels. |
 | Rails subsystem returns 404 or timeout on the first request | Task LLM or main LLM isn't reachable through IGW (e.g. wrong workspace, served-models reconciler dropped a manual entry) | Use auto-discovered entity IDs from `nemo inference providers get ... \| jq '.served_models[].model_entity_id'` both for the chat request's `model` and any `models[]` entry in the rails config. |
 | VirtualModel works briefly then returns 404 | The provider reconciler re-syncs `served_models` from upstream auto-discovery and drops manually-registered entries | Use auto-discovered entity IDs in `--models`. See the `inference` skill for reconciler semantics. |
-| `nemo inference virtualmodels` not found | The command group is `virtual-models` with a hyphen | Use `nemo virtual-models ...`. |
+| `nemo virtual-models` or `nemo inference virtualmodels` not found | The command group is `virtual-models` under `inference`, with a hyphen | Use `nemo inference virtual-models ...`. |
 | Updates to a `GuardrailConfig` don't appear to take effect | IGW resolves configs on cache load/refresh, not per request | The next cache refresh picks up the new `updated_at`. Inline `config` payloads are re-stabilized every request, so changes are immediate but slower. |
 | Rails fire on a stored config but not on an inline config that looks identical | Schema mismatch — inline configs go through the same `RailsConfig` validator but bypass any default fields the entity layer would apply | Save the payload as a `GuardrailConfig` entity and reference it by `config_id`, or audit the inline payload against [Rails Config Reference](rails-config.md). |
 | Content-safety output parser returns "unsafe" on benign responses | Classifier emitted free-text instead of the expected JSON verdict | Verify the classifier endpoint with `nemo guardrail check` against a known-safe message; confirm `output_parser` matches the classifier's actual response format. |

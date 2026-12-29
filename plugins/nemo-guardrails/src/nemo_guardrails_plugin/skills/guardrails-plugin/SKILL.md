@@ -169,7 +169,15 @@ Content-Type: application/json
 }
 ```
 
-Exercise the cases established during `/checks` validation and confirm inference behavior matches the policy. When an input or output rail blocks, the response content is expected to be `I'm sorry, I can't respond to that.` Confirm an allowed control still returns a normal response.
+Exercise the cases established during `/checks` validation and confirm inference behavior matches the policy. For JSON chat completions, detect a block using `choices[0].finish_reason == "content_filter"`. The default refusal text is `I'm sorry, I can't respond to that.`, but do not use text matching as the block signal. Confirm an allowed control still returns a normal response.
+
+For streaming verification, add `"stream": true` to the request body and inspect the response content type before parsing. An input-rail block returns a plain JSON chat completion with `finish_reason: "content_filter"`, even for a streaming request. A streaming output-rail block ends the SSE output with an error object such as:
+
+```text
+data: {"error":{"message":"Blocked by self check output rails.","type":"guardrails_violation","param":"self check output","code":"content_blocked"}}
+```
+
+Treat `error.code == "content_blocked"` as blocked; `error.param` identifies the rail. Other errors are request failures. With `stream_first: true` (the stored-config default), content can reach the client before it is checked. Set `stream_first: false` to check each chunk before forwarding it; earlier allowed chunks may still precede a later block. See [streaming configuration](resources/rails-config.md#streaming-output-rails) for defaults and constraints.
 
 ### 5. Read back and report
 
@@ -226,7 +234,7 @@ See [Rails Config Reference](resources/rails-config.md) for full input/output ex
 - A stored config update changes `updated_at`; IGW resolves the new revision on cache refresh. Re-run both blocked and allowed `/checks` assertions after every update.
 - Output rails reject `n > 1`. Streaming output rails require `rails.output.streaming.enabled: true` when a streaming block is configured.
 - A task LLM or main LLM that is not reachable through IGW makes the workflow invalid. Stop and surface that dependency instead of substituting an arbitrary model.
-- When a rail blocks on the inference path, the expected response content is exactly `I'm sorry, I can't respond to that.`
+- Detect inference blocks using `finish_reason: "content_filter"` for JSON responses or `error.code: "content_blocked"` for SSE output. Do not rely on refusal text or HTTP `200` alone.
 
 ## Python client
 

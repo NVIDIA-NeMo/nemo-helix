@@ -39,8 +39,9 @@ completions create` commands are deprecated; do not use them.
   `default/meta-llama-3-70b-instruct`. For backend models behind a provider,
   use the auto-discovered ID from `served_models[].model_entity_id` (see
   `inference` skill).
-- **Canned refusal**: when a rail blocks, the response content is exactly
-  `"I'm sorry, I can't respond to that."`
+- **Blocked responses**: detect JSON chat-completion blocks with
+  `choices[0].finish_reason == "content_filter"` and streamed output blocks with
+  `error.code == "content_blocked"`. Refusal text alone is not a reliable signal.
 
 ## Prerequisites
 
@@ -273,9 +274,9 @@ Content-safety flows call the task LLM from `models[type=content_safety]`;
 self-check flows, when used, call the main LLM. The VirtualModel name comes
 from the URL path.
 
-For streaming, add `"stream": true` to the body — the plugin wraps the response
-iterator and runs output rails per chunk if `rails.output.streaming.chunk_size`
-is set in the config.
+For streaming, use the [curl example](references/config-reference.md#streaming-http-request).
+The CLI command above decodes JSON and cannot consume SSE; adding `"stream": true`
+to it fails response validation.
 
 ---
 
@@ -317,19 +318,24 @@ Full shape, content-safety task-LLM config, self-check rails, streaming output r
 
 ## Detecting Blocked Responses
 
-When a rail triggers, the response content is exactly:
-
-```
-I'm sorry, I can't respond to that.
-```
-
 - **Path A (`nemo guardrail check`)**: look for `"status": "blocked"` in the
   output JSON.
-- **Path B (chat completions through IGW)**: check
-  `response.choices[0].message.content == "I'm sorry, I can't respond to that."`.
+- **Path B (JSON chat completions through IGW)**: check
+  `response.choices[0].finish_reason == "content_filter"`. The default refusal
+  text is `I'm sorry, I can't respond to that.`, but use the finish reason rather
+  than matching the text. An input rail can return this plain JSON response even
+  when the request contains `"stream": true`; inspect the response content type
+  before parsing it as SSE.
+- **Path B (streaming output rails, using the [curl example](references/config-reference.md#streaming-http-request))**:
+  a block terminates the SSE output with an
+  error object containing `error.type: "guardrails_violation"` and
+  `error.code: "content_blocked"`.
 
-For streaming responses, the canned refusal arrives as a single non-streamed
-chunk when an output rail blocks mid-stream.
+Treat `error.code == "content_blocked"` as blocked; `error.param` identifies the
+rail. Other error objects are request failures. With `stream_first: true` (the stored
+default), content can reach the client before the rail blocks it. With
+`stream_first: false`, each chunk is checked before forwarding; previously
+allowed chunks may still have been sent before a later chunk is blocked.
 
 ---
 

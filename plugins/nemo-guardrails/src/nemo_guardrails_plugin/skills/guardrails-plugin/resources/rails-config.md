@@ -89,14 +89,18 @@ Verify it with `nemo guardrail check`, then attach it to a VirtualModel via both
 }
 ```
 
-`streaming` is an `OutputRailsStreamingConfig` object, not a boolean. Other fields:
+`streaming` is an `OutputRailsStreamingConfig` object, not a boolean. Stored configs supply these defaults even when the entire object is omitted:
 
 - `enabled` (default `true`) — set to `true` when streaming with output rails. Streaming with output rails configured but `enabled=false` is rejected with `400`.
-- `chunk_size` (no default) — number of tokens per streamed chunk to evaluate.
+- `chunk_size` (default `200`) — number of tokens per streamed chunk to evaluate.
 - `context_size` (default `50`) — number of trailing tokens carried over between chunks.
 - `stream_first` (default `true`) — whether to forward each chunk to the client before evaluating it.
 
-When `streaming` is absent, output rails run on the assembled response only.
+Set `stream_first: false` to check each chunk before forwarding it. With `true`, content may already have reached the client when an output rail blocks. A block terminates the SSE output with `error.type: "guardrails_violation"`, `error.code: "content_blocked"`, and the rail name in `error.param`; it does not send an assistant refusal chunk. See [Detecting blocked responses](troubleshooting.md#detecting-blocked-responses).
+
+For output rails that rewrite content (for example, PII masking), the service normalizes `stream_first` to `false` and the legacy `context_size: 50` to `0`. Set `stream_first: false` and `context_size: 0` explicitly for these rails.
+
+Inline middleware configs bypass the stored-config defaults; specify `streaming` explicitly when enabling output-rail streaming. An explicit `enabled: false` with output flows rejects streaming requests with HTTP `400`; it does not buffer the stream for a final check. Non-streaming requests check the assembled response.
 
 ## Field reference
 
