@@ -4,7 +4,7 @@
 from typing import Any
 
 import pytest
-from nemo_helix_plugin.models.reasoning import apply_reasoning
+from nemo_helix_plugin.models.reasoning import apply_messages_reasoning, apply_reasoning
 from nemo_helix_plugin.models.types import ModelReasoning, ReasoningBudget, SystemPromptSwitch
 
 TOGGLE = ModelReasoning(thinking_toggle="enable_thinking")
@@ -182,6 +182,91 @@ def test_apply_reasoning(
     assert body == expected_body
 
 
+CLAUDE = ModelReasoning(
+    effort_levels=["low", "medium", "high"], thinking_types=["adaptive", "enabled", "disabled"], upstream_validates=True
+)
+
+
+@pytest.mark.parametrize(
+    ("reasoning", "expected"),
+    [
+        ({"enabled": False}, {"thinking": {"type": "disabled"}}),
+        ({"effort": "high"}, {"thinking": {"type": "adaptive"}, "output_config": {"effort": "high"}}),
+        ({"max_tokens": 4096}, {"thinking": {"type": "enabled", "budget_tokens": 4096}}),
+    ],
+    ids=["off", "effort", "budget"],
+)
+def test_apply_messages_reasoning(reasoning: dict[str, Any], expected: dict[str, Any]) -> None:
+    body: dict[str, Any] = {"reasoning": reasoning}
+
+    assert apply_messages_reasoning(body, CLAUDE) == []
+    assert body == expected
+
+
+BUDGET_ONLY_CLAUDE = ModelReasoning(thinking_types=["enabled", "disabled"], upstream_validates=True)
+
+
+@pytest.mark.parametrize(
+    ("controls", "reasoning", "expected_body", "expected_notes"),
+    [
+        pytest.param(
+            BUDGET_ONLY_CLAUDE,
+            {"enabled": True},
+            {"thinking": {"type": "enabled", "budget_tokens": 4096}},
+            [],
+            id="budget-only-on",
+        ),
+        pytest.param(
+            BUDGET_ONLY_CLAUDE,
+            {"effort": "high"},
+            {"thinking": {"type": "enabled", "budget_tokens": 4096}},
+            ["the model takes a thinking budget, not an effort, so 'high' was ignored"],
+            id="budget-only-effort",
+        ),
+        pytest.param(
+            ModelReasoning(thinking_types=["adaptive"]),
+            {"effort": "high", "max_tokens": 2048},
+            {"thinking": {"type": "adaptive"}},
+            [
+                "adaptive thinking takes no token budget, so max_tokens was ignored",
+                "the model does not accept reasoning effort 'high' (supported: none)",
+            ],
+            id="adaptive-ignores-budget",
+        ),
+    ],
+)
+def test_apply_messages_reasoning_notes(
+    controls: ModelReasoning, reasoning: dict[str, Any], expected_body: dict[str, Any], expected_notes: list[str]
+) -> None:
+    body: dict[str, Any] = {"reasoning": reasoning}
+
+    assert apply_messages_reasoning(body, controls) == expected_notes
+    assert body == expected_body
+
+
+@pytest.mark.parametrize(
+    ("max_tokens", "expected_body", "expected_notes"),
+    [
+        (16000, {"max_tokens": 16000, "thinking": {"type": "enabled", "budget_tokens": 4096}}, []),
+        (4096, {"max_tokens": 4096, "thinking": {"type": "enabled", "budget_tokens": 2048}}, []),
+        (1500, {"max_tokens": 1500, "thinking": {"type": "enabled", "budget_tokens": 1024}}, []),
+        (
+            1024,
+            {"max_tokens": 1024},
+            ["max_tokens leaves no room for a thinking budget, so thinking was not turned on"],
+        ),
+    ],
+    ids=["roomy", "halved", "minimum", "no-room"],
+)
+def test_apply_messages_reasoning_keeps_the_default_budget_below_max_tokens(
+    max_tokens: int, expected_body: dict[str, Any], expected_notes: list[str]
+) -> None:
+    body: dict[str, Any] = {"max_tokens": max_tokens, "reasoning": {"enabled": True}}
+
+    assert apply_messages_reasoning(body, BUDGET_ONLY_CLAUDE) == expected_notes
+    assert body == expected_body
+
+
 @pytest.mark.parametrize(
     ("controls", "max_tokens"),
     [(OMNI, -5), (ModelReasoning(budget=ReasoningBudget(field="max_thinking_tokens", minimum=1)), 0)],
@@ -211,3 +296,26 @@ def test_apply_reasoning_keeps_the_callers_own_budget_over_a_cap_below_the_minim
     apply_reasoning(body, ModelReasoning(budget=budget))
 
     assert body == native
+
+
+@pytest.mark.parametrize(
+    ("requested", "expected_budget", "expected_notes"),
+    [
+        (1500, 1500, []),
+        (2048, 2047, ["the thinking budget was changed from 2048 to 2047 to fit the model's limits"]),
+    ],
+    ids=["fits", "not-below-max-tokens"],
+)
+@pytest.mark.parametrize("controls", [CLAUDE, BUDGET_ONLY_CLAUDE], ids=["adaptive-model", "budget-only-model"])
+def test_apply_messages_reasoning_fits_an_explicit_budget_to_the_request(
+    controls: ModelReasoning, requested: int, expected_budget: int, expected_notes: list[str]
+) -> None:
+    body: dict[str, Any] = {"max_tokens": 2048, "reasoning": {"max_tokens": requested}}
+
+    assert apply_messages_reasoning(body, controls) == expected_notes
+    assert body == {"max_tokens": 2048, "thinking": {"type": "enabled", "budget_tokens": expected_budget}}
+
+
+def test_apply_messages_reasoning_rejects_a_budget_below_the_minimum() -> None:
+    with pytest.raises(ValueError):
+        apply_messages_reasoning({"reasoning": {"max_tokens": 512}}, CLAUDE)

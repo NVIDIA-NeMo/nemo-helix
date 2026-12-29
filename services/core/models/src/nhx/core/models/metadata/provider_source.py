@@ -19,7 +19,7 @@ from nemo_helix_plugin.models.metadata import (
     bounded_text,
     modalities,
 )
-from nemo_helix_plugin.models.types import ModelCapability, ModelMetadata, ModelProvider
+from nemo_helix_plugin.models.types import ModelCapability, ModelMetadata, ModelProvider, ModelReasoning
 
 # Followed via has_more/last_id, as Anthropic pages its model list.
 MAX_LISTING_PAGES = 20
@@ -32,6 +32,30 @@ _CAPABILITY_PARAMETERS: dict[str, ModelCapability] = {
     "structured_outputs": ModelCapability.STRUCTURED_OUTPUT,
     "response_format": ModelCapability.STRUCTURED_OUTPUT,
 }
+
+
+def _supported(capability: object) -> bool:
+    return isinstance(capability, dict) and capability.get("supported") is True
+
+
+def _supported_keys(capability: object) -> list[str]:
+    if not isinstance(capability, dict):
+        return []
+    return [key for key, value in capability.items() if key != "supported" and _supported(value)]
+
+
+def parse_anthropic_reasoning(capabilities: object) -> ModelReasoning | None:
+    if not isinstance(capabilities, dict):
+        return None
+    thinking = capabilities.get("thinking")
+    if not _supported(thinking):
+        return None
+    effort = capabilities.get("effort")
+    return ModelReasoning(
+        effort_levels=_supported_keys(effort) if _supported(effort) else [],
+        thinking_types=_supported_keys(thinking.get("types") if isinstance(thinking, dict) else None),
+        upstream_validates=True,
+    )
 
 
 def parse_provider_model(entry: dict[str, Any]) -> ModelMetadata:
@@ -48,6 +72,9 @@ def parse_provider_model(entry: dict[str, Any]) -> ModelMetadata:
             capability = _CAPABILITY_PARAMETERS.get(parameter) if isinstance(parameter, str) else None
             if capability is not None and capability not in capabilities:
                 capabilities.append(capability)
+    reasoning = parse_anthropic_reasoning(entry.get("capabilities"))
+    if reasoning is not None and ModelCapability.REASONING not in capabilities:
+        capabilities.append(ModelCapability.REASONING)
 
     return ModelMetadata(
         display_name=bounded_text(entry.get("name"), MAX_DISPLAY_NAME_LENGTH),
@@ -57,6 +84,7 @@ def parse_provider_model(entry: dict[str, Any]) -> ModelMetadata:
         output_modalities=modalities(architecture.get("output_modalities")),
         context_length=as_positive_int(entry.get("context_length")) or as_positive_int(entry.get("max_model_len")),
         max_output_tokens=as_positive_int(top_provider.get("max_completion_tokens")),
+        reasoning=reasoning,
     )
 
 
