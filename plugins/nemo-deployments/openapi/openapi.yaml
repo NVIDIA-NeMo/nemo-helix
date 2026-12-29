@@ -1040,6 +1040,14 @@ components:
           type: string
         workloadIdentity:
           $ref: '#/components/schemas/WorkloadIdentitySpec'
+        explicitWorkloadIdentity:
+          type: boolean
+          title: Explicitworkloadidentity
+          description: 'Server-managed: whether the create request itself enabled
+            `workloadIdentity`, as opposed to the platform adding it. Executors that
+            cannot honor a workload identity reject a requested one and ignore one
+            the platform added.'
+          default: false
         id:
           type: string
           title: Id

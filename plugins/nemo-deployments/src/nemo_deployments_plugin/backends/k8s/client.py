@@ -16,7 +16,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from kubernetes.client import ApiClient, AppsV1Api, BatchV1Api, CoreV1Api
+    from kubernetes.client import ApiClient, AppsV1Api, BatchV1Api, CoreV1Api, CustomObjectsApi
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +82,7 @@ class KubernetesClients:
         self._core_v1: CoreV1Api | None = None
         self._apps_v1: AppsV1Api | None = None
         self._batch_v1: BatchV1Api | None = None
+        self._custom_objects: CustomObjectsApi | None = None
 
     @property
     def request_timeout(self) -> int:
@@ -116,6 +117,12 @@ class KubernetesClients:
             self._batch_v1 = k8s_client_module().client.BatchV1Api(self._api())
         return self._batch_v1
 
+    @property
+    def custom_objects(self) -> CustomObjectsApi:
+        if self._custom_objects is None:
+            self._custom_objects = k8s_client_module().client.CustomObjectsApi(self._api())
+        return self._custom_objects
+
     def close(self) -> None:
         """Release the underlying ``ApiClient`` connection pool, if created.
 
@@ -128,3 +135,4 @@ class KubernetesClients:
             self._core_v1 = None
             self._apps_v1 = None
             self._batch_v1 = None
+            self._custom_objects = None

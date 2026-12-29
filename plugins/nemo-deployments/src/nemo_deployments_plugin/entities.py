@@ -389,6 +389,15 @@ class DeploymentConfig(NemoEntity, entity_type=ENTITY_TYPE_DEPLOYMENT_CONFIG):
         ),
     )
     workload_identity: WorkloadIdentitySpec | None = Field(default=None, alias="workloadIdentity")
+    explicit_workload_identity: bool = Field(
+        default=False,
+        alias="explicitWorkloadIdentity",
+        description=(
+            "Server-managed: whether the create request itself enabled `workloadIdentity`, as opposed to the "
+            "platform adding it. Executors that cannot honor a workload identity reject a requested one and "
+            "ignore one the platform added."
+        ),
+    )
 
     model_config = {"populate_by_name": True}
 

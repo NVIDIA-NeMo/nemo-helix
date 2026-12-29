@@ -1,0 +1,71 @@
+---
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+title: "Run:ai Deployments"
+description: "Serve platform deployments as Run:ai Inference workloads."
+---
+
+The `runai` executor serves `restart_policy: Always` deployments, such as model endpoints, as Run:ai
+Inference workloads. Jobs and volumes use the Kubernetes backend. It needs Run:ai 3.0 or later, Knative
+Serving 1.21 to 1.23, and a service account with the ML engineer role on the project. Store its credentials
+as `client-id` and `client-secret` in the Secret `runai-deployments-credentials` in the project's namespace.
+
+```yaml
+platformConfig:
+  deployments:
+    executors: # replaces the defaults: keep your existing executors
+      - name: runai
+        backend: runai
+        config:
+          default_namespace: <project-namespace>
+          base_url: https://runai.example.com
+          cluster_id: <cluster-uuid>
+          project: <project>
+          access: cluster_local # or external
+```
+
+`cluster_local` serves `<name>.<namespace>.svc.cluster.local`, which the inference gateway uses. `external`
+also publishes the Knative wildcard domain (needs wildcard DNS and TLS). `authorization_type: authenticatedUsers`
+requires a Run:ai token from callers, which the gateway does not send yet.
+
+With platform authentication enabled, the auth proxy sidecar and workload identity that the platform adds to other
+executors are not applied to Run:ai workloads, which have no platform identity of their own; callers are
+authenticated by `authorization_type`.
+
+## Prerequisites in the project namespace
+
+The controller needs its Helm `Role` (Secrets, Pods and read access to Knative `services`) in the project's
+namespace, so install the release there or grant the same `Role` and `RoleBinding` in that namespace. Without
+Knative `get`/`list` a running workload stays `STARTING` with no endpoint. Deployments cannot override the
+namespace with `backend_config.k8s.namespace`; they fail instead.
+
+## Unsupported settings
+
+A deployment that uses a setting Run:ai cannot honor fails with an error that names it, instead of running
+without it:
+
+- more than one container, init containers, sidecars, config files and LoRA adapters (set
+  `security_context.run_as_user` on models to skip the weights-permissions init container)
+- more than one container port, and non-TCP ports
+- resources other than `cpu`, `memory` and `nvidia.com/gpu`, such as `ephemeral-storage`
+- liveness probes, and readiness probes other than HTTP (Run:ai has no liveness probe)
+- `nodeSelector`, `affinity`, `topologySpreadConstraints` and `serviceAccount`, on the deployment or as executor
+  defaults, and `subPath` volume mounts
+- `securityContext.fsGroup`, and `runAsGroup` without `runAsUser`
+
+`fsGroup` has no Run:ai equivalent. Kubernetes uses it to change the ownership of mounted volumes. Run:ai's
+only related setting, `supplementalGroups`, adds a group to the process but leaves volume ownership
+unchanged, so mapping `fsGroup` to it would produce permission errors on the volume at runtime. Make the
+volume's files readable by the user the container runs as, and set `run_as_user` and `run_as_group` instead.
+The platform's NIM compiler sets `fsGroup` whenever it sets a group id, so such NIM deployments fail on this
+executor until that changes.
+
+Pod annotations (`pod_annotations` and the executor's `default_pod_annotations`) are applied. `shm_size` becomes
+Run:ai's large shared memory option, so the requested size itself is not applied.
+
+## Behavior to know
+
+Deleting a deployment while vLLM is still starting can hold its GPU for up to 5 minutes, because Knative waits
+out its grace period. Remove an executor only after deleting its deployments, or their Run:ai workloads are
+orphaned.

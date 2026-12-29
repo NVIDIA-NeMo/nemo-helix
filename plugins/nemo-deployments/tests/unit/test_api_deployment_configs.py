@@ -146,6 +146,30 @@ def test_create_deployment_config_derives_auth_from_platform(
     assert config.auth_proxy_sidecar_identity == ("deployments" if enabled else None)
     assert config.auth_proxy_sidecar_on_behalf_of is None
     assert (config.workload_identity is not None and config.workload_identity.enabled) is (enabled and exchange)
+    assert config.explicit_workload_identity is False  # the platform added it, the request did not
+
+
+@pytest.mark.parametrize(("requested", "explicit"), [({"enabled": True}, True), ({"enabled": False}, False)])
+def test_create_deployment_config_records_whether_the_request_asked_for_a_workload_identity(
+    client: TestClient,
+    mock_entity_client: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+    requested: dict,
+    explicit: bool,
+) -> None:
+    monkeypatch.setattr("nemo_deployments_plugin.deployment_auth.platform_auth_enabled", lambda: True)
+    monkeypatch.setattr(
+        "nemo_deployments_plugin.deployment_auth.is_workload_identity_token_exchange_enabled", lambda: True
+    )
+    mock_entity_client.create.side_effect = lambda config: config
+    response = client.post(
+        "/apis/deployments/v2/workspaces/default/deployment-configs",
+        json={"name": "cfg1", "workload_identity": requested},
+    )
+    assert response.status_code == 201
+    config = mock_entity_client.create.await_args.args[0]
+    assert config.workload_identity is not None and config.workload_identity.enabled  # on either way: platform adds it
+    assert config.explicit_workload_identity is explicit
 
 
 @pytest.mark.parametrize("proxy_config", [{}, {"authProxySidecar": False}, {"auth_proxy_sidecar": False}])

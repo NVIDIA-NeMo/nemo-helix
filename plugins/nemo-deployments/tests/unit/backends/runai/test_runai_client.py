@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import json
+
 import httpx
 import pytest
 from backends.runai.runai_helpers import EXECUTOR, make_config
@@ -16,10 +18,14 @@ SPEC = compile_inference_spec(
 
 @pytest.mark.asyncio
 async def test_client() -> None:
-    tokens, seen = iter(["old", "new"]), []
+    tokens, secrets, seen, sent = iter(["old", "new"]), iter(["s1", "s2"]), [], []
+
+    async def credentials() -> tuple[str, str]:  # read on every token request, so a rotated Secret is picked up
+        return "i", next(secrets)
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/api/v1/token":
+            sent.append(json.loads(request.content)["clientSecret"])
             return httpx.Response(200, json={"accessToken": next(tokens), "expiresIn": 3600})
         seen.append(request.headers["Authorization"])
         if request.method != "GET":
@@ -33,10 +39,11 @@ async def test_client() -> None:
         items = [{**item, "name": "other"}] if first else [item]
         return httpx.Response(200, json={"projects": items, "workloads": items, "next": 1 if first else None})
 
-    client = RunaiClient("https://x", "i", "s", transport=httpx.MockTransport(handler))
+    client = RunaiClient("https://x", credentials, transport=httpx.MockTransport(handler))
     found = await client.find_inference(name="a", project_id="1")
     assert found is not None and found.id == "7"  # on the second page
     assert seen[:3] == ["Bearer old", "Bearer new", "Bearer new"]  # a 401 refreshes the token once
+    assert sent == ["s1", "s2"]
     assert (await client.get_project("a", "c")).id == "7"
     assert await client.get_inference_labels("wl") == {"k": "v"}
     await client.delete_inference("wl")  # already gone
