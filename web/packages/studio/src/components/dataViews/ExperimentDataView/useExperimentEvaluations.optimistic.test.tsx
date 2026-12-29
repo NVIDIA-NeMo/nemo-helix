@@ -34,6 +34,14 @@ const experimentId = mockExperiment('my-group').id;
 const listUrl = mockApiUrl(getListEvaluationsQueryKey, DEFAULT_WORKSPACE);
 const pinUrl = `${listUrl}/${target.name}/pin`;
 
+function mockDetail(row: typeof target) {
+  server.use(
+    http.get(mockApiUrl(getGetEvaluationQueryKey, DEFAULT_WORKSPACE, row.name), () =>
+      HttpResponse.json(row)
+    )
+  );
+}
+
 function holdResponse() {
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
@@ -292,7 +300,7 @@ describe('evaluation membership edits', () => {
     experiment_ids: [experimentId, other.id],
   };
 
-  function renderMembershipEditors() {
+  function renderMembershipEditors(removeFirst = false) {
     const detail = holdResponse();
     const patch = holdResponse();
     let disposed = false;
@@ -302,6 +310,9 @@ describe('evaluation membership edits', () => {
         HttpResponse.json({ data: [destination] })
       ),
       http.get(mockApiUrl(getGetEvaluationQueryKey, DEFAULT_WORKSPACE, member.name), async () => {
+        if (removeFirst && patch.started.mock.calls.length === 0) {
+          return HttpResponse.json(member);
+        }
         detail.started();
         await detail.gate;
         return disposed ? new HttpResponse(null, { status: 409 }) : HttpResponse.json(member);
@@ -350,7 +361,7 @@ describe('evaluation membership edits', () => {
   }
 
   it('blocks Add before reading membership while Remove is pending', async () => {
-    const { result, detail, patch, dispose } = renderMembershipEditors();
+    const { result, detail, patch, dispose } = renderMembershipEditors(true);
     try {
       const user = await selectDestination();
       await waitFor(() => expect(result.current.rows).toMatchObject([member]));
@@ -416,6 +427,7 @@ describe('useExperimentEvaluations optimistic removal', () => {
     const updatedFirst = { ...first, dataset_name: 'refetched-dataset' };
     const saved = { ...member, experiment_ids: [otherGroup] };
     const mutation = holdResponse();
+    mockDetail(member);
     let committed = false;
     mockLists((isPinned, _page, group) => {
       const rows =
@@ -491,6 +503,7 @@ describe('useExperimentEvaluations optimistic removal', () => {
     const otherGroup = mockExperiment('other-group').id;
     const member = { ...target, experiment_ids: [experimentId, otherGroup] };
     const mutation = holdResponse();
+    mockDetail(member);
     mockLists((isPinned) => ({ data: isPinned ? [] : [member] }));
     server.use(
       http.patch(`${listUrl}/${target.name}`, async ({ request }) => {
@@ -565,6 +578,7 @@ describe('useExperimentEvaluations optimistic removal', () => {
     const newer = { ...member, experiment_ids: [otherGroup, newGroup] };
     const updatedFirst = { ...first, dataset_name: 'refetched-after-removal' };
     const mutation = holdResponse();
+    mockDetail(member);
     const reconciliation = holdResponse();
     let committed = false;
     let otherRow = member;
@@ -618,6 +632,33 @@ describe('useExperimentEvaluations optimistic removal', () => {
       unmount();
       mutation.release();
       reconciliation.release();
+    }
+  });
+
+  it('preserves a server membership added after the source row was fetched', async () => {
+    const otherGroup = mockExperiment('other-group').id;
+    const newGroup = mockExperiment('new-group').id;
+    const stale = { ...target, experiment_ids: [experimentId, otherGroup] };
+    mockDetail({ ...stale, experiment_ids: [experimentId, otherGroup, newGroup] });
+    mockLists((isPinned) => ({ data: isPinned ? [] : [stale] }));
+    const patch = holdResponse();
+    server.use(
+      http.patch(`${listUrl}/${stale.name}`, async ({ request }) => {
+        patch.started(await request.json());
+        await patch.gate;
+        return HttpResponse.json({ ...stale, experiment_ids: [otherGroup, newGroup] });
+      })
+    );
+
+    const { result, unmount } = renderEvaluations();
+    try {
+      await waitFor(() => expect(result.current.rows).toMatchObject([stale]));
+      act(() => result.current.removeFromGroup(result.current.rows[0]));
+      await waitFor(() => expect(patch.started).toHaveBeenCalledOnce());
+      expect(patch.started).toHaveBeenCalledWith({ experiment_ids: [otherGroup, newGroup] });
+    } finally {
+      unmount();
+      patch.release();
     }
   });
 
