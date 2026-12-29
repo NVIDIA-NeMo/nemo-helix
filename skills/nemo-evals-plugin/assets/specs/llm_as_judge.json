@@ -82,7 +82,7 @@
             }
           },
           "probe_timeout_seconds": 60.0,
-          "scoring_timeout_seconds": 120.0,
+          "scoring_timeout_seconds": 240.0,
           "probe_max_retries": 1,
           "scoring_max_retries": 3,
           "inference": null,
@@ -91,7 +91,7 @@
           "ignore_request_failure": false,
           "job_type": "online"
         },
-        "digest": "d25086e4144774f14f4bd1666b58f305933fdd4618fc4b84912efc7bf20ef50d",
+        "digest": "2caff42edf7e1f8c36b43a4878801b35fa3049b0c247f6a976e37348cd825cdb",
         "kind": "inline"
       }
     }
