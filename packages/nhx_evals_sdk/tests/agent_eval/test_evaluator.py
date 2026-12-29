@@ -1244,6 +1244,52 @@ async def test_inline_reasoning_in_text_parts_can_be_rejected(text: str, finish_
     assert "PRIVATE" not in trial.model_dump_json()
 
 
+_IMAGE_PART = {"type": "image_url", "image_url": {"url": "https://image.test/a.png"}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("text", "stored"),
+    [
+        ("Paris", [_IMAGE_PART, {"type": "text", "text": "Paris"}]),
+        ("<think>thought</think>Paris", [{"type": "text", "text": "Paris"}, _IMAGE_PART]),
+    ],
+)
+async def test_removing_inline_reasoning_keeps_other_parts(text: str, stored: list[dict[str, Any]]) -> None:
+    result, metric = await _run_live_message(
+        {"content": [_IMAGE_PART, {"type": "text", "text": text}]},
+        reasoning=ReasoningParams(end_token="</think>"),
+        allow_reasoning_fallback=False,
+    )
+
+    assert metric.input is not None and metric.input.candidate.output_text == "Paris"
+    output = result.trials[0].output
+    assert output is not None
+    response: Any = output.response
+    assert response["choices"][0]["message"]["content"] == stored
+
+
+@pytest.mark.asyncio
+async def test_inline_reasoning_next_to_another_part_can_be_rejected() -> None:
+    with pytest.raises(EvaluationError, match="task-1:target"):
+        await _run_live_message(
+            {"content": [{"type": "text", "text": "<think>thought</think>"}, _IMAGE_PART]},
+            reasoning=ReasoningParams(end_token="</think>"),
+            allow_reasoning_fallback=False,
+        )
+
+
+@pytest.mark.asyncio
+async def test_empty_text_part_at_the_length_limit_is_a_budget_error() -> None:
+    with pytest.raises(EvaluationError) as error:
+        await _run_live_message(
+            {"content": [{"type": "text", "text": ""}]},
+            finish_reason="length",
+            reasoning=ReasoningParams(end_token="</think>"),
+        )
+    assert isinstance(error.value.__cause__, TokenBudgetExhaustedError)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("params", [{}, _REJECT_FALLBACK])
 async def test_text_parts_from_an_agent_invocation_are_scored(params: dict[str, Any]) -> None:

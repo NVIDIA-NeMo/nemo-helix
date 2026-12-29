@@ -613,8 +613,7 @@ async def _generate_sample(
         model_params = cast(RunConfigOnlineModel, params)
         preprocess_hooks, postprocess_hooks = inference.new_hooks(model_params)
         if model_params.reasoning and model_params.reasoning.end_token:
-            # The hook that moves inline reasoning out of the answer only reads string content.
-            postprocess_hooks = [_JoinTextParts(), *postprocess_hooks]
+            postprocess_hooks = [_TransformTextParts(model_params.reasoning.end_token), *postprocess_hooks]
         model_inference_fn = (
             cast(InferenceFn, inference_fn) if inference_fn is not None else inference.make_inference_request
         )
@@ -668,22 +667,41 @@ class _KeepResponse(inference.PostprocessResponse):
         return response
 
 
-class _JoinTextParts(inference.PostprocessResponse):
-    """Replace list content with its joined text. Parts that aren't text are dropped."""
+class _TransformTextParts(inference.PostprocessResponse):
+    """Move inline reasoning out of text parts, as ``TransformReasoningOutput`` does for string content.
+
+    Content that holds only text parts becomes a string. Other parts, such as images, are kept.
+    """
+
+    def __init__(self, end_token: str) -> None:
+        self._transform = inference.TransformReasoningOutput(end_token)
 
     def postprocess(self, response: dict, id: str | None = None) -> dict:
         choices = response.get("choices") if isinstance(response, dict) else None
         if not isinstance(choices, list):
             return response
-        return {**response, "choices": [self._join(choice) for choice in choices]}
+        return {**response, "choices": [self._transform_choice(choice) for choice in choices]}
 
-    @staticmethod
-    def _join(choice: Any) -> Any:
+    def _transform_choice(self, choice: Any) -> Any:
         message = choice.get("message") if isinstance(choice, dict) else None
-        if not isinstance(message, dict):
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(message, dict) or not isinstance(content, list):
             return choice
-        text = _joined_text_parts(message.get("content"))
-        return {**choice, "message": {**message, "content": text}} if text else choice
+        other_parts = [part for part in content if not _is_text_part(part)]
+        if len(other_parts) == len(content):
+            return choice
+        text = _joined_text_parts(content)
+        # The transform edits the message in place, so give it a copy.
+        message = {**message, "content": text}
+        choice_with_text = {**choice, "message": message}
+        self._transform.postprocess({"choices": [choice_with_text]})
+        if not other_parts:
+            return choice_with_text
+        answer = message["content"]
+        if answer == text:
+            return choice
+        message["content"] = [*([{"type": "text", "text": answer}] if answer else []), *other_parts]
+        return choice_with_text
 
 
 class _FillMissingContent(inference.PostprocessResponse):
@@ -718,15 +736,13 @@ def _final_text(sample: Mapping[str, Any]) -> str | None:
     return text if text.strip() else None
 
 
+def _is_text_part(part: Any) -> bool:
+    return isinstance(part, Mapping) and part.get("type") == "text" and isinstance(part.get("text"), str)
+
+
 def _joined_text_parts(content: Any) -> str:
     """Join the ``text`` parts of list content. Other part types can hold reasoning, so skip them."""
-    if not isinstance(content, list):
-        return ""
-    return "".join(
-        part["text"]
-        for part in content
-        if isinstance(part, Mapping) and part.get("type") == "text" and isinstance(part.get("text"), str)
-    )
+    return "".join(part["text"] for part in content if _is_text_part(part)) if isinstance(content, list) else ""
 
 
 def _reject_reasoning_output(sample: Mapping[str, Any]) -> None:
