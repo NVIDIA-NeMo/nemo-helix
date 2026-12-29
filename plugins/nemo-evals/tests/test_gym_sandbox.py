@@ -2181,6 +2181,8 @@ def test_bounded_profile_cannot_narrow_away_the_only_model_route():
 
 
 def test_long_profile_admission_uses_collection_deadline_and_one_attempt():
+    from sandboxed_gym.orchestrator import _LOST_REPLY_GRACE_S
+
     limits = dict(
         host_ttl_s=10440,
         episode_ttl_s=9000,
@@ -2205,6 +2207,8 @@ def test_long_profile_admission_uses_collection_deadline_and_one_attempt():
     assert payload["sandbox"]["rollout_max_attempts"] == 1
     # The last row starts 160s in and ends by 8880s, so its failure is reported before collection ends at 9000s.
     assert payload["sandbox"]["rollout_timeout_s"] == 8720
+    # A host that stops answering is given up on a grace period later, which must also fit.
+    assert 160 + 8720 + _LOST_REPLY_GRACE_S < 9000
     with pytest.raises(SandboxUnavailableError, match="8840.*8839"):
         resolve_sandbox_plan(config, target(collection_timeout_s=8839), profile="long", sandbox_server_protocol="http")
     with pytest.raises(ValueError, match="greater than 120"):
