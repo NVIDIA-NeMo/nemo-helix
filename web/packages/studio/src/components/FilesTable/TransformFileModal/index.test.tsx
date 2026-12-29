@@ -111,22 +111,60 @@ describe('TransformFileModal', () => {
     expect(screen.getByRole('button', { name: 'Transform file' })).toBeDisabled();
   });
 
-  it('appends a fresh custom row once the last one is filled in', async () => {
+  it('adds and removes custom rows on request', async () => {
     const user = userEvent.setup();
     renderModal();
 
     await user.click(screen.getByRole('radio', { name: /^Custom/ }));
 
-    // The four source columns pass through, leaving a fifth row blank.
-    expect(screen.queryByLabelText('Output key 6')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Output key 4')).toHaveValue('ideal_response');
+    expect(screen.queryByLabelText('Output key 5')).not.toBeInTheDocument();
 
+    await user.click(screen.getByRole('button', { name: 'Add Key' }));
     await user.type(screen.getByLabelText('Output key 5'), 'summary');
+    await user.type(screen.getByLabelText('Template for key 5'), '{{{{ category }}');
     expect(screen.queryByLabelText('Output key 6')).not.toBeInTheDocument();
 
-    await user.type(screen.getByLabelText('Template for key 5'), '{{{{ category }}');
+    await user.click(screen.getByRole('button', { name: 'Remove row 1' }));
+    await user.click(screen.getByRole('button', { name: 'Transform file' }));
 
-    expect(screen.getByLabelText('Output key 6')).toHaveValue('');
-    expect(screen.queryByRole('button', { name: 'Add key' })).not.toBeInTheDocument();
+    expect(transformMock.mock.calls[0][0].template).toEqual({
+      category: '{{ category }}',
+      user_request: '{{ user_request }}',
+      ideal_response: '{{ ideal_response }}',
+      summary: '{{ category }}',
+    });
+  });
+
+  it('opens the custom template with a blank row when the file has no columns', async () => {
+    SOURCE_ROWS = [{}];
+    const user = userEvent.setup();
+    renderModal();
+
+    await user.click(screen.getByRole('radio', { name: /^Custom/ }));
+
+    expect(screen.getByLabelText('Output key 1')).toHaveValue('');
+    expect(screen.getByLabelText('Template for key 1')).toHaveValue('');
+    expect(screen.queryByLabelText('Output key 2')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByText('Discard this transform?')).not.toBeInTheDocument();
+    expect(onCloseMock).toHaveBeenCalled();
+  });
+
+  it('leaves a blank custom row after removing the last one', async () => {
+    SOURCE_ROWS = withoutResponseColumn;
+    const user = userEvent.setup();
+    renderModal();
+
+    await user.click(screen.getByRole('radio', { name: /^Custom/ }));
+    await user.click(screen.getByRole('button', { name: 'Remove row 1' }));
+    expect(screen.getByLabelText('Output key 1')).toHaveValue('user_request');
+    await user.click(screen.getByRole('button', { name: 'Remove row 1' }));
+
+    expect(screen.getByLabelText('Output key 1')).toHaveValue('');
+    expect(screen.queryByLabelText('Output key 2')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Transform file' })).toBeDisabled();
   });
 
   it('blocks a file that is not JSONL, since the transform rewrites it as JSONL', () => {

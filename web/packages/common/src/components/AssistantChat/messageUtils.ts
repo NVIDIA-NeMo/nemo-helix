@@ -12,6 +12,7 @@ import {
   humanizeChatError,
   type DescribeChatError,
 } from '@nemo/common/src/components/AssistantChat/describeChatError';
+import { createId } from '@nemo/common/src/utils/createId';
 import type {
   ChatCompletionContentPart,
   ChatCompletionMessageParam,
@@ -24,12 +25,7 @@ const supportsImagesSubstrings = ['vision', 'image', 'images'];
 export const modelSupportsImageAttachments = (model?: string): boolean =>
   !!model && supportsImagesSubstrings.some((substring) => model.toLowerCase().includes(substring));
 
-const createMessageId = (): string => {
-  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
-    return crypto.randomUUID();
-  }
-  return `assistant-chat-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
-};
+const createMessageId = (): string => createId('assistant-chat');
 
 export const createTextMessage = (
   role: ThreadMessageLike['role'],
