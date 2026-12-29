@@ -205,13 +205,13 @@ paths:
 
         ``config`` is a JSON merge patch: send only the keys to change, and null to
 
-        remove one. Other fields are replaced. Existing deployments keep the config
+        remove one, which resets a key that has a default. Other fields are
 
-        they were created with; create a new deployment to apply a change. Execute
+        replaced. Existing deployments keep the config they were created with;
 
-        and package jobs also keep theirs, but optimize jobs read the agent when
+        create a new deployment to apply a change. Execute and package jobs also
 
-        they start.
+        keep theirs, but optimize jobs read the agent when they start.
 
 
         The response is the full agent, so the caller''s token must also allow reading
@@ -6851,22 +6851,25 @@ components:
           title: Config
           description: 'JSON merge patch (RFC 7396) for the stored config: objects
             merge by key, null removes a key, and lists and scalars are replaced.
-            The merged config must be valid for the agent''s config_format.'
+            The merged config must be valid for the agent''s config_format. Removing
+            a key that has a default resets it to that default.'
         context_schema:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Context Schema
           description: 'JSON Schema the per-run `context` of an execute job must match.
             Checked when the job is created; set `additionalProperties: false` to
-            reject unknown keys. Omit to accept any context. Replaces the stored schema;
-            null clears it.'
-          nullable: true
-          additionalProperties: true
-          type: object
+            reject unknown keys. Omit to keep the stored schema; null clears it, so
+            any context is accepted.'
         default_input:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Default Input
           description: Prompt an execute job uses when its request omits `input`.
             Null clears it.
-          nullable: true
-          type: string
         post_run_actions:
           items:
             type: string
@@ -6879,11 +6882,11 @@ components:
             only member when there is one; otherwise the job must choose. List installed
             kinds with `nemo agents post-run-actions list`.
         reference:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/ReferenceConfigInput'
+          - type: 'null'
           description: Agent source and container references. Replaces the stored
             reference; null clears it.
-          nullable: true
       additionalProperties: false
       type: object
       title: UpdateAgentRequest

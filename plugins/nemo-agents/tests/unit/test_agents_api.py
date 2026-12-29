@@ -12,10 +12,12 @@ would: ``/apis/agents``.  This means full URLs match production paths.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 from datetime import datetime, timezone
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -741,6 +743,29 @@ class TestUpdateAgent:
         assert resp.status_code == 200
         assert "instructions" not in mock_entity_client.update.call_args.args[0].config
 
+    def test_null_resets_a_config_key_that_has_a_default(
+        self, client: TestClient, mock_entity_client: AsyncMock, agent: Agent
+    ) -> None:
+        agent.config["environment"]["workspace"] = "./custom"
+
+        resp = client.patch(self.URL, json={"config": {"environment": {"workspace": None}}})
+
+        assert resp.status_code == 200
+        assert mock_entity_client.update.call_args.args[0].config["environment"]["workspace"] == "./workspace"
+
+    def test_checks_post_run_actions_off_the_event_loop(
+        self, client: TestClient, agent: Agent, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def validate(_: set[str]) -> None:
+            with pytest.raises(RuntimeError):
+                asyncio.get_running_loop()
+
+        validate_kinds = MagicMock(side_effect=validate)
+        monkeypatch.setattr(agents_router_module, "validate_post_run_action_kinds", validate_kinds)
+
+        assert client.patch(self.URL, json={"post_run_actions": ["agents.noop"]}).status_code == 200
+        validate_kinds.assert_called_once_with({"agents.noop"})
+
     def test_replaces_metadata_and_clears_nullable_fields(
         self, client: TestClient, mock_entity_client: AsyncMock, agent: Agent
     ) -> None:
@@ -862,6 +887,24 @@ class TestUpdateAgent:
             assert resp.status_code == 200, resp.text
             saved = mock_entity_client.update.call_args.args[0].reference
             assert (saved.fileset if saved else None) == expected
+
+
+class TestAcquireRedeployLock:
+    URL = f"/apis/agents/v2/workspaces/default/agents/calc/redeploy-locks/{uuid4()}"
+
+    @pytest.mark.parametrize(
+        ("conflicts", "status", "attempts"),
+        [pytest.param(1, 204, 2, id="retries"), pytest.param(10, 409, 5, id="gives-up")],
+    )
+    def test_agent_update_landing_first_is_reread(
+        self, client: TestClient, mock_entity_client: AsyncMock, conflicts: int, status: int, attempts: int
+    ) -> None:
+        agent = _make_agent("calc")
+        mock_entity_client.get = AsyncMock(return_value=agent)
+        mock_entity_client.update = AsyncMock(side_effect=[NemoEntityConflictError("changed")] * conflicts + [agent])
+
+        assert client.put(self.URL).status_code == status
+        assert mock_entity_client.get.await_count == mock_entity_client.update.await_count == attempts
 
 
 class TestDeleteAgent:

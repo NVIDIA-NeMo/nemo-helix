@@ -20,7 +20,7 @@ from nemo_helix_plugin.jobs.schemas import (
 )
 from nemo_helix_plugin.openshell.types import GatewayProviderBinding
 from nemo_helix_plugin.refs import ENTITY_REF_PATTERN, FilesetRef
-from nemo_helix_plugin.schema import Page
+from nemo_helix_plugin.schema import NullInSpec, Page
 from pydantic import (
     AfterValidator,
     BaseModel,
@@ -98,10 +98,11 @@ PostRunActionKinds: TypeAlias = Annotated[
     PlainSerializer(sorted, return_type=list[str], when_used="json"),
 ]
 
-CONTEXT_SCHEMA_DESCRIPTION = (
+_CONTEXT_SCHEMA_RULES = (
     "JSON Schema the per-run `context` of an execute job must match. Checked when the job is "
-    "created; set `additionalProperties: false` to reject unknown keys. Omit to accept any context."
+    "created; set `additionalProperties: false` to reject unknown keys."
 )
+CONTEXT_SCHEMA_DESCRIPTION = f"{_CONTEXT_SCHEMA_RULES} Omit to accept any context."
 DEFAULT_INPUT_DESCRIPTION = "Prompt an execute job uses when its request omits `input`."
 POST_RUN_ACTIONS_DESCRIPTION = (
     "Post-run action kinds an execute job of this agent may choose. A job that names none runs "
@@ -617,25 +618,23 @@ class UpdateAgentRequest(BaseModel):
         default_factory=dict,
         description=(
             "JSON merge patch (RFC 7396) for the stored config: objects merge by key, null removes a key, and "
-            "lists and scalars are replaced. The merged config must be valid for the agent's config_format."
+            "lists and scalars are replaced. The merged config must be valid for the agent's config_format. "
+            "Removing a key that has a default resets it to that default."
         ),
     )
-    context_schema: JsonMap | None = Field(
+    context_schema: Annotated[JsonMap | None, NullInSpec()] = Field(
         default=None,
-        json_schema_extra={"nullable": True},
-        description=f"{CONTEXT_SCHEMA_DESCRIPTION} Replaces the stored schema; null clears it.",
+        description=f"{_CONTEXT_SCHEMA_RULES} Omit to keep the stored schema; null clears it, so any context is accepted.",
     )
-    default_input: str | None = Field(
+    default_input: Annotated[str | None, NullInSpec()] = Field(
         default=None,
-        json_schema_extra={"nullable": True},
         description=f"{DEFAULT_INPUT_DESCRIPTION} Null clears it.",
     )
     post_run_actions: PostRunActionKinds = Field(
         default_factory=_default_post_run_actions, description=POST_RUN_ACTIONS_DESCRIPTION
     )
-    reference: ReferenceConfig | None = Field(
+    reference: Annotated[ReferenceConfig | None, NullInSpec()] = Field(
         default=None,
-        json_schema_extra={"nullable": True},
         description="Agent source and container references. Replaces the stored reference; null clears it.",
     )
 
