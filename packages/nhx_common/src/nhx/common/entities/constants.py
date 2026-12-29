@@ -33,3 +33,6 @@ DEFAULT_WORKSPACE = "default"
 
 # System workspace used for platform-provided entities
 SYSTEM_WORKSPACE = "system"
+
+# Consented manifests contain private env values. Keep the registry and the raw Entities guard in sync.
+PLUGIN_INSTALLATION_ENTITY_TYPE = "deployable_plugin_installation"
