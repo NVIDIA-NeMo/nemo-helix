@@ -15,7 +15,7 @@ import type {
   EvaluationResponse,
   ListEvaluationsParams,
 } from '@nemo/sdk/generated/platform/schema';
-import { keepPreviousData, useQueryClient } from '@tanstack/react-query';
+import { hashKey, keepPreviousData, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useMemo, useRef, useState } from 'react';
 
 /** An API response plus the stable `id` the data view needs. */
@@ -39,9 +39,9 @@ const toRows = (experiments: EvaluationResponse[] | undefined): EvaluationRow[] 
 const MAX_PINNED_ROWS = 100;
 
 interface OptimisticPin {
-  workspace: string;
-  experimentId: string;
-  pinnedAt: string | null;
+  readonly row: EvaluationRow;
+  readonly pinnedScope: string;
+  readonly unpinnedPage: string;
 }
 
 export interface UseExperimentEvaluationsParams {
@@ -107,6 +107,8 @@ export function useExperimentEvaluations({
     // Spread last so the group scope can't be overridden by a user filter.
     experiment_id: experimentId,
   };
+  const pinnedScope = hashKey([workspace, baseFilter]);
+  const unpinnedPage = hashKey([page, pageSize, sort]);
   const listQueryOptions = {
     query: {
       placeholderData: keepPreviousData,
@@ -213,17 +215,38 @@ export function useExperimentEvaluations({
         return;
       }
       pendingRef.current.add(name);
-      const pinnedAt = row.pinned_at != null ? null : new Date().toISOString();
-      setOptimisticPins((current) =>
-        new Map(current).set(name, { workspace, experimentId, pinnedAt })
-      );
-      if (pinnedAt === null) {
+      const wasPinned = row.pinned_at != null;
+      const source = wasPinned ? pinned : unpinned;
+      const sourceIsPlaceholder = wasPinned ? isPinnedPlaceholder : isUnpinnedPlaceholder;
+      const sourceRow = sourceIsPlaceholder
+        ? undefined
+        : source.find((candidate) => candidate.name === name);
+      if (sourceRow) {
+        const optimisticRow = {
+          ...sourceRow,
+          pinned_at: wasPinned ? null : new Date().toISOString(),
+        };
+        setOptimisticPins((current) =>
+          new Map(current).set(name, { row: optimisticRow, pinnedScope, unpinnedPage })
+        );
+      }
+      if (wasPinned) {
         unpinEvaluation({ workspace, name });
       } else {
         pinEvaluation({ workspace, name });
       }
     },
-    [workspace, experimentId, pinEvaluation, unpinEvaluation]
+    [
+      isPinnedPlaceholder,
+      isUnpinnedPlaceholder,
+      pinEvaluation,
+      pinned,
+      pinnedScope,
+      unpinEvaluation,
+      unpinned,
+      unpinnedPage,
+      workspace,
+    ]
   );
 
   const { mutate: patchEvaluation } = usePatchEvaluation({
@@ -261,58 +284,54 @@ export function useExperimentEvaluations({
   );
 
   const rows = useMemo<EvaluationRow[]>(() => {
-    const pinFor = (name: string) => {
-      const pin = optimisticPins.get(name);
-      return pin?.workspace === workspace && pin.experimentId === experimentId ? pin : undefined;
-    };
-
-    // Project only rows from the current queries; never insert a row from a previous group,
-    // search, or unpinned page. Prefer the destination's server row once it arrives.
-    const movedToUnpinned: EvaluationRow[] = [];
-    const displayedPinned = pinned.filter((row) => {
-      if (isPinnedPlaceholder || pinFor(row.name)?.pinnedAt !== null) {
-        return true;
-      }
-      movedToUnpinned.push({ ...row, pinned_at: null });
-      return false;
-    });
+    const displayedPinned = optimisticPins.size
+      ? pinned.filter((row) => {
+          const move = optimisticPins.get(row.name);
+          return !(move?.pinnedScope === pinnedScope && move.row.pinned_at === null);
+        })
+      : pinned;
     const pinnedNames = new Set(displayedPinned.map((row) => row.name));
-    const movedToPinned = new Map<string, EvaluationRow>();
+    const newestPinned: EvaluationRow[] = [];
+    const movedToUnpinned: EvaluationRow[] = [];
+
+    // Keep the moved row until both lists settle, even when the source refetch finishes first.
+    // Only the pinned bucket is shared across pages. Never guess an unpinned row's new page.
+    for (const move of optimisticPins.values()) {
+      if (move.pinnedScope !== pinnedScope) {
+        continue;
+      }
+      if (move.row.pinned_at === null) {
+        if (move.unpinnedPage === unpinnedPage) {
+          movedToUnpinned.push(move.row);
+        }
+      } else if (!pinnedNames.has(move.row.name)) {
+        newestPinned.push(move.row);
+        pinnedNames.add(move.row.name);
+      }
+    }
+
+    // Prefer refetched destination rows and never render a name in both buckets.
     const displayedUnpinned = unpinned.filter((row) => {
-      // The lists can briefly contain the same row when they refetch out of step.
       if (pinnedNames.has(row.name)) {
         return false;
       }
-      const pinnedAt = isUnpinnedPlaceholder ? undefined : pinFor(row.name)?.pinnedAt;
-      if (pinnedAt != null) {
-        movedToPinned.set(row.name, { ...row, pinned_at: pinnedAt });
-        return false;
-      }
-      return true;
+      const move = isUnpinnedPlaceholder ? optimisticPins.get(row.name) : undefined;
+      return !(
+        move?.pinnedScope === pinnedScope &&
+        move.row.pinned_at === null &&
+        move.unpinnedPage !== unpinnedPage
+      );
     });
-    const unpinnedNames = new Set(displayedUnpinned.map((row) => row.name));
-    const newestPinned: EvaluationRow[] = [];
-    for (const name of optimisticPins.keys()) {
-      const row = movedToPinned.get(name);
-      if (row) {
-        newestPinned.push(row);
-      }
-    }
+    const unpinnedNames = movedToUnpinned.length
+      ? new Set(displayedUnpinned.map((row) => row.name))
+      : undefined;
     return [
       ...newestPinned.reverse(),
       ...displayedPinned,
       ...displayedUnpinned,
-      ...movedToUnpinned.filter((row) => !unpinnedNames.has(row.name)),
+      ...movedToUnpinned.filter((row) => !unpinnedNames?.has(row.name)),
     ];
-  }, [
-    experimentId,
-    isPinnedPlaceholder,
-    isUnpinnedPlaceholder,
-    optimisticPins,
-    pinned,
-    unpinned,
-    workspace,
-  ]);
+  }, [isUnpinnedPlaceholder, optimisticPins, pinned, pinnedScope, unpinned, unpinnedPage]);
 
   // Pagination covers the unpinned set only — pinned rows are a fixed header repeated atop every
   // page, so counting them would inflate the page count and add trailing pages that show nothing
