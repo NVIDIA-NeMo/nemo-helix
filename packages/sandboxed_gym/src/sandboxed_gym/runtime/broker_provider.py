@@ -40,6 +40,7 @@ from sandboxed_gym.wire import (
     EpisodeFileUploadRequest,
     EpisodeResources,
     EpisodeStatusResponse,
+    validate_absolute_path,
 )
 
 
@@ -53,8 +54,8 @@ def _episode_id(value: Any) -> str:
     return value
 
 
-def _encode(data: bytes | str) -> str:
-    return base64.b64encode(data.encode() if isinstance(data, str) else data).decode("ascii")
+def _encode(data: bytes) -> str:
+    return base64.b64encode(data).decode("ascii")
 
 
 class HelixBrokerProvider:
@@ -98,6 +99,10 @@ class HelixBrokerProvider:
             raise ValueError("Helix broker rejects provider options, sidecars and exposed ports")
         if not spec.image or not isinstance(spec.resources, SandboxResources):
             raise ValueError("Expected an approved image and typed sandbox resources")
+        # Gym uploads spec.files itself once create returns, so sending them here would write each twice.
+        # Only their paths are checked, before a sandbox exists.
+        for path in spec.files:
+            validate_absolute_path(path)
         request = EpisodeCreateRequest(
             image=spec.image,
             ttl_s=spec.ttl_s,
@@ -107,7 +112,6 @@ class HelixBrokerProvider:
             metadata=spec.metadata,
             entrypoint=spec.entrypoint,
             resources=EpisodeResources.model_validate(spec.resources, from_attributes=True),
-            files_b64={path: _encode(data) for path, data in spec.files.items()},
         )
         job = await self._job()
         response = await self._request(

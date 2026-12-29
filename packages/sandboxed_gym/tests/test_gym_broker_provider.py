@@ -124,3 +124,36 @@ async def test_cancelled_exec_is_not_replayed_and_owner_can_close(broker, monkey
         await pending
     await owner.stop()
     assert attempts == [1] and not await backend.list_backend_ids("pilot")
+
+
+async def test_gym_stages_each_startup_file_once(broker, monkeypatch):
+    provider, backend = broker
+    writes = []
+    upload = backend.upload_file
+
+    async def record_upload(backend_id, path, content):
+        writes.append((path, content))
+        return await upload(backend_id, path, content)
+
+    monkeypatch.setattr(backend, "upload_file", record_upload)
+    owner = gym.AsyncSandbox(provider())
+    # Each file fits the broker's 32 MiB request cap, but the two together would not.
+    large = bytes(16 * 2**20)
+    await owner.start(gym.SandboxSpec(image="task:1", files={"/repo/a": large, "/repo/b": large, "/repo/c": "text"}))
+    await owner.stop()
+    assert [path for path, _ in writes] == ["/repo/a", "/repo/b", "/repo/c"]
+    assert writes[0][1] == writes[1][1] == large and writes[2][1] == b"text"
+
+
+async def test_an_invalid_startup_path_is_refused_before_create(broker, monkeypatch):
+    provider, backend = broker
+    creates = []
+
+    async def record_create(spec):
+        creates.append(spec)
+        raise AssertionError("the broker created a sandbox")
+
+    monkeypatch.setattr(backend, "create", record_create)
+    with pytest.raises(ValueError, match="absolute"):
+        await gym.AsyncSandbox(provider()).start(gym.SandboxSpec(image="task:1", files={"repo/a": b""}))
+    assert creates == []

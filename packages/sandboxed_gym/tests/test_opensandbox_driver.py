@@ -714,3 +714,39 @@ def test_episode_limits_default_to_typed_requests_and_cannot_undercut_them():
 
     with pytest.raises(ValueError, match="exceeds cap"):
         _resource_limits({"resource": {"cpu": "4"}}, requests, {"cpu": "3"})
+
+
+@requires_opensandbox
+@replaces_sdk_entry_points
+@pytest.mark.parametrize(
+    ("requested", "expected"),
+    [
+        ({}, {"cpu": "1", "memory": "2Gi"}),
+        ({"cpu": 2}, {"cpu": "2000m", "memory": "2Gi"}),
+        ({"memory_mib": 4096}, {"cpu": "1", "memory": "4096Mi"}),
+        ({"disk_gib": 20}, {"cpu": "1", "memory": "2Gi", "ephemeral-storage": "20Gi"}),
+    ],
+)
+async def test_a_capped_episode_always_gets_cpu_and_memory_limits(
+    monkeypatch: pytest.MonkeyPatch, requested: dict[str, int], expected: dict[str, str]
+) -> None:
+    # The SDK fills in its defaults only when `resource` is empty, so a partial map would drop a limit.
+    from types import SimpleNamespace
+
+    Sandbox = getattr(importlib.import_module("opensandbox"), "Sandbox")
+    captured: dict[str, object] = {}
+
+    async def capture_create(image: str, **kwargs: object) -> object:
+        captured.update(kwargs)
+        return SimpleNamespace(id="sandbox-1")
+
+    monkeypatch.setattr(Sandbox, "create", staticmethod(capture_create))
+    driver = OpenSandboxDriver(resource_caps={"cpu": "8.0", "memory": "32768Mi", "ephemeral-storage": "128Gi"})
+
+    await driver.create(spec_with(**requested))
+
+    assert captured["resource"] == expected
+
+
+def test_default_limits_stay_within_the_caps():
+    assert _resource_limits({}, {}, {"cpu": "0.5", "memory": "1024Mi"}) == {"cpu": "0.5", "memory": "1024Mi"}

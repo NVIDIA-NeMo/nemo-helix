@@ -1910,6 +1910,87 @@ async def test_a_sandboxed_platform_run_counts_its_rollouts_as_each_chunk_return
 
 
 @pytest.mark.asyncio
+async def test_a_recorded_run_reports_progress_as_it_is_scored(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    reaps: list[tuple[str, dict[str, object]]],
+    armed: list[tuple[str, dict[str, object], str]],
+) -> None:
+    import sandboxed_gym
+    from nemo_evals.jobs import gym_sandbox
+    from nemo_evals.jobs.gym_scoring import COLLECTOR_RECORD
+    from nemo_evals.jobs.trial_counter import GymTrialCounter
+    from nemo_evals.taskset_runs.trials import TRIAL_COUNTS_STATUS_KEY
+    from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
+    from nhx_evals_sdk.agent_eval.runtimes.gym import GymRewardMetric, discover_gym_tasks
+    from nhx_evals_sdk.agent_eval.runtimes.gym.records import NG_ROLLOUT_INDEX, NG_TASK_INDEX
+    from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig
+
+    rows = tmp_path / "rows.jsonl"
+    rows.write_text(
+        "".join(json.dumps({"responses_create_params": {"input": f"q{i}"}, "id": i}) + "\n" for i in range(2)),
+        encoding="utf-8",
+    )
+    reported: list[dict[str, Any]] = []
+
+    async def publish(details: dict[str, Any]) -> None:
+        reported.append(details[TRIAL_COUNTS_STATUS_KEY])
+
+    class Session:
+        host = None
+
+        def descriptor(self):
+            return SimpleNamespace(rollout_url="http://host", rollout_auth_token=None, headers={})
+
+        def shutdown(self):
+            pass
+
+        async def arun_rollouts(self, examples, *, on_results):
+            replies = [{key: example[key] for key in (NG_TASK_INDEX, NG_ROLLOUT_INDEX)} for example in examples]
+            replies = [reply | {"reward": 1.0} for reply in replies]
+            replies[0][COLLECTOR_RECORD] = dict(replies[0])
+            for reply in replies:
+                await on_results([reply])
+            return replies
+
+    class Orchestrator:
+        def start(self, config):
+            return Session()
+
+    monkeypatch.setattr(sandboxed_gym, "SandboxedGymOrchestrator", Orchestrator)
+    monkeypatch.setattr(gym_sandbox, "_require_rollout_recording", lambda host: None)
+    limits = dict(
+        host_ttl_s=10440,
+        episode_ttl_s=9000,
+        max_exec_timeout_s=5490,
+        max_request_bytes=42000000,
+        min_dispatch_budget_s=8840,
+    )
+    job = target(collection_timeout_s=9000)
+    plan = resolve_sandbox_plan(
+        capable_config(sandboxed_gym_limits={"long": limits}), job, profile="long", sandbox_server_protocol="http"
+    )
+    assert plan is not None and plan.record_rollouts
+    runner = SessionBackedGymRunner(
+        target=job,
+        plan=plan,
+        job_id="job-1",
+        job_uid="0d4f5a6e-1c2b-4f3a-9e8d-7c6b5a4f3e2d",
+        progress=GymTrialCounter(publish, reward_key="reward"),
+    )
+
+    result = await AgentEvaluator().run(
+        tasks=discover_gym_tasks(rows, metrics=[GymRewardMetric()]),
+        target=runner,
+        config=AgentEvalRunConfig(work_dir=tmp_path / "run"),
+    )
+
+    assert reported[-1]["phases"] == {"succeeded": 1, "errored": 1}
+    assert reported[-1]["errors"] == {"unconfirmed_collection": 1}
+    assert [trial.error.type if trial.error else None for trial in result.trials] == [None, "unconfirmed_collection"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "job_id", ["job-1", SessionBackedGymRunner.LOCAL_JOB_ID], ids=["job", "job-named-like-the-local-label"]
 )
@@ -2076,6 +2157,26 @@ def test_bounded_profile_can_only_narrow_deployment_egress():
     )
     plan = resolve_sandbox_plan(config, target(), profile="long", sandbox_server_protocol="https")
     assert plan and plan.egress_allow == ()
+
+
+def test_bounded_profile_cannot_narrow_away_the_only_model_route():
+    limits = dict(host_ttl_s=10440, episode_ttl_s=9000, max_exec_timeout_s=5490, max_request_bytes=42000000)
+    options: dict[str, Any] = dict(
+        sandbox_policy_base_urls=(),
+        sandbox_egress_allow=["model.test:443"],
+        sandboxed_gym_limits={"long": dict(limits, egress_allow=[])},
+    )
+    with pytest.raises(SandboxUnavailableError, match="no route to a model"):
+        resolve_sandbox_plan(capable_config(**options), target(), profile="long", sandbox_server_protocol="http")
+
+    platform_egress = capable_config(
+        **options,
+        sandbox_host_provider="sandbox-backend",
+        sandbox_host_provider_options={"backend": "managed", "platform_egress": True},
+        sandbox_episode_backend="memory",
+        sandbox_allow_insecure_memory_backend=True,
+    )
+    assert resolve_sandbox_plan(platform_egress, target(), profile="long") is not None
 
 
 def test_long_profile_admission_uses_collection_deadline_and_one_attempt():

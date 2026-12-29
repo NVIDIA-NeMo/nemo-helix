@@ -52,6 +52,9 @@ PROVIDER_NAME = "opensandbox"
 #: Correlates one create request with a resource whose response may have been lost.
 _SANDBOX_CREATE_ATTEMPT_ID_METADATA_KEY = "sandbox_create_attempt_id"
 
+#: The limits ``Sandbox.create`` substitutes, but only when it is given none at all.
+_SDK_DEFAULT_LIMITS = {"cpu": "1", "memory": "2Gi"}
+
 #: Sandbox lifecycle names the SDK reports that do not match ours one-for-one.
 _STATUS_ALIASES = {
     "creating": SandboxStatus.STARTING,
@@ -126,12 +129,20 @@ def _resource_limits(
     not neutral: ``Sandbox.create`` substitutes ``{"cpu": "1", "memory": "2Gi"}``. A host given
     larger requests but the default cap is killed or throttled partway through an episode, which
     surfaces as an unexplained episode failure rather than as a resource error.
+
+    The SDK substitutes nothing into a partial mapping, so with ``caps`` a missing cpu or memory limit
+    gets the SDK's default here, lowered to the cap. Otherwise an episode could drop a limit by not
+    requesting that resource.
     """
     limits = {str(k): str(v) for k, v in (create_options.get("resource") or {}).items()}
     for name, request in (requests or {}).items():
         limit = limits.setdefault(name, request)
         if _quantity(name, request) > _quantity(name, limit):
             raise ValueError(f"{name} request {request} exceeds limit {limit}")
+    if caps is not None:
+        for name, default in _SDK_DEFAULT_LIMITS.items():
+            cap = caps.get(name, default)
+            limits.setdefault(name, cap if _quantity(name, cap) < _quantity(name, default) else default)
     for name, cap in (caps or {}).items():
         if name in limits and _quantity(name, limits[name]) > _quantity(name, cap):
             raise ValueError(f"{name} limit {limits[name]} exceeds cap {cap}")

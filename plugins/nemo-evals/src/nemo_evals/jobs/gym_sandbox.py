@@ -193,17 +193,23 @@ def require_sandbox_available(config: EvaluatorConfig, target: GymRunnerTarget |
             "`sandbox_host_provider: sandbox-backend` needs a nemo-sandboxed-gym release that includes that "
             "provider, and the installed one doesn't; upgrade nemo-sandboxed-gym"
         )
+    _require_model_route(config, _job_egress_allow(config, target))
+
+
+def _require_model_route(config: EvaluatorConfig, egress_allow: tuple[str, ...]) -> None:
+    """Raise if a host limited to ``egress_allow`` and the policy URLs could not reach any model."""
     if _uses_platform_egress(config):
         # The sandbox service's own network rules decide what the host reaches, and the allowlist isn't applied,
         # so requiring one would only demand a setting with no effect.
         return
-    if not config.sandbox_policy_base_urls and not _job_egress_allow(config, target):
+    if not config.sandbox_policy_base_urls and not egress_allow:
         # A sandboxed host denies all egress except the broker. With no model endpoint allowed it
         # comes up healthy and fails at the first rollout, far from the setting that caused it --
         # so refuse here, where the message can name it.
         raise SandboxUnavailableError(
             "sandboxed Gym execution needs at least one of `sandbox_policy_base_urls` or "
-            "`sandbox_egress_allow`; a sandboxed host denies all egress except the episode broker, "
+            "`sandbox_egress_allow`, and a profile's `sandboxed_gym_limits` egress_allow must not remove the "
+            "last one; a sandboxed host denies all egress except the episode broker, "
             "so an environment would have no route to a model."
         )
 
@@ -360,6 +366,7 @@ def resolve_sandbox_plan(
             if not set(limits.egress_allow).issubset(egress_allow):
                 raise SandboxUnavailableError("Profile egress_allow cannot widen deployment egress")
             egress_allow = limits.egress_allow
+            _require_model_route(config, egress_allow)
         if (
             config.sandbox_episode_backend == OPENSANDBOX_PROVIDER
             and config.sandbox_host_provider != OPENSANDBOX_PROVIDER
@@ -853,7 +860,7 @@ class SessionBackedGymRunner:
 
         reject_reward_views(tasks, self._target.scoring)
         if self._plan.record_rollouts:
-            from nemo_evals.jobs.gym_scoring import require_scalar_metrics, scoring_rows
+            from nemo_evals.jobs.gym_scoring import require_scalar_metrics, scoring_row, scoring_rows
 
             require_scalar_metrics(tasks)
 
@@ -905,9 +912,12 @@ class SessionBackedGymRunner:
                 await asyncio.to_thread(_require_rollout_recording, session.host)
 
             async def collect(examples, **kwargs):
-                rows = await session.arun_rollouts(examples, **kwargs)
                 if not self._plan.record_rollouts:
-                    return rows
+                    return await session.arun_rollouts(examples, **kwargs)
+                if on_results := kwargs.get("on_results"):
+                    # Progress counts each row as final scoring will.
+                    kwargs["on_results"] = lambda rows: on_results([scoring_row(row) for row in rows])
+                rows = await session.arun_rollouts(examples, **kwargs)
                 projected = scoring_rows(rows, len(examples))
                 return projected
 
