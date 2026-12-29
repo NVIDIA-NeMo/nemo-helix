@@ -526,6 +526,7 @@ class FabricAgentRuntime:
                 run.error if run.error is not None else RuntimeError("Fabric produced no result"),
                 extra_metadata={**run.metadata, **skill_metadata},
                 measurements=measurements,
+                atif_path=atif_path,
             )
         return self._to_trial(task, run, run.result, evidence_dir, atif_path=atif_path, measurements=measurements)
 
@@ -568,7 +569,12 @@ class FabricAgentRuntime:
 
         if result.status != "succeeded":
             return self._failed_trial(
-                task, evidence_dir, result.failure(), extra_metadata=base_metadata, measurements=measurements
+                task,
+                evidence_dir,
+                result.failure(),
+                extra_metadata=base_metadata,
+                measurements=measurements,
+                atif_path=atif_path,
             )
 
         evidence = self._evidence(run, result, result_path, evidence_dir, atif_path=atif_path)
@@ -637,6 +643,7 @@ class FabricAgentRuntime:
         error: Exception | Mapping[str, Any],
         extra_metadata: Mapping[str, Any] | None = None,
         measurements: TrialMeasurements | None = None,
+        atif_path: Path | None = None,
     ) -> AgentEvalTrial:
         return _common.build_failed_trial(
             task,
@@ -646,6 +653,8 @@ class FabricAgentRuntime:
             trial_id_suffix=self._runtime_name,
             extra_metadata=extra_metadata,
             measurements=measurements,
+            atif=atif_path,
+            otlp=otlp_trace_path(evidence_dir),
         )
 
     def _start_trace_receiver(self, evidence_dir: Path) -> OTLPReceiver | None:

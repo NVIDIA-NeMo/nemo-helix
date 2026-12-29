@@ -312,6 +312,7 @@ async def test_no_run_result_fails_trial(tmp_path: Path) -> None:
     assert trial.status == AgentEvalTrialStatus.FAILED
     assert trial.evidence is not None
     assert trial.evidence.require("error").kind == "error"
+    assert "trace" not in trial.evidence.descriptors  # nothing was captured, so nothing is claimed
     assert "stderr-boom" in str(trial.metadata.get("error"))
     assert provider.closed == 1
 
@@ -321,14 +322,21 @@ async def test_fabric_error_status_fails_trial(tmp_path: Path) -> None:
     (trial,) = await _run(_runtime(provider), [_task()], tmp_path)
     assert trial.status == AgentEvalTrialStatus.FAILED
     assert trial.metadata["error"] == "nope"
+    assert trial.error is not None and (trial.error.type, trial.error.message) == ("E", "nope")
+    assert trial.evidence is not None
+    assert trial.evidence.require("trace").format == "atif"
 
 
 async def test_exec_timeout_with_stale_success_file_fails(tmp_path: Path) -> None:
     # Finding #1: a timed-out / SIGKILLed exec that still left a status=succeeded file must NOT be COMPLETED.
-    provider = _FakeProvider(error_type="timeout", return_code=125, status="succeeded")
+    provider = _FakeProvider(error_type="timeout", return_code=125, status="succeeded", otlp_answer="so far")
     (trial,) = await _run(_runtime(provider), [_task()], tmp_path)
     assert trial.status == AgentEvalTrialStatus.FAILED
     assert provider.closed == 1
+    # The trace came back with the rest of /out, so the trial keeps it.
+    assert trial.evidence is not None
+    assert trial.evidence.require("trace").format == "otlp"
+    assert trial.evidence.require("trace:atif").ref is not None
 
 
 async def test_non_object_result_fails(tmp_path: Path) -> None:

@@ -385,13 +385,20 @@ def root_span(resource_spans: list[ResourceSpans]) -> Span | None:
 
     That is the single parentless span or, beside childless roots such as a harness's standalone
     event marks, the single parentless span that has children.
+
+    A span is only exported once it ends, so a run that was cut off has no root of its own, and an event
+    mark can be the one parentless span left. A mark sits alone in its own trace and never stands for the
+    run: the run's totals would land in a second trace, and Intake would count them twice.
     """
     spans = list(_spans(resource_spans))
     roots = [span for span in spans if not span.parent_span_id]
     if len(roots) > 1:
         parents = {(bytes(span.trace_id), bytes(span.parent_span_id)) for span in spans if span.parent_span_id}
         roots = [span for span in roots if (bytes(span.trace_id), bytes(span.span_id)) in parents]
-    return roots[0] if len(roots) == 1 else None
+    if len(roots) != 1:
+        return None
+    is_alone_in_its_trace = sum(span.trace_id == roots[0].trace_id for span in spans) == 1
+    return None if is_alone_in_its_trace and len(spans) > 1 else roots[0]
 
 
 def _spans(resource_spans: list[ResourceSpans]) -> Iterator[Span]:

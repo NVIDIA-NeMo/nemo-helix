@@ -170,8 +170,6 @@ for trial in result.trials:
     print("Status:", trial.status)
     if trial.error is not None:
         print("Error:", trial.error)
-    elif trial.metadata.get("error"):
-        print("Error:", trial.metadata["error"])
     if trial.output is not None:
         print("Answer:", trial.output.output_text)
 for score in result.summary.scores.scores:
@@ -384,6 +382,10 @@ atif = trial.evidence.descriptors.get("trace:atif")
 workspace = trial.evidence.descriptors["workspace"]
 # workspace.ref is a directory — what the agent left behind, including any seeded files
 ```
+
+A trial that stops on an error or a timeout carries `error` instead: the error type and message as
+JSON. With trajectory capture on, it also keeps the `trace` of what the agent did up to that point, if
+the harness wrote one.
 
 The `workspace` tree is what lets a metric grade artifacts the agent produced on disk, and `trace`
 is what lets it grade the process. See

@@ -354,6 +354,15 @@ def test_root_span_id_is_the_span_without_a_parent() -> None:
     assert root_span_id(request) == _HEX_SPAN_ID
 
 
+def test_root_span_id_is_the_run_even_when_the_span_between_it_and_a_child_is_missing() -> None:
+    request = _parsed(
+        {"traceId": _HEX_TRACE_ID, "spanId": _HEX_SPAN_ID, "name": "root"},
+        {"traceId": _HEX_TRACE_ID, "spanId": "aabbccddeeff0011", "parentSpanId": "2" * 16, "name": "orphan"},
+    )
+
+    assert root_span_id(request) == _HEX_SPAN_ID
+
+
 def test_root_span_id_skips_childless_roots_beside_the_run() -> None:
     request = _parsed(
         {"traceId": "f" * 32, "spanId": "1" * 16, "name": "mark:session.start"},
@@ -394,6 +403,13 @@ def test_root_span_id_skips_childless_roots_beside_the_run() -> None:
                 {"traceId": _HEX_TRACE_ID, "spanId": "aabbccddeeff0011", "name": "b"},
             ],
             id="two roots",
+        ),
+        pytest.param(
+            [
+                {"traceId": "f" * 32, "spanId": "1" * 16, "name": "mark:session.start"},
+                {"traceId": _HEX_TRACE_ID, "spanId": "aabbccddeeff0011", "parentSpanId": _HEX_SPAN_ID, "name": "llm"},
+            ],
+            id="an event mark beside a run whose root never ended",
         ),
         pytest.param(
             [{"traceId": _HEX_TRACE_ID, "spanId": "0000000000000000", "name": "zero id"}],

@@ -931,15 +931,25 @@ async def test_a_trial_without_an_otlp_trace_still_publishes_atif() -> None:
     assert len(intake.atif_requests) == 1
 
 
-async def test_an_otlp_trace_with_no_single_root_falls_back_to_atif() -> None:
+@pytest.mark.parametrize(
+    "extra_span",
+    [
+        pytest.param({"traceId": _OTLP_TRACE_ID, "spanId": "aabbccddeeff0011", "name": "other root"}, id="two roots"),
+        # A run cut off before its own root ended: the span without a parent is only an event mark in another trace.
+        pytest.param(
+            {"traceId": "f" * 32, "spanId": "aabbccddeeff0011", "parentSpanId": "1" * 16, "name": "llm"},
+            id="only an event mark",
+        ),
+    ],
+)
+async def test_an_otlp_trace_with_no_single_root_falls_back_to_atif(extra_span: dict[str, Any]) -> None:
     # Nothing stands for the whole run, so there is no span to attach a trial score to.
-    second_root = {"traceId": _OTLP_TRACE_ID, "spanId": "aabbccddeeff0011", "name": "other root"}
     intake = InMemoryIntakeService()
     client = intake.client()
 
     await publish_to_intake(
         _result(
-            [_otlp_trial(extra_spans=[second_root])],
+            [_otlp_trial(extra_spans=[extra_span])],
             [_score("t-1", "accuracy", [MetricOutput(name="score", value=1.0)])],
         ),
         client=client,

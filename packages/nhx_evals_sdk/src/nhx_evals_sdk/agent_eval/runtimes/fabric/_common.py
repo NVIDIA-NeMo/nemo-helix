@@ -23,9 +23,13 @@ from typing import Any, cast
 
 from nhx_evals_sdk.agent_eval.runtimes.fabric.otlp_writer import otlp_endpoint_fields
 from nhx_evals_sdk.agent_eval.runtimes.fabric.skills import SkillProvenance
-from nhx_evals_sdk.agent_eval.runtimes.trace_evidence import ArtifactView, declared_artifacts
+from nhx_evals_sdk.agent_eval.runtimes.trace_evidence import (
+    ArtifactView,
+    declared_artifacts,
+    register_trace_evidence,
+)
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalTask
-from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, AgentEvalTrialStatus, TrialMeasurements
+from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, AgentEvalTrialStatus, TrialError, TrialMeasurements
 from nhx_evals_sdk.values.evidence import (
     EVIDENCE_FORMAT_ATIF,
     EVIDENCE_FORMAT_OTLP,
@@ -45,6 +49,9 @@ ATOF_FILENAME = "events.atof.jsonl"
 #: ATIF ``agent.version``. Reports the agent *framework* rather than a real version; the resolved
 #: nemo-fabric version would be the better answer.
 FABRIC_AGENT_VERSION = "fabric"
+#: Cap on ``TrialError.message``. A sandbox failure quotes the harness's whole stderr, and the message is
+#: printed in the run summary and sent to Intake with the trace. ``error.json`` keeps the full text.
+_MAX_ERROR_MESSAGE_CHARS = 8192
 
 
 def to_mapping(config: Any) -> dict[str, Any]:
@@ -265,28 +272,34 @@ def build_failed_trial(
     trial_id_suffix: str,
     extra_metadata: Mapping[str, Any] | None = None,
     measurements: TrialMeasurements | None = None,
+    atif: Path | None = None,
+    otlp: Path | None = None,
 ) -> AgentEvalTrial:
     """Persist ``error.json`` and build a FAILED trial with the standard error evidence + metadata.
 
     ``error`` is either a raised exception or a Fabric error mapping (``stage``/``code``/``message``).
+    ``atif`` and ``otlp`` are the traces the run left behind, filed as they are for a completed trial:
+    an agent that stopped early has usually recorded what it did up to that point.
     """
     if isinstance(error, Mapping):
-        error_type = str(error.get("code") or error.get("stage") or "FabricError")
+        # A trial error needs a non-blank type, and a blank code must not cost the whole batch.
+        error_type = str(error.get("code") or error.get("stage") or "").strip() or "FabricError"
         error_message = str(error.get("message") or error)
     else:
         error_type = error.__class__.__name__
         error_message = str(error)
     error_path = evidence_dir / "error.json"
     error_path.write_text(json.dumps({"error_type": error_type, "error": error_message}) + "\n", encoding="utf-8")
+    descriptors = {"error": EvidenceDescriptor(kind="error", format="json", ref=str(error_path))}
+    register_trace_evidence(descriptors, atif=atif, otlp=otlp)
     return AgentEvalTrial(
         id=f"{task.id}:{trial_id_suffix}",
         task_id=task.id,
         status=AgentEvalTrialStatus.FAILED,
         output=None,
-        evidence=CandidateEvidence(
-            descriptors={"error": EvidenceDescriptor(kind="error", format="json", ref=str(error_path))},
-            metadata={"runtime": runtime_name},
-        ),
+        evidence=CandidateEvidence(descriptors=descriptors, metadata={"runtime": runtime_name}),
+        # The end of a long message is kept: that is where a harness's stderr names the cause.
+        error=TrialError(type=error_type, message=error_message[-_MAX_ERROR_MESSAGE_CHARS:] or None),
         measurements=measurements if measurements is not None else TrialMeasurements(),
         metadata={
             **(dict(extra_metadata) if extra_metadata else {}),

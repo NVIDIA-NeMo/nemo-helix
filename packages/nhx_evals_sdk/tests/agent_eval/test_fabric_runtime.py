@@ -21,8 +21,10 @@ import pytest
 from nhx_evals_sdk.agent_eval.runtimes.fabric import _common
 from nhx_evals_sdk.agent_eval.runtimes.fabric import runtime as fabric_runtime
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig, AgentEvalTask
-from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial
-from nhx_evals_sdk.values.evidence import EVIDENCE_FORMAT_ATIF, EVIDENCE_TRACE
+from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, TrialError
+from nhx_evals_sdk.values.evidence import EVIDENCE_FORMAT_ATIF, EVIDENCE_FORMAT_OTLP, EVIDENCE_TRACE
+
+from packages.nhx_evals_sdk.tests.agent_eval._otlp_testkit import write_answer_trace
 
 
 class _FakeEnvironment:
@@ -644,11 +646,48 @@ async def test_fabric_runtime_maps_failed_result_to_failed_trial(
     trial = trials[0]
     assert trial.status == "failed"
     assert trial.output is None
+    assert trial.error == TrialError(type="process_exit_nonzero", message="boom")
     assert trial.metadata["error_type"] == "process_exit_nonzero"
     assert trial.metadata["error"] == "boom"
     assert trial.metadata["agent_ok"] is False
     assert trial.evidence is not None
-    assert "error" in trial.evidence.descriptors
+    # The run left no trace behind, so none is claimed.
+    assert set(trial.evidence.descriptors) == {"error"}
+
+
+@pytest.mark.asyncio
+async def test_a_failed_result_keeps_the_trace_the_run_left_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    atif = _FakeArtifact("relay_atif", "atif", tmp_path / "trajectory.atif.json", "application/json")
+    atif.path.write_text(
+        json.dumps({"schema_version": "ATIF-v1.7", "steps": [_step(prompt_tokens=5, completion_tokens=1)]}),
+        encoding="utf-8",
+    )
+    otlp: list[Path] = []
+
+    def handler(agent: Any, kwargs: dict[str, Any]) -> _FakeResult:
+        otlp.append(write_answer_trace(_workspace_from_config(agent).parent, "got this far"))
+        return _FakeResult(
+            status="failed",
+            error=_FakeError(stage="invoke", code="process_exit_nonzero", message="boom"),
+            artifacts=[atif],
+        )
+
+    _install_fake_fabric(monkeypatch, handler)
+    runtime = fabric_runtime.FabricAgentRuntime(config=_CONFIG, work_root=tmp_path / "fabric")
+
+    (trial,) = await runtime.run_tasks([_TASK])
+
+    assert trial.status == "failed"
+    assert trial.evidence is not None
+    # Filed as for a completed trial: each format under its own key, OTLP as the primary one.
+    descriptors = trial.evidence.descriptors
+    assert set(descriptors) == {"error", EVIDENCE_TRACE, "trace:atif", "trace:otlp"}
+    assert descriptors["trace:atif"].ref == str(atif.path)
+    assert descriptors["trace:otlp"].ref == str(otlp[0])
+    assert descriptors[EVIDENCE_TRACE].format == EVIDENCE_FORMAT_OTLP
+    assert trial.measurements.total_tokens == 6
 
 
 @pytest.mark.asyncio
@@ -675,8 +714,14 @@ async def test_fabric_runtime_maps_timeout_to_failed_trial(tmp_path: Path, monke
     trials = await runtime.run_tasks([_TASK])
 
     assert trials[0].status == "failed"
+    assert trials[0].error == TrialError(type="TimeoutError")  # a plain timeout says nothing more
     assert trials[0].metadata["error_type"] == "TimeoutError"
     assert trials[0].measurements.total_tokens == 6
+    # What the agent did before the timeout is still readable from the trial.
+    assert trials[0].evidence is not None
+    trace = trials[0].evidence.descriptors[EVIDENCE_TRACE]
+    assert trace.format == EVIDENCE_FORMAT_ATIF
+    assert (trace.ref or "").endswith("relay/trajectory-timeout.atif.json")
 
 
 @pytest.mark.asyncio
@@ -692,8 +737,30 @@ async def test_fabric_runtime_captures_run_exception_as_failed_trial(
     trials = await runtime.run_tasks([_TASK])
 
     assert trials[0].status == "failed"
+    assert trials[0].error == TrialError(type="RuntimeError", message="client blew up")
     assert trials[0].metadata["error_type"] == "RuntimeError"
     assert trials[0].metadata["error"] == "client blew up"
+
+
+@pytest.mark.parametrize("error", [{"code": " ", "message": "boom"}, {"stage": "", "message": "boom"}])
+def test_a_failure_with_a_blank_type_is_still_reported(tmp_path: Path, error: dict[str, str]) -> None:
+    trial = _common.build_failed_trial(_TASK, tmp_path, error, runtime_name="fabric", trial_id_suffix="fabric")
+
+    assert trial.error == TrialError(type="FabricError", message="boom")
+
+
+def test_a_long_failure_keeps_the_end_of_its_message(tmp_path: Path) -> None:
+    text = "x" * _common._MAX_ERROR_MESSAGE_CHARS + "the cause"
+
+    trial = _common.build_failed_trial(
+        _TASK, tmp_path, RuntimeError(text), runtime_name="fabric", trial_id_suffix="fabric"
+    )
+
+    assert trial.error is not None and trial.error.message is not None
+    assert len(trial.error.message) == _common._MAX_ERROR_MESSAGE_CHARS
+    assert trial.error.message.endswith("the cause")
+    # Nothing is lost: the file the trial points to has all of it.
+    assert json.loads((tmp_path / "error.json").read_text(encoding="utf-8"))["error"] == text
 
 
 @pytest.mark.asyncio
