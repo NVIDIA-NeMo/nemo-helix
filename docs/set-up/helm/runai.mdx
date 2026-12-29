@@ -8,8 +8,11 @@ description: "Serve platform deployments as Run:ai Inference workloads."
 
 The `runai` executor serves `restart_policy: Always` deployments, such as model endpoints, as Run:ai
 Inference workloads. Jobs and volumes use the Kubernetes backend. It needs Run:ai 3.0 or later, Knative
-Serving 1.21 to 1.23, and a service account with the ML engineer role on the project. Store its credentials
-as `client-id` and `client-secret` in the Secret `runai-deployments-credentials` in the project's namespace.
+Serving 1.21 to 1.23, and two Run:ai service accounts (see [Credentials](#credentials)).
+
+## Configure the executor
+
+Add the executor, then point the models controller at it with `k8s_executor`:
 
 ```yaml
 platformConfig:
@@ -18,27 +21,140 @@ platformConfig:
       - name: runai
         backend: runai
         config:
-          default_namespace: <project-namespace>
+          default_namespace: <project-namespace> # must be the Run:ai project's namespace
           base_url: https://runai.example.com
           cluster_id: <cluster-uuid>
           project: <project>
           access: cluster_local # or external
+          authorization_type: authenticatedUsers # or public
+          progress_deadline_seconds: 1200 # the default; see "Cold starts"
+    default_executor: runai
+  models:
+    controller:
+      backends:
+        deployments_plugin:
+          k8s_executor: runai # the deployments_plugin executor that serves model deployments
+          default_executor: runai
+          server_fs_group: false # required for vLLM and NIM: Run:ai rejects fsGroup, see "Unsupported settings"
+          server_workload_identity: false # Run:ai rejects workload identity, see below
 ```
 
+`k8s_executor` names an entry of `deployments.executors`. It stays `local-k8s` unless you set it to `runai`,
+so model deployments keep running as plain Kubernetes Deployments.
+
 `cluster_local` serves `<name>.<namespace>.svc.cluster.local`, which the inference gateway uses. `external`
-also publishes the Knative wildcard domain (needs wildcard DNS and TLS). `authorization_type: authenticatedUsers`
-requires a Run:ai token from callers, which the gateway does not send yet.
+also publishes the Knative wildcard domain (needs wildcard DNS and TLS).
 
-With platform authentication enabled, the auth proxy sidecar and workload identity that the platform adds to other
-executors are not applied to Run:ai workloads, which have no platform identity of their own; callers are
-authenticated by `authorization_type`.
+`authorization_type: public` lets any caller reach the workload. `authenticatedUsers` makes Run:ai require a
+token: the executor mints one, renews it in the secret `runai-token-<name>` in the deployment's workspace, and
+the model provider sends it as its API key. Direct callers of the external URL bring their own Run:ai token.
+The provider reaches the workload on its cluster-local `http://` Knative URL, so the token crosses the cluster
+network unencrypted unless your service mesh enforces mTLS (see the security model).
 
-## Prerequisites in the project namespace
+If a token cannot be renewed, for example when Run:ai or the secrets API is unreachable, the deployment stays
+`READY` while the last token written to the secret is still valid. Once that token expires, or if none was ever
+written, the deployment shows as pending with the renewal error in its status message, until a renewal
+succeeds. It fails only if that pending state lasts longer than `pending_timeout_seconds`
+(`platformConfig.models.controller.backends.deployments_plugin.pending_timeout_seconds`, default 7200).
 
-The controller needs its Helm `Role` (Secrets, Pods and read access to Knative `services`) in the project's
-namespace, so install the release there or grant the same `Role` and `RoleBinding` in that namespace. Without
-Knative `get`/`list` a running workload stays `STARTING` with no endpoint. Deployments cannot override the
-namespace with `backend_config.k8s.namespace`; they fail instead.
+With platform authentication enabled, the auth proxy sidecar and workload identity that the platform adds to every
+deployment config are not applied to Run:ai workloads, which have no platform identity of their own; callers are
+authenticated by `authorization_type`. Only what the platform adds is dropped. A deployment config that itself
+requests a workload identity is rejected like any other unsupported setting. Model deployments request one when
+the platform exchanges workload tokens, so set
+`platformConfig.models.controller.backends.deployments_plugin.server_workload_identity: false` (the weights puller
+keeps its own).
+
+## Credentials
+
+The controller reads two Secrets, each with the keys `client-id` and `client-secret`, from the executor's
+namespace. Create each from a Run:ai application (service account), and give them different permissions:
+
+| Secret (config field) | Run:ai permissions | Used to |
+| --- | --- | --- |
+| `runai-deployments-credentials` (`credentials_secret`) | ML engineer role on the project | create, read and delete the project's Inference workloads |
+| `runai-inference-credentials` (`inference_credentials_secret`) | none: an application with no access rules | mint the tokens callers send to `authenticatedUsers` workloads |
+
+```bash
+kubectl -n <project-namespace> create secret generic runai-deployments-credentials \
+  --from-literal=client-id=<id> --from-literal=client-secret=<secret>
+kubectl -n <project-namespace> create secret generic runai-inference-credentials \
+  --from-literal=client-id=<id> --from-literal=client-secret=<secret>
+```
+
+The second Secret is only needed with `authenticatedUsers`. Keep the two applications separate: the minted
+token is stored in a workspace secret, so anyone who can read workspace secrets can read it. A token from a role-less
+application can call authenticated endpoints but cannot manage the project, whereas one from the first application
+could.
+
+## Namespace and controller permissions
+
+The Run:ai project's namespace must match the executor's `default_namespace`. Deployments cannot override it with
+`backend_config.k8s.namespace`; they fail instead.
+
+The controller's `Role` is created in the Helix release namespace. When the project namespace is the release
+namespace, nothing more is needed. When it differs, which is usual because Run:ai project namespaces are named
+`runai-<project>`, grant the permissions below there with a `Role` and a `RoleBinding` to the controller's service
+account. They are a subset of the controller `Role` in `k8s/helm/templates/core/controller-role.yaml`: the
+Run:ai executor's own needs (Secrets, Pods, Pod logs, Events, Knative `services`) plus the Kubernetes cleanup that
+runs on every delete and when listing deployments, which reads and deletes Deployments, Services, ConfigMaps and
+Jobs even if the deployment ran on Run:ai:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: nemo-helix-runai
+  namespace: <project-namespace>
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "pods/log", "events"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "create", "delete"]
+  - apiGroups: ["serving.knative.dev"]
+    resources: ["services"]
+    verbs: ["get", "list"]
+  # Kubernetes backend cleanup, run on every delete
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "delete"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "list", "delete"]
+  - apiGroups: [""]
+    resources: ["services", "configmaps"]
+    verbs: ["get", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: nemo-helix-runai
+  namespace: <project-namespace>
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: nemo-helix-runai
+subjects:
+  - kind: ServiceAccount
+    name: <controller-service-account> # see below
+    namespace: <release-namespace>
+```
+
+The controller's service account is named `<fullname>-core-controller`. `<fullname>` is the release name when it
+contains `nemo-helix`, and `<release>-nemo-helix` otherwise, and `core.controller.serviceAccount.name` overrides the
+whole name. Look it up instead of guessing:
+
+```bash
+kubectl -n <release-namespace> get sa | grep core-controller
+```
+
+Without Knative `get` and `list`, a running workload stays `STARTING` with no endpoint. Without access to the
+Secrets, the controller cannot read the credentials above, and without the cleanup rules a delete reports `FAILED`
+after the Run:ai workload is already gone. Jobs and volumes that run through this executor's Kubernetes backend
+need the full controller `Role` in that namespace (it also grants Events `create`, PersistentVolumeClaims and
+more), so copy it from the chart instead if you use them.
 
 ## Unsupported settings
 
@@ -56,15 +172,25 @@ without it:
 
 `fsGroup` has no Run:ai equivalent. Kubernetes uses it to change the ownership of mounted volumes. Run:ai's
 only related setting, `supplementalGroups`, adds a group to the process but leaves volume ownership
-unchanged, so mapping `fsGroup` to it would produce permission errors on the volume at runtime. Make the
-volume's files readable by the user the container runs as, and set `run_as_user` and `run_as_group` instead.
-The platform's NIM compiler sets `fsGroup` whenever it sets a group id, so such NIM deployments fail on this
-executor until that changes.
+unchanged, so mapping `fsGroup` to it would produce permission errors on the volume at runtime.
+
+The models compiler sets `fsGroup` on every vLLM and NIM deployment, so set `server_fs_group: false` under
+`models.controller.backends.deployments_plugin` when `k8s_executor` is `runai`. The weights puller is a
+Kubernetes job and keeps `fsGroup`: it makes the volume group-writable for the engine's group, and the server
+then reads the weights through its `runAsGroup`. Keep the engine's non-root user (`default_vllm_user_id`,
+`default_user_id` or the deployment's `run_as_user`) rather than running as root.
 
 Pod annotations (`pod_annotations` and the executor's `default_pod_annotations`) are applied. `shm_size` becomes
 Run:ai's large shared memory option, so the requested size itself is not applied.
 
 ## Behavior to know
+
+<a id="cold-starts"></a>
+**Cold starts.** Knative fails a revision that is not ready within its progress deadline, 600 seconds by default.
+A cold start with GPU node scale-up and a large image pull, such as vLLM on a fresh GPU node, takes longer, and
+the deployment ends in `ERROR`. The executor therefore sets the deadline to `progress_deadline_seconds`
+(1200 by default). Raise it if your nodes or registry are slower. An explicit
+`serving.knative.dev/progress-deadline` pod annotation overrides it.
 
 Deleting a deployment while vLLM is still starting can hold its GPU for up to 5 minutes, because Knative waits
 out its grace period. Remove an executor only after deleting its deployments, or their Run:ai workloads are

@@ -25,9 +25,19 @@ def test_compile_vllm_spec() -> None:
     )
     assert spec["annotations"] == [  # the deployment's override the executor's
         {"name": "mesh", "value": "on"},
+        {"name": "serving.knative.dev/progress-deadline", "value": "1200s"},  # the executor's default
         {"name": "shared", "value": "entity"},
         {"name": "team", "value": "mine"},
     ]
+    overridden = compile_dict(
+        config,
+        k8s,
+        default_pod_annotations={"serving.knative.dev/progress-deadline": "30m"},
+        progress_deadline_seconds=900,
+    )
+    assert {"name": "serving.knative.dev/progress-deadline", "value": "30m"} in overridden["annotations"]
+    shorter = compile_dict(config, k8s, progress_deadline_seconds=900)
+    assert {"name": "serving.knative.dev/progress-deadline", "value": "900s"} in shorter["annotations"]
 
     assert (spec["command"], spec["args"]) == ("vllm serve", "/models/qwen --served-model-name 'my model'")
     assert spec["environmentVariables"] == [{"name": "NGC", "secret": {"name": "sec", "key": "NGC"}}]

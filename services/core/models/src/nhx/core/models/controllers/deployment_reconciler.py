@@ -682,7 +682,12 @@ class ModelDeploymentReconciler:
 
         try:
             if status_update.status == ModelDeploymentStatus.READY:
-                return await self._ensure_model_provider(deployment, status_update.host_url, existing_provider)
+                return await self._ensure_model_provider(
+                    deployment,
+                    status_update.host_url,
+                    existing_provider,
+                    api_key_secret_name=status_update.api_key_secret_name,
+                )
             elif status_update.status in (ModelDeploymentStatus.DELETING, ModelDeploymentStatus.DELETED):
                 await self._delete_model_provider(deployment)
             return None
@@ -695,6 +700,8 @@ class ModelDeploymentReconciler:
         deployment: ModelDeployment,
         host_url: Optional[str],
         existing_provider: Optional[ModelProvider] = None,
+        *,
+        api_key_secret_name: Optional[str] = None,
     ) -> Optional[str]:
         """Ensure a ModelProvider exists for the deployment.
 
@@ -702,6 +709,7 @@ class ModelDeploymentReconciler:
             deployment: The ModelDeployment object
             host_url: The host URL provided by the backend for reaching the deployment
             existing_provider: Optional pre-fetched ModelProvider to avoid retrieval
+            api_key_secret_name: Secret with the token the host requires, when the backend reports one
 
         Returns:
             The model_provider_id (workspace/name) of the created or existing provider, or None if skipped
@@ -729,15 +737,25 @@ class ModelDeploymentReconciler:
                         )
                     ).data()
 
-                if existing_provider.http_config.host_url != host_url:
+                # A backend that reports no secret leaves any key set on the provider alone.
+                current = existing_provider.http_config
+                secret_name = api_key_secret_name or current.api_key_secret_name
+                if current.host_url != host_url or secret_name != current.api_key_secret_name:
                     logger.info(
-                        f"ModelProvider {deployment.model_provider_id} host_url changed from "
-                        f"{existing_provider.http_config.host_url} to {host_url}, updating provider"
+                        f"ModelProvider {deployment.model_provider_id} host_url or API key secret changed "
+                        f"(host_url {current.host_url} -> {host_url}), updating provider"
                     )
                     await self._models_client.patch_provider(
                         name=provider_name,
                         workspace=provider_workspace,
-                        body=PatchModelProviderRequest(host_url=host_url),
+                        body=PatchModelProviderRequest(
+                            host_url=host_url,
+                            **(
+                                {"api_key_secret_name": secret_name}
+                                if secret_name != current.api_key_secret_name
+                                else {}
+                            ),
+                        ),
                     )
                 else:
                     logger.debug(
@@ -775,6 +793,7 @@ class ModelDeploymentReconciler:
             body=CreateModelProviderRequest(
                 name=provider_name,
                 host_url=host_url,
+                api_key_secret_name=api_key_secret_name,
                 description=f"Auto-created provider for deployment {deployment.name}",
                 project=deployment.project,
                 model_deployment_id=model_deployment_id,

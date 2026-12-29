@@ -27,11 +27,20 @@ def map_status(status: str) -> ModelDeploymentStatus:
     return _STATUS_MAP.get(status, ModelDeploymentStatus.UNKNOWN)
 
 
+def _http_endpoint(endpoints: Iterable[Endpoint]) -> Endpoint | None:
+    return next((e for e in endpoints if e.protocol in {"http", "https"} and e.url), None)
+
+
 def project_host_url(endpoints: Iterable[Endpoint]) -> str | None:
     """Return the first HTTP(S) endpoint exposed by the plugin deployment."""
-    return next(
-        (endpoint.url for endpoint in endpoints if endpoint.protocol in {"http", "https"} and endpoint.url), None
-    )
+    endpoint = _http_endpoint(endpoints)
+    return endpoint.url if endpoint else None
+
+
+def project_auth_secret(endpoints: Iterable[Endpoint]) -> str | None:
+    """Return the secret holding the token that the first HTTP(S) endpoint requires, if any."""
+    endpoint = _http_endpoint(endpoints)
+    return endpoint.auth_secret if endpoint else None
 
 
 def _substrate(entity: Deployment | Volume | None) -> dict[str, Any] | None:
@@ -80,6 +89,9 @@ def aggregate_status(
             status_message=server.status_message or f"Server deployment is {server.status}.",
             error_details={"substrate": substrate},
             host_url=project_host_url(server.endpoints) if status == ModelDeploymentStatus.READY else None,
+            api_key_secret_name=project_auth_secret(server.endpoints)
+            if status == ModelDeploymentStatus.READY
+            else None,
         )
     if previously_ready:
         return DeploymentStatusUpdate(

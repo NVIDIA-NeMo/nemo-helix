@@ -1,8 +1,9 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import time
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, NamedTuple
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -33,15 +34,33 @@ def runai() -> AsyncMock:
 
 
 @pytest.fixture
-def backend(runai: AsyncMock) -> Iterator[be.RunaiDeploymentBackend]:
+def caller() -> AsyncMock:
+    return AsyncMock()
+
+
+class Secrets(NamedTuple):
+    write: AsyncMock
+    delete: AsyncMock
+
+
+@pytest.fixture
+def secrets() -> Secrets:
+    return Secrets(AsyncMock(), AsyncMock())
+
+
+@pytest.fixture
+def backend(runai: AsyncMock, caller: AsyncMock, secrets: Secrets) -> Iterator[be.RunaiDeploymentBackend]:
     with (
         patch("nemo_deployments_plugin.backends.k8s.backend.KubernetesClients", return_value=MagicMock()),
         patch("nemo_deployments_plugin.backends.k8s.backend.AsyncEntitiesClient"),
         patch("nemo_deployments_plugin.backends.k8s.backend.NemoEntitiesClient"),
         patch.object(be, "resolve_deployment_secret_env", AsyncMock(return_value={})),
+        patch.object(be, "write_secret", secrets.write),
+        patch.object(be, "delete_secret", secrets.delete),
     ):
         backend = be.RunaiDeploymentBackend(MagicMock(), EXECUTOR)
         backend._runai_client = runai
+        backend._caller_client = caller
         backend._project = m.Project.model_validate(
             {"id": 4500001, "name": "helix", "clusterId": "c1", "status": {"namespace": NS}}
         )
@@ -212,7 +231,13 @@ async def test_read_status(backend: be.RunaiDeploymentBackend, runai: AsyncMock)
     [(None, OWNER, "SUCCEEDED", 1), (RunaiApiError(500, "boom"), OWNER, "FAILED", 1), (None, {}, "FAILED", 0)],
 )
 async def test_delete(
-    backend: be.RunaiDeploymentBackend, runai: AsyncMock, error: Any, owner: Any, status: str, deleted: int
+    backend: be.RunaiDeploymentBackend,
+    runai: AsyncMock,
+    secrets: Secrets,
+    error: Any,
+    owner: Any,
+    status: str,
+    deleted: int,
 ) -> None:
     runai.find_inference.return_value = _workload()
     runai.get_inference_labels.return_value = owner
@@ -221,7 +246,70 @@ async def test_delete(
     with patch.object(K8sDeploymentBackend, "delete_deployment", ok):
         assert (await backend.delete_deployment("default", "dep1")).status == status
     assert runai.delete_inference.await_count == deleted
+    assert secrets.delete.await_count == int(status == "SUCCEEDED")
 
 
 def test_knative_service_treats_null_as_absent() -> None:
     assert m.KnativeService.model_validate({"status": None, "metadata": {}}).local_url is None
+
+
+@pytest.mark.asyncio
+async def test_authenticated_users_deployments_publish_a_refreshed_token_secret(
+    backend: be.RunaiDeploymentBackend, runai: AsyncMock, caller: AsyncMock, secrets: Secrets
+) -> None:
+    backend._runai_config = backend._runai_config.model_copy(update={"authorization_type": "authenticatedUsers"})
+    runai.find_inference.return_value = _workload()
+    expiry = time.monotonic() + 1800
+    caller.token.side_effect = [(t, expiry) for t in ("t1", "t1", "t2", "t3", "t3", "t3")]
+    write = secrets.write
+    secret = be.runai_token_secret_name("default", "dep1")
+
+    async def read() -> BackendStatusUpdate:
+        return await backend.read_status(workspace="default", name="dep1")
+
+    update = await read()
+    assert (update.status, [e.auth_secret for e in update.endpoints]) == ("READY", [secret])
+    runai.token.assert_not_called()  # the management identity never mints tokens that platform secrets hold
+    await read()  # the same token is not rewritten
+    await read()  # a renewed one is
+    assert [call.args[3] for call in write.await_args_list] == ["t1", "t2"]
+    write.side_effect = RuntimeError("secrets down")
+    assert (await read()).status == "READY"  # keeps the last token, which is still valid
+    now = time.monotonic()
+    backend._written_tokens[secret] = be.WrittenToken("t2", now - 1, now - 5)
+    update = await read()
+    assert (update.status, "secrets down" in update.status_message) == ("STARTING", True)  # not once it expires
+    backend._written_tokens.clear()
+    assert (await read()).status == "STARTING"  # or without any
+
+
+@pytest.mark.asyncio
+async def test_token_secret_is_restored_when_it_is_deleted_behind_our_back(
+    backend: be.RunaiDeploymentBackend, runai: AsyncMock, caller: AsyncMock, secrets: Secrets
+) -> None:
+    backend._runai_config = backend._runai_config.model_copy(update={"authorization_type": "authenticatedUsers"})
+    runai.find_inference.return_value = _workload()
+    expiry = time.monotonic() + 1800
+    caller.token.return_value = ("t1", expiry)
+    secret = be.runai_token_secret_name("default", "dep1")
+    backend._written_tokens[secret] = be.WrittenToken("t1", expiry, time.monotonic() - 1)
+    await backend.read_status(workspace="default", name="dep1")
+    secrets.write.assert_not_awaited()  # recently written
+    backend._written_tokens[secret] = be.WrittenToken(
+        "t1", expiry, time.monotonic() - 2 * be.TOKEN_SECRET_REWRITE_SECONDS
+    )
+    await backend.read_status(workspace="default", name="dep1")
+    assert secrets.write.await_count == 1  # the same token is rewritten once the interval has passed
+
+
+@pytest.mark.asyncio
+async def test_clients_use_their_own_credentials_secrets(backend: be.RunaiDeploymentBackend) -> None:
+    backend._runai_client = backend._caller_client = None
+    credentials = AsyncMock(return_value=("i", "s"))
+    backend._credentials = credentials  # type: ignore[method-assign]
+    for client, secret in (
+        (backend._runai(), "runai-deployments-credentials"),
+        (backend._caller(), "runai-inference-credentials"),
+    ):
+        await client._credentials()
+        credentials.assert_awaited_with(secret)

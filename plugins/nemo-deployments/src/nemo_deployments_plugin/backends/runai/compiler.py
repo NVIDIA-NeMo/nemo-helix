@@ -21,6 +21,7 @@ def _cores(quantity: str) -> float:
 
 
 SUPPORTED_RESOURCES = {"cpu", "memory", "nvidia.com/gpu"}
+PROGRESS_DEADLINE_ANNOTATION = "serving.knative.dev/progress-deadline"
 
 
 def _validate(config: DeploymentConfig, k8s: K8sDeploymentConfig | None, executor: RunaiExecutorConfig) -> None:
@@ -93,7 +94,11 @@ def compile_inference_spec(
         annotations=[
             m.Annotation(name=key, value=value)
             for key, value in sorted(
-                {**executor.default_pod_annotations, **(k8s.pod_annotations if k8s else {})}.items()
+                {
+                    PROGRESS_DEADLINE_ANNOTATION: f"{executor.progress_deadline_seconds}s",
+                    **executor.default_pod_annotations,
+                    **(k8s.pod_annotations if k8s else {}),
+                }.items()
             )
         ],
         command=shlex.join(container.command) if container.command else None,

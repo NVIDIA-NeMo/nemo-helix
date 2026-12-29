@@ -1173,6 +1173,9 @@ components:
           - tcp
           title: Protocol
           default: http
+        auth_secret:
+          title: Auth Secret
+          type: string
       type: object
       required:
       - name

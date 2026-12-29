@@ -45,14 +45,19 @@ class RunaiClient:
     async def aclose(self) -> None:
         await self._http.aclose()
 
-    async def _bearer(self, *, force: bool = False) -> str:
+    async def token(self, min_ttl: float = 60) -> tuple[str, float]:
+        """A service-account token with at least `min_ttl` seconds left, and its expiry (`time.monotonic()`)."""
+        token = await self._bearer(min_ttl=min_ttl)
+        return token, self._expires_at
+
+    async def _bearer(self, *, force: bool = False, min_ttl: float = 60) -> str:
         async with self._lock:
-            if force or time.monotonic() >= self._expires_at:
+            if force or time.monotonic() >= self._expires_at - min_ttl:
                 client_id, client_secret = await self._credentials()
                 body = {"grantType": "client_credentials", "clientID": client_id, "clientSecret": client_secret}
                 token = m.Token.model_validate(_check(await self._http.post("/api/v1/token", json=body)).json())
                 self._token = token.access_token
-                self._expires_at = time.monotonic() + max(token.expires_in - 60, 0)
+                self._expires_at = time.monotonic() + token.expires_in
             return self._token
 
     async def _request(

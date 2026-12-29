@@ -76,6 +76,14 @@ class DeploymentsPluginConfig(BaseModel):
             "vLLM refuses adapters above this rank; set it to the highest rank you train."
         ),
     )
+    server_fs_group: bool = Field(
+        default=True,
+        description=(
+            "Set the pod `fsGroup` on the serving deployment. The weights puller always sets it, and it makes "
+            "the volume group-writable for the engine's group. Turn this off for an executor that cannot honor "
+            "it (the `runai` executor rejects it): the server then reads the weights through its `runAsGroup`."
+        ),
+    )
     default_user_id: int | None = 1000
     default_group_id: int | None = 2000
     default_vllm_user_id: int | None = 2000

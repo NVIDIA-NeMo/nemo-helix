@@ -18,6 +18,13 @@ class RunaiExecutorConfig(K8sExecutorConfig):
     credentials_secret: str = Field(
         default="runai-deployments-credentials", description="Secret with client-id/client-secret."
     )
+    inference_credentials_secret: str = Field(
+        default="runai-inference-credentials",
+        description=(
+            "Secret with client-id/client-secret of a Run:ai application that has no access rules. It mints the "
+            "tokens stored for `authenticatedUsers` callers, so readers of those tokens cannot manage the project."
+        ),
+    )
     verify: bool | str = Field(default=True, description="TLS verification, or a CA bundle path.")
     access: Literal["cluster_local", "external"] = Field(
         default="cluster_local", description="`external` adds the Knative URL."
@@ -30,6 +37,14 @@ class RunaiExecutorConfig(K8sExecutorConfig):
         default=None, description="Unset: Run:ai default."
     )
     priority_class: str | None = Field(default=None, description="Run:ai priority class. Unset: Run:ai default.")
+    progress_deadline_seconds: int = Field(
+        default=1200,
+        ge=1,
+        description=(
+            "How long Knative lets a revision take to become ready before it fails the workload. It must cover "
+            "GPU node scale-up and the image pull on a cold start, which outlast Knative's own 600s default."
+        ),
+    )
     min_replicas: int = Field(default=1, ge=0, description="0 enables scale to zero.")
     max_replicas: int = Field(default=1, ge=1, description="Keep 1 when the weights volume is ReadWriteOnce.")
 
