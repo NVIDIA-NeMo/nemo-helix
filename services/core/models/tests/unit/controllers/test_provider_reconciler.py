@@ -771,6 +771,7 @@ async def test_get_artifact_details_external_provider(reconciler):
     """Test getting artifact details for external provider."""
     provider = MagicMock()
     provider.host_url = "https://external-api.com"
+    provider.http_config.host_url = provider.host_url
 
     with patch("nhx.core.models.controllers.provider_reconciler.get_model_weights_type") as mock_get_location:
         from nhx.core.models.app import ModelWeightsType
@@ -1352,6 +1353,7 @@ async def test_virtual_model_listing_failure_does_not_abort_provider_reconciliat
     provider.workspace = "test-ns"
     provider.name = "test-provider"
     provider.host_url = "https://provider.example/v1"
+    provider.http_config.host_url = provider.host_url
     provider.model_deployment_id = None
     provider.enabled_models = None
     provider.served_models = []

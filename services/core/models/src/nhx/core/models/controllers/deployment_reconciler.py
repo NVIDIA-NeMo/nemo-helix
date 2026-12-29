@@ -729,16 +729,20 @@ class ModelDeploymentReconciler:
                         )
                     ).data()
 
-                if existing_provider.host_url != host_url:
+                if existing_provider.http_config.host_url != host_url:
                     logger.info(
                         f"ModelProvider {deployment.model_provider_id} host_url changed from "
-                        f"{existing_provider.host_url} to {host_url}, updating provider"
+                        f"{existing_provider.http_config.host_url} to {host_url}, updating provider"
                     )
                     await self._models_client.upsert_provider(
                         name=provider_name,
                         workspace=provider_workspace,
                         body=UpsertModelProviderRequest(
-                            host_url=host_url,
+                            **(
+                                {"backend_config": {"host_url": host_url}}
+                                if existing_provider.backend_config is not None
+                                else {"host_url": host_url}
+                            ),
                             description=existing_provider.description,
                             enabled_models=existing_provider.enabled_models,
                             status=ModelProviderStatus.READY,
