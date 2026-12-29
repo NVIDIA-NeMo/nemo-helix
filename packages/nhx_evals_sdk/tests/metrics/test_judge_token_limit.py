@@ -94,10 +94,10 @@ async def _score(judge: Judge) -> float:
 @pytest.mark.parametrize(
     ("params", "expected"),
     [
-        (None, {"max_tokens": 16_384}),
-        (InferenceParams(temperature=0), {"max_tokens": 16_384}),
+        (None, {"max_tokens": 32_768}),
+        (InferenceParams(temperature=0), {"max_tokens": 32_768}),
         (InferenceParams(max_tokens=512), {"max_tokens": 512}),
-        (InferenceParams(max_completion_tokens=32_768), {"max_completion_tokens": 32_768}),
+        (InferenceParams(max_completion_tokens=65_536), {"max_completion_tokens": 65_536}),
     ],
 )
 @pytest.mark.asyncio
@@ -114,10 +114,11 @@ async def test_default_and_configured_limits(
 @pytest.mark.parametrize(
     ("window", "expected"),
     [
-        (32_768, [16_384]),
-        (16_384, [16_384, 4_096]),
-        (8_192, [16_384, 4_096]),
-        (4_096, [16_384, 4_096, 1_024]),
+        (65_536, [32_768]),
+        (32_768, [32_768, 16_384]),
+        (16_384, [32_768, 16_384, 4_096]),
+        (8_192, [32_768, 16_384, 4_096]),
+        (4_096, [32_768, 16_384, 4_096, 1_024]),
     ],
 )
 @pytest.mark.asyncio
@@ -146,6 +147,15 @@ async def test_default_steps_down_for_smaller_context_windows(
             "messages, 16384 in the completion). Please reduce the length of the messages or completion.",
         ),
         (400, "The input (500 tokens) plus max_tokens (16384) exceeds the output limit and context window."),
+        (400, "`max_tokens` must be less than or equal to `8192`, the maximum value for this model."),
+        (400, "max_tokens: 16384 > 8192, which is the maximum allowed number of output tokens."),
+        (400, "Invalid max_tokens value, the valid range of max_tokens is [1, 8192]."),
+        (400, "Please shorten the prompt. Code: context_length_exceeded"),
+        (
+            422,
+            '{"detail": [{"type": "less_than_equal", "loc": ["body", "max_tokens"], '
+            '"msg": "Input should be less than or equal to 8192", "input": 16384}]}',
+        ),
     ],
 )
 @pytest.mark.asyncio
@@ -155,7 +165,7 @@ async def test_default_steps_down_for_provider_error_wordings(
     judge = make_judge()
     sent = _connect(judge, lambda limits: _rejection(message, status_code) if limits["max_tokens"] > 4_096 else None)
     assert await _score(judge) == 1
-    assert sent == [{"max_tokens": 16_384}, {"max_tokens": 4_096}]
+    assert sent == [{"max_tokens": 32_768}, {"max_tokens": 16_384}, {"max_tokens": 4_096}]
 
 
 @pytest.mark.parametrize("field", ["max_tokens", "max_completion_tokens"])
@@ -184,14 +194,14 @@ async def test_limit_in_extra_body_replaces_a_top_level_limit(make_judge: Callab
 @pytest.mark.asyncio
 async def test_configured_limit_is_never_lowered(make_judge: Callable[..., Judge], field: str) -> None:
     # The same value as the default, to check that the source of the limit decides, not its size.
-    judge = make_judge(InferenceParams.model_validate({field: 16_384}))
+    judge = make_judge(InferenceParams.model_validate({field: 32_768}))
     sent = _connect(judge, _context_window(8_192))
     if isinstance(judge, LLMJudgeMetric):
         with pytest.raises(ClientInferenceError, match="too large"):
             await _score(judge)
     else:
         assert await _score(judge) == 0
-    assert sent == [{field: 16_384}]
+    assert sent == [{field: 32_768}]
 
 
 @pytest.mark.parametrize(
@@ -220,13 +230,22 @@ async def test_error_after_generation_is_not_retried_with_a_smaller_limit(
             await _score(judge)
     else:
         assert await _score(judge) == 0
-    assert sent == [{"max_tokens": 16_384}]
+    assert sent == [{"max_tokens": 32_768}]
 
 
 @pytest.mark.parametrize(
     "error",
     [
         _rejection("Invalid JSON schema for response_format."),
+        _rejection(
+            "Invalid schema for response_format 'structured_output': In context=(), 'additionalProperties' is "
+            "required to be supplied and to be false."
+        ),
+        _rejection(
+            '{"detail": [{"type": "missing", "loc": ["body", "seed"], "msg": "Field required", '
+            '"input": {"model": "judge-model", "max_tokens": 32768}}]}',
+            status_code=422,
+        ),
         _rejection("Invalid token.", status_code=401),
     ],
 )
@@ -242,7 +261,7 @@ async def test_unrelated_rejection_is_not_retried(
             await _score(judge)
     else:
         assert await _score(judge) == 0
-    assert sent == [{"max_tokens": 16_384}]
+    assert sent == [{"max_tokens": 32_768}]
 
 
 @pytest.mark.parametrize("model_name", ["judge", "context-judge", "token-judge"])
@@ -268,7 +287,7 @@ async def test_model_name_does_not_make_a_rejection_look_like_a_size_error(model
         # The message names the model, so matching on the whole message would step down here.
         with pytest.raises(ClientInferenceError, match=f"model_id: {model_name} "):
             await send_with_default_token_limit(send, {"messages": [{"role": "user", "content": "Rate it."}]})
-    assert sent == [16_384]
+    assert sent == [32_768]
 
 
 @pytest.mark.asyncio
@@ -277,7 +296,7 @@ async def test_prompt_that_never_fits_reports_the_last_rejection() -> None:
     sent = _connect(judge, _context_window(8_192, prompt_tokens=8_000))
     with pytest.raises(ClientInferenceError, match="too large: 1024"):
         await _score(judge)
-    assert sent == [{"max_tokens": 16_384}, {"max_tokens": 4_096}, {"max_tokens": 1_024}]
+    assert sent == [{"max_tokens": limit} for limit in (32_768, 16_384, 4_096, 1_024)]
 
 
 @pytest.mark.asyncio
@@ -291,8 +310,22 @@ async def test_llm_judge_renames_and_steps_down_with_one_limit_per_request() -> 
     sent = _connect(judge, reject)
     for _ in range(2):
         assert await _score(judge) == 1
-    renamed = [{"max_completion_tokens": 16_384}, {"max_completion_tokens": 4_096}]
-    assert sent == [{"max_tokens": 16_384}, *renamed, *renamed]
+    renamed = [{"max_completion_tokens": limit} for limit in (32_768, 16_384, 4_096)]
+    assert sent == [{"max_tokens": 32_768}, *renamed, *renamed]
+
+
+@pytest.mark.asyncio
+async def test_llm_judge_renames_a_limit_in_extra_body() -> None:
+    params = InferenceParams.model_validate({"extra_body": {"max_tokens": 8_192, "top_k": 1}})
+    judge = _llm_judge(params)
+    sent = _connect(
+        judge, lambda limits: _rejection(_MAX_TOKENS_UNSUPPORTED) if "max_tokens" in limits["extra_body"] else None
+    )
+    for _ in range(2):
+        assert await _score(judge) == 1
+    # The first row learns the switch, and the second uses it right away.
+    renamed = {"extra_body": {"max_completion_tokens": 8_192, "top_k": 1}}
+    assert sent == [{"extra_body": {"max_tokens": 8_192, "top_k": 1}}, renamed, renamed]
 
 
 @pytest.mark.asyncio
@@ -300,4 +333,4 @@ async def test_rag_judge_does_not_step_down_when_max_tokens_is_unsupported() -> 
     judge = _rag_judge()
     sent = _connect(judge, lambda limits: _rejection(_MAX_TOKENS_UNSUPPORTED))
     assert await _score(judge) == 0
-    assert sent == [{"max_tokens": 16_384}]
+    assert sent == [{"max_tokens": 32_768}]

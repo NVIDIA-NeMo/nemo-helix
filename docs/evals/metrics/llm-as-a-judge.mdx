@@ -51,7 +51,7 @@ The `model` field accepts both inline model definitions and model references (fo
 </Tip>
 Live evaluation is designed for rapid iteration when developing and refining your evaluation metrics. Use it to quickly test different judge prompts, scoring criteria, and data formats before committing to a full evaluation job. Results return immediately, making it easy to experiment and debug.
 
-The judge allows 60 seconds for preflight, including time spent waiting for a shared probe, and 120 seconds for each scoring request. Set `probe_timeout_seconds` and `scoring_timeout_seconds` to change these limits. Both include retries and backoff.
+The judge allows 60 seconds for preflight, including time spent waiting for a shared probe, and 240 seconds for each scoring request. Set `probe_timeout_seconds` and `scoring_timeout_seconds` to change these limits. Both include retries and backoff.
 
 With `ignore_request_failure=True`, `compute_scores()` returns NaN if either deadline expires. A timeout during evaluator preflight stops the run.
 
@@ -621,31 +621,31 @@ Control judge model behavior with inference parameters:
 prompt_template = {
     "messages": [...],
     "temperature": 0.1,  # Lower for more consistent scoring
-    "max_tokens": 8192,  # Sent as is; omit to use the default
-    "timeout": 120,  # Request timeout in seconds
+    "max_tokens": 32768,  # Sent as is; omit to use the default
+    "timeout": 240,  # Request timeout in seconds
     "stop": ["<end_of_text>"],  # Stop sequences
 }
 ```
 
 <Note>
 
-If you don't set a completion limit, the LLM judge and the tunable RAG judge request up to 16,384 tokens, including reasoning. If you set your own limit, leave room for the full answer. Incomplete JSON can't be parsed: the LLM judge returns `NaN`, and the tunable RAG judge returns zero scores.
+If you don't set a completion limit, the LLM judge and the tunable RAG judge request up to 32,768 tokens, including reasoning. If you set your own limit, leave room for the full answer. Incomplete JSON can't be parsed: the LLM judge returns `NaN`, and the tunable RAG judge returns zero scores.
 
 </Note>
 
 The judges treat the default and your own limit differently:
 
-- **Default limit**: If the endpoint rejects the request because of its size, the judge retries with 4,096 tokens and then 1,024. This covers models with a small context window or output cap. Each retry logs a warning. If the endpoint returns an error because the judge used up its limit or wrote invalid JSON, the judge doesn't retry with a smaller limit. Every row starts again from 16,384, so one long prompt doesn't lower the limit for other rows.
+- **Default limit**: If the endpoint rejects the request because of its size, the judge retries with 16,384 tokens, then 4,096, then 1,024. This covers models with a small context window or output cap. Each retry logs a warning. If the endpoint returns an error because the judge used up its limit or wrote invalid JSON, the judge doesn't retry with a smaller limit. Every row starts again from 32,768, so one long prompt doesn't lower the limit for other rows.
 - **Your limit**: The judge sends `max_tokens` or `max_completion_tokens` with the value you set and never lowers it. A limit in `extra_body` replaces one set elsewhere. If the endpoint rejects your limit, the LLM judge raises an error by default, and the tunable RAG judge returns zero scores.
 
 Set a limit yourself in these cases:
 
-- **The model always rejects 16,384 tokens.** A limit that fits avoids one or two rejected requests per row, which can count toward your request rate limit.
-- **The judge needs more than 16,384 tokens.** For the LLM judge, you may also need to raise `scoring_timeout_seconds`.
-- **Your provider counts the requested limit toward a tokens-per-minute quota.** A lower value allows more parallel requests. If the prompt plus 16,384 is more than the whole quota, every request fails with a rate limit error (429). The judge doesn't try a smaller limit after a 429.
+- **The model always rejects 32,768 tokens.** A limit that fits avoids one to three rejected requests per row, which can count toward your request rate limit.
+- **The judge needs more than 32,768 tokens.** For the LLM judge, you may also need to raise `scoring_timeout_seconds`.
+- **Your provider counts the requested limit toward a tokens-per-minute quota.** A lower value allows more parallel requests. If the prompt plus 32,768 is more than the whole quota, every request fails with a rate limit error (429). The judge doesn't try a smaller limit after a 429.
 - **The tunable RAG judge uses a model that rejects `max_tokens`.** Set `max_completion_tokens` instead. Only the LLM judge switches parameters automatically.
 
-A slow judge can reach the LLM judge's scoring deadline before it reaches the token limit. At the default of 120 seconds, a judge must generate about 137 tokens per second to use all 16,384. If scoring fails with `LLM judge scoring exceeded its 120s deadline`, raise `scoring_timeout_seconds` or set a lower limit. By default, this error stops the evaluation. The tunable RAG judge has no scoring deadline. By default, each of its requests times out after 600 seconds and is retried up to three times. If they all time out, the judge raises an error instead of returning zero scores. Set a lower limit if a slow judge generates too much.
+A slow judge can reach the LLM judge's scoring deadline before it reaches the token limit. At the default of 240 seconds, a judge must generate about 137 tokens per second to use all 32,768. If scoring fails with `LLM judge scoring exceeded its 240s deadline`, raise `scoring_timeout_seconds` or set a lower limit. By default, this error stops the evaluation. The tunable RAG judge has no scoring deadline. By default, each of its requests times out after 600 seconds and is retried up to three times. If they all time out, the judge raises an error instead of returning zero scores. Set a lower limit if a slow judge generates too much.
 
 Providers usually charge for the tokens the judge generates, not for the limit. Some check your balance against the full limit first, so a low balance can need a lower limit. A higher limit raises the most that a runaway response can cost.
 
@@ -685,7 +685,7 @@ Neither the error nor the warning includes the model's output. The option defaul
 - For agent targets, it matters only if a custom `inference_fn` or `agent_inference_fn_factory` returns `reasoning_content`. If that function already reports the invocation as failed, the trial stays `failed` and a strict run doesn't stop. The built-in agent client keeps only the text it extracts, so the option has no effect on agent targets in jobs.
 - Agent runners build their own trials, and row evaluation never scores reasoning as the answer. The option has no effect on either.
 
-To leave room for a final answer, check the budget for the model that failed. The default judge limit is 16,384 tokens, or less if the endpoint rejected that size.
+To leave room for a final answer, check the budget for the model that failed. The default judge limit is 32,768 tokens, or less if the endpoint rejected that size.
 
 - If the token budget error starts with `Evaluation failed during sample generation`, increase `config.inference.max_tokens` in the SDK or `params.inference.max_tokens` in a job.
 - If it starts with `Evaluation failed during metric scoring`, increase `inference.max_tokens` on the judge metric.

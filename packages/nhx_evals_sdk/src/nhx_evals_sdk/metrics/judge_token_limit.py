@@ -14,7 +14,7 @@ _logger = logging.getLogger(__name__)
 
 #: Default judge completion limit, then the smaller limits to try when the endpoint rejects it.
 #: The last step is the former default, so a judge that fit within it still works.
-DEFAULT_JUDGE_TOKEN_LIMITS = (16_384, 4_096, 1_024)
+DEFAULT_JUDGE_TOKEN_LIMITS = (32_768, 16_384, 4_096, 1_024)
 
 MAX_TOKENS_UNSUPPORTED = "'max_tokens' is not supported with this model"
 
@@ -29,23 +29,50 @@ _MODEL_ALREADY_RAN = re.compile(
 )
 
 
-def _may_exceed_token_limit(error: ClientInferenceError) -> bool:
-    """Whether a smaller completion limit could fix a rejected request.
+_LIMIT_NAME = r"(\w*tokens?\b|context[ _](length|window|limit|size))"
+_TOO_LARGE = (
+    r"(exceed|too (large|long|many|high|big)|at most|less than|(greater|larger|more|higher) than|<=|> ?\d"
+    r"|between \d+ and|(valid|supported|allowed) range|maximum (value|allowed))"
+)
 
-    Providers word this error differently, so match loosely, because a missed one breaks a judge with
-    a small context window. Match only the provider's own text: the full message also names the
-    endpoint and model. A false match sends up to two more requests, which take time from the LLM
-    judge's scoring deadline and may run the model again.
+#: A token or context limit next to wording that says the request is over it. Naming a limit isn't
+#: enough: a schema error can say ``In context=()``, and a 422 can echo the request's ``max_tokens``.
+_OVER_TOKEN_LIMIT = re.compile(
+    rf"max(imum)? context (length|window|size)|{_LIMIT_NAME}.{{0,80}}?{_TOO_LARGE}|{_TOO_LARGE}.{{0,80}}?{_LIMIT_NAME}",
+    re.DOTALL,
+)
 
-    An error from after the model ran never steps down: a smaller limit can't fix it.
+
+def _exceeds_token_limit(error: ClientInferenceError) -> bool:
+    """Whether the endpoint rejected a request for being over a token or context limit.
+
+    Match only the provider's own text: the full message also names the endpoint and model. An error
+    from after the model ran never steps down, because a smaller limit can't fix it.
     """
     message = error.detail.lower()
     return (
         error.status_code in _REQUEST_REJECTED_STATUS_CODES
         and MAX_TOKENS_UNSUPPORTED not in message
         and not _MODEL_ALREADY_RAN.search(message)
-        and ("token" in message or "context" in message)
+        and _OVER_TOKEN_LIMIT.search(message) is not None
     )
+
+
+def rename_max_tokens(request: dict) -> dict:
+    """Return the request with ``max_tokens`` sent as ``max_completion_tokens``, wherever it was set.
+
+    ``extra_body`` is copied, because every row's request shares the metric's configured one.
+    """
+    renamed = dict(request)
+    if "max_tokens" in renamed:
+        renamed["max_completion_tokens"] = renamed.pop("max_tokens")
+    extra_body = renamed.get("extra_body")
+    if extra_body and "max_tokens" in extra_body:
+        extra_body = dict(extra_body)
+        limit = extra_body.pop("max_tokens")
+        extra_body.setdefault("max_completion_tokens", limit)
+        renamed["extra_body"] = extra_body
+    return renamed
 
 
 async def send_with_default_token_limit(send: Callable[[dict], Awaitable[dict]], request: dict) -> dict:
@@ -64,7 +91,7 @@ async def send_with_default_token_limit(send: Callable[[dict], Awaitable[dict]],
         try:
             return await send({**request, "max_tokens": limit})
         except ClientInferenceError as error:
-            if not _may_exceed_token_limit(error):
+            if not _exceeds_token_limit(error):
                 raise
             _logger.warning(
                 "The judge endpoint rejected the default completion limit of %d tokens. Retrying with %d. "
