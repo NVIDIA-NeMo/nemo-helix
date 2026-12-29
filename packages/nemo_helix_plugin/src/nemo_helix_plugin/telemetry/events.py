@@ -125,8 +125,9 @@ _JOB_TOOL_CATEGORIES: dict[str, ToolCategory] = {
 }
 
 
-# Hugging Face organizations that publish base models. A repo name is sent only under one of these,
-# so a private or made-up name is never reported. Add a publisher here to have its models named.
+# Hugging Face organizations that publish base models. A repo name is sent only under one of these.
+# This checks the publisher only, not that the repo is public or exists: a private repo under a listed
+# publisher would still be named. Add a publisher here to have its models named.
 PUBLIC_MODEL_PUBLISHERS = frozenset(
     {
         "apple",
