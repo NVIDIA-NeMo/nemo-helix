@@ -395,7 +395,8 @@ def test_closing_again_confirms_a_teardown_that_already_finished(client, backend
         assert [client.delete(f"/episodes/{episode_id}").status_code for _ in range(3)] == [200, 200, 200]
 
     assert len(backend.closed) == 1
-    assert [event["event"] for event in _audit_events(caplog)] == ["episode.close"]
+    # Counted by name: an earlier test can leave this logger at INFO, and then the create is captured too.
+    assert [event["event"] for event in _audit_events(caplog)].count("episode.close") == 1
     assert client.get(f"/episodes/{episode_id}").status_code == 404
 
 
