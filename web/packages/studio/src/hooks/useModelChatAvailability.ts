@@ -102,3 +102,5 @@ export function useModelChatAvailability(
     isAdapterUnserved,
   };
 }
+
+export type ModelChatAvailability = ReturnType<typeof useModelChatAvailability>;
