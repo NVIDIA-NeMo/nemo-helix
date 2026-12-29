@@ -2,8 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { DEFAULT_WORKSPACE } from '@nemo/common/src/models/constants';
-import { getListEvaluationsQueryKey } from '@nemo/sdk/generated/platform/evaluations';
+import {
+  getGetEvaluationQueryKey,
+  getListEvaluationsQueryKey,
+} from '@nemo/sdk/generated/platform/evaluations';
+import { getListExperimentsQueryKey } from '@nemo/sdk/generated/platform/experiments';
 import type { EvaluationResponsesPage } from '@nemo/sdk/generated/platform/schema';
+import { AddToGroupModal } from '@studio/components/dataViews/ExperimentDataView/AddToGroupModal';
 import { useExperimentEvaluations } from '@studio/components/dataViews/ExperimentDataView/useExperimentEvaluations';
 import { mockEvaluationsPage, mockExperiment } from '@studio/mocks/intake/experiments';
 import { mockApiUrl } from '@studio/mocks/mockApiUrl';
@@ -11,6 +16,7 @@ import { server } from '@studio/mocks/node';
 import { TestProviders } from '@studio/tests/util/TestProviders';
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import { act, renderHook, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import type { PropsWithChildren } from 'react';
 
@@ -273,6 +279,123 @@ describe('useExperimentEvaluations optimistic pinning', () => {
     } finally {
       unmount();
       mutation.release();
+    }
+  });
+});
+
+describe('evaluation membership edits', () => {
+  const other = mockExperiment('other-group');
+  const destination = mockExperiment('destination');
+  const member = {
+    ...target,
+    id: 'shared-evaluation',
+    experiment_ids: [experimentId, other.id],
+  };
+
+  function renderMembershipEditors() {
+    const detail = holdResponse();
+    const patch = holdResponse();
+    let disposed = false;
+    mockLists((isPinned) => ({ data: isPinned ? [] : [member] }));
+    server.use(
+      http.get(mockApiUrl(getListExperimentsQueryKey, DEFAULT_WORKSPACE), () =>
+        HttpResponse.json({ data: [destination] })
+      ),
+      http.get(mockApiUrl(getGetEvaluationQueryKey, DEFAULT_WORKSPACE, member.name), async () => {
+        detail.started();
+        await detail.gate;
+        return disposed ? new HttpResponse(null, { status: 409 }) : HttpResponse.json(member);
+      }),
+      http.patch(`${listUrl}/${member.name}`, async ({ request }) => {
+        const body: unknown = await request.json();
+        patch.started(body);
+        await patch.gate;
+        return HttpResponse.json({ ...member, ...(typeof body === 'object' && body) });
+      })
+    );
+
+    function wrapper({ children }: PropsWithChildren) {
+      return (
+        <TestProviders>
+          {children}
+          <AddToGroupModal
+            open
+            onClose={vi.fn()}
+            workspace={DEFAULT_WORKSPACE}
+            evaluations={[member]}
+          />
+        </TestProviders>
+      );
+    }
+
+    const { result, unmount } = renderHook(() => useEvaluationPage(experimentId), { wrapper });
+    return {
+      result,
+      detail,
+      patch,
+      dispose() {
+        disposed = true;
+        unmount();
+        detail.release();
+        patch.release();
+      },
+    };
+  }
+
+  async function selectDestination() {
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('combobox', { name: /experiment/i }));
+    await user.click(await screen.findByRole('option', { name: destination.name }));
+    return user;
+  }
+
+  it('blocks Add before reading membership while Remove is pending', async () => {
+    const { result, detail, patch, dispose } = renderMembershipEditors();
+    try {
+      const user = await selectDestination();
+      await waitFor(() => expect(result.current.rows).toMatchObject([member]));
+      act(() => result.current.removeFromGroup(result.current.rows[0]));
+      await waitFor(() =>
+        expect(patch.started).toHaveBeenCalledExactlyOnceWith({ experiment_ids: [other.id] })
+      );
+
+      await user.click(screen.getByRole('button', { name: 'Add' }));
+
+      expect(detail.started).not.toHaveBeenCalled();
+      expect(patch.started).toHaveBeenCalledOnce();
+    } finally {
+      dispose();
+    }
+  });
+
+  it('blocks Remove throughout the membership read and write for Add', async () => {
+    const { result, detail, patch, dispose } = renderMembershipEditors();
+    try {
+      const user = await selectDestination();
+      await waitFor(() => expect(result.current.rows).toMatchObject([member]));
+      await user.click(screen.getByRole('button', { name: 'Add' }));
+      await waitFor(() => expect(detail.started).toHaveBeenCalledOnce());
+
+      await act(async () => result.current.removeFromGroup(result.current.rows[0]));
+      expect(result.current.rows).toMatchObject([member]);
+      expect(patch.started).not.toHaveBeenCalled();
+
+      detail.release();
+      await waitFor(() =>
+        expect(patch.started).toHaveBeenCalledExactlyOnceWith({
+          experiment_ids: [experimentId, other.id, destination.id],
+        })
+      );
+      await act(async () => result.current.removeFromGroup(result.current.rows[0]));
+      expect(result.current.rows).toMatchObject([member]);
+      expect(patch.started).toHaveBeenCalledOnce();
+
+      patch.release();
+      expect(await screen.findByTestId('mock-toast-success')).toHaveTextContent(
+        `Added to "${destination.name}" with 1 evaluation.`
+      );
+    } finally {
+      dispose();
     }
   });
 });
