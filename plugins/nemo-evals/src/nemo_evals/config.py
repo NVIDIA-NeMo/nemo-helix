@@ -429,7 +429,8 @@ MIN_CONTAINER_STORAGE_BYTES = 2**30
 
 
 #: The end of ``min_dispatch_budget_s``, kept for reporting a rollout that never finishes before collection ends.
-#: Longer than the session waits for a host that stopped answering (``_LOST_REPLY_GRACE_S`` in ``sandboxed_gym``).
+#: Longer than the session waits for a host that stopped answering (``_LOST_REPLY_GRACE_S`` plus
+#: ``_RELEASE_TIMEOUT_S`` in ``sandboxed_gym``).
 ROLLOUT_REPORT_MARGIN_S = 120
 
 

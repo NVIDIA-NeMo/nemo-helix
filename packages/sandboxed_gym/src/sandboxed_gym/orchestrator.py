@@ -77,6 +77,8 @@ T = TypeVar("T")
 # How long past the host's own rollout deadline a bounded rollout may take to come back. The host normally
 # answers at its deadline, so running past this means it stopped answering.
 _LOST_REPLY_GRACE_S = 60.0
+# The most time spent releasing a batch whose submit answer was lost. It follows the grace period above.
+_RELEASE_TIMEOUT_S = 30.0
 
 
 def _run_in_daemon_thread(call: Callable[[], T]) -> asyncio.Future[T]:
@@ -743,7 +745,7 @@ class SandboxedGymSession:
                         # release it: after answers that were all lost, or a lost answer and then a refusal.
                         # An id the host never saw is ignored, and one already acknowledged is acknowledged
                         # again harmlessly.
-                        await asyncio.to_thread(self._acknowledge_unconfirmed, request_id)
+                        await self._release_unconfirmed(request_id)
                     raise RolloutTransportError(
                         f"rollout {label} ({len(chunk)} example(s)) failed after {attempt} attempt(s): {exc}",
                         retryable=exc.retryable,
@@ -966,6 +968,16 @@ class SandboxedGymSession:
                 origin="sandbox",
             )
         return None
+
+    async def _release_unconfirmed(self, request_id: str) -> None:
+        """Run ``_acknowledge_unconfirmed``, but give up if the host never finishes answering it."""
+        context = contextvars.copy_context()
+        release = functools.partial(self._acknowledge_unconfirmed, request_id)
+        try:
+            async with asyncio.timeout(_RELEASE_TIMEOUT_S):
+                await _run_in_daemon_thread(functools.partial(context.run, release))
+        except TimeoutError:
+            LOGGER.warning("rollout %s: gave up releasing its batch after %gs", request_id, _RELEASE_TIMEOUT_S)
 
     def _acknowledge_unconfirmed(self, request_id: str) -> None:
         """Release a batch whose submit never got an answer, which the host may or may not have accepted."""
