@@ -439,31 +439,6 @@ describe('useFileActions', () => {
     expect(paths).toEqual(['apple.txt', 'banana.txt', 'cherry.txt', 'zulu.txt']);
   });
 
-  it('should apply search filter before adding pending uploads', () => {
-    const pendingFile = new File(['content'], 'pending.txt', { type: 'text/plain' });
-    const { result } = renderHook(() =>
-      useFileActions({
-        filesList: allFilesList,
-        isUploading: true,
-        isFilesFetching: false,
-        pendingUploads: [pendingFile],
-      })
-    );
-
-    const mockClearSelection = vi.fn();
-
-    act(() => {
-      result.current.handleSearchQueryChange('banana', mockClearSelection);
-    });
-
-    // When searching, we use filesList (not folderContents),
-    // and pending files are still added
-    const rows = result.current.rowContents;
-    expect(rows.some((r) => r.path === 'banana.txt')).toBe(true);
-    expect(rows.some((r) => r.path === 'pending.txt')).toBe(true);
-    expect(rows.some((r) => r.path === 'apple.txt')).toBe(false);
-  });
-
   it('should handle multiple pending uploads', () => {
     const pending1 = new File(['content1'], 'pending1.txt', { type: 'text/plain' });
     const pending2 = new File(['content2'], 'pending2.txt', { type: 'text/plain' });

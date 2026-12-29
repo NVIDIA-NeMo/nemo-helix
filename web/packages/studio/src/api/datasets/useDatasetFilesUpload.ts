@@ -25,7 +25,7 @@ async function uploadFilesToDataset({
   datasetName,
   files,
 }: UploadDatasetFilesParams): Promise<FilesetFileOutput[]> {
-  const results = await Promise.all(
+  const results = await Promise.allSettled(
     files.map(async (file) => {
       const blob = new Blob([await file.arrayBuffer()], {
         type: file.type || 'application/octet-stream',
@@ -33,16 +33,25 @@ async function uploadFilesToDataset({
       return filesUploadFile(workspace, datasetName, file.name, blob);
     })
   );
-  return results;
+  return results.map((result) => {
+    if (result.status === 'rejected') {
+      throw result.reason;
+    }
+    return result.value;
+  });
 }
 
 export const useDatasetFilesUpload = (options?: UseDatasetFilesUploadOptions) => {
   return useMutation({
     ...options,
     mutationFn: uploadFilesToDataset,
-    onSuccess: (data, variables, onMutateResult, context) => {
-      invalidateDatasetCaches(variables.workspace, variables.datasetName, ['files', 'content']);
-      options?.onSuccess?.(data, variables, onMutateResult, context);
+    onSettled: async (data, error, variables, onMutateResult, context) => {
+      // A rejected file does not undo its siblings' writes. Wait for them all, then reload.
+      await invalidateDatasetCaches(variables.workspace, variables.datasetName, [
+        'files',
+        'content',
+      ]);
+      await options?.onSettled?.(data, error, variables, onMutateResult, context);
     },
   });
 };

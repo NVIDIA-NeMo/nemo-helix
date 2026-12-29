@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import type { FileContentsWithPath } from '@nemo/common/src/data-store/types';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import type { FilesetFileOutput } from '@nemo/sdk/generated/platform/schema';
@@ -85,11 +86,16 @@ export function useFileUpload(options: UseFileUploadOptions): UseFileUploadResul
 
   const confirmDuplicateUpload = useCallback(async () => {
     const files = excludeDeletingFiles(pendingDuplicates);
-    if (files.length > 0) {
-      await uploadFiles({ workspace, datasetName, files });
-    }
     setPendingDuplicates([]);
-  }, [uploadFiles, pendingDuplicates, workspace, datasetName, excludeDeletingFiles]);
+    if (files.length > 0) {
+      try {
+        await uploadFiles({ workspace, datasetName, files });
+      } catch (error) {
+        const fallback = 'Failed to replace files.';
+        toast.error(error instanceof Error ? getErrorMessage(error, fallback) : fallback);
+      }
+    }
+  }, [uploadFiles, pendingDuplicates, workspace, datasetName, excludeDeletingFiles, toast]);
 
   const cancelDuplicateUpload = useCallback(() => {
     setPendingDuplicates([]);
@@ -98,7 +104,7 @@ export function useFileUpload(options: UseFileUploadOptions): UseFileUploadResul
   return {
     handleUpload,
     isUploading,
-    pendingUploads: uploadVariables?.files,
+    pendingUploads: isUploading ? uploadVariables?.files : undefined,
     pendingDuplicates,
     confirmDuplicateUpload,
     cancelDuplicateUpload,
