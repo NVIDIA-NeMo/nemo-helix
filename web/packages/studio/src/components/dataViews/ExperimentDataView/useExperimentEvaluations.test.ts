@@ -15,16 +15,21 @@ import {
   useExperimentEvaluations,
   type UseExperimentEvaluationsParams,
 } from '@studio/components/dataViews/ExperimentDataView/useExperimentEvaluations';
-import { renderHook } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { renderHook as renderTestingHook } from '@testing-library/react';
+import { createElement, type PropsWithChildren } from 'react';
 
 vi.mock('@nemo/common/src/providers/toast/useToast');
 vi.mock('@nemo/sdk/generated/platform/evaluations');
-// useQueryClient needs a provider; the queries themselves are mocked, so a stub client is enough.
-const { invalidateQueries } = vi.hoisted(() => ({ invalidateQueries: vi.fn() }));
-vi.mock('@tanstack/react-query', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@tanstack/react-query')>()),
-  useQueryClient: () => ({ invalidateQueries }),
-}));
+let queryClient: QueryClient;
+let invalidateQueries: QueryClient['invalidateQueries'];
+
+function renderHook<Result>(callback: () => Result) {
+  return renderTestingHook(callback, {
+    wrapper: ({ children }: PropsWithChildren) =>
+      createElement(QueryClientProvider, { client: queryClient }, children),
+  });
+}
 
 const mockUseToast = vi.mocked(useToast);
 const mockUseListEvaluations = vi.mocked(useListEvaluations);
@@ -76,6 +81,8 @@ const baseParams: UseExperimentEvaluationsParams = {
 describe('useExperimentEvaluations', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    queryClient = new QueryClient();
+    invalidateQueries = vi.spyOn(queryClient, 'invalidateQueries');
     mockUseToast.mockReturnValue({ error: vi.fn() } as unknown as ReturnType<typeof useToast>);
     mockUsePinEvaluation.mockReturnValue({
       mutate: vi.fn(),

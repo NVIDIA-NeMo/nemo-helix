@@ -14,9 +14,10 @@ import {
 import type {
   EvaluationFilter,
   EvaluationResponse,
+  EvaluationResponsesPage,
   ListEvaluationsParams,
 } from '@nemo/sdk/generated/platform/schema';
-import { hashKey, keepPreviousData, useQueryClient } from '@tanstack/react-query';
+import { hashKey, keepPreviousData, useMutationState, useQueryClient } from '@tanstack/react-query';
 import { AxiosError } from 'axios';
 import { useCallback, useMemo, useRef, useState } from 'react';
 
@@ -39,6 +40,16 @@ const toRows = (experiments: EvaluationResponse[] | undefined): EvaluationRow[] 
  * well under the API's max page size (1000) while covering any realistic number of pins.
  */
 const MAX_PINNED_ROWS = 100;
+
+const REMOVAL_MUTATION_KEY = 'remove-evaluation-from-experiment';
+
+const removalName = (variables: unknown) =>
+  variables &&
+  typeof variables === 'object' &&
+  'name' in variables &&
+  typeof variables.name === 'string'
+    ? variables.name
+    : undefined;
 
 interface OptimisticPin {
   readonly row: EvaluationRow;
@@ -102,6 +113,15 @@ export function useExperimentEvaluations({
 }: UseExperimentEvaluationsParams): ExperimentEvaluations {
   const queryClient = useQueryClient();
   const toast = useToast();
+  const isRemoving = useCallback(
+    (name: string) =>
+      queryClient.isMutating({
+        mutationKey: [REMOVAL_MUTATION_KEY, workspace],
+        exact: true,
+        predicate: (mutation) => removalName(mutation.state.variables) === name,
+      }) > 0,
+    [queryClient, workspace]
+  );
 
   const baseFilter = {
     ...filter,
@@ -156,8 +176,7 @@ export function useExperimentEvaluations({
   const pinned = useMemo(() => toRows(pinnedResponse?.data), [pinnedResponse]);
   const unpinned = useMemo(() => toRows(unpinnedResponse?.data), [unpinnedResponse]);
 
-  // Synchronous guard so a row can't fire another action while one is already in flight; the
-  // name is cleared once the mutation settles.
+  // Pin actions are guarded locally; removals share a guard across all boards in the workspace.
   const pendingRef = useRef<Set<string>>(new Set());
   const [optimisticPins, setOptimisticPins] = useState(() => new Map<string, OptimisticPin>());
   const clearOptimisticPin = useCallback((name: string) => {
@@ -213,7 +232,7 @@ export function useExperimentEvaluations({
   const togglePin = useCallback(
     (row: EvaluationRow) => {
       const { name } = row;
-      if (pendingRef.current.has(name)) {
+      if (pendingRef.current.has(name) || isRemoving(name)) {
         return;
       }
       pendingRef.current.add(name);
@@ -240,6 +259,7 @@ export function useExperimentEvaluations({
     },
     [
       isPinnedPlaceholder,
+      isRemoving,
       isUnpinnedPlaceholder,
       pinEvaluation,
       pinned,
@@ -251,47 +271,55 @@ export function useExperimentEvaluations({
     ]
   );
 
-  const removalScope = hashKey([workspace, experimentId]);
-  const [pendingRemovals, setPendingRemovals] = useState(() => new Map<string, string>());
-  const clearRemoval = (name: string) => {
-    setPendingRemovals((current) => {
-      if (!current.has(name)) {
-        return current;
-      }
-      const next = new Map(current);
-      next.delete(name);
-      return next;
-    });
-  };
+  const pendingRemovals = useMutationState({
+    filters: {
+      mutationKey: [REMOVAL_MUTATION_KEY],
+      status: 'pending',
+    },
+    select: (mutation) => ({
+      workspace: mutation.options.mutationKey?.[1],
+      sourceExperimentId: mutation.state.context,
+      name: removalName(mutation.state.variables),
+    }),
+  });
   const { mutate: patchEvaluation } = usePatchEvaluation({
     mutation: {
-      onMutate: ({ name }) => {
-        setPendingRemovals((current) => new Map(current).set(name, removalScope));
-        return experimentId;
-      },
-      onSuccess: (_data, { workspace, name }, sourceExperimentId) => {
+      mutationKey: [REMOVAL_MUTATION_KEY, workspace],
+      onMutate: () => experimentId,
+      onSuccess: ({ experiment_ids }, { workspace, name }, sourceExperimentId) => {
         toast.success('Removed the evaluation from this experiment.');
+        const remainingLists = experiment_ids.map((experiment_id) => ({
+          queryKey: getListEvaluationsQueryKey(workspace, { filter: { experiment_id } }),
+        }));
+        // Keep cached memberships current even for inactive boards or if a refetch fails.
+        for (const list of remainingLists) {
+          queryClient.setQueriesData<EvaluationResponsesPage>(list, (page) => {
+            const index = page?.data.findIndex((row) => row.name === name) ?? -1;
+            if (!page || index < 0) {
+              return page;
+            }
+            const data = page.data.slice();
+            data[index] = { ...data[index], experiment_ids };
+            return { ...page, data };
+          });
+        }
         return Promise.all([
           queryClient.invalidateQueries({
             queryKey: getListEvaluationsQueryKey(workspace, {
               filter: { experiment_id: sourceExperimentId },
             }),
           }),
+          ...remainingLists.map((list) => queryClient.invalidateQueries(list)),
           queryClient.invalidateQueries({
             queryKey: getGetEvaluationQueryKey(workspace, name),
             exact: true,
           }),
         ]);
       },
-      onError: (error, { name }) => {
-        clearRemoval(name);
+      onError: (error) => {
         const detail: unknown = error instanceof AxiosError ? error.response?.data?.detail : null;
         const message = 'Failed to remove the evaluation from this experiment.';
         toast.error(typeof detail === 'string' && detail ? `${message} ${detail}` : message);
-      },
-      onSettled: (_data, _error, { name }) => {
-        clearRemoval(name);
-        pendingRef.current.delete(name);
       },
     },
   });
@@ -299,7 +327,7 @@ export function useExperimentEvaluations({
   const removeFromGroup = useCallback(
     (row: EvaluationRow) => {
       const { name } = row;
-      if (pendingRef.current.has(name)) {
+      if (pendingRef.current.has(name) || isRemoving(name)) {
         return;
       }
       // The API rejects an empty `experiment_ids`, so block removing an evaluation's only group
@@ -307,14 +335,13 @@ export function useExperimentEvaluations({
       if (!canRemoveFromGroup(row)) {
         return;
       }
-      pendingRef.current.add(name);
       patchEvaluation({
         workspace,
         name,
         data: { experiment_ids: row.experiment_ids.filter((id) => id !== experimentId) },
       });
     },
-    [workspace, experimentId, patchEvaluation]
+    [workspace, experimentId, isRemoving, patchEvaluation]
   );
 
   const rows = useMemo<EvaluationRow[]>(() => {
@@ -374,13 +401,14 @@ export function useExperimentEvaluations({
       ...movedToUnpinned.filter((row) => !unpinnedNames?.has(row.name)),
     ];
   }, [isUnpinnedPlaceholder, optimisticPins, pinned, pinnedScope, unpinned, unpinnedPage]);
-  const displayedRows = useMemo(
-    () =>
-      pendingRemovals.size
-        ? rows.filter((row) => pendingRemovals.get(row.name) !== removalScope)
-        : rows,
-    [pendingRemovals, removalScope, rows]
-  );
+  const displayedRows = useMemo(() => {
+    const hidden = pendingRemovals.filter(
+      (removal) => removal.workspace === workspace && removal.sourceExperimentId === experimentId
+    );
+    return hidden.length
+      ? rows.filter((row) => !hidden.some((removal) => removal.name === row.name))
+      : rows;
+  }, [experimentId, pendingRemovals, rows, workspace]);
 
   // Pagination covers the unpinned set only — pinned rows are a fixed header repeated atop every
   // page, so counting them would inflate the page count and add trailing pages that show nothing
