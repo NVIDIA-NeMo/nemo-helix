@@ -155,6 +155,17 @@ async def test_default_steps_down_for_provider_error_wordings(
 @pytest.mark.parametrize("field", ["max_tokens", "max_completion_tokens"])
 @both_judges
 @pytest.mark.asyncio
+async def test_limit_in_extra_body_replaces_the_default(make_judge: Callable[..., Judge], field: str) -> None:
+    judge = make_judge(InferenceParams.model_validate({"extra_body": {field: 8_192}}))
+    sent = _connect(judge, lambda limits: None)
+    assert await _score(judge) == 1
+    # No top-level limit is added, so the endpoint gets only the one from ``extra_body``.
+    assert sent == [{}]
+
+
+@pytest.mark.parametrize("field", ["max_tokens", "max_completion_tokens"])
+@both_judges
+@pytest.mark.asyncio
 async def test_configured_limit_is_never_lowered(make_judge: Callable[..., Judge], field: str) -> None:
     # The same value as the default, to check that the source of the limit decides, not its size.
     judge = make_judge(InferenceParams.model_validate({field: 16_384}))

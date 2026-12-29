@@ -41,7 +41,9 @@ async def send_with_default_token_limit(send: Callable[[dict], Awaitable[dict]],
     A configured limit is sent once, unchanged. Each request starts from the full default, so a
     long prompt in one row never lowers the limit for the others.
     """
-    if "max_tokens" in request or "max_completion_tokens" in request:
+    # The OpenAI client merges ``extra_body`` into the request, so a limit there counts as configured.
+    configured = {*request, *(request.get("extra_body") or {})}
+    if configured & {"max_tokens", "max_completion_tokens"}:
         return await send(request)
 
     for limit, smaller_limit in pairwise(DEFAULT_JUDGE_TOKEN_LIMITS):
