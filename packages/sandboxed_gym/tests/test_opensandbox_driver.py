@@ -719,18 +719,31 @@ def test_episode_limits_default_to_typed_requests_and_cannot_undercut_them():
         _resource_limits({"resource": {"cpu": "4"}}, requests, {"cpu": "3"})
 
 
+def test_the_default_disk_limit_follows_the_operators_cap_and_setting() -> None:
+    caps = {"cpu": "8", "memory": "32Gi"}
+    defaults = {"cpu": "1", "memory": "2Gi"}
+    assert _resource_limits({}, {}, caps | {"ephemeral-storage": "5Gi"}) == defaults | {"ephemeral-storage": "5Gi"}
+    configured = {"ephemeral-storage": "40Gi"}
+    assert _resource_limits({"resource": configured}, {}, caps | {"ephemeral-storage": "128Gi"}) == {
+        **defaults,
+        **configured,
+    }
+    # An operator who sets no disk cap gets no disk limit.
+    assert _resource_limits({}, {}, caps) == defaults
+
+
 @requires_opensandbox
 @replaces_sdk_entry_points
 @pytest.mark.parametrize(
     ("requested", "expected"),
     [
-        ({}, {"cpu": "1", "memory": "2Gi"}),
-        ({"cpu": 2}, {"cpu": "2000m", "memory": "2Gi"}),
-        ({"memory_mib": 4096}, {"cpu": "1", "memory": "4096Mi"}),
-        ({"disk_gib": 20}, {"cpu": "1", "memory": "2Gi", "ephemeral-storage": "20Gi"}),
+        ({}, {"cpu": "1", "memory": "2Gi", "ephemeral-storage": "20Gi"}),
+        ({"cpu": 2}, {"cpu": "2000m", "memory": "2Gi", "ephemeral-storage": "20Gi"}),
+        ({"memory_mib": 4096}, {"cpu": "1", "memory": "4096Mi", "ephemeral-storage": "20Gi"}),
+        ({"disk_gib": 50}, {"cpu": "1", "memory": "2Gi", "ephemeral-storage": "50Gi"}),
     ],
 )
-async def test_a_capped_episode_always_gets_cpu_and_memory_limits(
+async def test_a_capped_episode_always_gets_every_limit(
     monkeypatch: pytest.MonkeyPatch, requested: dict[str, int], expected: dict[str, str]
 ) -> None:
     # The SDK fills in its defaults only when `resource` is empty, so a partial map would drop a limit.

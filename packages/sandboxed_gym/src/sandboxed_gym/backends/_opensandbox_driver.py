@@ -55,6 +55,10 @@ _SANDBOX_CREATE_ATTEMPT_ID_METADATA_KEY = "sandbox_create_attempt_id"
 #: The limits ``Sandbox.create`` substitutes, but only when it is given none at all.
 _SDK_DEFAULT_LIMITS = {"cpu": "1", "memory": "2Gi"}
 
+#: The disk limit of a capped episode that requests no disk. The SDK has no default for it. Not the cap itself:
+#: Kubernetes also uses a limit without a request as the request, so each episode would reserve that much disk.
+_DEFAULT_DISK_LIMIT = "20Gi"
+
 #: Sandbox lifecycle names the SDK reports that do not match ours one-for-one.
 _STATUS_ALIASES = {
     "creating": SandboxStatus.STARTING,
@@ -131,8 +135,8 @@ def _resource_limits(
     surfaces as an unexplained episode failure rather than as a resource error.
 
     The SDK substitutes nothing into a partial mapping, so with ``caps`` a missing cpu or memory limit
-    gets the SDK's default here, lowered to the cap. Otherwise an episode could drop a limit by not
-    requesting that resource.
+    gets the SDK's default here, and a missing disk limit ``_DEFAULT_DISK_LIMIT`` when disk is capped, each
+    lowered to the cap. Otherwise an episode could drop a limit by not requesting that resource.
     """
     limits = {str(k): str(v) for k, v in (create_options.get("resource") or {}).items()}
     for name, request in (requests or {}).items():
@@ -140,7 +144,10 @@ def _resource_limits(
         if _quantity(name, request) > _quantity(name, limit):
             raise ValueError(f"{name} request {request} exceeds limit {limit}")
     if caps is not None:
-        for name, default in _SDK_DEFAULT_LIMITS.items():
+        defaults = dict(_SDK_DEFAULT_LIMITS)
+        if "ephemeral-storage" in caps:
+            defaults["ephemeral-storage"] = _DEFAULT_DISK_LIMIT
+        for name, default in defaults.items():
             cap = caps.get(name, default)
             limits.setdefault(name, cap if _quantity(name, cap) < _quantity(name, default) else default)
     for name, cap in (caps or {}).items():
