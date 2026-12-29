@@ -109,9 +109,17 @@ async function deleteFromRow(user: ReturnType<typeof userEvent.setup>, path: str
   await confirmDelete(user, path);
 }
 
-async function submitUpload(user: ReturnType<typeof userEvent.setup>, files: File[]) {
+async function submitUpload(
+  user: ReturnType<typeof userEvent.setup>,
+  files: File[],
+  folder?: string
+) {
   await user.click(screen.getByRole('button', { name: 'Upload File' }));
   const dialog = await screen.findByRole('dialog', { name: 'Upload files' });
+  if (folder) {
+    await user.click(within(dialog).getByRole('combobox', { name: 'Upload destination folder' }));
+    await user.click(await screen.findByRole('option', { name: folder }));
+  }
   await user.upload(within(dialog).getByLabelText('Upload files'), files);
   await user.click(within(dialog).getByRole('button', { name: 'Upload' }));
 }
@@ -372,10 +380,15 @@ describe('FilesetDetailRoute file uploads', () => {
         expect(screen.queryByRole('checkbox', { name: failureLabel })).not.toBeInTheDocument()
       );
 
+      const selectAll = screen.getByRole('checkbox', { name: 'Select all files and directories' });
+      expect(selectAll).not.toBeChecked();
+      expect(selectAll).toBeDisabled();
+
       await user.clear(search);
       expect(await screen.findByRole('checkbox', { name: failureLabel })).toBeVisible();
+      await act(async () => failedPut.release());
+      expect(screen.getByRole('checkbox', { name: successLabel })).toBeDisabled();
       successfulPut.release();
-      failedPut.release();
 
       expect(await screen.findByText(fromServer.path)).toBeVisible();
       expect(screen.getByRole('checkbox', { name: successLabel })).toBeVisible();
@@ -385,6 +398,118 @@ describe('FilesetDetailRoute file uploads', () => {
       unmount();
       successfulPut.release();
       failedPut.release();
+      queryClient.clear();
+    }
+  });
+
+  it('keeps an overwrite pending after visiting another preview and returning', async () => {
+    const otherPreview = { ...unrelated, path: 'other-preview.zip' };
+    const overwrite = holdResponse();
+    server.use(
+      http.get(listUrl, () =>
+        HttpResponse.json<ListFilesetFilesResponse>({ data: [selected, otherPreview] })
+      ),
+      http.put(fileUrl(selected.path), async () => {
+        overwrite.started();
+        await overwrite.gate;
+        return HttpResponse.json<FilesetFileOutput>(selected);
+      })
+    );
+    const { router, unmount } = renderFiles();
+    const user = userEvent.setup();
+    const selectFile = { name: `Select path ${selected.path}` };
+    try {
+      await screen.findByRole('checkbox', selectFile);
+      await submitUpload(user, [new File(['replacement'], selected.path)]);
+      await user.click(await screen.findByRole('button', { name: 'Replace' }));
+      await waitFor(() => expect(overwrite.started).toHaveBeenCalledOnce());
+      expect(screen.getByRole('checkbox', selectFile)).toBeDisabled();
+
+      await user.click(screen.getByText(otherPreview.path));
+      expect(await screen.findByTestId('fileset-files-tab-preview')).toBeVisible();
+      await act(async () => router.navigate(filesUrl));
+      expect(await screen.findByRole('checkbox', selectFile)).toBeDisabled();
+
+      overwrite.release();
+      await waitFor(() => expect(screen.getByRole('checkbox', selectFile)).toBeEnabled());
+    } finally {
+      unmount();
+      overwrite.release();
+      queryClient.clear();
+    }
+  });
+
+  it('does not delete an actively uploading file through its parent folder', async () => {
+    const folder = 'dir';
+    const existing = { ...selected, path: `${folder}/existing.zip` };
+    const pending = { ...unrelated, path: `${folder}/pending.zip` };
+    const upload = holdResponse();
+    const deletePending = vi.fn(() => HttpResponse.json<FilesetFileOutput>(pending));
+    server.use(
+      http.get(listUrl, () =>
+        HttpResponse.json<ListFilesetFilesResponse>({ data: [existing, pending] })
+      ),
+      http.put(fileUrl(pending.path), async () => {
+        upload.started();
+        await upload.gate;
+        return HttpResponse.json<FilesetFileOutput>(pending);
+      }),
+      http.delete(fileUrl(existing.path), () => HttpResponse.json<FilesetFileOutput>(existing)),
+      http.delete(fileUrl(pending.path), deletePending)
+    );
+    const { unmount } = renderFiles();
+    const user = userEvent.setup();
+    try {
+      await screen.findByText(folder);
+      await submitUpload(user, [new File(['uploading'], 'pending.zip')], folder);
+      await user.click(await screen.findByRole('button', { name: 'Replace' }));
+      await waitFor(() => expect(upload.started).toHaveBeenCalledOnce());
+      const row = screen.getByRole('row', { name: /Select path dir/ });
+      await user.click(within(row).getByTestId('quick-actions-menu-trigger'));
+      await user.click(within(row).getByRole('menuitem', { name: 'Delete' }));
+      const dialog = await screen.findByRole('dialog', { name: `Delete folder '${folder}'?` });
+      await user.click(within(dialog).getByRole('button', { name: 'Delete Folder' }));
+      await waitFor(() =>
+        expect(
+          screen.queryByRole('dialog', { name: `Delete folder '${folder}'?` })
+        ).not.toBeInTheDocument()
+      );
+      expect(deletePending).not.toHaveBeenCalled();
+
+      upload.release();
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    } finally {
+      unmount();
+      upload.release();
+      queryClient.clear();
+    }
+  });
+
+  it('still offers to replace existing files when a new file from the same batch fails', async () => {
+    const failure = { ...unrelated, path: 'failed-new.zip' };
+    const replace = vi.fn(() => HttpResponse.json<FilesetFileOutput>(selected));
+    server.use(
+      http.get(listUrl, () => HttpResponse.json<ListFilesetFilesResponse>({ data: [selected] })),
+      http.put(fileUrl(failure.path), () =>
+        HttpResponse.json({ detail: 'Rejected upload' }, { status: 409 })
+      ),
+      http.put(fileUrl(selected.path), replace)
+    );
+    const { unmount } = renderFiles();
+    const user = userEvent.setup();
+    try {
+      await screen.findByText(selected.path);
+      await submitUpload(user, [
+        new File(['rejected'], failure.path),
+        new File(['replacement'], selected.path),
+      ]);
+      const confirm = await screen.findByRole('button', { name: 'Replace' });
+      expect(replace).not.toHaveBeenCalled();
+      await user.click(confirm);
+      await waitFor(() => expect(replace).toHaveBeenCalledOnce());
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    } finally {
+      unmount();
       queryClient.clear();
     }
   });
