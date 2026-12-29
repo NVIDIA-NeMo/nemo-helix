@@ -51,7 +51,8 @@ network unencrypted unless your service mesh enforces mTLS (see the security mod
 If a token cannot be renewed, for example when Run:ai or the secrets API is unreachable, the deployment stays
 `READY` while the last token written to the secret is still valid. Once that token expires, or if none was ever
 written, the deployment shows as pending with the renewal error in its status message, until a renewal
-succeeds. It fails only if that pending state lasts longer than `pending_timeout_seconds`.
+succeeds. It fails only if that pending state lasts longer than `pending_timeout_seconds`
+(`platformConfig.models.controller.backends.deployments_plugin.pending_timeout_seconds`, default 7200).
 
 With platform authentication enabled, the auth proxy sidecar and workload identity that the platform adds to other
 executors are not applied to Run:ai workloads, which have no platform identity of their own; callers are
@@ -84,10 +85,13 @@ could.
 The Run:ai project's namespace must match the executor's `default_namespace`. Deployments cannot override it with
 `backend_config.k8s.namespace`; they fail instead.
 
-The controller's `Role` (Secrets, Pods, Pod logs, Events and read access to Knative `services`) is created in the
-Helix release namespace. When the project namespace is the release namespace, nothing more is needed. When it
-differs, which is usual because Run:ai project namespaces are named `runai-<project>`, grant the same
-permissions there with a `Role` and a `RoleBinding` to the controller's service account:
+The controller's `Role` is created in the Helix release namespace. When the project namespace is the release
+namespace, nothing more is needed. When it differs, which is usual because Run:ai project namespaces are named
+`runai-<project>`, grant the permissions below there with a `Role` and a `RoleBinding` to the controller's service
+account. They are a subset of the controller `Role` in `k8s/helm/templates/core/controller-role.yaml`: the
+Run:ai executor's own needs (Secrets, Pods, Pod logs, Events, Knative `services`) plus the Kubernetes cleanup that
+runs on every delete and when listing deployments, which reads and deletes Deployments, Services, ConfigMaps and
+Jobs even if the deployment ran on Run:ai:
 
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -105,6 +109,16 @@ rules:
   - apiGroups: ["serving.knative.dev"]
     resources: ["services"]
     verbs: ["get", "list"]
+  # Kubernetes backend cleanup, run on every delete
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "delete"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "list", "delete"]
+  - apiGroups: [""]
+    resources: ["services", "configmaps"]
+    verbs: ["get", "delete"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -117,14 +131,23 @@ roleRef:
   name: nemo-helix-runai
 subjects:
   - kind: ServiceAccount
-    name: <release>-core-controller # `kubectl -n <release-namespace> get sa` if you renamed it
+    name: <controller-service-account> # see below
     namespace: <release-namespace>
 ```
 
+The controller's service account is named `<fullname>-core-controller`. `<fullname>` is the release name when it
+contains `nemo-helix`, and `<release>-nemo-helix` otherwise, and `core.controller.serviceAccount.name` overrides the
+whole name. Look it up instead of guessing:
+
+```bash
+kubectl -n <release-namespace> get sa | grep core-controller
+```
+
 Without Knative `get` and `list`, a running workload stays `STARTING` with no endpoint. Without access to the
-Secrets, the controller cannot read the credentials above. Jobs and volumes that run through this executor's
-Kubernetes backend need the full controller `Role` in that namespace, so copy it from the chart instead if you use
-them.
+Secrets, the controller cannot read the credentials above, and without the cleanup rules a delete reports `FAILED`
+after the Run:ai workload is already gone. Jobs and volumes that run through this executor's Kubernetes backend
+need the full controller `Role` in that namespace (it also grants Events `create`, PersistentVolumeClaims and
+more), so copy it from the chart instead if you use them.
 
 ## Unsupported settings
 

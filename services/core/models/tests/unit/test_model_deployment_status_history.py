@@ -13,7 +13,6 @@ from nhx.core.models.api.service.model_deployment_service import (
     ModelDeploymentService,
     _compact_adjacent_status_history,
     _entity_to_schema,
-    _trim_status_history,
 )
 from nhx.core.models.entities import ModelDeployment as ModelDeploymentEntity
 from nhx.core.models.schemas import (
@@ -224,26 +223,6 @@ async def test_update_deployment_status_appends_to_history(
     assert result.status_history[0].status == ModelDeploymentStatus.CREATED
     assert result.status_history[1].status == ModelDeploymentStatus.CREATED
     mock_entity_client.update.assert_called_once()
-
-
-def _entries(*statuses: str) -> list[dict[str, Any]]:
-    return [{"timestamp": f"t{i}", "status": s, "status_message": f"m{i}"} for i, s in enumerate(statuses)]
-
-
-def test_trim_status_history_keeps_when_the_current_status_began() -> None:
-    history = _entries("READY", *["PENDING"] * 150)  # one status change, then 150 message changes
-    trimmed = _trim_status_history(history)
-    assert len(trimmed) == 100
-    assert trimmed[0] == history[0] and trimmed[1] == history[1]  # READY, and the PENDING that began the wait
-    assert trimmed[-1] == history[-1]  # the newest, i.e. the current status
-    assert trimmed[2:] == history[-98:]  # the oldest message-only changes were the ones dropped
-
-
-def test_trim_status_history_falls_back_to_the_newest_when_all_are_transitions() -> None:
-    history = _entries(*["READY", "PENDING"] * 60)
-    assert _trim_status_history(history) == history[-100:]
-    short = _entries("READY", "PENDING")
-    assert _trim_status_history(short) is short
 
 
 @pytest.mark.asyncio

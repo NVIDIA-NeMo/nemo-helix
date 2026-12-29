@@ -115,6 +115,9 @@ def pending_elapsed_seconds(deployment: ModelDeployment) -> float:
     A deployment that was READY and drops back to PENDING (a pod restart, a lapsed token) starts a new wait
     instead of inheriting its age, which would fail it at once. Reads the status history, which survives
     controller restarts; a deployment not yet recorded as PENDING starts at zero.
+
+    The history keeps only the newest 100 entries. After more than 100 message changes within one wait, the
+    start is measured from the oldest retained PENDING entry, so the timeout fires late, never early.
     """
     if deployment.status != ModelDeploymentStatus.PENDING:
         return 0.0
