@@ -210,7 +210,7 @@ async def test_platform_auth_middleware_applies_entity_field_policy(
     monkeypatch.setattr(server, "get_auth_config", lambda: auth_config)
     monkeypatch.setattr("nhx.common.auth.middleware.get_auth_config", lambda: auth_config)
 
-    async def allow_request(self, auth_client, request, scopes, *, anonymous_denial_is_401):
+    async def allow_request(self, auth_client, request, *, anonymous_denial_is_401):
         return None
 
     monkeypatch.setattr(AuthorizationMiddleware, "_call_pdp", allow_request)

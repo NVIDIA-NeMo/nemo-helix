@@ -5,6 +5,7 @@ import { KVPair } from '@nemo/common/src/components/KVPair';
 import { useRelativeTimeSince } from '@nemo/common/src/components/RelativeTime';
 import { creatorToIcon } from '@nemo/common/src/constants/modelMetadata';
 import { formatFinetuningType } from '@nemo/common/src/utils/formatters';
+import { getModelType } from '@nemo/common/src/utils/modelType';
 import type { Adapter, ModelEntity } from '@nemo/sdk/generated/platform/schema';
 import { Divider, Flex, Stack, Tag, Text } from '@nvidia/foundations-react-core';
 import type { FC } from 'react';
@@ -21,9 +22,9 @@ export const ModelDetailsPanel: FC<ModelDetailsPanelProps> = ({ model, adapter }
   const createdAt = adapter?.created_at ?? model.created_at;
   const updatedAt = adapter?.updated_at ?? model.updated_at;
   const isChatModel = model.spec?.is_chat;
-  const headType = model.spec?.head_type;
-  const isEmbeddingModel = headType === 'embedding' || Boolean(model.spec?.is_embedding_model);
-  const isCrossEncoder = headType === 'cross_encoder';
+  const modelType = getModelType(model);
+  const isEmbeddingModel = modelType === 'embedding';
+  const isCrossEncoder = modelType === 'reranking';
 
   // Hooks must be called unconditionally per React rules; empty string is safe fallback
   const createdRelative = useRelativeTimeSince(createdAt ?? '');

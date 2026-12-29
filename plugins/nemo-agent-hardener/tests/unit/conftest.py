@@ -17,10 +17,12 @@ flattened back to the ``data``/``sort``/``page_size`` kwargs the fakes expect.
 
 from __future__ import annotations
 
+from collections.abc import AsyncGenerator
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from _doubles import SecretsStore
 from nemo_agent_hardener_plugin import sdk as sdk_module
 from nemo_agent_hardener_plugin.cli import _shared as shared_module
 from nemo_agent_hardener_plugin.entities import AGENT_HARDENER_MANIFEST_TYPE, AGENT_HARDENER_RUN_TYPE
@@ -30,7 +32,7 @@ from nemo_agent_hardener_plugin.jobs import records as records_module
 from nemo_agent_hardener_plugin.jobs import victim_context as victim_context_module
 from nemo_helix_plugin.agent_hardener.client import AgentHardenerClient
 from nemo_helix_plugin.agent_hardener.types import AgentHardenerManifest, AgentHardenerRun
-from nemo_helix_plugin.client.client import NemoClient
+from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
 from nemo_helix_plugin.jobs import executor as executor_module
 from nemo_helix_plugin.jobs.execution_profiles import SubprocessJobExecutionProfile
 
@@ -181,3 +183,9 @@ def _fake_jobs_profiles(monkeypatch: pytest.MonkeyPatch, execution_profiles: lis
 def no_provisioned_inference_key(monkeypatch: pytest.MonkeyPatch) -> None:
     """For jobs run against SDK doubles that are not real clients: no provisioned model key is looked up."""
     monkeypatch.setattr(common_module, "resolve_model_key", lambda *_a, **_k: None)
+
+
+@pytest.fixture
+async def empty_secrets_client() -> AsyncGenerator[AsyncNemoClient]:
+    async with SecretsStore(set()).client() as client:
+        yield client

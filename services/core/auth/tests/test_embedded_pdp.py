@@ -1451,10 +1451,10 @@ class TestWasmNativeBuiltins:
         ("evaluator:write jobs:write", "POST", "/apis/files/v2/workspaces/source/filesets", False),
     ],
 )
-async def test_request_authorizer_preserves_caller_access(static_authz_data, monkeypatch, scope, method, path, allowed):
+async def test_request_authorizer_preserves_caller_access(static_authz_data, scope, method, path, allowed):
     """Exercise the injected authorizer against real policy, not a canned 403 response."""
     from fastapi import HTTPException
-    from nhx.common.auth.client import AuthClient, AuthorizationResult
+    from nhx.common.auth.client import AuthClient
     from nhx.common.auth.dependencies import auth_client_context, get_request_authorizer
     from nhx.common.auth.models import Principal
     from nhx.common.config import AuthConfig
@@ -1472,27 +1472,29 @@ async def test_request_authorizer_preserves_caller_access(static_authz_data, mon
     }
     set_policy_data(static_authz_data)
 
-    async def authorize(self, method, path, scopes=None, http_client=None):
-        result = evaluate(
-            "allow", {"principal_id": self.principal.id, "method": method, "path": path, "scopes": scopes}
-        )
-        return AuthorizationResult(allowed=result["allowed"])
+    def decide(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"result": evaluate("allow", json.loads(request.content)["input"])})
 
-    monkeypatch.setattr(AuthClient, "authorize_request", authorize)
-    client = AuthClient(principal=Principal(id="member@test.com"), config=AuthConfig())
-    token = auth_client_context.set(client)
-    try:
-        request = Request({"type": "http", "headers": [(b"x-nhx-scopes", scope.encode())]})
-        check = get_request_authorizer(request)
-        if allowed:
-            await check(method, path)
-        else:
-            with pytest.raises(HTTPException) as denied:
+    async with httpx.AsyncClient(transport=httpx.MockTransport(decide)) as http_client:
+        client = AuthClient(
+            principal=Principal(id="member@test.com"),
+            config=AuthConfig(enabled=True, policy_decision_point_base_url="http://pdp"),
+            scopes=tuple(scope.split()),
+            http_client=http_client,
+        )
+        token = auth_client_context.set(client)
+        try:
+            request = Request({"type": "http", "headers": []})
+            check = get_request_authorizer(request)
+            if allowed:
                 await check(method, path)
-            assert denied.value.status_code == 403
-            assert denied.value.detail == f"Access denied for {method} {path}"
-    finally:
-        auth_client_context.reset(token)
+            else:
+                with pytest.raises(HTTPException) as denied:
+                    await check(method, path)
+                assert denied.value.status_code == 403
+                assert denied.value.detail == f"Access denied for {method} {path}"
+        finally:
+            auth_client_context.reset(token)
 
 
 def test_policy_snapshot_rejects_shorthand_before_publication() -> None:

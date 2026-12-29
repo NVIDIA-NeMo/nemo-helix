@@ -27,12 +27,17 @@ import { type ReactElement, useState } from 'react';
 
 const mocks = vi.hoisted(() => ({
   createChatCompletion: vi.fn(),
+  createEmbedding: vi.fn(),
 }));
 
 vi.mock('@nemo/common/src/hooks/useChatCompletion', () => ({
   useChatCompletion: () => ({
     mutateAsync: mocks.createChatCompletion,
   }),
+}));
+
+vi.mock('@nemo/common/src/hooks/useEmbedding', () => ({
+  useEmbedding: () => ({ mutateAsync: mocks.createEmbedding }),
 }));
 
 const createCompletion = (content: string): ChatCompletion => ({
@@ -1450,6 +1455,37 @@ describe('AssistantChat', { timeout: interactionTimeoutMs }, () => {
       unmount();
 
       expect(request.signal?.aborted).toBe(true);
+    },
+    interactionTimeoutMs
+  );
+
+  it(
+    'embeds only the latest message for an embedding model',
+    async () => {
+      mocks.createChatCompletion.mockClear();
+      mocks.createEmbedding.mockResolvedValue({
+        object: 'list',
+        model: 'nv-embed-v1',
+        data: [{ object: 'embedding', index: 0, embedding: Array(1024).fill(0.25) }],
+        usage: { prompt_tokens: 3, total_tokens: 3 },
+      });
+      renderAssistantChat(
+        <AssistantChat
+          model="nv-embed-v1"
+          workspace="default"
+          modelType="embedding"
+          initialMessages={[{ role: 'user', content: 'Earlier text' }]}
+        />
+      );
+
+      await userEvent.type(screen.getByRole('textbox', { name: /Task prompt/i }), 'Embed me');
+      await userEvent.click(screen.getByRole('button', { name: /Submit/i }));
+
+      expect(await screen.findByText('1024-dimension embedding')).toBeInTheDocument();
+      expect(mocks.createEmbedding).toHaveBeenCalledWith(
+        expect.objectContaining({ model: 'nv-embed-v1', workspace: 'default', input: 'Embed me' })
+      );
+      expect(mocks.createChatCompletion).not.toHaveBeenCalled();
     },
     interactionTimeoutMs
   );

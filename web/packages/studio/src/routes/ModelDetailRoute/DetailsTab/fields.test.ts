@@ -50,6 +50,12 @@ describe('getModelFields', () => {
     ).toBe('Reranker');
   });
 
+  it('names the type of an embedding model that has no spec', () => {
+    expect(valueOf({ ...model, name: 'nv-embed-v1', spec: undefined }, 'Model Type')).toBe(
+      'Embedding'
+    );
+  });
+
   it('only flags trusted remote code when it is on', () => {
     expect(valueOf(model, 'Trust Remote Code')).toBeUndefined();
     expect(valueOf({ ...model, trust_remote_code: true }, 'Trust Remote Code')).toBe(true);

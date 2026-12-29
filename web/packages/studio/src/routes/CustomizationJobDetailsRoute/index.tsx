@@ -108,6 +108,7 @@ export const CustomizationJobDetailsRoute: FC = () => {
   const {
     modelChatStatus,
     unavailableReason,
+    modelType,
     isLoading: isChatStatusLoading,
   } = useModelChatAvailability(outputModelEntity);
 
@@ -204,6 +205,7 @@ export const CustomizationJobDetailsRoute: FC = () => {
                   <ModelChat
                     model={output_model}
                     workspace={workspace}
+                    modelType={modelType}
                     modelChatStatus={modelChatStatus}
                     unavailableReason={unavailableReason}
                     deployModelRef={`${workspace}/${output_model}`}

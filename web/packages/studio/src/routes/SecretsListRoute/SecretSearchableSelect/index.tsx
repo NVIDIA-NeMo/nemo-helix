@@ -14,7 +14,7 @@ import {
   ControlledSearchableSelect,
   type SelectItemOption,
 } from '@nemo/common/src/components/form/ControlledSearchableSelect';
-import { MenuItem } from '@nvidia/foundations-react-core';
+import { Add } from '@nemo/icons/icons';
 import { useWorkspaceSecretPages } from '@studio/routes/SecretsListRoute/useWorkspaceSecretPages';
 import { type ReactNode, useCallback, useMemo } from 'react';
 import type { FieldValues, UseControllerProps } from 'react-hook-form';
@@ -91,16 +91,13 @@ export function SecretSearchableSelect<T extends FieldValues>({
       searchPlaceholder="Search secrets..."
       emptyMessage="No secrets found"
       triggerPlaceholder={triggerPlaceholder}
-      listFooter={({ close }) => (
-        <MenuItem
-          onClick={() => {
-            close();
-            onRequestNewSecret();
-          }}
-        >
-          New Secret
-        </MenuItem>
-      )}
+      actions={[
+        {
+          children: 'New Secret',
+          slotStart: <Add className="size-4" />,
+          onSelect: onRequestNewSecret,
+        },
+      ]}
       formFieldProps={formFieldProps}
     />
   );

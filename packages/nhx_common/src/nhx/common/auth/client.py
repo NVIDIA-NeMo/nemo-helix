@@ -96,6 +96,7 @@ class AuthClient(BaseModel):
             "scope claims, e.g. to prevent a scope-restricted access key from minting a broader one."
         ),
     )
+    scopes: tuple[str, ...] = Field(default=(), description="Authenticated scopes for this request.")
     access_key_workspace_id: str | None = Field(default=None, description="Immutable ID of the authorized workspace.")
     bearer_token: Optional[str] = Field(
         default=None,
@@ -110,6 +111,11 @@ class AuthClient(BaseModel):
     )
 
     model_config = {"arbitrary_types_allowed": True, "validate_assignment": False}
+
+    def model_post_init(self, context: object) -> None:
+        # A verified token owns the entire grant, including an empty scope list.
+        if self.resolved_bearer_token is not None:
+            self.scopes = tuple(self.resolved_bearer_token.scopes)
 
     @property
     def auth_enabled(self) -> bool:
@@ -261,9 +267,8 @@ class AuthClient(BaseModel):
         self,
         method: str,
         path: str,
-        scopes: Optional[List[str]] = None,
-        http_client: Optional[httpx.AsyncClient] = None,
         *,
+        http_client: Optional[httpx.AsyncClient] = None,
         target: AuthorizationTarget | None = None,
     ) -> AuthorizationResult:
         """Check if the current principal is authorized to make a request.
@@ -274,7 +279,6 @@ class AuthClient(BaseModel):
         Args:
             method: HTTP method (GET, POST, PUT, DELETE, etc.)
             path: Decoded route path (e.g., "/v2/workspaces/my-ws/models")
-            scopes: Optional OAuth2 scopes from the token
             http_client: Optional pre-configured HTTP client (for connection reuse)
             target: Authorization metadata supplied by the matched route
 
@@ -315,11 +319,11 @@ class AuthClient(BaseModel):
         if self.principal.on_behalf_of:
             auth_input["on_behalf_of_principal_id"] = self.principal.on_behalf_of
         resolved = self.resolved_bearer_token
-        if resolved is not None and resolved.require_api_scope:
+        require_api_scope = resolved is not None and resolved.require_api_scope
+        if require_api_scope:
             auth_input["require_api_scope"] = True
-            auth_input["scopes"] = resolved.scopes
-        elif scopes:
-            auth_input["scopes"] = scopes
+        if self.scopes or require_api_scope:
+            auth_input["scopes"] = list(self.scopes)
         self._add_principal_context(auth_input, principal=self.principal, include_identity_resolution=True)
 
         # This fact belongs to the verified credential, never a caller-supplied snapshot.

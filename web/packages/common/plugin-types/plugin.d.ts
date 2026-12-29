@@ -458,6 +458,9 @@ interface ReasoningSelectProps {
   onChange: (value: ReasoningSetting | undefined) => void;
   disabled?: boolean;
 }
+//#endregion
+//#region src/utils/modelType.d.ts
+type ModelType$1 = 'chat' | 'embedding' | 'reranking';
 declare namespace shared_d_exports {
   export { AllModels, ChatModel, ComparisonFilter, CompoundFilter, ErrorObject, FunctionDefinition, FunctionParameters, Metadata, Reasoning, ReasoningEffort, ResponseFormatJSONObject, ResponseFormatJSONSchema, ResponseFormatText, ResponsesModel };
 }
@@ -698,6 +701,7 @@ interface AssistantChatProps {
    * resolves inference gateway routing from workspace and model.
    */
   baseURL?: string;
+  modelType?: ModelType$1;
   /**
    * Optional prompt data used for system prompt and inference parameter defaults.
    */
