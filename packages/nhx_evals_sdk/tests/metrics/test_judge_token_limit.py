@@ -13,7 +13,8 @@ import httpx
 import openai
 import pytest
 from metrics.helpers import compute_scores
-from nhx_evals_sdk.inference import ClientInferenceError
+from nhx_evals_sdk.inference import ClientInferenceError, make_inference_request
+from nhx_evals_sdk.metrics.judge_token_limit import send_with_default_token_limit
 from nhx_evals_sdk.metrics.llm_judge import LLMJudgeMetric
 from nhx_evals_sdk.metrics.tunable_rag_evaluator import TunableRagEvaluatorMetric
 from nhx_evals_sdk.values.models import Model
@@ -186,6 +187,32 @@ async def test_unrelated_rejection_is_not_retried(
     else:
         assert await _score(judge) == 0
     assert sent == [{"max_tokens": 16_384}]
+
+
+@pytest.mark.parametrize("model_name", ["judge", "context-judge", "token-judge"])
+@pytest.mark.asyncio
+async def test_model_name_does_not_make_a_rejection_look_like_a_size_error(model_name: str) -> None:
+    sent: list[int] = []
+
+    def reject(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content)["max_tokens"])
+        return httpx.Response(400, text="Invalid JSON schema for response_format.")
+
+    model = Model(url="https://judge.example.test/v1", name=model_name)
+    async with openai.AsyncOpenAI(
+        api_key="unused",
+        base_url=model.url,
+        max_retries=0,
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(reject)),
+    ) as client:
+
+        async def send(request: dict) -> dict:
+            return await make_inference_request(model, request, 0, client=client)
+
+        # The message names the model, so matching on the whole message would step down here.
+        with pytest.raises(ClientInferenceError, match=f"model_id: {model_name} "):
+            await send_with_default_token_limit(send, {"messages": [{"role": "user", "content": "Rate it."}]})
+    assert sent == [16_384]
 
 
 @pytest.mark.asyncio

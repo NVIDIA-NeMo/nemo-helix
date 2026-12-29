@@ -23,10 +23,11 @@ _REQUEST_REJECTED_STATUS_CODES = frozenset({400, 413, 422})
 def _may_exceed_token_limit(error: ClientInferenceError) -> bool:
     """Whether a smaller completion limit could fix a rejected request.
 
-    Providers word this error differently, so match loosely. A false match only costs
-    extra rejected requests, but a missed one breaks a judge with a small context window.
+    Providers word this error differently, so match loosely, but only on the provider's own text:
+    the full message also names the endpoint and model. A false match only costs extra rejected
+    requests, but a missed one breaks a judge with a small context window.
     """
-    message = str(error).lower()
+    message = error.detail.lower()
     return (
         error.status_code in _REQUEST_REJECTED_STATUS_CODES
         and MAX_TOKENS_UNSUPPORTED not in message
