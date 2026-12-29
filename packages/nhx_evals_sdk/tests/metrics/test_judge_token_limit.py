@@ -140,6 +140,12 @@ async def test_default_steps_down_for_smaller_context_windows(
         (400, "This model's maximum context length is 8192 tokens. However, you requested 16884 tokens."),
         (413, "Request too large for model: tokens per minute limit exceeded."),
         (422, "`inputs` tokens + `max_new_tokens` must be <= 8192."),
+        (
+            400,
+            "This model's maximum context length is 8192 tokens. However, you requested 16884 tokens (500 in the "
+            "messages, 16384 in the completion). Please reduce the length of the messages or completion.",
+        ),
+        (400, "The input (500 tokens) plus max_tokens (16384) exceeds the output limit and context window."),
     ],
 )
 @pytest.mark.asyncio
@@ -176,6 +182,30 @@ async def test_configured_limit_is_never_lowered(make_judge: Callable[..., Judge
     else:
         assert await _score(judge) == 0
     assert sent == [{field: 16_384}]
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Could not finish the message because max_tokens or model output limit was reached. "
+        "Please try again with higher max_tokens.",
+        '{"error": {"message": "Failed to generate JSON.", "code": "json_validate_failed", '
+        '"failed_generation": "max completion tokens reached before generating a valid document"}}',
+        "max_completion_tokens reached before the answer was complete.",
+        "The maximum output tokens have been reached.",
+    ],
+)
+@both_judges
+@pytest.mark.asyncio
+async def test_used_up_limit_is_not_retried_with_a_smaller_one(make_judge: Callable[..., Judge], message: str) -> None:
+    judge = make_judge()
+    sent = _connect(judge, lambda limits: _rejection(message))
+    if isinstance(judge, LLMJudgeMetric):
+        with pytest.raises(ClientInferenceError, match="reached"):
+            await _score(judge)
+    else:
+        assert await _score(judge) == 0
+    assert sent == [{"max_tokens": 16_384}]
 
 
 @pytest.mark.parametrize(

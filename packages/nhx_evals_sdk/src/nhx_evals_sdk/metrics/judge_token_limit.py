@@ -4,6 +4,7 @@
 """Default completion limit for LLM judges."""
 
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from itertools import pairwise
 
@@ -19,18 +20,27 @@ MAX_TOKENS_UNSUPPORTED = "'max_tokens' is not supported with this model"
 
 _REQUEST_REJECTED_STATUS_CODES = frozenset({400, 413, 422})
 
+#: The model ran, but used up its completion limit. Some providers report this as a 400.
+_LIMIT_USED_UP = re.compile(
+    r"(output (token )?limit|max(imum)?[ _]((completion|output)[ _])?tokens)( (was|were|has been|have been))? reached"
+)
+
 
 def _may_exceed_token_limit(error: ClientInferenceError) -> bool:
     """Whether a smaller completion limit could fix a rejected request.
 
-    Providers word this error differently, so match loosely, but only on the provider's own text:
-    the full message also names the endpoint and model. A false match only costs extra rejected
-    requests, but a missed one breaks a judge with a small context window.
+    Providers word this error differently, so match loosely, because a missed one breaks a judge with
+    a small context window. Match only the provider's own text: the full message also names the
+    endpoint and model. A false match sends up to two more requests, which take time from the LLM
+    judge's scoring deadline and may run the model again.
+
+    A model that used up its limit needs a larger one, so that error never steps down.
     """
     message = error.detail.lower()
     return (
         error.status_code in _REQUEST_REJECTED_STATUS_CODES
         and MAX_TOKENS_UNSUPPORTED not in message
+        and not _LIMIT_USED_UP.search(message)
         and ("token" in message or "context" in message)
     )
 
