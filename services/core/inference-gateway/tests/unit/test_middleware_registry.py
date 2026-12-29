@@ -14,6 +14,7 @@ import pytest
 from nemo_helix_plugin.inference_middleware import (
     BackendFormat,
     NemoInferenceMiddleware,
+    ServedModel,
 )
 from nemo_helix_plugin.inference_middleware_models import (
     MiddlewareCall,
@@ -328,6 +329,22 @@ class TestInferenceMiddlewareCacheAccessorImpl:
         accessor = self._make_accessor()
         with pytest.raises(KeyError):
             accessor.get_inference_url_and_model("ws/missing")
+
+    @pytest.mark.parametrize("calls_back_as_caller", [False, True])
+    def test_get_served_model_returns_name_and_callback_policy(self, calls_back_as_caller):
+        model_cache = ModelCache()
+        provider_info = _make_model_provider_info("ws", "nim-provider", host_url="http://nim.svc:8080")
+        provider_info.model_provider.calls_back_as_caller = calls_back_as_caller
+        entity_info = ModelEntityInfo(workspace="ws", name="llama")
+        entity_info.model_providers.append(("llama-v1", provider_info))
+        model_cache.model_entity_info_map[("ws", "llama")] = entity_info
+
+        served = self._make_accessor(model_cache=model_cache).get_served_model("ws/llama")
+        assert served == ServedModel(served_model_name="llama-v1", calls_back_as_caller=calls_back_as_caller)
+
+    def test_get_served_model_raises_key_error_when_missing(self):
+        with pytest.raises(KeyError):
+            self._make_accessor().get_served_model("ws/missing")
 
     def test_get_inference_url_and_model_resolves_lora_composite_id(self):
         # Regression: a LoRA composite model-entity id (base&adapters/adapter-ws/adapter-name)
