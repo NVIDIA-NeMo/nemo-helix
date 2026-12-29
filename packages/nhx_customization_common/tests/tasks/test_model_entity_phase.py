@@ -93,6 +93,7 @@ def test_a_failed_registration_never_reports_completed(
             HuggingfaceStorageConfig(repo_id="meta-llama/Llama-3.1-8B-Instruct", token_secret=SecretRef("hf-token")),
             "meta-llama/Llama-3.1-8B-Instruct",
         ),
+        (HuggingfaceStorageConfig(repo_id="acme/private-model"), "other"),
         (HuggingfaceStorageConfig(repo_id="acme/mirror", endpoint="https://hf.acme.test"), "other"),
         (LocalStorageConfig(path="/data/models/llama"), "local"),
     ],

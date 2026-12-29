@@ -125,6 +125,34 @@ _JOB_TOOL_CATEGORIES: dict[str, ToolCategory] = {
 }
 
 
+# Hugging Face organizations that publish base models. A repo name is sent only under one of these,
+# so a private or made-up name is never reported. Add a publisher here to have its models named.
+PUBLIC_MODEL_PUBLISHERS = frozenset(
+    {
+        "apple",
+        "baai",
+        "bigcode",
+        "codellama",
+        "deepseek-ai",
+        "facebook",
+        "google",
+        "google-bert",
+        "huggingfacetb",
+        "ibm-granite",
+        "intfloat",
+        "meta-llama",
+        "microsoft",
+        "mistralai",
+        "nvidia",
+        "openai",
+        "qwen",
+        "sentence-transformers",
+        "tiiuae",
+        "unsloth",
+    }
+)
+
+
 def job_tool_category(source: str, plugins: list[str]) -> ToolCategory:
     # Plugins name each job collection "<plugin>.<job>"; the category belongs to the plugin.
     labels = [label.split(".", 1)[0] for label in [source, *plugins]]

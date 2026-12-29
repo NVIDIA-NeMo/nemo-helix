@@ -53,6 +53,7 @@ from nemo_helix_plugin.models.types import (
     FinetuningType as ModelsFinetuningType,
 )
 from nemo_helix_plugin.refs import parse_entity_ref
+from nemo_helix_plugin.telemetry.events import PUBLIC_MODEL_PUBLISHERS
 from nhx.common.client_factory import get_task_nemo_client
 from nhx.common.jobs.schemas import HelixJobStatus
 from nhx.customization_common.schemas.model_entity import (
@@ -217,7 +218,7 @@ class ModelEntityRunner:
     def telemetry_model(self, config: ModelEntityTaskConfig) -> str | None:
         """Name the base model for usage telemetry without sending a workspace, entity or private repo name.
 
-        The jobs service sends the repo name only when its publisher is on the public allowlist.
+        A repo is named only when its publisher is on the public allowlist; the jobs service checks again.
         """
         try:
             base = self.get_model_entity(config.model_entity, config.fileset.workspace or self.job_ctx.workspace)
@@ -232,7 +233,8 @@ class ModelEntityRunner:
             return "local"
         if isinstance(storage, NGCStorageConfig) or storage.endpoint != _HF_HUB:
             return "other"
-        return storage.repo_id
+        # Job readers can see status details, so a repo outside the public publishers is never named there.
+        return storage.repo_id if storage.repo_id.split("/", 1)[0].lower() in PUBLIC_MODEL_PUBLISHERS else "other"
 
     @retry(
         stop=stop_after_attempt(MAX_RETRIES),

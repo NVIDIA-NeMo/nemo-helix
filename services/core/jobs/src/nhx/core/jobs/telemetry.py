@@ -16,7 +16,13 @@ from pathlib import PureWindowsPath
 from typing import Any
 
 from nemo_helix_plugin.jobs.telemetry import get_job_telemetry_plugins, get_job_telemetry_session_id
-from nemo_helix_plugin.telemetry.events import JobRunEvent, TaskStatusEnum, ToolCategory, job_tool_category
+from nemo_helix_plugin.telemetry.events import (
+    PUBLIC_MODEL_PUBLISHERS,
+    JobRunEvent,
+    TaskStatusEnum,
+    ToolCategory,
+    job_tool_category,
+)
 from nemo_helix_plugin.telemetry.handler import TelemetryHandler
 
 logger = logging.getLogger(__name__)
@@ -31,32 +37,6 @@ _STATUS_MAP = {
 
 # A ``publisher/repository`` ID, in the shape the telemetry schema accepts for Safe Synthesizer model IDs.
 _PUBLIC_MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._-]{0,126}")
-# Hugging Face organizations that publish base models. A repo name is sent only under one of these,
-# so a private or made-up name is never reported. Add a publisher here to have its models named.
-_PUBLIC_MODEL_PUBLISHERS = frozenset(
-    {
-        "apple",
-        "baai",
-        "bigcode",
-        "codellama",
-        "deepseek-ai",
-        "facebook",
-        "google",
-        "google-bert",
-        "huggingfacetb",
-        "ibm-granite",
-        "intfloat",
-        "meta-llama",
-        "microsoft",
-        "mistralai",
-        "nvidia",
-        "openai",
-        "qwen",
-        "sentence-transformers",
-        "tiiuae",
-        "unsloth",
-    }
-)
 
 _SAFE_JOB_TYPE_BUCKETS = frozenset(
     {
@@ -120,7 +100,7 @@ def _model_label(raw_model: object) -> str:
     if model.startswith(("/", "~", ".")) or "\\" in model or PureWindowsPath(model).drive:
         return "local"
     publisher = model.split("/", 1)[0].lower()
-    return model if _PUBLIC_MODEL_ID.fullmatch(model) and publisher in _PUBLIC_MODEL_PUBLISHERS else "other"
+    return model if _PUBLIC_MODEL_ID.fullmatch(model) and publisher in PUBLIC_MODEL_PUBLISHERS else "other"
 
 
 def _token_count(details: dict[str, Any], key: str) -> int:
