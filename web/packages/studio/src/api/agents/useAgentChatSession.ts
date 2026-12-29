@@ -15,7 +15,10 @@ const CREATE_RETRY_DELAY_MS = 500;
 const CREATE_TIMEOUT_MS = 10_000;
 
 export interface AgentChatSession {
-  /** Opens the session on first call; resolves without headers when the chat has no session. */
+  /**
+   * Opens the session on first call; resolves without headers when the chat has no session.
+   * Rejects with an `AbortError` when the session is reset or its deployment changes meanwhile.
+   */
   getSessionHeaders: () => Promise<Record<string, string> | undefined>;
   /** Closes the session; the next send opens a new one. */
   resetSession: () => void;
@@ -133,8 +136,11 @@ export function useAgentChatSession(
     if (!deploymentId) {
       return undefined;
     }
-    handleRef.current ??= openSession(workspace, deploymentId);
-    const session = await handleRef.current.opening;
+    const handle = (handleRef.current ??= openSession(workspace, deploymentId));
+    const session = await handle.opening;
+    if (handle.closed) {
+      throw new DOMException('The chat session closed before the message was sent.', 'AbortError');
+    }
     const headerValue = session?.session_uuid || session?.id;
     return headerValue ? { [AGENT_SESSION_ID_HEADER]: headerValue } : undefined;
   }, [workspace, deploymentId]);

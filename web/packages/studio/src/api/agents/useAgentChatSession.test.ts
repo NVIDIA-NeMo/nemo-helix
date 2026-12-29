@@ -107,6 +107,27 @@ describe('useAgentChatSession', () => {
     expect(requests.created).toEqual(['deployment-1', 'deployment-2']);
   });
 
+  it('stops a send whose deployment changes while its session is opening', async () => {
+    let release = () => {};
+    const requests = mockAgentSessions({
+      createGate: new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    });
+    const { rerender, result } = renderSession();
+    const headers = expect(result.current.getSessionHeaders()).rejects.toThrow(
+      expect.objectContaining({ name: 'AbortError' })
+    );
+    await waitFor(() => expect(requests.attempts).toEqual(['deployment-1']));
+
+    rerender({ target: deployment('deployment-2') });
+    release();
+
+    await headers;
+    await waitFor(() => expect(requests.closed).toEqual(['session-1']));
+    expect(await result.current.getSessionHeaders()).toEqual(header('uuid-2'));
+  });
+
   it('closes the session on reset and opens a new one on the next send', async () => {
     const requests = mockAgentSessions();
     const { result } = renderSession();
@@ -127,12 +148,15 @@ describe('useAgentChatSession', () => {
       }),
     });
     const { result, unmount } = renderSession();
-    void result.current.getSessionHeaders();
+    const headers = expect(result.current.getSessionHeaders()).rejects.toThrow(
+      expect.objectContaining({ name: 'AbortError' })
+    );
     await waitFor(() => expect(requests.attempts).toHaveLength(1));
 
     unmount();
     release();
 
+    await headers;
     await waitFor(() => expect(requests.closed).toEqual(['session-1']));
   });
 
