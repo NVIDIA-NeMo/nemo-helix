@@ -6,6 +6,7 @@ import { isSchemaAssignableFile } from '@nemo/common/src/utils/jsonSchema';
 import type { FilesetFileOutput, FilesetOutput } from '@nemo/sdk/generated/platform/schema';
 import { FilesetPurpose } from '@nemo/sdk/generated/platform/schema/FilesetPurpose';
 import { Flex, Text } from '@nvidia/foundations-react-core';
+import { usePendingDatasetFileDeletes } from '@studio/api/datasets/useDatasetFileDelete';
 import { FilesetFilePreviewContent } from '@studio/components/FilesetFilePreviewPanel/FilesetFilePreviewContent';
 import {
   FilesetFileExplorer,
@@ -14,7 +15,7 @@ import {
 import { QUERY_PARAMETERS } from '@studio/routes/constants';
 import { DatasetSchemaEditor } from '@studio/routes/FilesetDetailRoute/DatasetSchemaEditor';
 import { getSchemaCellLabel } from '@studio/routes/FilesetDetailRoute/FilesTab/schemaColumn';
-import { useCallback, useMemo, type FC } from 'react';
+import { type FC, useCallback, useLayoutEffect, useMemo, useRef } from 'react';
 
 export interface FilesTabProps {
   workspace: string;
@@ -47,6 +48,24 @@ export const FilesTab: FC<FilesTabProps> = ({
   const { getQueryParam, setQueryParam, setQueryParams } = useQueryParams();
   const currentFolder = getQueryParam(QUERY_PARAMETERS.filesetFolder) ?? undefined;
   const selectedFilePath = getQueryParam(QUERY_PARAMETERS.file) || undefined;
+  const pendingDeletes = usePendingDatasetFileDeletes();
+  const visibleFiles = useMemo(() => {
+    const hidden = pendingDeletes.filter(
+      (file) => file.workspace === workspace && file.datasetName === filesetName
+    );
+    return hidden.length
+      ? files?.filter((file) => !hidden.some((pending) => pending.path === file.path))
+      : files;
+  }, [files, filesetName, pendingDeletes, workspace]);
+
+  const previewKey = JSON.stringify([workspace, filesetName, selectedFilePath]);
+  const currentPreview = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    currentPreview.current = previewKey;
+    return () => {
+      currentPreview.current = null;
+    };
+  }, [previewKey]);
 
   const handleFileSelect = useCallback(
     (filePath: string) => {
@@ -144,7 +163,11 @@ export const FilesTab: FC<FilesTabProps> = ({
               filePath={selectedFilePath}
               onFilesetClick={handleClosePreview}
               onFolderClick={handleFolderChange}
-              onDeleteSuccess={handleClosePreview}
+              onDeleteSuccess={() => {
+                if (currentPreview.current === previewKey) {
+                  handleClosePreview();
+                }
+              }}
               onRenameSuccess={(newPath) => setQueryParam(QUERY_PARAMETERS.file, newPath)}
               hideFileActions={hideFileActions}
             />
@@ -156,7 +179,7 @@ export const FilesTab: FC<FilesTabProps> = ({
               datasetName={filesetName}
               datasetId={filesetId}
               currentFolder={currentFolder}
-              filesList={files}
+              filesList={visibleFiles}
               isLoading={false}
               isFilesFetching={isFilesFetching}
               onFileSelect={handleFileSelect}

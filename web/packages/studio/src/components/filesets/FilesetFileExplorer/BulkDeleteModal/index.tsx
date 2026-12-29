@@ -60,11 +60,7 @@ export const BulkDeleteModal: FC<BulkDeleteModalProps> = ({
 
   const handleDelete = async () => {
     if (singleFile) {
-      try {
-        await deleteFile({ workspace, datasetName, path: singleFile.path });
-      } catch {
-        return false;
-      }
+      await deleteFile({ workspace, datasetName, path: singleFile.path });
       onConfirmDelete();
       return true;
     }
@@ -104,7 +100,6 @@ export const BulkDeleteModal: FC<BulkDeleteModalProps> = ({
           open
           {...getDeleteTarget(itemsToDelete)}
           ids={itemsToDelete.map((item) => item.path)}
-          suppressResultToasts={!!singleFile}
           onDelete={handleDelete}
           onClose={() => setItemsToDelete([])}
         />

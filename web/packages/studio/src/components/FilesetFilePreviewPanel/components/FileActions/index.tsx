@@ -78,17 +78,13 @@ export const FileActions: FC<Props> = ({
       return false;
     }
 
-    try {
-      await deleteFile({
-        workspace,
-        datasetName: filesetName,
-        path: file.path,
-      });
-      onDeleteSuccess?.();
-      return true;
-    } catch {
-      return false;
-    }
+    await deleteFile({
+      workspace,
+      datasetName: filesetName,
+      path: file.path,
+    });
+    onDeleteSuccess?.();
+    return true;
   };
 
   const handleRenameSuccess = (newPath: string) => {
@@ -117,7 +113,6 @@ export const FileActions: FC<Props> = ({
           entity="file"
           ids={[file.path]}
           description={getDeleteFilesDescription(1)}
-          suppressResultToasts
           onDelete={handleDeleteFile}
           onClose={() => setOpenModal(undefined)}
         />
