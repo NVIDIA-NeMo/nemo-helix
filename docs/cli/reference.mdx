@@ -6441,6 +6441,7 @@ nemo agents [OPTIONS] [COMMAND] [ARGS]...
 * `environments`: Manage agent environments.
 * `compute-specs`: Manage agent compute specs.
 * `skills`: Manage agent skills.
+* `schedules`: Run agents on a schedule.
 * `post-run-actions`: Discover the post-run actions an execute-agent job can...
 
 *Deployed agent interaction:*
@@ -7571,6 +7572,220 @@ nemo agents skills delete [OPTIONS] NAME
 
 * `--help, -h`: Show this message and exit.
 
+#### nemo agents schedules
+
+Run agents on a schedule.
+
+**Usage:**
+
+```shell
+nemo agents schedules [OPTIONS] COMMAND [ARGS]...
+```
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Commands:**
+
+* `create`: Create a schedule that runs an agent as you.
+* `list`: List schedules, with each one's next run and latest job.
+* `get`: Get a schedule by name.
+* `delete`: Delete a schedule by name.
+* `run`: Run a schedule's agent now, as you.
+* `pause`: Pause a schedule's runs until you resume it.
+* `resume`: Resume a paused schedule from its next due time.
+
+##### nemo agents schedules create
+
+Create a schedule that runs an agent as you.
+
+Each run is an `agents.execute` job. Example:
+
+`nemo agents schedules create daily-report --agent reporter --cron "0 9 * * *" --input "Summarize yesterday."`
+
+**Usage:**
+
+```shell
+nemo agents schedules create [OPTIONS] NAME
+```
+
+**Arguments:**
+
+* `<NAME>`: Unique schedule name. Each run's job is named after it.
+
+**Options:**
+
+* `--agent`: Agent to run, as 'workspace/name' or 'name'.
+* `--cron`: Five-field cron expression in UTC, such as '0 9 * * 1-5', or an alias such as @daily.
+* `--input`: Prompt for each run. Default: the agent's default_input.
+* `--environment`: AgentEnvironment each run uses.
+* `--image`: Container image for each run. Default: the platform's. [default: ]
+* `--post-run-action.kind`: Action each run performs after the agent succeeds.
+* `--post-run-action.config`: JSON configuration for the post-run action.
+* `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+##### nemo agents schedules list
+
+List schedules, with each one's next run and latest job.
+
+**Examples:**
+
+```shell
+
+nemo agents schedules list --agent reporter --filter.status active
+```
+
+**Usage:**
+
+```shell
+nemo agents schedules list [OPTIONS]
+```
+
+**Options:**
+
+* `--agent, -a AGENT`: Only list schedules that run this agent: NAME in the listing workspace, or WORKSPACE/NAME. Repeat for several. With `--workspace` -, use WORKSPACE/NAME.
+* `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
+
+**Filter Options:**
+
+* `--filter FILTER_JSON`: Filter by name, agent, paused, created_at, next_run_at or last_run_at, as a JSON object (e.g. '`{"name": {"$like": "report"}}`') or a filter expression. `--agent` and the field options below are merged into a JSON filter and take precedence.
+* `--filter.name`
+* `--filter.status <CHOICE>`: Only active or only paused schedules. [possible values: active, paused]
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Output Options:**
+
+* `--output-format, --output, -f <CHOICE>`: Output format for the list of results. [possible values: table, json, yaml, markdown, csv, raw, code]
+* `--no-truncate`: Don't truncate long values in table/markdown/csv output.
+* `--output-columns, -c`: Columns to display: 'default', 'all', or comma-separated names. Only affects table/csv/markdown formats.
+
+**Pagination Options:**
+
+* `--all-pages`: Fetch all pages.
+
+##### nemo agents schedules get
+
+Get a schedule by name.
+
+**Usage:**
+
+```shell
+nemo agents schedules get [OPTIONS] NAME
+```
+
+**Arguments:**
+
+* `<NAME>`: Schedule name.
+
+**Options:**
+
+* `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Output Options:**
+
+* `--output-format, --output, -f <CHOICE>`: Output format for an entity. [possible values: json, yaml, raw, code]
+
+##### nemo agents schedules delete
+
+Delete a schedule by name. Jobs it already submitted are left as they are.
+
+**Usage:**
+
+```shell
+nemo agents schedules delete [OPTIONS] NAME
+```
+
+**Arguments:**
+
+* `<NAME>`: Schedule name.
+
+**Options:**
+
+* `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
+* `--yes, -y`: Skip the confirmation prompt. Required when not running interactively.
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+##### nemo agents schedules run
+
+Run a schedule's agent now, as you. Its next scheduled run stays as it is.
+
+**Usage:**
+
+```shell
+nemo agents schedules run [OPTIONS] NAME
+```
+
+**Arguments:**
+
+* `<NAME>`: Schedule name.
+
+**Options:**
+
+* `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+##### nemo agents schedules pause
+
+Pause a schedule's runs until you resume it. Jobs it already submitted are left as they are.
+
+**Usage:**
+
+```shell
+nemo agents schedules pause [OPTIONS] NAME
+```
+
+**Arguments:**
+
+* `<NAME>`: Schedule name.
+
+**Options:**
+
+* `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+##### nemo agents schedules resume
+
+Resume a paused schedule from its next due time. Runs missed while it was paused are skipped.
+
+**Usage:**
+
+```shell
+nemo agents schedules resume [OPTIONS] NAME
+```
+
+**Arguments:**
+
+* `<NAME>`: Schedule name.
+
+**Options:**
+
+* `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
 #### nemo agents post-run-actions
 
 Discover the post-run actions an execute-agent job can run after the agent.
@@ -7859,6 +8074,7 @@ nemo agents execute [OPTIONS] [COMMAND] [ARGS]...
 * `--auto-telemetry`: Let the server fill in the agent's telemetry export -- an Intake destination for a config that asks for one and does not say where. False submits the agent config as written, which still exports if the config says to; an agent config is the place to say a run should not be traced.
 * `--image`: Container image to execute the agent in. Mirrors CreateDeploymentRequest.image. Typically the output of `nemo agents package`, which contains both the agent's Fabric adapter and the execute task module. Empty falls back to agents.jobs.default_image, then to the jobs substrate's chain (the execution profile's default_task_image, then the platform CPU tasks image).
 * `--post-run-action.kind`: Post-run action kind registered by an installed NeMo plugin. List installed kinds with `nemo agents post-run-actions list`.
+* `--schedule.name`: Name of the schedule, in the job's workspace.
 
 **Spec Source:**
 
@@ -7875,7 +8091,7 @@ nemo agents execute [OPTIONS] [COMMAND] [ARGS]...
 
 Job Spec flags are generated from the ExecuteAgentJobConfig Pydantic schema. Precedence: `--spec-file` (base) → `--spec` JSON (overlay) → per-flag values (top).
 
-Some spec fields cannot be represented as CLI flags: `agent (other union forms)`, `context`, `environment (other union forms)`, `workdir.artifact_mounts`, `post_run_action.config`. Supply them with `--spec` or `--spec-file`. Individual flags override values from the supplied spec.
+Some spec fields cannot be represented as CLI flags: `agent (other union forms)`, `context`, `environment (other union forms)`, `workdir.artifact_mounts`, `post_run_action.config`, `schedule.trigger`. Supply them with `--spec` or `--spec-file`. Individual flags override values from the supplied spec.
 ​
 
 **Commands:**

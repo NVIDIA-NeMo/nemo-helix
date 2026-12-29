@@ -16,6 +16,7 @@ from nhx.intake.spans.domain import (
     IntakeResponseMode,
     IntakeTrace,
     SpanStatus,
+    TraceRunSource,
 )
 from nhx.intake.spans.ingest.evaluation_context import EvaluationContext
 from nhx.intake.spans.storage import text_for_mode
@@ -48,6 +49,13 @@ class TraceFilter(AttributeFilter):
         description="Deprecated alias for test_case_name. Use test_case_name instead.",
     )
     agent_name: str | None = Field(default=None, description="Filter by root-span agent name.")
+    run_source: TraceRunSource | None = Field(
+        default=None,
+        description=(
+            "Filter by what started the run: `scheduled` for a schedule that came due, `job` for any other agent job, "
+            "`evaluation` for an evaluation outside a job, or `live` for everything else."
+        ),
+    )
 
 
 class Trace(BaseModel):
@@ -73,6 +81,16 @@ class Trace(BaseModel):
     evaluation_context: EvaluationContext | None = None
     agent_name: str | None = None
     agent_version: str | None = None
+    run_source: TraceRunSource | None = Field(
+        default=None, description="What started the agent run. Omitted in summary mode."
+    )
+    job_name: str | None = Field(
+        default=None, description="Agent job that ran the agent, if one did. Omitted in summary mode."
+    )
+    schedule_name: str | None = Field(
+        default=None,
+        description="Schedule the job ran for, whether it came due or was run now. Omitted in summary mode.",
+    )
     started_at: datetime
     ended_at: datetime | None = None
     duration_ms: float | None = None
@@ -108,6 +126,9 @@ class Trace(BaseModel):
             evaluation_context=_evaluation_context(trace),
             agent_name=trace.agent_name,
             agent_version=trace.agent_version,
+            run_source=trace.run_source,
+            job_name=trace.job_name,
+            schedule_name=trace.schedule_name,
             started_at=trace.started_at,
             ended_at=trace.ended_at,
             duration_ms=trace.duration_ms,

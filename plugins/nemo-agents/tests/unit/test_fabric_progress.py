@@ -12,7 +12,7 @@ import os
 import threading
 from concurrent.futures import Future
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import nemo_relay
 import pytest
@@ -503,3 +503,21 @@ def test_volume_memory_and_file_count_are_bounded(tmp_path, caplog):
     assert len(observer.offsets) <= 4
     assert all(len(buffer) <= 16384 for buffer in observer.buffers.values())
     assert len([record for record in caplog.records if "Agent telemetry progress" in record.message]) == 1
+
+
+async def test_a_one_shot_invocation_tags_the_atif_trace_it_exports(tmp_path: Path) -> None:
+    config = _config()
+    assert config.telemetry is not None
+    config.telemetry.atif = {"enabled": True}
+    invoke = AsyncMock(return_value=FabricRuntimeResult(status="succeeded"))
+
+    with patch("nemo_agents_plugin.fabric.invocation.run_fabric_agent_once", invoke):
+        await invoke_agent_config_request_once(
+            AgentConfigInvocationRequest(
+                agent_config=config, input="hello", base_dir=tmp_path, atif_extra={"nemo.job.name": "job-1"}
+            )
+        )
+
+    assert invoke.await_args is not None
+    [request] = invoke.await_args.args
+    assert request.fabric_config.model_dump()["relay"]["observability"]["atif"]["extra"]["nemo.job.name"] == "job-1"

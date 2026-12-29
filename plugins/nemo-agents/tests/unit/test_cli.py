@@ -1767,6 +1767,108 @@ def test_skill_create_list_and_delete() -> None:
     assert "Skill 'code-review' deleted." in delete.stdout
 
 
+def test_schedule_create_list_run_pause_resume_and_delete() -> None:
+    captured: dict[str, Any] = {"requests": []}
+    schedule = {
+        "name": "daily",
+        "agent": "default/reporter",
+        "cron": "0 9 * * *",
+        "next_run_at": "2027-01-01T09:00:00Z",
+    }
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        captured["requests"].append((req.method, req.url.path))
+        if req.url.path.endswith("/run"):
+            return httpx.Response(201, json={"job": "daily-run-1a2b3c4d"})
+        if req.url.path.endswith(("/pause", "/resume")):
+            return httpx.Response(200, json={**schedule, "paused": req.url.path.endswith("/pause")})
+        if req.method == "POST":
+            captured["body"] = json.loads(req.read())
+            return httpx.Response(201, json=schedule)
+        if req.method == "DELETE":
+            return httpx.Response(204)
+        pagination = {"page": 1, "page_size": 1, "current_page_size": 1, "total_pages": 1, "total_results": 1}
+        return httpx.Response(200, json={"data": [schedule], "pagination": pagination})
+
+    app = AgentsCLI().get_cli()
+    create_args = ["schedules", "create", "daily", "--agent", "reporter", "--cron", "0 9 * * *", "--input", "Report."]
+    with _install_mock_transport(handler):
+        create = CliRunner().invoke(
+            app,
+            [
+                *create_args,
+                "--post-run-action.kind",
+                "agents.webhook",
+                "--post-run-action.config",
+                '{"url_env": "HOOK"}',
+            ],
+        )
+        listing = CliRunner().invoke(app, ["schedules", "list", "--output-format", "json"])
+        run = CliRunner().invoke(app, ["schedules", "run", "daily"])
+        pause = CliRunner().invoke(app, ["schedules", "pause", "daily"])
+        resume = CliRunner().invoke(app, ["schedules", "resume", "daily"])
+        delete = CliRunner().invoke(app, ["schedules", "delete", "daily", "--yes"])
+        orphan_config = CliRunner().invoke(app, [*create_args, "--post-run-action.config", "{}"])
+
+    assert create.exit_code == 0, create.stderr
+    assert listing.exit_code == 0, listing.stderr
+    assert delete.exit_code == 0, delete.stderr
+    assert orphan_config.exit_code == 2
+    assert captured["body"]["cron"] == "0 9 * * *"
+    assert captured["body"]["post_run_action"] == {"kind": "agents.webhook", "config": {"url_env": "HOOK"}}
+    schedules = "/apis/agents/v2/workspaces/default/schedules"
+    assert captured["requests"] == [
+        ("POST", schedules),
+        ("GET", schedules),
+        ("POST", f"{schedules}/daily/run"),
+        ("POST", f"{schedules}/daily/pause"),
+        ("POST", f"{schedules}/daily/resume"),
+        ("DELETE", f"{schedules}/daily"),
+    ]
+    assert json.loads(run.stdout) == {"job": "daily-run-1a2b3c4d"}
+    assert "Schedule 'daily' paused." in pause.stdout
+    assert "Schedule 'daily' is active. Next run: 2027-01-01 09:00 UTC." in resume.stdout
+    assert "2027-01-01T09:00:00Z" in listing.stdout
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        ([], None),
+        (["--agent", "reporter", "-a", "ops/cleaner"], {"agent": {"$in": ["default/reporter", "ops/cleaner"]}}),
+        (["--filter.name", "daily", "--filter.status", "active"], {"name": "daily", "paused": False}),
+        (
+            ["--filter", '{"next_run_at": {"$lte": "2027-01-01"}, "paused": false}', "--filter.status", "paused"],
+            {"next_run_at": {"$lte": "2027-01-01"}, "paused": True},
+        ),
+    ],
+)
+def test_schedule_list_filters(args: list[str], expected: dict[str, object] | None) -> None:
+    sent: list[str | None] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        sent.append(req.url.params.get("filter"))
+        pagination = {"page": 1, "page_size": 20, "current_page_size": 0, "total_pages": 1, "total_results": 0}
+        return httpx.Response(200, json={"data": [], "pagination": pagination})
+
+    with _install_mock_transport(handler):
+        result = CliRunner().invoke(AgentsCLI().get_cli(), ["schedules", "list", *args])
+
+    assert result.exit_code == 0, result.stderr
+    assert [json.loads(value) if value else None for value in sent] == [expected]
+
+
+@pytest.mark.parametrize("args", [["--workspace", "-", "--agent", "reporter"], ["--filter.status", "stopped"]])
+def test_schedule_list_rejects_bad_filters(args: list[str]) -> None:
+    def handler(_req: httpx.Request) -> httpx.Response:
+        raise AssertionError("should not send an invalid filter")
+
+    with _install_mock_transport(handler):
+        result = CliRunner().invoke(AgentsCLI().get_cli(), ["schedules", "list", *args])
+
+    assert result.exit_code == 2
+
+
 def test_environment_delete_confirmation() -> None:
     def handler(req: httpx.Request) -> httpx.Response:
         assert req.method == "DELETE"

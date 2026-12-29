@@ -20,12 +20,15 @@ Naming conventions:
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from nemo_agents_plugin.entities import (
     Agent,
     AgentComputeSpec,
     AgentDeployment,
     AgentEnvironment,
     AgentEnvironmentSpec,
+    AgentSchedule,
     AgentSession,
     DeploymentStatus,
     SessionStatus,
@@ -44,6 +47,9 @@ from nemo_helix_plugin.agents.types import (
     CreateEnvironmentSpecRequest as CreateEnvironmentSpecRequest,
 )
 from nemo_helix_plugin.agents.types import (
+    CreateScheduleRequest as CreateScheduleRequest,
+)
+from nemo_helix_plugin.agents.types import (
     CreateSessionRequest as CreateSessionRequest,
 )
 from nemo_helix_plugin.agents.types import (
@@ -58,10 +64,10 @@ from nemo_helix_plugin.agents.types import (
 from nemo_helix_plugin.agents.types import (
     RegisterAgentRequest as RegisterAgentRequest,
 )
-from nemo_helix_plugin.api.filter import ComparisonOperation, FilterOperation, LogicalOperation
+from nemo_helix_plugin.api.filter import ComparisonOperation, FilterOperation, FilterOperator, LogicalOperation
 from nemo_helix_plugin.api.parsed_filter import ENTITY_BASE_FIELDS
-from nemo_helix_plugin.schema import NemoFilter, NemoListResponse
-from pydantic import Field
+from nemo_helix_plugin.schema import DatetimeFilter, NemoFilter, NemoListResponse, StringFilter
+from pydantic import Field, TypeAdapter
 
 # ---------------------------------------------------------------------------
 # Filters — extend NemoFilter so extra fields are rejected (extra="forbid")
@@ -160,6 +166,75 @@ class SkillFilter(NemoFilter):
     """Query filter for ``GET /v2/workspaces/{workspace}/skills``."""
 
 
+_BOOL = TypeAdapter(bool)
+_DATETIME = TypeAdapter(datetime)
+
+
+def _stored_datetime_operand(operator: FilterOperator, value: object) -> object:
+    """Convert a datetime operand to the text form schedules store, so that text order is time order.
+
+    Stored times end in ``Z`` with an optional fraction. Range bounds are whole seconds: one without
+    the ``Z`` sorts before every time in its second, and one with it sorts after.
+    """
+    if value is None:
+        return None
+    if isinstance(value, list):
+        return [_stored_datetime_operand(operator, item) for item in value]
+    parsed = _DATETIME.validate_python(value)
+    utc = parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+    if operator in (FilterOperator.GTE, FilterOperator.LT):
+        return f"{utc:%Y-%m-%dT%H:%M:%S}"
+    if operator in (FilterOperator.LTE, FilterOperator.GT):
+        return f"{utc:%Y-%m-%dT%H:%M:%SZ}"
+    return _DATETIME.dump_python(utc, mode="json")
+
+
+class ScheduleFilter(NemoFilter):
+    """Query filter for ``GET /v2/workspaces/{workspace}/schedules``."""
+
+    name: str | StringFilter | None = Field(
+        default=None,
+        description="Filter by schedule name. Use `$like` to match part of it.",
+    )
+    agent: str | StringFilter | None = Field(
+        default=None,
+        description="Filter to schedules that run this agent, as `workspace/name`. Use `$like` to match part of it.",
+    )
+    paused: bool | None = Field(
+        default=None,
+        description="Filter to paused schedules, or to active ones with `false`.",
+    )
+    created_at: DatetimeFilter | None = Field(default=None, description="Filter by creation time.")
+    next_run_at: DatetimeFilter | None = Field(
+        default=None,
+        description="Filter by next run time. A paused schedule keeps its old one, so add `paused=false` to skip those.",
+    )
+    last_run_at: DatetimeFilter | None = Field(
+        default=None,
+        description="Filter by the time the latest scheduled job was submitted.",
+    )
+
+    @classmethod
+    def _get_entity_field_map(cls) -> dict[str, str]:
+        return {name: f"data.{name}" for name in cls.model_fields if name not in ENTITY_BASE_FIELDS}
+
+    @classmethod
+    def translate_operation(cls, operation: FilterOperation) -> FilterOperation:
+        if isinstance(operation, LogicalOperation):
+            return operation.model_copy(
+                update={"operations": [cls.translate_operation(child) for child in operation.operations]}
+            )
+        if not isinstance(operation, ComparisonOperation):
+            return operation
+        value = operation.value
+        if operation.field == "paused" and operation.operator == FilterOperator.EQ:
+            value = _BOOL.validate_python(value)
+        elif operation.field in ("next_run_at", "last_run_at"):
+            value = _stored_datetime_operand(operation.operator, value)
+        field = cls._get_entity_field_map().get(operation.field, operation.field)
+        return operation.model_copy(update={"field": field, "value": value})
+
+
 # ---------------------------------------------------------------------------
 # List response type aliases
 # ---------------------------------------------------------------------------
@@ -171,3 +246,4 @@ EnvironmentPage = NemoListResponse[AgentEnvironment]
 EnvironmentSpecPage = NemoListResponse[AgentEnvironmentSpec]
 ComputeSpecPage = NemoListResponse[AgentComputeSpec]
 SkillPage = NemoListResponse[Skill]
+SchedulePage = NemoListResponse[AgentSchedule]

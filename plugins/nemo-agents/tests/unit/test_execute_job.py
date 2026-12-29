@@ -2142,6 +2142,7 @@ def test_execute_job_create_route_stores_canonical_step_config() -> None:
         "auto_telemetry": True,
         "image": "",
         "post_run_action": None,
+        "schedule": None,
     }
     assert body.spec["workdir"] == {"base_workdir": "default/source#project/", "artifact_mounts": []}
     assert body.platform_spec.steps[0].name == "execute-agent"

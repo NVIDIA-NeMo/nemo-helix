@@ -3,13 +3,15 @@
 
 import { dateTimeFilter } from '@nemo/common/src/components/DataView/dateTimeFilter';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
-import type { Trace } from '@nemo/sdk/generated/platform/schema';
+import { type Trace, TraceRunSource } from '@nemo/sdk/generated/platform/schema';
 import { Badge } from '@nvidia/foundations-react-core';
 import { IntakeTelemetryStatusBadge } from '@studio/components/IntakeDetail/IntakeComponents/IntakeTelemetryStatusBadge';
 import { TraceAgentLink } from '@studio/components/IntakeDetail/IntakeComponents/TraceAgentLink';
 import { IntakePayloadPreviewCell } from '@studio/components/IntakeLists/IntakePayloadPreviewCell';
 import type { IntakeTelemetryDataView } from '@studio/components/IntakeLists/IntakeTelemetryDataView';
 import { AGENT_NAME_FILTER_ID } from '@studio/components/IntakeLists/traceFilterIds';
+import { TRACE_RUN_SOURCE_LABELS } from '@studio/components/IntakeLists/traceRunSource';
+import { TraceRunSourceCell } from '@studio/components/IntakeLists/TraceRunSourceCell';
 import {
   formatCost,
   formatDurationMs,
@@ -33,6 +35,8 @@ export interface IntakeTraceColumnOptions {
   statusFilter?: boolean;
   /** Show an Agent column with an agent-name filter (workspace browse table). */
   agentNameFilter?: boolean;
+  /** Show a Source column, with a filter, for what started the run (workspace browse table). */
+  runSourceFilter?: boolean;
 }
 
 const TRACE_STATUS_FILTER_OPTIONS = [
@@ -41,6 +45,11 @@ const TRACE_STATUS_FILTER_OPTIONS = [
   { value: 'cancelled', label: 'Cancelled' },
   { value: 'unknown', label: 'Unknown' },
 ];
+
+const TRACE_SOURCE_FILTER_OPTIONS = Object.values(TraceRunSource).map((value) => ({
+  value,
+  label: TRACE_RUN_SOURCE_LABELS[value],
+}));
 
 /**
  * Shared trace table columns for Intake browse (`IntakeTracesTable`) and insight evidence
@@ -54,6 +63,7 @@ export const makeIntakeTraceColumns =
     sessionIdFilter = false,
     statusFilter = false,
     agentNameFilter = false,
+    runSourceFilter = false,
   }: IntakeTraceColumnOptions = {}): MakeIntakeTraceColumns =>
   ({ accessor }) => [
     accessor('id', {
@@ -92,6 +102,25 @@ export const makeIntakeTraceColumns =
                 agentName={row.original.agent_name}
               />
             ),
+          }),
+        ]
+      : []),
+    ...(runSourceFilter
+      ? [
+          accessor('run_source', {
+            id: 'run_source',
+            header: 'Source',
+            size: 130,
+            enableSorting: false,
+            meta: {
+              title: ({ row }) => row.original.job_name ?? '',
+              filter: {
+                type: 'single-select' as const,
+                label: 'Source',
+                options: TRACE_SOURCE_FILTER_OPTIONS,
+              },
+            },
+            cell: ({ row }) => <TraceRunSourceCell trace={row.original} />,
           }),
         ]
       : []),

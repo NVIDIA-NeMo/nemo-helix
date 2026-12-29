@@ -2766,6 +2766,269 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /apis/agents/v2/workspaces/{workspace}/schedules:
+    post:
+      tags:
+      - Agent Schedules
+      summary: Create Schedule
+      description: Create a schedule that runs an agent as its creator. Refuses one
+        whose run would be refused today.
+      operationId: create_schedule_apis_agents_v2_workspaces__workspace__schedules_post
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[\w\-\+.@:]+$
+          title: Workspace
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateScheduleRequest'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentSchedule'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    get:
+      tags:
+      - Agent Schedules
+      summary: List Schedules
+      description: List schedules in the workspace.
+      operationId: list_schedules_apis_agents_v2_workspaces__workspace__schedules_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: sort
+        in: query
+        required: false
+        schema:
+          type: string
+          default: -created_at
+          title: Sort
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          description: Page number.
+          default: 1
+          title: Page
+        description: Page number.
+      - name: page_size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          description: Page size.
+          default: 20
+          title: Page Size
+        description: Page size.
+      - in: query
+        name: filter
+        style: deepObject
+        required: false
+        explode: true
+        schema:
+          $ref: '#/components/schemas/ScheduleFilter'
+        description: Filter by name, agent, paused, created_at, next_run_at and last_run_at,
+          e.g. `filter[name][$like]=report`, `filter[agent]=<workspace>/<name>`, `filter[paused]=true`
+          or `filter[next_run_at][$lte]=2026-01-31T00:00:00Z`.
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NemoListResponse_AgentSchedule_'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/agents/v2/workspaces/{workspace}/schedules/{name}:
+    get:
+      tags:
+      - Agent Schedules
+      summary: Get Schedule
+      description: Get a schedule by name.
+      operationId: get_schedule_apis_agents_v2_workspaces__workspace__schedules__name__get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentSchedule'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      tags:
+      - Agent Schedules
+      summary: Delete Schedule
+      description: Delete a schedule by name. Jobs it already submitted are left as
+        they are.
+      operationId: delete_schedule_apis_agents_v2_workspaces__workspace__schedules__name__delete
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/agents/v2/workspaces/{workspace}/schedules/{name}/pause:
+    post:
+      tags:
+      - Agent Schedules
+      summary: Pause Schedule
+      description: Stop a schedule's runs until it is resumed. Jobs it already submitted
+        are left as they are.
+      operationId: pause_schedule_apis_agents_v2_workspaces__workspace__schedules__name__pause_post
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentSchedule'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/agents/v2/workspaces/{workspace}/schedules/{name}/resume:
+    post:
+      tags:
+      - Agent Schedules
+      summary: Resume Schedule
+      description: Resume a paused schedule from its next due time. Runs missed while
+        it was paused are skipped.
+      operationId: resume_schedule_apis_agents_v2_workspaces__workspace__schedules__name__resume_post
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentSchedule'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/agents/v2/workspaces/{workspace}/schedules/{name}/run:
+    post:
+      tags:
+      - Agent Schedules
+      summary: Run Schedule
+      description: Run a schedule's agent now, as the caller. Its next scheduled run
+        stays as it is.
+      operationId: run_schedule_apis_agents_v2_workspaces__workspace__schedules__name__run_post
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScheduleRun'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /apis/agents/v2/workspaces/{workspace}/sessions:
     post:
       tags:
@@ -3872,6 +4135,147 @@ components:
         Each consumer validates the formats it supports. For example, the
 
         execute job accepts only Fabric agents.'
+    AgentSchedule:
+      properties:
+        cron:
+          type: string
+          title: Cron
+          description: Five-field cron expression evaluated in UTC, or one of `@hourly`,
+            `@daily`, `@weekly`, `@monthly`, `@yearly`.
+        agent:
+          type: string
+          pattern: ^[\w\-.]+(/[\w\-.]+)?$
+          title: Agent
+          description: Agent to run, as `workspace/name`, or `name` in the schedule's
+            workspace.
+        input:
+          title: Input
+          description: Prompt for each run. Omit to use the agent's default_input.
+          nullable: true
+          type: string
+        environment:
+          title: Environment
+          description: AgentEnvironment each run uses, as `workspace/name`, or `name`
+            in the schedule's workspace.
+          nullable: true
+          type: string
+          pattern: ^[\w\-.]+(/[\w\-.]+)?$
+        image:
+          type: string
+          title: Image
+          description: Container image for each run. Empty uses the platform default.
+          default: ''
+        post_run_action:
+          allOf:
+          - $ref: '#/components/schemas/PostRunActionConfig'
+          description: Action each run performs after the agent succeeds. The agent
+            must declare its kind.
+          nullable: true
+        paused:
+          type: boolean
+          title: Paused
+          description: Whether scheduled runs are paused.
+          default: false
+        next_run_at:
+          type: string
+          format: date-time
+          title: Next Run At
+          description: UTC time of the next run. Ignored while the schedule is paused,
+            and set again when it resumes.
+        last_run_at:
+          title: Last Run At
+          description: UTC time the latest scheduled job was submitted.
+          nullable: true
+          type: string
+          format: date-time
+        last_job:
+          type: string
+          title: Last Job
+          description: Name of the latest scheduled `agents.execute` job.
+          default: ''
+        last_error:
+          type: string
+          title: Last Error
+          description: Why the latest scheduled run could not be submitted; empty
+            when it was.
+          default: ''
+        name:
+          type: string
+          title: Name
+          description: Entity name within the workspace
+          default: ''
+        workspace:
+          type: string
+          pattern: ^[\w\-\+.@:]+$
+          title: Workspace
+          description: Workspace identifier
+        project:
+          title: Project
+          description: The name of the project associated with this entity.
+          type: string
+        id:
+          type: string
+          title: Id
+          readOnly: true
+        created_at:
+          title: Created At
+          readOnly: true
+          type: string
+          format: date-time
+        created_by:
+          title: Created By
+          readOnly: true
+          nullable: true
+          type: string
+        updated_at:
+          title: Updated At
+          readOnly: true
+          type: string
+          format: date-time
+        updated_by:
+          title: Updated By
+          readOnly: true
+          nullable: true
+          type: string
+        entity_id:
+          type: string
+          title: Entity Id
+          description: Alias for id for backwards compatibility.
+          readOnly: true
+        parent:
+          title: Parent
+          description: Parent entity ID for nested entities.
+          readOnly: true
+          type: string
+        db_version:
+          type: integer
+          title: Db Version
+          description: Database version of the entity for optimistic locking.
+          readOnly: true
+        auth_context:
+          allOf:
+          - $ref: '#/components/schemas/AuthContext'
+          readOnly: true
+          nullable: true
+      type: object
+      required:
+      - cron
+      - agent
+      - next_run_at
+      - workspace
+      - id
+      - created_at
+      - created_by
+      - updated_at
+      - updated_by
+      - entity_id
+      - parent
+      - db_version
+      title: AgentSchedule
+      description: 'A recurring run of an agent, submitted as its creator.
+
+
+        Entity type: ``agent_schedule``'
     AgentSession:
       properties:
         name:
@@ -4314,6 +4718,57 @@ components:
       - model
       title: CreateSampleAgentRequest
       description: Model to use when provisioning the packaged email security sample.
+    CreateScheduleRequest:
+      properties:
+        cron:
+          type: string
+          title: Cron
+          description: Five-field cron expression evaluated in UTC, or one of `@hourly`,
+            `@daily`, `@weekly`, `@monthly`, `@yearly`.
+        agent:
+          type: string
+          pattern: ^[\w\-.]+(/[\w\-.]+)?$
+          title: Agent
+          description: Agent to run, as `workspace/name`, or `name` in the schedule's
+            workspace.
+        input:
+          title: Input
+          description: Prompt for each run. Omit to use the agent's default_input.
+          nullable: true
+          type: string
+        environment:
+          title: Environment
+          description: AgentEnvironment each run uses, as `workspace/name`, or `name`
+            in the schedule's workspace.
+          nullable: true
+          type: string
+          pattern: ^[\w\-.]+(/[\w\-.]+)?$
+        image:
+          type: string
+          title: Image
+          description: Container image for each run. Empty uses the platform default.
+          default: ''
+        post_run_action:
+          allOf:
+          - $ref: '#/components/schemas/PostRunActionConfig'
+          description: Action each run performs after the agent succeeds. The agent
+            must declare its kind.
+          nullable: true
+        name:
+          type: string
+          maxLength: 50
+          minLength: 2
+          pattern: ^[a-z][a-z0-9]*(-[a-z0-9]+)*$
+          title: Name
+          description: 'Unique schedule name within the workspace: lowercase letters,
+            digits and single hyphens. Each run''s job is named after it.'
+      type: object
+      required:
+      - cron
+      - agent
+      - name
+      title: CreateScheduleRequest
+      description: Request body for ``POST /v2/workspaces/{workspace}/schedules``.
     CreateSessionRequest:
       properties:
         deployment_id:
@@ -4954,6 +5409,12 @@ components:
             the kinds to its post_run_actions; when omitted, the job runs 'agents.noop'
             if the entity allows it, or the entity's only kind. An inline agent may
             name any installed kind and defaults to 'agents.noop'.
+        schedule:
+          allOf:
+          - $ref: '#/components/schemas/ExecuteJobSchedule'
+          description: The AgentSchedule this job runs for. Set by the platform when
+            it submits a schedule's run; a label for listing runs and traces, which
+            does not affect how the agent runs.
       type: object
       required:
       - agent
@@ -5186,6 +5647,26 @@ components:
       required:
       - spec
       title: ExecuteJobRequest
+    ExecuteJobSchedule:
+      properties:
+        name:
+          type: string
+          title: Name
+          description: Name of the schedule, in the job's workspace.
+        trigger:
+          type: string
+          enum:
+          - scheduled
+          - manual
+          title: Trigger
+          description: '`scheduled` when the schedule came due, `manual` when someone
+            ran it now.'
+      type: object
+      required:
+      - name
+      - trigger
+      title: ExecuteJobSchedule
+      description: The AgentSchedule a job runs for.
     ExecuteJobUpdate:
       properties:
         description:
@@ -5789,6 +6270,29 @@ components:
       required:
       - data
       title: NemoListResponse_AgentEnvironment_
+    NemoListResponse_AgentSchedule_:
+      properties:
+        data:
+          items:
+            $ref: '#/components/schemas/AgentSchedule'
+          type: array
+          title: Data
+        pagination:
+          allOf:
+          - $ref: '#/components/schemas/PaginationData'
+          description: "Pagination metadata \u2014 page, page_size, total_results,\
+            \ etc."
+        sort:
+          title: Sort
+          description: Sort field applied to this result set (e.g. '-created_at').
+          type: string
+        filter:
+          title: Filter
+          description: Filter criteria echoed back from the request.
+      type: object
+      required:
+      - data
+      title: NemoListResponse_AgentSchedule_
     NemoListResponse_AgentSession_:
       properties:
         data:
@@ -6641,6 +7145,57 @@ components:
       - kind
       title: SampleAgentStreamEvent
       description: One NDJSON frame from sample-agent provisioning.
+    ScheduleFilter:
+      additionalProperties: false
+      description: Query filter for ``GET /v2/workspaces/{workspace}/schedules``.
+      properties:
+        name:
+          anyOf:
+          - type: string
+            title: Reference
+            description: A reference to StringFilter.
+          - $ref: '#/components/schemas/StringFilter'
+          description: Filter by schedule name. Use `$like` to match part of it.
+          title: Name
+        agent:
+          anyOf:
+          - type: string
+            title: Reference
+            description: A reference to StringFilter.
+          - $ref: '#/components/schemas/StringFilter'
+          description: Filter to schedules that run this agent, as `workspace/name`.
+            Use `$like` to match part of it.
+          title: Agent
+        paused:
+          description: Filter to paused schedules, or to active ones with `false`.
+          title: Paused
+          type: boolean
+        created_at:
+          allOf:
+          - $ref: '#/components/schemas/DatetimeFilter'
+          description: Filter by creation time.
+        next_run_at:
+          allOf:
+          - $ref: '#/components/schemas/DatetimeFilter'
+          description: Filter by next run time. A paused schedule keeps its old one,
+            so add `paused=false` to skip those.
+        last_run_at:
+          allOf:
+          - $ref: '#/components/schemas/DatetimeFilter'
+          description: Filter by the time the latest scheduled job was submitted.
+      title: ScheduleFilter
+      type: object
+    ScheduleRun:
+      properties:
+        job:
+          type: string
+          title: Job
+          description: Name of the submitted `agents.execute` job.
+      type: object
+      required:
+      - job
+      title: ScheduleRun
+      description: Response body for ``POST /v2/workspaces/{workspace}/schedules/{name}/run``.
     SessionFilter:
       additionalProperties: false
       description: Query filter for ``GET /v2/workspaces/{workspace}/sessions``.

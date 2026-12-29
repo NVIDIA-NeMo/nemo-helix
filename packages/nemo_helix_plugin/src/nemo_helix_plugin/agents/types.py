@@ -372,6 +372,64 @@ class SkillInline(BaseModel):
     source: SkillSource = Field(description="Where the skill's files live.")
 
 
+class PostRunActionConfig(BaseModel):
+    kind: str = Field(
+        description=(
+            "Post-run action kind registered by an installed NeMo plugin. "
+            "List installed kinds with `nemo agents post-run-actions list`."
+        )
+    )
+    config: JsonMap = Field(default_factory=dict, description="Action-owned configuration.")
+
+
+class AgentScheduleInline(BaseModel):
+    """When to run an agent, and with what."""
+
+    cron: str = Field(
+        description="Five-field cron expression evaluated in UTC, or one of `@hourly`, `@daily`, `@weekly`, "
+        "`@monthly`, `@yearly`."
+    )
+    agent: str = Field(
+        pattern=ENTITY_REF_PATTERN,
+        description="Agent to run, as `workspace/name`, or `name` in the schedule's workspace.",
+    )
+    input: str | None = Field(
+        default=None,
+        description="Prompt for each run. Omit to use the agent's default_input.",
+        json_schema_extra={"nullable": True},
+    )
+    environment: str | None = Field(
+        default=None,
+        pattern=ENTITY_REF_PATTERN,
+        description="AgentEnvironment each run uses, as `workspace/name`, or `name` in the schedule's workspace.",
+        json_schema_extra={"nullable": True},
+    )
+    image: str = Field(default="", description="Container image for each run. Empty uses the platform default.")
+    post_run_action: PostRunActionConfig | None = Field(
+        default=None,
+        description="Action each run performs after the agent succeeds. The agent must declare its kind.",
+        json_schema_extra={"nullable": True},
+    )
+
+
+class AgentScheduleFields(AgentScheduleInline):
+    """An agent schedule and the outcome of its runs so far."""
+
+    paused: bool = Field(default=False, description="Whether scheduled runs are paused.")
+    next_run_at: datetime = Field(
+        description="UTC time of the next run. Ignored while the schedule is paused, and set again when it resumes."
+    )
+    last_run_at: datetime | None = Field(
+        default=None,
+        description="UTC time the latest scheduled job was submitted.",
+        json_schema_extra={"nullable": True},
+    )
+    last_job: str = Field(default="", description="Name of the latest scheduled `agents.execute` job.")
+    last_error: str = Field(
+        default="", description="Why the latest scheduled run could not be submitted; empty when it was."
+    )
+
+
 class AgentInline(BaseModel):
     """Agent definition without entity identity.
 
@@ -481,6 +539,10 @@ class AgentEnvironment(EntityMetadata, AgentEnvironmentInline):
 
 class Skill(EntityMetadata, SkillInline):
     """A named agent skill: a pointer to where the skill's files live."""
+
+
+class AgentSchedule(EntityMetadata, AgentScheduleFields):
+    """A recurring run of an agent."""
 
 
 class AgentDeployment(EntityMetadata):
@@ -767,6 +829,28 @@ class CreateSkillRequest(SkillInline):
     )
 
 
+SCHEDULE_NAME_PATTERN = r"^[a-z][a-z0-9]*(-[a-z0-9]+)*$"
+SCHEDULE_NAME_MAX_LENGTH = 50
+
+
+class CreateScheduleRequest(AgentScheduleInline):
+    """Request body for ``POST /v2/workspaces/{workspace}/schedules``."""
+
+    name: str = Field(
+        min_length=2,
+        max_length=SCHEDULE_NAME_MAX_LENGTH,
+        pattern=SCHEDULE_NAME_PATTERN,
+        description="Unique schedule name within the workspace: lowercase letters, digits and single hyphens. "
+        "Each run's job is named after it.",
+    )
+
+
+class ScheduleRun(BaseModel):
+    """Response body for ``POST /v2/workspaces/{workspace}/schedules/{name}/run``."""
+
+    job: str = Field(description="Name of the submitted `agents.execute` job.")
+
+
 class InvokeAgentRequest(BaseModel):
     """OpenAI chat-completions request body for agent invocation."""
 
@@ -868,6 +952,7 @@ EnvironmentPage = Page[AgentEnvironment]
 EnvironmentSpecPage = Page[AgentEnvironmentSpec]
 ComputeSpecPage = Page[AgentComputeSpec]
 SkillPage = Page[Skill]
+SchedulePage = Page[AgentSchedule]
 AgentJobPage = Page[AgentJob]
 AgentJobResultListResponse = HelixJobListResultResponse
 AgentJobResult = HelixJobResultResponse
@@ -901,6 +986,20 @@ ListSessionsQueryParams = TypedDict(
         "sort": NotRequired[str],
         "filter": NotRequired[str | JsonMap],
         "filter[deployment_id]": NotRequired[str],
+    },
+    total=False,
+)
+
+
+ListSchedulesQueryParams = TypedDict(
+    "ListSchedulesQueryParams",
+    {
+        "page": NotRequired[int],
+        "page_size": NotRequired[int],
+        "sort": NotRequired[str],
+        "filter": NotRequired[str],
+        "filter[agent]": NotRequired[str],
+        "filter[paused]": NotRequired[bool],
     },
     total=False,
 )

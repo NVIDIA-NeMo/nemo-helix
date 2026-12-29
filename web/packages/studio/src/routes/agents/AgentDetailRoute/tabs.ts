@@ -17,6 +17,7 @@ const DETAIL_TABS = [
   'evaluations',
   'insights',
   'optimizations',
+  'schedules',
   'deployments',
   'logs',
 ] as const;
@@ -30,6 +31,7 @@ const TAB_LABELS: Record<AgentDetailTab, string> = {
   evaluations: 'Evaluations',
   insights: 'Insights',
   optimizations: 'Optimizations',
+  schedules: 'Schedules',
   deployments: 'Deployment',
   logs: 'Logs',
 };

@@ -97,6 +97,14 @@ attribute are counted as they always were.
 
 The tier order and the SQL behind these rules are in `src/nhx/intake/spans/span_rollups.py`.
 
+## What started a trace's run
+
+An `agents.execute` job names itself on the root span of the agent's trace, through ATIF
+`agent.extra`: `nemo.job.name`, plus `nemo.schedule.name` and `nemo.schedule.trigger` when it runs
+for a schedule. Traces report these as `run_source`, `job_name`, and `schedule_name`, and the trace
+list and metrics filter on `run_source`. A trace without a job is `evaluation` if it belongs to an
+Evaluation and `live` otherwise.
+
 ## Local Development
 
 Run these commands from the repository root unless a command says otherwise.

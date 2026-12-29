@@ -13,6 +13,11 @@ from datetime import datetime, timezone
 from math import isfinite
 from typing import Any
 
+from nemo_helix_plugin.intake.span_attributes import (
+    JOB_NAME_ATTRIBUTE,
+    SCHEDULE_NAME_ATTRIBUTE,
+    SCHEDULE_TRIGGER_ATTRIBUTE,
+)
 from nhx.common.api.common import PaginatedResult
 from nhx.intake.repository.clickhouse.attribute_filters import raw_attribute_where
 from nhx.intake.repository.clickhouse.executor import ClickHouseExecutor, ClickHouseExternalData, ClickHouseQuery
@@ -27,6 +32,7 @@ from nhx.intake.spans.domain import (
     TraceMetricBucket,
     TraceMetricPoint,
     TraceMode,
+    TraceRunSource,
 )
 from nhx.intake.spans.span_attribute_catalog import SpanAttributeField, spec_for_field
 from nhx.intake.spans.span_rollups import METRIC_ATTRIBUTE_FIELDS, usage_sql
@@ -65,8 +71,19 @@ TRACE_COLUMNS = [
     "providers",
     "span_count",
     "error_count",
+    "job_name",
+    "schedule_name",
+    "schedule_trigger",
     "ingested_at",
 ]
+
+_RUN_ATTRIBUTE_COLUMNS = {
+    "job_name": JOB_NAME_ATTRIBUTE,
+    "schedule_name": SCHEDULE_NAME_ATTRIBUTE,
+    "schedule_trigger": SCHEDULE_TRIGGER_ATTRIBUTE,
+}
+_FROM_JOB_SQL = f"attributes_string['{JOB_NAME_ATTRIBUTE}'] != ''"
+_FROM_DUE_SCHEDULE_SQL = f"attributes_string['{SCHEDULE_TRIGGER_ATTRIBUTE}'] = 'scheduled'"
 
 _CURRENT_SPAN_IDENTITY_COLUMNS = (
     "workspace",
@@ -366,7 +383,12 @@ def _trace_hydration_sql(*, trace_index_table: str, spans_table: str, mode: Trac
     """Build the second-phase query that hydrates page roots and span aggregates."""
 
     trace_roots_sql, trace_parameters = _page_trace_roots_sql(trace_index_table=trace_index_table, mode=mode)
-    aggregates_sql, aggregate_parameters = _trace_aggregates_sql(spans_table)
+    aggregates_sql, aggregate_parameters = _trace_aggregates_sql(
+        spans_table,
+        extra_select_sql=",\n            ".join(
+            f"max(attributes_string['{key}']) AS {column}" for column, key in _RUN_ATTRIBUTE_COLUMNS.items()
+        ),
+    )
     query = f"""
         WITH
         traces AS (
@@ -420,6 +442,7 @@ def _trace_select_columns(*, include_aggregates: bool) -> str:
             "providers",
             "span_count",
             "error_count",
+            *_RUN_ATTRIBUTE_COLUMNS,
         )
     ]
     columns = [
@@ -635,41 +658,56 @@ def _trace_index_where(
         clauses.append(f"{column(filter_column)} = %({parameter_name})s")
         parameters[parameter_name] = value
 
-    if filters.raw_attribute_filters:
-        if spans_table is None or trace_index_table is None:
-            raise ValueError("Span attribute filtering requires the spans and trace index tables.")
-        raw_clauses, raw_parameters = raw_attribute_where(filters.raw_attribute_filters)
-        parameters.update(raw_parameters)
-        span_clauses = ["workspace = %(workspace)s", "is_deleted = 0", *raw_clauses]
-        # Select candidate identities through the root filters first. Session IDs
-        # engage the spans primary key and trace IDs its bloom index, even when a
-        # caller supplied only a root time window (including the metrics default).
-        # Do not copy root timestamp bounds onto children: a child can start after
-        # the root's upper bound, or before the root under distributed clock skew.
-        candidate_roots_sql = (
-            f"SELECT DISTINCT source_format, trace_id, session_id "
-            f"FROM {trace_index_table} AS {qualifier} FINAL WHERE {' AND '.join(clauses)}"
-        )
-        span_clauses.extend(
-            [
-                "session_id IN (SELECT session_id FROM attribute_trace_candidates)",
-                "trace_id IN (SELECT trace_id FROM attribute_trace_candidates)",
-                "(source_format, trace_id, session_id) IN "
-                "(SELECT source_format, trace_id, session_id FROM attribute_trace_candidates)",
-            ]
-        )
-        if filters.session_id is not None:
-            span_clauses.append("session_id = %(session_id)s")
-        if filters.trace_ids is not None:
-            span_clauses.append("trace_id IN %(trace_ids)s")
-        if filters.source_format is not None:
-            span_clauses.append("source_format = %(source_format)s")
-        clauses.append(
-            f"({column('source_format')}, {column('trace_id')}, {column('session_id')}) IN "
+    if filters.run_source in (TraceRunSource.EVALUATION, TraceRunSource.LIVE):
+        operator = "!=" if filters.run_source is TraceRunSource.EVALUATION else "="
+        clauses.append(f"{column('evaluation_name')} {operator} ''")
+
+    if not filters.raw_attribute_filters and filters.run_source is None:
+        return " AND ".join(clauses), parameters
+    if spans_table is None or trace_index_table is None:
+        raise ValueError("Span attribute filtering requires the spans and trace index tables.")
+
+    # Select candidate identities through the root filters first. Session IDs
+    # engage the spans primary key and trace IDs its bloom index, even when a
+    # caller supplied only a root time window (including the metrics default).
+    # Do not copy root timestamp bounds onto children: a child can start after
+    # the root's upper bound, or before the root under distributed clock skew.
+    candidate_roots_sql = (
+        f"SELECT DISTINCT source_format, trace_id, session_id "
+        f"FROM {trace_index_table} AS {qualifier} FINAL WHERE {' AND '.join(clauses)}"
+    )
+    candidate_clauses = [
+        "session_id IN (SELECT session_id FROM attribute_trace_candidates)",
+        "trace_id IN (SELECT trace_id FROM attribute_trace_candidates)",
+        "(source_format, trace_id, session_id) IN "
+        "(SELECT source_format, trace_id, session_id FROM attribute_trace_candidates)",
+    ]
+    if filters.session_id is not None:
+        candidate_clauses.append("session_id = %(session_id)s")
+    if filters.trace_ids is not None:
+        candidate_clauses.append("trace_id IN %(trace_ids)s")
+    if filters.source_format is not None:
+        candidate_clauses.append("source_format = %(source_format)s")
+
+    def has_span(span_clauses: Sequence[str], *, operator: str = "IN") -> str:
+        where = ["workspace = %(workspace)s", "is_deleted = 0", *span_clauses, *candidate_clauses]
+        return (
+            f"({column('source_format')}, {column('trace_id')}, {column('session_id')}) {operator} "
             f"(WITH attribute_trace_candidates AS ({candidate_roots_sql}) "
             f"SELECT source_format, trace_id, session_id FROM {spans_table} FINAL "
-            f"WHERE {' AND '.join(span_clauses)})"
+            f"WHERE {' AND '.join(where)})"
         )
+
+    if filters.raw_attribute_filters:
+        raw_clauses, raw_parameters = raw_attribute_where(filters.raw_attribute_filters)
+        parameters.update(raw_parameters)
+        clauses.append(has_span(raw_clauses))
+    if filters.run_source is TraceRunSource.SCHEDULED:
+        clauses.append(has_span([_FROM_JOB_SQL, _FROM_DUE_SCHEDULE_SQL]))
+    elif filters.run_source is TraceRunSource.JOB:
+        clauses.append(has_span([_FROM_JOB_SQL, f"NOT ({_FROM_DUE_SCHEDULE_SQL})"]))
+    elif filters.run_source is not None:
+        clauses.append(has_span([_FROM_JOB_SQL], operator="NOT IN"))
 
     return " AND ".join(clauses), parameters
 
@@ -754,7 +792,18 @@ def _row_to_trace(row: dict[str, Any]) -> IntakeTrace:
         providers=_string_list_or_none(row.get("providers")),
         span_count=int_or_none(row.get("span_count")),
         error_count=int_or_none(row.get("error_count")),
+        run_source=_run_source(row),
+        job_name=row.get("job_name") or None,
+        schedule_name=row.get("schedule_name") or None,
     )
+
+
+def _run_source(row: Mapping[str, Any]) -> TraceRunSource | None:
+    if row.get("job_name") is None:
+        return None
+    if row["job_name"]:
+        return TraceRunSource.SCHEDULED if row.get("schedule_trigger") == "scheduled" else TraceRunSource.JOB
+    return TraceRunSource.EVALUATION if row.get("evaluation_name") else TraceRunSource.LIVE
 
 
 # ClickHouse resolves these against the caller's timezone so buckets line up with the

@@ -22,6 +22,19 @@ the gateway's spans report, Intake then stops adding this trace's usage to the s
 and a metric the gateway doesn't report still counts from it.
 """
 
+JOB_NAME_ATTRIBUTE = "nemo.job.name"
+"""Name of the ``agents.execute`` job that ran the agent, on the root span of the trace the agent exported.
+
+The job writes this and the two schedule attributes to the trace's ATIF ``agent.extra``; Intake copies them onto the
+root span, and tells traces of jobs from live ones by them.
+"""
+
+SCHEDULE_NAME_ATTRIBUTE = "nemo.schedule.name"
+"""Name of the AgentSchedule the job ran for, whether it came due or someone ran it now."""
+
+SCHEDULE_TRIGGER_ATTRIBUTE = "nemo.schedule.trigger"
+"""``scheduled`` when the schedule came due, ``manual`` when someone ran it now."""
+
 EVAL_SESSION_ATTRIBUTE = "nemo.eval.session_id"
 """The eval's session id for one row, ``<run id>:<trial id>``, on the root span of the agent trace that row produced.
 

@@ -100,6 +100,15 @@ class SpanGroup(BaseModel):
     started_at: datetime
 
 
+class TraceRunSource(StrEnum):
+    """What started the agent run a trace records."""
+
+    SCHEDULED = "scheduled"
+    JOB = "job"
+    EVALUATION = "evaluation"
+    LIVE = "live"
+
+
 class TraceListFilter(BaseModel):
     workspace: str
     trace_ids: list[str] | None = None
@@ -111,6 +120,7 @@ class TraceListFilter(BaseModel):
     evaluation_name: str | None = None
     test_case_name: str | None = None
     agent_name: str | None = None
+    run_source: TraceRunSource | None = None
     raw_attribute_filters: list[RawSpanAttributeFilter] = Field(default_factory=list)
 
 
@@ -182,6 +192,9 @@ class IntakeTrace(BaseModel):
     test_case_name: str | None = None
     agent_name: str | None = None
     agent_version: str | None = None
+    run_source: TraceRunSource | None = None
+    job_name: str | None = None
+    schedule_name: str | None = None
     started_at: datetime
     ended_at: datetime | None = None
     duration_ms: float | None = None

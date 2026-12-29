@@ -21,6 +21,7 @@ from nemo_helix_plugin.agents.types import (
     AgentJobResult,
     AgentJobResultListResponse,
     AgentJobStatusResponse,
+    AgentSchedule,
     AgentSession,
     CreateAgentDeploymentRequest,
     CreateComputeSpecRequest,
@@ -28,6 +29,7 @@ from nemo_helix_plugin.agents.types import (
     CreateEnvironmentSpecRequest,
     CreateExecuteJobRequest,
     CreateSampleAgentRequest,
+    CreateScheduleRequest,
     CreateSessionRequest,
     CreateSkillRequest,
     DeploymentLogsQueryParams,
@@ -41,6 +43,7 @@ from nemo_helix_plugin.agents.types import (
     ListAgentsQueryParams,
     ListDeploymentsQueryParams,
     ListEnvironmentResourcesQueryParams,
+    ListSchedulesQueryParams,
     ListSessionsQueryParams,
     LogLine,
     PluginManagedAgentTypeInfo,
@@ -48,6 +51,7 @@ from nemo_helix_plugin.agents.types import (
     RedeployLockQueryParams,
     RegisterAgentRequest,
     SampleAgentStreamEvent,
+    ScheduleRun,
     Skill,
 )
 from nemo_helix_plugin.client.endpoint import delete, get, patch, post, put
@@ -61,6 +65,7 @@ _ENVIRONMENT_SPECS = f"{_PREFIX}/environment-specs"
 _ENVIRONMENTS = f"{_PREFIX}/environments"
 _COMPUTE_SPECS = f"{_PREFIX}/compute-specs"
 _SKILLS = f"{_PREFIX}/skills"
+_SCHEDULES = f"{_PREFIX}/schedules"
 _EXECUTE_JOBS = f"{_PREFIX}/jobs/execute"
 _JOBS = f"{_PREFIX}/jobs/{{collection}}"
 _SAMPLE_AGENT = "/apis/agents/v2/sample-agent"
@@ -319,6 +324,48 @@ def get_skill(*, workspace: str | None = None, name: str) -> Skill: ...
 @delete(f"{_SKILLS}/{{name}}")
 @abstractmethod
 def delete_skill(*, workspace: str | None = None, name: str) -> None: ...
+
+
+# ---------------------------------------------------------------------------
+# Schedule CRUD
+# ---------------------------------------------------------------------------
+
+
+@post(_SCHEDULES)
+@abstractmethod
+def create_schedule(*, workspace: str | None = None, body: CreateScheduleRequest) -> AgentSchedule: ...
+
+
+@get(_SCHEDULES)
+@abstractmethod
+def list_schedules(
+    *, workspace: str | None = None, query_params: ListSchedulesQueryParams | None = None
+) -> Paginated[AgentSchedule]: ...
+
+
+@get(f"{_SCHEDULES}/{{name}}")
+@abstractmethod
+def get_schedule(*, workspace: str | None = None, name: str) -> AgentSchedule: ...
+
+
+@delete(f"{_SCHEDULES}/{{name}}")
+@abstractmethod
+def delete_schedule(*, workspace: str | None = None, name: str) -> None: ...
+
+
+@post(f"{_SCHEDULES}/{{name}}/run")
+@abstractmethod
+def run_schedule(*, workspace: str | None = None, name: str) -> ScheduleRun: ...
+
+
+@post(f"{_SCHEDULES}/{{name}}/pause")
+@abstractmethod
+def pause_schedule(*, workspace: str | None = None, name: str) -> AgentSchedule: ...
+
+
+@post(f"{_SCHEDULES}/{{name}}/resume")
+@abstractmethod
+def resume_schedule(*, workspace: str | None = None, name: str) -> AgentSchedule: ...
 
 
 # ---------------------------------------------------------------------------

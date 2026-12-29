@@ -15,6 +15,7 @@ from typing import Any, Self
 
 from nemo_agents_plugin.agent_config import AgentConfig
 from nemo_agents_plugin.fabric.environment import ensure_local_workspace_dir
+from nemo_agents_plugin.fabric.eval_tagging import with_atif_extra
 from nemo_agents_plugin.fabric.progress import LocalProgressObserver
 from nemo_agents_plugin.fabric.progress import logger as progress_logger
 from nemo_agents_plugin.fabric.runtime import FabricOneShotRequest, FabricRuntimeResult, run_fabric_agent_once
@@ -37,6 +38,8 @@ class AgentConfigInvocationRequest:
     # When set, the agent's platform base URL resolves to this per-job auth-proxy
     # origin so its SDK reaches the platform authenticated as the job's identity.
     proxy_origin: str | None = None
+    # Keys added to the ATIF ``extra`` of the trace the agent exports.
+    atif_extra: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,6 +93,8 @@ def _local_environment_path(base_dir: Path, configured_path: str, *, field: str)
 async def invoke_agent_config_request_once(request: AgentConfigInvocationRequest) -> FabricRuntimeResult:
     """Translate a Platform agent config and run one input through Fabric once."""
     fabric_config = translate_agent_config(request.agent_config, proxy_origin=request.proxy_origin)
+    if request.atif_extra:
+        fabric_config = with_atif_extra(fabric_config, request.atif_extra)
     agent_timeout = fabric_config.runtime.timeout_seconds
     if request.timeout_seconds is not None and (agent_timeout is None or request.timeout_seconds < agent_timeout):
         fabric_config.runtime.timeout_seconds = request.timeout_seconds

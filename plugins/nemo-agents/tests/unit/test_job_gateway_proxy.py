@@ -9,6 +9,7 @@ import json
 import logging
 import socket
 import time
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
 from urllib.parse import urlsplit
@@ -638,3 +639,36 @@ def test_direct_inference_identity_job_degrades_when_the_proxy_cannot_start(
     # the platform directly and the run still completes.
     assert "NHX_BASE_URL" not in published or urlsplit(published["NHX_BASE_URL"]).hostname != "127.0.0.1"
     assert "without credentials" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("schedule", "tags"),
+    [
+        (None, {}),
+        (
+            {"name": "daily-report", "trigger": "scheduled"},
+            {"nemo.schedule.name": "daily-report", "nemo.schedule.trigger": "scheduled"},
+        ),
+    ],
+)
+def test_a_job_names_itself_and_its_schedule_on_the_agents_trace(
+    monkeypatch: pytest.MonkeyPatch, ctx: JobContext, schedule: dict[str, str] | None, tags: dict[str, str]
+) -> None:
+    config = _direct_config().model_dump()
+    agent = {"config_format": "nemo-agents-spec-v1", "config": config}
+    spec = {
+        "request": {"agent": agent, "input": "hello", "auto_telemetry": False, "schedule": schedule},
+        "agent": {"name": "auth-test", "workspace": "default", **agent},
+    }
+    seen: list[dict[str, object]] = []
+
+    async def invoke(request: AgentConfigInvocationRequest) -> FabricRuntimeResult:
+        seen.append(request.atif_extra)
+        return FabricRuntimeResult(status="succeeded", response="hello")
+
+    monkeypatch.setattr(execute, "invoke_agent_config_request_once", invoke)
+
+    execute.ExecuteAgentJob().run(spec, ctx=replace(ctx, job_id="report-1"))
+    execute.ExecuteAgentJob().run(spec, ctx=ctx)
+
+    assert seen == [{"nemo.job.name": "report-1", **tags}, {}]

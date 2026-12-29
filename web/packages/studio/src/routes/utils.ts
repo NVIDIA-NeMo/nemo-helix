@@ -813,6 +813,10 @@ export const getAgentDeploymentDetailRoute = (workspace: string, agentDeployment
   });
 };
 
+export const getAgentSchedulesRoute = (workspace: string) => {
+  return generatePath(ROUTES.workspace.agentSchedules, { workspace });
+};
+
 export const getAgentMonitorRoute = (workspace: string) => {
   return generatePath(ROUTES.workspace.agentMonitor, { workspace });
 };

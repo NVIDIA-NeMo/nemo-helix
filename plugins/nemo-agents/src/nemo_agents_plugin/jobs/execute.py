@@ -16,7 +16,7 @@ import time
 from contextlib import nullcontext
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, ClassVar, NamedTuple, cast
+from typing import Any, ClassVar, Literal, NamedTuple, cast
 
 from filesets import parse_fileset_ref
 from nemo_agents_plugin.agent_config import AgentConfig
@@ -83,10 +83,16 @@ from nemo_agents_plugin.telemetry.intake_export import (
 from nemo_helix_plugin.agents.plugin_managed_agents import NEMO_HELIX_CONTEXT_KEY as NEMO_HELIX_CONTEXT_KEY
 from nemo_helix_plugin.agents.plugin_managed_agents import PluginManagedAgentInputError, PreparedRun
 from nemo_helix_plugin.agents.post_run_actions import PostRunActionContext
+from nemo_helix_plugin.agents.types import PostRunActionConfig as PostRunActionConfig
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
 from nemo_helix_plugin.client.errors import NotFoundError, PermissionDeniedError
 from nemo_helix_plugin.entity_client import NemoEntityNotFoundError
 from nemo_helix_plugin.files.client import AsyncFilesClient, FilesClient
+from nemo_helix_plugin.intake.span_attributes import (
+    JOB_NAME_ATTRIBUTE,
+    SCHEDULE_NAME_ATTRIBUTE,
+    SCHEDULE_TRIGGER_ATTRIBUTE,
+)
 from nemo_helix_plugin.job import NemoJob
 from nemo_helix_plugin.job_context import JobContext
 from nemo_helix_plugin.job_results import ResultRef
@@ -197,16 +203,6 @@ _RESERVED_ENV_VAR_NAMES = frozenset(
 )
 
 
-class PostRunActionConfig(BaseModel):
-    kind: str = Field(
-        description=(
-            "Post-run action kind registered by an installed NeMo plugin. "
-            "List installed kinds with `nemo agents post-run-actions list`."
-        )
-    )
-    config: dict[str, Any] = Field(default_factory=dict, description="Action-owned configuration.")
-
-
 def _make_noop_post_run_action_config() -> PostRunActionConfig:
     return PostRunActionConfig(kind=NOOP_POST_RUN_ACTION_KIND)
 
@@ -225,6 +221,15 @@ def _translate_legacy_extension(spec: dict[str, Any]) -> dict[str, Any]:
     if isinstance(extension, dict) and "post_run_action" not in spec:
         spec["post_run_action"] = extension
     return spec
+
+
+class ExecuteJobSchedule(BaseModel):
+    """The AgentSchedule a job runs for."""
+
+    name: str = Field(description="Name of the schedule, in the job's workspace.")
+    trigger: Literal["scheduled", "manual"] = Field(
+        description="`scheduled` when the schedule came due, `manual` when someone ran it now."
+    )
 
 
 class ExecuteAgentJobConfig(BaseModel):
@@ -299,6 +304,14 @@ class ExecuteAgentJobConfig(BaseModel):
             f"when omitted, the job runs {NOOP_POST_RUN_ACTION_KIND!r} if the entity allows it, or the "
             "entity's only kind. An inline agent may name any installed kind and defaults to "
             f"{NOOP_POST_RUN_ACTION_KIND!r}."
+        ),
+    )
+
+    schedule: ExecuteJobSchedule | None = Field(
+        default=None,
+        description=(
+            "The AgentSchedule this job runs for. Set by the platform when it submits a schedule's run; "
+            "a label for listing runs and traces, which does not affect how the agent runs."
         ),
     )
 
@@ -425,6 +438,16 @@ class ExecuteAgentStepConfig(BaseModel):
             if isinstance(request_context, dict):
                 data = {**data, "context": request_context}
         return data
+
+
+def _trace_tags(job_name: str | None, schedule: ExecuteJobSchedule | None) -> dict[str, Any]:
+    """Name the job, and the schedule it runs for, on the agent's trace. A local run has no job to name."""
+    if job_name is None:
+        return {}
+    tags = {JOB_NAME_ATTRIBUTE: job_name}
+    if schedule is not None:
+        tags |= {SCHEDULE_NAME_ATTRIBUTE: schedule.name, SCHEDULE_TRIGGER_ATTRIBUTE: schedule.trigger}
+    return tags
 
 
 class ExecuteAgentJob(NemoJob):
@@ -756,6 +779,7 @@ class ExecuteAgentJob(NemoJob):
                             caller_context=_caller_context(step_config.context, ctx=ctx, agent_ref=agent_ref),
                             timeout_seconds=step_config.request.timeout_seconds,
                             observe_progress=True,
+                            atif_extra=_trace_tags(ctx.job_id, step_config.request.schedule),
                         )
                     )
                 )

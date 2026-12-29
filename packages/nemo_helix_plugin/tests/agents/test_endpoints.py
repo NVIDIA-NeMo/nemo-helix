@@ -22,12 +22,14 @@ from nemo_helix_plugin.agents.types import (
     AgentJobRequest,
     AgentJobResultListResponse,
     AgentJobStatusResponse,
+    AgentSchedule,
     AgentSession,
     CreateComputeSpecRequest,
     CreateDeploymentRequest,
     CreateEnvironmentRequest,
     CreateEnvironmentSpecRequest,
     CreateExecuteJobRequest,
+    CreateScheduleRequest,
     CreateSessionRequest,
     CreateSkillRequest,
     DeploymentLogsResponse,
@@ -41,7 +43,7 @@ from nemo_helix_plugin.agents.types import (
     Skill,
 )
 from nemo_helix_plugin.client.types import BinaryContent, CursorPagination, Paginated, PreparedRequest, Stream
-from pydantic import JsonValue
+from pydantic import JsonValue, ValidationError
 
 _PREFIX = "/apis/agents/v2/workspaces/{workspace}"
 _COLLECTIONS: tuple[AgentJobCollection, ...] = (
@@ -183,6 +185,32 @@ def test_environment_resources() -> None:
     assert get_origin(endpoints.list_compute_specs(workspace="default").response_type) is Paginated
     assert endpoints.get_compute_spec(workspace="default", name="small").response_type is AgentComputeSpec
     assert endpoints.delete_compute_spec(workspace="default", name="small").response_type is None
+
+
+def test_schedules() -> None:
+    body = CreateScheduleRequest(name="daily", agent="reporter", cron="0 9 * * *")
+    create = endpoints.create_schedule(workspace="default", body=body)
+    listing = endpoints.list_schedules(workspace="default", query_params={"filter[agent]": "default/reporter"})
+
+    assert (create.method, create.path_template) == ("POST", f"{_PREFIX}/schedules")
+    assert create.response_type is AgentSchedule
+    assert _json_body(create) == {"name": "daily", "agent": "reporter", "cron": "0 9 * * *"}
+    assert get_origin(listing.response_type) is Paginated
+    assert listing.query_params == {"filter[agent]": "default/reporter"}
+    assert endpoints.get_schedule(workspace="default", name="daily").path_template == f"{_PREFIX}/schedules/{{name}}"
+    assert endpoints.delete_schedule(workspace="default", name="daily").response_type is None
+    run = endpoints.run_schedule(workspace="default", name="daily")
+    assert (run.method, run.path_template) == ("POST", f"{_PREFIX}/schedules/{{name}}/run")
+    for endpoint, action in ((endpoints.pause_schedule, "pause"), (endpoints.resume_schedule, "resume")):
+        request = endpoint(workspace="default", name="daily")
+        assert (request.method, request.path_template) == ("POST", f"{_PREFIX}/schedules/{{name}}/{action}")
+        assert request.response_type is AgentSchedule
+
+
+@pytest.mark.parametrize("name", ["a", "Daily", "daily--report", "daily-", "1daily", "daily.report", "d" * 51])
+def test_a_schedule_name_must_leave_a_valid_job_name(name: str) -> None:
+    with pytest.raises(ValidationError):
+        CreateScheduleRequest(name=name, agent="reporter", cron="0 9 * * *")
 
 
 def test_skills() -> None:

@@ -32,6 +32,7 @@ const traceColumnOptions = {
   statusFilter: true,
   startedAtSort: true,
   startedAtFilter: true,
+  runSourceFilter: true,
 };
 const makeTraceColumns = makeIntakeTraceColumns({ ...traceColumnOptions, agentNameFilter: true });
 const makePinnedTraceColumns = makeIntakeTraceColumns(traceColumnOptions);

@@ -182,6 +182,7 @@ export const ROUTES = {
     agentDetail: `/workspaces/:${P.workspace}/agents/:${P.agentName}`,
     agentSession: `/workspaces/:${P.workspace}/agents/:${P.agentName}/sessions/:${P.sessionId}`,
     agentEvaluationNew: `/workspaces/:${P.workspace}/agents/:${P.agentName}/evaluations/new`,
+    agentSchedules: `/workspaces/:${P.workspace}/agent-schedules`,
     agentDeploymentsList: `/workspaces/:${P.workspace}/agent-deployments`,
     agentDeploymentDetail: `/workspaces/:${P.workspace}/agent-deployments/:${P.agentDeploymentName}`,
     /** Detail view for a single agent-evaluation job. */

@@ -33,6 +33,11 @@ from nemo_helix_plugin.agents.types import (
     AgentInline as AgentInline,
 )
 from nemo_helix_plugin.agents.types import (
+    AgentScheduleFields,
+    GatewayReadTimeoutSeconds,
+    RegisteredAgentFields,
+)
+from nemo_helix_plugin.agents.types import (
     ComputeResources as ComputeResources,
 )
 from nemo_helix_plugin.agents.types import (
@@ -52,10 +57,6 @@ from nemo_helix_plugin.agents.types import (
 )
 from nemo_helix_plugin.agents.types import (
     FilesetSkillSource as FilesetSkillSource,
-)
-from nemo_helix_plugin.agents.types import (
-    GatewayReadTimeoutSeconds,
-    RegisteredAgentFields,
 )
 from nemo_helix_plugin.agents.types import (
     McpFulfillment as McpFulfillment,
@@ -262,6 +263,24 @@ class Agent(NemoEntity, RegisteredAgentFields, entity_type="agent"):
     are **not** stored on the entity because the paths are fully derivable
     from ``(workspace, name)``.
     """
+
+
+class AgentSchedule(NemoEntity, AgentScheduleFields, entity_type="agent_schedule"):
+    """A recurring run of an agent, submitted as its creator.
+
+    Entity type: ``agent_schedule``
+    """
+
+    _auth_context: AuthContext | None = PrivateAttr(default=None)
+
+    @computed_field(json_schema_extra={"nullable": True})
+    @property
+    def auth_context(self) -> AuthContext | None:
+        return self._auth_context
+
+    def with_auth_context(self, auth_context: AuthContext | None) -> Self:
+        self._auth_context = auth_context
+        return self
 
 
 REDEPLOY_LOCK_TTL_SECONDS = 60
