@@ -27,6 +27,7 @@ platformConfig:
           project: <project>
           access: cluster_local # or external
           authorization_type: authenticatedUsers # or public
+          progress_deadline_seconds: 1200 # the default; see "Cold starts"
     default_executor: runai
   models:
     controller:
@@ -34,6 +35,7 @@ platformConfig:
         deployments_plugin:
           k8s_executor: runai # the deployments_plugin executor that serves model deployments
           default_executor: runai
+          server_fs_group: false # required for vLLM and NIM: Run:ai rejects fsGroup, see "Unsupported settings"
 ```
 
 `k8s_executor` names an entry of `deployments.executors`. It stays `local-k8s` unless you set it to `runai`,
@@ -165,15 +167,25 @@ without it:
 
 `fsGroup` has no Run:ai equivalent. Kubernetes uses it to change the ownership of mounted volumes. Run:ai's
 only related setting, `supplementalGroups`, adds a group to the process but leaves volume ownership
-unchanged, so mapping `fsGroup` to it would produce permission errors on the volume at runtime. Make the
-volume's files readable by the user the container runs as, and set `run_as_user` and `run_as_group` instead.
-The platform's NIM compiler sets `fsGroup` whenever it sets a group id, so such NIM deployments fail on this
-executor until that changes.
+unchanged, so mapping `fsGroup` to it would produce permission errors on the volume at runtime.
+
+The models compiler sets `fsGroup` on every vLLM and NIM deployment, so set `server_fs_group: false` under
+`models.controller.backends.deployments_plugin` when `k8s_executor` is `runai`. The weights puller is a
+Kubernetes job and keeps `fsGroup`: it makes the volume group-writable for the engine's group, and the server
+then reads the weights through its `runAsGroup`. Keep the engine's non-root user (`default_vllm_user_id`,
+`default_user_id` or the deployment's `run_as_user`) rather than running as root.
 
 Pod annotations (`pod_annotations` and the executor's `default_pod_annotations`) are applied. `shm_size` becomes
 Run:ai's large shared memory option, so the requested size itself is not applied.
 
 ## Behavior to know
+
+<a id="cold-starts"></a>
+**Cold starts.** Knative fails a revision that is not ready within its progress deadline, 600 seconds by default.
+A cold start with GPU node scale-up and a large image pull, such as vLLM on a fresh GPU node, takes longer, and
+the deployment ends in `ERROR`. The executor therefore sets the deadline to `progress_deadline_seconds`
+(1200 by default). Raise it if your nodes or registry are slower. An explicit
+`serving.knative.dev/progress-deadline` pod annotation overrides it.
 
 Deleting a deployment while vLLM is still starting can hold its GPU for up to 5 minutes, because Knative waits
 out its grace period. Remove an executor only after deleting its deployments, or their Run:ai workloads are

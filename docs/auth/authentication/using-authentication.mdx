@@ -7,7 +7,7 @@ description: "Log in, call APIs, manage tokens, and create Scoped Access Keys."
 ---
 How to log in, make authenticated API calls, manage tokens, and create Scoped Access Keys with the CLI and SDK.
 
-**Prerequisites**: For OIDC login, configure an identity provider first. See [OIDC](/documentation/access-control/authentication/oidc-setup). For local testing without OIDC, use `nemo auth login --unsigned-token --email <email>`. Scoped Access Keys also require the administrator to enable `auth.access_keys.enabled`; see [Authentication Configuration](/documentation/access-control/deployment#scoped-access-keys).
+**Prerequisites**: For OIDC login, configure an identity provider first. See [OIDC](/documentation/access-control/authentication/oidc-setup). For local testing without OIDC, use `nemo auth login --unsigned-token --email <email>` (the platform needs `auth.allow_unsigned_jwt: true`). Scoped Access Keys also require the administrator to enable `auth.access_keys.enabled`; see [Authentication Configuration](/documentation/access-control/deployment#scoped-access-keys).
 
 ## Log In
 
