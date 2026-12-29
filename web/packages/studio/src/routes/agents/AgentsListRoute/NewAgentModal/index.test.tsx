@@ -1475,7 +1475,7 @@ describe('NewAgentModal Git import', () => {
     await openGitTab(dialog);
     await typeRepo(dialog, user, 'git@gitlab.example.com:acme/Calc_Bot.git');
     await user.click(within(dialog).getAllByRole('combobox')[0] as HTMLElement);
-    await user.click(await screen.findByRole('menuitem', { name: 'New Secret' }));
+    await user.click(await screen.findByRole('option', { name: 'New Secret' }));
 
     const secretDialog = await screen.findByRole('dialog', { name: 'Create Secret' });
     expect(within(secretDialog).getByRole('textbox', { name: 'Name' })).toHaveValue('ssh-calc_bot');
@@ -1502,7 +1502,7 @@ describe('NewAgentModal Git import', () => {
     await openGitTab(dialog);
     await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git');
     await user.click(within(dialog).getAllByRole('combobox')[0] as HTMLElement);
-    await user.click(await screen.findByRole('menuitem', { name: 'New Secret' }));
+    await user.click(await screen.findByRole('option', { name: 'New Secret' }));
 
     const secretDialog = await screen.findByRole('dialog', { name: 'Create Secret' });
     await user.click(within(secretDialog).getByRole('textbox', { name: 'Value' }));
@@ -1930,7 +1930,7 @@ describe('NewAgentModal Git import', () => {
     await openGitTab(dialog);
     await typeRepo(dialog, user);
     await user.click(within(dialog).getByRole('combobox', { name: 'Access token secret' }));
-    await user.click(await screen.findByRole('menuitem', { name: 'New Secret' }));
+    await user.click(await screen.findByRole('option', { name: 'New Secret' }));
 
     const secretDialog = await screen.findByRole('dialog', { name: 'Create Secret' });
     expect(within(secretDialog).getByRole('textbox', { name: 'Name' })).toHaveValue(

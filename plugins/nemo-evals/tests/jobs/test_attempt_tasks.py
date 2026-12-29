@@ -376,6 +376,51 @@ def test_a_job_stored_with_its_tasks_in_a_file_replies_with_their_count_and_the_
     assert reply["frozen_tasks"] == {"ref": FILE_REF, "digest": hashlib.sha256(body).hexdigest()}
 
 
+@pytest.mark.parametrize(
+    ("target", "source"),
+    [
+        ({"kind": "fabric", "config": {"harness": {}}, "model": "p/m"}, {"config": {"harness": {}}, "model": "p/m"}),
+        ({"kind": "harbor", "agent_name": "codex", "agent_model_name": "m"}, {"name": "codex", "model": {"name": "m"}}),
+        (
+            {"kind": "harbor", "agent_name": "oracle", "agent_import_path": "x:Y", "agent_model_name": "m"},
+            {"import_path": "x:Y", "model_name": "m"},
+        ),
+        ({"kind": "harbor", "agent_model_name": "m"}, {"name": "oracle", "model": {"name": "m"}}),
+        ({"kind": "harbor", "agent_name": None}, {"name": "oracle"}),
+        (
+            {"kind": "gym", "agent": "a", "agent_config": "c.yaml", "agent_ref_name": "x"},
+            {"component": "a", "config": "c.yaml", "instance": "x"},
+        ),
+    ],
+)
+def test_flat_targets_are_upgraded_only_when_reading_a_stored_job(
+    harbor_spec: AgentEvalSpec, target: dict, source: dict
+) -> None:
+    stored = harbor_spec.model_dump(mode="json")
+    stored["target"] = {**target, "env_secrets": {"KEY": "default/key"}}
+    original = json.dumps(stored)
+    with pytest.raises(ValueError):
+        AgentEvalSpec.model_validate(stored)
+
+    job = AgentEvaluatorJob.model_validate({"name": JOB, "workspace": "default", "spec": stored})
+    loaded = load_attempt_tasks(stored, ctx=_ctx())
+    retry = AgentEvalSpec.model_validate(loaded.config)
+
+    assert job.spec.target == retry.target
+    assert retry.model_dump(mode="json", exclude_none=True)["target"]["source"] == source
+    assert retry.model_dump(mode="json")["target"]["env_secrets"] == {"KEY": "default/key"}
+    assert json.dumps(stored) == original
+
+
+def test_stored_jobs_with_conflicting_source_and_flat_fields_are_not_reinterpreted(harbor_spec: AgentEvalSpec) -> None:
+    stored = harbor_spec.model_dump(mode="json")
+    stored["target"]["agent_name"] = "codex"
+    with pytest.raises(ValueError, match="agent_name"):
+        AgentEvalOutputSpec.model_validate(stored)
+    with pytest.raises(ValueError, match="agent_name"):
+        AgentEvalSpec.model_validate(load_attempt_tasks(stored, ctx=_ctx()).config)
+
+
 def test_a_job_stored_with_its_tasks_inline_replies_with_them_alone(harbor_spec: AgentEvalSpec) -> None:
     reply = AgentEvalOutputSpec.model_validate(harbor_spec.model_dump(mode="json")).model_dump(mode="json")
 

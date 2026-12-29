@@ -116,19 +116,40 @@ describe('ToolCallStep', () => {
     expect(within(step).getByText('Result')).toBeInTheDocument();
   });
 
-  it('labels a running known tool with its running action and a failed result as Error', async () => {
+  it('labels a running known tool with its running action and a failed result as error lines', async () => {
     await renderStep({
       args: { command: 'pwd' },
       isError: true,
-      result: 'permission denied',
+      result: 'permission denied\nexit 1\n',
       running: true,
       toolName: 'Bash',
     });
 
     expect(getStepTitle()).toBe('Running pwd');
-    expect(within(screen.getByTestId('assistant-work-tool-call')).getByText('Error')).toHaveClass(
-      'text-feedback-danger'
+    const terminal = within(screen.getByTestId('assistant-work-tool-call')).getByRole('log', {
+      hidden: true,
+      name: 'Terminal',
+    });
+    expect(within(terminal).getByText('pwd')).toHaveClass('nv-terminal-line--kind-command');
+    expect(within(terminal).getByText('permission denied')).toHaveClass(
+      'nv-terminal-line--kind-danger'
     );
+    expect(within(terminal).getByText('exit 1')).toHaveClass('nv-terminal-line--kind-danger');
+    expect(within(terminal).queryByText('Error')).not.toBeInTheDocument();
+  });
+
+  it('shows Bash output as one terminal line per output line', async () => {
+    await renderStep({
+      args: { command: 'ls' },
+      result: 'README.md\npackage.json\n',
+      toolName: 'Bash',
+    });
+
+    const terminal = screen.getByRole('log', { hidden: true, name: 'Terminal' });
+    expect(within(terminal).getByText('ls')).toHaveClass('nv-terminal-line--kind-command');
+    expect(within(terminal).getByText('README.md')).toHaveClass('nv-terminal-line--kind-output');
+    expect(within(terminal).getByText('package.json')).toHaveClass('nv-terminal-line--kind-output');
+    expect(within(terminal).queryByText('Result')).not.toBeInTheDocument();
   });
 
   it('reveals and copies the exact Bash command instead of its description', async () => {
@@ -145,11 +166,14 @@ describe('ToolCallStep', () => {
     await user.click(screen.getByText('run Studio tests'));
 
     expect(step).toHaveAttribute('open');
-    expect(within(step).getByText('Command')).toBeVisible();
+    const terminal = within(step).getByRole('log', { name: 'Terminal' });
+    expect(terminal).toBeVisible();
     expect(within(step).queryByText('Arguments')).not.toBeInTheDocument();
-    expect(step).toHaveTextContent('pnpm --filter nemo-studio-ui test');
+    expect(within(terminal).getByText('pnpm --filter nemo-studio-ui test')).toHaveClass(
+      'nv-terminal-line--kind-command'
+    );
 
-    await user.click(within(step).getByRole('button', { name: 'Copy' }));
+    await user.click(within(step).getByRole('button', { name: 'Copy command' }));
 
     expect(await navigator.clipboard.readText()).toBe('pnpm --filter nemo-studio-ui test');
     expect(await screen.findByText('Successfully copied to clipboard!')).toBeInTheDocument();

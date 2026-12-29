@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { ChartSwatch } from '@nemo/common/src/components/charts/ChartSwatch';
+import { TOOLTIP_SURFACE_CLASS } from '@nemo/common/src/components/charts/tokens';
 import { Flex, Stack, Text } from '@nvidia/foundations-react-core';
 import type { CSSProperties, FC, ReactNode } from 'react';
 
@@ -32,7 +33,7 @@ export const ChartTooltipSurface: FC<{ label?: ReactNode; children?: ReactNode }
   label,
   children,
 }) => (
-  <Stack gap="1" className="bg-surface-overlay border border-base shadow-sm rounded-lg p-3">
+  <Stack gap="1" className={TOOLTIP_SURFACE_CLASS}>
     {label !== undefined && <Text kind="label/semibold/md">{label}</Text>}
     {children}
   </Stack>

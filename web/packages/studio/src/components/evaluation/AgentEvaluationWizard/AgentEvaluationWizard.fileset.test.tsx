@@ -410,7 +410,7 @@ describe('AgentEvaluationWizard dataset', () => {
     await uploadConfig(user);
     await leaveConfiguration(user);
     await user.click(await screen.findByRole('combobox', { name: /Experiment/ }));
-    await user.click(await screen.findByRole('menuitem', { name: 'New Experiment' }));
+    await user.click(await screen.findByRole('option', { name: 'New Experiment' }));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByRole('switch', { name: /favorite/i })).not.toBeVisible();
     await user.type(within(dialog).getByLabelText('Name'), 'fresh-experiment');

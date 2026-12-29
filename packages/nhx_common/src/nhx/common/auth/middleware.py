@@ -437,7 +437,6 @@ class AuthorizationMiddleware(BaseHTTPMiddleware):
         self,
         auth_client: AuthClient,
         request: Request,
-        scopes: list[str] | None,
         *,
         anonymous_denial_is_401: bool,
     ) -> Response | None:
@@ -451,7 +450,6 @@ class AuthorizationMiddleware(BaseHTTPMiddleware):
             result = await auth_client.authorize_request(
                 method=request.method,
                 path=path,
-                scopes=scopes,
                 http_client=auth_client.http_client,
                 target=target,
             )
@@ -922,13 +920,9 @@ class AuthorizationMiddleware(BaseHTTPMiddleware):
             access_key_workspace_id=scoped_workspace_id,
         )
 
-        # Extract scopes from token claims
-        scopes = resolved.scopes if resolved.scopes else None
-
         if error_response := await self._call_pdp(
             auth_client,
             request,
-            scopes,
             anonymous_denial_is_401=False,
         ):
             return error_response
@@ -1012,10 +1006,6 @@ class AuthorizationMiddleware(BaseHTTPMiddleware):
             return error_response
         principal = _require_principal(principal)
 
-        # Extract scopes from headers (space-separated list per OAuth2 standard)
-        scopes_header = headers_dict.get("x-nhx-scopes", "")
-        scopes = [s.strip() for s in scopes_header.split() if s.strip()] if scopes_header else None
-
         # Create AuthClient for the authorization check
         # Pass http_client for ASGI transport in tests - see architecture/docs/http-client-injection.md
         auth_client = AuthClient(
@@ -1023,6 +1013,7 @@ class AuthorizationMiddleware(BaseHTTPMiddleware):
             config=self.config,
             http_client=self._get_client(request),
             service_name=self.service_name,
+            scopes=tuple(headers_dict.get("x-nhx-scopes", "").split()),
             identity_resolution=_identity_resolution_from_principal_headers(principal),
         )
 
@@ -1031,7 +1022,6 @@ class AuthorizationMiddleware(BaseHTTPMiddleware):
         if error_response := await self._call_pdp(
             auth_client,
             request,
-            scopes,
             anonymous_denial_is_401=True,
         ):
             return error_response
