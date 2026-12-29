@@ -6,7 +6,6 @@ import { isSchemaAssignableFile } from '@nemo/common/src/utils/jsonSchema';
 import type { FilesetFileOutput, FilesetOutput } from '@nemo/sdk/generated/platform/schema';
 import { FilesetPurpose } from '@nemo/sdk/generated/platform/schema/FilesetPurpose';
 import { Flex, Text } from '@nvidia/foundations-react-core';
-import { usePendingDatasetFileDeletes } from '@studio/api/datasets/useDatasetFileDelete';
 import { FilesetFilePreviewContent } from '@studio/components/FilesetFilePreviewPanel/FilesetFilePreviewContent';
 import {
   FilesetFileExplorer,
@@ -48,16 +47,6 @@ export const FilesTab: FC<FilesTabProps> = ({
   const { getQueryParam, setQueryParam, setQueryParams } = useQueryParams();
   const currentFolder = getQueryParam(QUERY_PARAMETERS.filesetFolder) ?? undefined;
   const selectedFilePath = getQueryParam(QUERY_PARAMETERS.file) || undefined;
-  const pendingDeletes = usePendingDatasetFileDeletes();
-  const visibleFiles = useMemo(() => {
-    const hidden = pendingDeletes.filter(
-      (file) => file.workspace === workspace && file.datasetName === filesetName
-    );
-    return hidden.length
-      ? files?.filter((file) => !hidden.some((pending) => pending.path === file.path))
-      : files;
-  }, [files, filesetName, pendingDeletes, workspace]);
-
   const previewKey = JSON.stringify([workspace, filesetName, selectedFilePath]);
   const currentPreview = useRef<string | null>(null);
   useLayoutEffect(() => {
@@ -179,7 +168,7 @@ export const FilesTab: FC<FilesTabProps> = ({
               datasetName={filesetName}
               datasetId={filesetId}
               currentFolder={currentFolder}
-              filesList={visibleFiles}
+              filesList={files}
               isLoading={false}
               isFilesFetching={isFilesFetching}
               onFileSelect={handleFileSelect}

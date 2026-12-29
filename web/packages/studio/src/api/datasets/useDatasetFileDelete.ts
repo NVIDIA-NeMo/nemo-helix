@@ -8,7 +8,12 @@ import {
 } from '@nemo/sdk/generated/platform/files';
 import type { ListFilesetFilesResponse } from '@nemo/sdk/generated/platform/schema';
 import { getDatasetFileContentQueryKey } from '@studio/api/datasets/invalidateDatasetCaches';
-import { useMutation, useMutationState, useQueryClient } from '@tanstack/react-query';
+import {
+  type QueryClient,
+  useMutation,
+  useMutationState,
+  useQueryClient,
+} from '@tanstack/react-query';
 
 export interface DeleteDatasetFileParams {
   workspace: string;
@@ -17,10 +22,30 @@ export interface DeleteDatasetFileParams {
 }
 
 const DELETE_FILE_MUTATION_KEY = ['delete-fileset-file'] as const;
+const pendingFileDeletes = {
+  mutationKey: DELETE_FILE_MUTATION_KEY,
+  exact: true,
+  status: 'pending',
+} as const;
+
+export function getPendingDatasetFileDeletePaths(
+  queryClient: QueryClient,
+  workspace: string,
+  datasetName: string
+): Set<string> {
+  const paths = new Set<string>();
+  for (const mutation of queryClient.getMutationCache().findAll(pendingFileDeletes)) {
+    const deletion = mutation.state.variables as DeleteDatasetFileParams;
+    if (deletion.workspace === workspace && deletion.datasetName === datasetName) {
+      paths.add(deletion.path);
+    }
+  }
+  return paths;
+}
 
 export const usePendingDatasetFileDeletes = () =>
   useMutationState({
-    filters: { mutationKey: DELETE_FILE_MUTATION_KEY, exact: true, status: 'pending' },
+    filters: pendingFileDeletes,
     select: (mutation) => mutation.state.variables as DeleteDatasetFileParams,
   });
 
