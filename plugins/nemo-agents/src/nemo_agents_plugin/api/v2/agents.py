@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import quote
@@ -95,7 +96,7 @@ async def acquire_redeploy_lock(
     lock = AgentRedeployLock(workspace=workspace, name=name, lock_id=lock_id, expires_at=expires_at)
     try:
         await entity_client.create(lock)
-        return await _fence_agent_updates(entity_client, workspace, name)
+        return await _fence_agent_updates(entity_client, workspace, name, lock_id)
     except NemoEntityConflictError:
         pass
     except NemoEntityValidationError as exc:
@@ -105,28 +106,36 @@ async def acquire_redeploy_lock(
         current = await entity_client.get(AgentRedeployLock, name=name, workspace=workspace)
         expired = current.expired(now)
         if current.lock_id == lock_id and not expired:
-            return await _fence_agent_updates(entity_client, workspace, name)
+            return await _fence_agent_updates(entity_client, workspace, name, lock_id)
         if current.lock_id != lock_id and expired:
             current.lock_id = lock_id
             current.expires_at = expires_at
             await entity_client.update(current)
-            return await _fence_agent_updates(entity_client, workspace, name)
+            return await _fence_agent_updates(entity_client, workspace, name, lock_id)
     except (NemoEntityNotFoundError, NemoEntityConflictError):
         pass
     raise HTTPException(status_code=409, detail=f"A redeploy is already in progress for '{workspace}/{name}'.")
 
 
-async def _fence_agent_updates(entity_client: NemoEntitiesClient, workspace: str, name: str) -> None:
-    """Advance the agent's version, so an update that checked the lock before it was acquired conflicts on save."""
-    for _ in range(_FENCE_ATTEMPTS):
-        try:
-            await entity_client.update(await entity_client.get(Agent, name=name, workspace=workspace))
-            return
-        except NemoEntityNotFoundError:
-            return
-        except NemoEntityConflictError:
-            continue
-    raise HTTPException(status_code=409, detail=f"Agent '{workspace}/{name}' is being updated. Try again.")
+async def _fence_agent_updates(entity_client: NemoEntitiesClient, workspace: str, name: str, lock_id: UUID) -> None:
+    """Advance the agent's version, so an update that checked the lock before it was acquired conflicts on save.
+
+    Releases the lock on failure, so it does not block the next redeploy.
+    """
+    try:
+        for _ in range(_FENCE_ATTEMPTS):
+            try:
+                await entity_client.update(await entity_client.get(Agent, name=name, workspace=workspace))
+                return
+            except NemoEntityNotFoundError:
+                return
+            except NemoEntityConflictError:
+                continue
+        raise HTTPException(status_code=409, detail=f"Agent '{workspace}/{name}' is being updated. Try again.")
+    except Exception:
+        with suppress(Exception):
+            await release_redeploy_lock(workspace, name, lock_id, entity_client)
+        raise
 
 
 @router.patch("/agents/{name}/redeploy-locks/{lock_id}", status_code=204, tags=["Agents"])

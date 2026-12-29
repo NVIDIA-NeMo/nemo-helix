@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
@@ -31,6 +31,7 @@ from nemo_agents_plugin.entities import (
     NEMO_AGENTS_SPEC_CONFIG_FORMAT,
     Agent,
     AgentDeployment,
+    AgentRedeployLock,
     DeploymentStatus,
 )
 from nemo_helix_plugin.agents.types import PluginManagedAgentSpec
@@ -889,22 +890,104 @@ class TestUpdateAgent:
             assert (saved.fileset if saved else None) == expected
 
 
+class _LockStore:
+    def __init__(self, entity_client: AsyncMock) -> None:
+        self.lock: AgentRedeployLock | None = None
+        self.agent_updates: list[Exception | None] = []
+        self.agent_attempts = 0
+        self.taken_over_by: AgentRedeployLock | None = None
+        for method in ("create", "get", "update", "delete_by_id"):
+            setattr(entity_client, method, AsyncMock(side_effect=getattr(self, method)))
+
+    async def create(self, lock: AgentRedeployLock) -> None:
+        if self.lock is not None:
+            raise NemoEntityConflictError("exists")
+        lock._id, lock._db_version = f"lock-{lock.lock_id}", 1
+        self.lock = lock
+
+    async def get(self, entity: type, **_: Any) -> Agent | AgentRedeployLock:
+        if entity is Agent:
+            return _make_agent("calc")
+        if self.lock is None:
+            raise NemoEntityNotFoundError("missing")
+        return self.lock.model_copy()
+
+    async def update(self, entity: Agent | AgentRedeployLock) -> None:
+        if isinstance(entity, AgentRedeployLock):
+            entity._db_version += 1
+            self.lock = entity
+            return
+        self.agent_attempts += 1
+        self.lock = self.taken_over_by or self.lock
+        if self.agent_updates and (error := self.agent_updates.pop(0)):
+            raise error
+
+    async def delete_by_id(self, _: type, entity_id: str, *, expected_db_version: int) -> None:
+        assert self.lock is not None
+        if (self.lock.id, self.lock.db_version) != (entity_id, expected_db_version):
+            raise NemoEntityConflictError("changed")
+        self.lock = None
+
+
 class TestAcquireRedeployLock:
-    URL = f"/apis/agents/v2/workspaces/default/agents/calc/redeploy-locks/{uuid4()}"
+    URL = "/apis/agents/v2/workspaces/default/agents/calc/redeploy-locks"
 
+    @staticmethod
+    def _lock(expires_in: int) -> AgentRedeployLock:
+        lock = AgentRedeployLock(
+            workspace="default",
+            name="calc",
+            lock_id=uuid4(),
+            expires_at=datetime.now(timezone.utc) + timedelta(seconds=expires_in),
+        )
+        lock._id, lock._db_version = f"lock-{lock.lock_id}", 1
+        return lock
+
+    def test_agent_update_landing_first_is_reread(self, client: TestClient, mock_entity_client: AsyncMock) -> None:
+        store = _LockStore(mock_entity_client)
+        store.agent_updates = [NemoEntityConflictError("changed")]
+
+        assert client.put(f"{self.URL}/{uuid4()}").status_code == 204
+        assert store.agent_attempts == 2
+        assert store.lock is not None
+
+    @pytest.mark.parametrize("expired_lock", [False, True])
     @pytest.mark.parametrize(
-        ("conflicts", "status", "attempts"),
-        [pytest.param(1, 204, 2, id="retries"), pytest.param(10, 409, 5, id="gives-up")],
+        ("errors", "status"),
+        [
+            pytest.param([NemoEntityConflictError("changed")] * 5, 409, id="gives-up"),
+            pytest.param([RuntimeError("store down")], 500, id="unexpected-error"),
+        ],
     )
-    def test_agent_update_landing_first_is_reread(
-        self, client: TestClient, mock_entity_client: AsyncMock, conflicts: int, status: int, attempts: int
+    def test_failed_acquisition_releases_lock(
+        self,
+        client: TestClient,
+        mock_entity_client: AsyncMock,
+        errors: list[Exception],
+        status: int,
+        expired_lock: bool,
     ) -> None:
-        agent = _make_agent("calc")
-        mock_entity_client.get = AsyncMock(return_value=agent)
-        mock_entity_client.update = AsyncMock(side_effect=[NemoEntityConflictError("changed")] * conflicts + [agent])
+        store = _LockStore(mock_entity_client)
+        store.lock = self._lock(-1) if expired_lock else None
+        store.agent_updates = list(errors)
 
-        assert client.put(self.URL).status_code == status
-        assert mock_entity_client.get.await_count == mock_entity_client.update.await_count == attempts
+        assert client.put(f"{self.URL}/{uuid4()}").status_code == status
+        assert store.agent_attempts == len(errors)
+        assert store.lock is None
+        assert client.put(f"{self.URL}/{uuid4()}").status_code == 204
+
+    def test_failed_acquisition_keeps_lock_taken_over_by_another_redeploy(
+        self, client: TestClient, mock_entity_client: AsyncMock
+    ) -> None:
+        store = _LockStore(mock_entity_client)
+        store.agent_updates = [NemoEntityConflictError("changed")] * 5
+        store.taken_over_by = self._lock(60)
+
+        resp = client.put(f"{self.URL}/{uuid4()}")
+
+        assert resp.status_code == 409
+        assert "is being updated" in resp.json()["detail"]
+        assert store.lock is store.taken_over_by
 
 
 class TestDeleteAgent:
