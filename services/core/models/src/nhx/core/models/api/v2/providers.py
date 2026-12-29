@@ -260,8 +260,8 @@ async def patch_provider(
     Change only the settings you send on an existing model provider.
 
     Settings you leave out keep their value, and null clears a setting that can be empty.
-    backend_config, and model_discovery inside it, are merged with the stored settings. Other
-    lists and objects are replaced as a whole. To change backend_type, send a complete
+    backend_config, and model_discovery inside it, are merged with the stored settings. To change
+    any other list or object, send its complete new value. To change backend_type, send a complete
     backend_config for the new type; nothing is carried over from the old connection.
 
     If the provider will still use an API key secret after the change, you need access to that

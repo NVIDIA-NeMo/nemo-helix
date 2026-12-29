@@ -52,6 +52,9 @@ _LEGACY_PUT_FIELDS = frozenset(
 )
 
 
+_MAX_SCHEMA_DEPTH = 12
+
+
 def _get_document(client: ModelsClient, path: str) -> dict[str, Any]:
     request: PreparedRequest[dict[str, Any]] = PreparedRequest(
         path_template=path,
@@ -79,8 +82,8 @@ def _resolve_schema(document: dict[str, Any], schema: Any) -> dict[str, Any]:
 
 
 def _properties(document: dict[str, Any], schema: Any, depth: int = 0) -> dict[str, Any]:
-    if depth > 12:
-        raise ValueError("Provider schema nesting exceeds setup's supported shape")
+    if depth > _MAX_SCHEMA_DEPTH:
+        raise ValueError(f"Provider schema is nested more than {_MAX_SCHEMA_DEPTH} levels deep")
     schema = _resolve_schema(document, schema)
     properties = schema.get("properties", {})
     if not isinstance(properties, dict):

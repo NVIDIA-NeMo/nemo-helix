@@ -270,7 +270,15 @@ def test_only_known_stable_legacy_versions_allow_absent_openapi(version, allowed
     assert platform.writes() == []
 
 
-@pytest.mark.parametrize("bad_document", [{}, {"paths": {}}, {"paths": {PATH: {"post": {}}}}, "not a schema"])
+@pytest.mark.parametrize(
+    "bad_document",
+    [
+        {},
+        {"paths": {}},
+        {"paths": {PATH: {"post": {}}}},
+        "not a schema",
+    ],
+)
 def test_malformed_openapi_never_guesses_legacy(bad_document):
     platform = Platform(ProviderConnectionAPI.LEGACY_PUT, "0.11.1")
     platform.document = bad_document

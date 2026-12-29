@@ -954,10 +954,9 @@ class PatchModelProviderRequest(BaseModel):
     """Settings to change on an existing provider.
 
     Settings you leave out keep their value, and null clears a setting that can be empty.
-    backend_config, and model_discovery inside it, are merged with the stored settings. Other lists
-    and objects are replaced as a whole. To change backend_type, send a complete backend_config for
-    the new type. The older top-level host_url, api_key_secret_name and auth_header_format still work,
-    but the same setting cannot also be in backend_config.
+    To change backend_type, send a complete backend_config for the new type. The older top-level
+    host_url, api_key_secret_name and auth_header_format still work, but the same setting cannot also
+    be in backend_config.
     """
 
     model_config = ConfigDict(extra="forbid", json_schema_extra=_provider_patch_schema)
