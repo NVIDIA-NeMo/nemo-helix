@@ -1141,6 +1141,45 @@ async def test_a_gym_rollout_whose_agent_never_ran_publishes_a_failed_root_span(
     assert "never called" in failed.status.message
 
 
+async def test_a_failed_gym_attempt_publishes_the_model_calls_it_made(tmp_path: Path) -> None:
+    from nhx_evals_sdk.agent_eval.runtimes.gym import discover_gym_tasks
+    from nhx_evals_sdk.agent_eval.runtimes.gym.dataset import materialize_dataset
+    from nhx_evals_sdk.agent_eval.runtimes.gym.results import trials_from_rollouts
+    from opentelemetry.proto.trace.v1.trace_pb2 import Status
+
+    dataset = tmp_path / "ds.jsonl"
+    dataset.write_text(json.dumps({"responses_create_params": {"input": "q0"}}) + "\n", encoding="utf-8")
+    tasks = discover_gym_tasks(dataset)
+    index_map = materialize_dataset(tasks, tmp_path / "gym_input.jsonl")
+    rollouts = tmp_path / "rollouts.jsonl"
+    rollouts.write_text("", encoding="utf-8")
+    failure = {
+        "_ng_task_index": 0,
+        "_ng_rollout_index": 0,
+        "_ng_failure_class": "agent_run_error",
+        "_ng_failure_message": "sandbox unreachable",
+    }
+    (tmp_path / "rollouts_failures.jsonl").write_text(json.dumps(failure) + "\n", encoding="utf-8")
+    captures = tmp_path / "captures"
+    captures.mkdir()
+    call = {"model_call_id": "c0", "response": {"usage": {"input_tokens": 5, "output_tokens": 2}}}
+    (captures / "0-0.capture.jsonl").write_text(json.dumps(call) + "\n", encoding="utf-8")
+    trials = trials_from_rollouts(rollouts, tasks, index_map, run_id="run-1", capture_dir=captures)
+    intake = InMemoryIntakeService()
+
+    await publish_to_intake(_result(trials, []), client=intake.client(), evaluation_name="exp-1", agent_name="my-agent")
+
+    (request,) = intake.otlp_requests
+    sent = ExportTraceServiceRequest()
+    sent.ParseFromString(request["body"])
+    root, model_call = (span for scope in sent.resource_spans[0].scope_spans for span in scope.spans)
+    assert (root.status.code, root.status.message) == (Status.STATUS_CODE_ERROR, "sandbox unreachable")
+    attributes = {attribute.key: attribute.value for attribute in root.attributes}
+    # The run's agent is named on the trace, as it is on the single-step one a trial without a trace gets.
+    assert attributes["gen_ai.agent.name"].string_value == "my-agent"
+    assert model_call.parent_span_id == root.span_id
+
+
 async def test_a_partly_rejected_otlp_batch_fails_the_trial_instead_of_scoring_it() -> None:
     # Ingest answers 200 with a per-span error list, so a dropped span is invisible unless the
     # body is read -- including when the dropped span is the one the scores reference.

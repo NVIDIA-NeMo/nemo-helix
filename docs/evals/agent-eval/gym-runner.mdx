@@ -852,7 +852,8 @@ What this requires:
 - **A failed rollout fails only its own trial.** When an agent's `/run` fails, for example because the
   model endpoint refused the request or the resources server raised while verifying, Gym records the
   failure and collection continues. That trial is `FAILED`, with no reward and with the server's reply
-  in its error; the other rows are scored, and the summary's `error_count` counts the failures. Local
+  in its error. If Gym recorded any of the agent's model calls before the failure, the trial also keeps
+  a `trace` of them. The other rows are scored, and the summary's `error_count` counts the failures. Local
   runs can restore Gym's default, which ends the whole collection at the first failure, with
   `hydra_params={"route_failures_to_sidecar": False}`. Sandboxed runs always keep going.
 - **No retries and no re-run cache.** A failed rollout is not retried, and nothing is reused between

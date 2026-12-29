@@ -39,6 +39,21 @@ _PROMPT_TOKEN_KEYS = ("input_tokens", "prompt_tokens")
 _COMPLETION_TOKEN_KEYS = ("output_tokens", "completion_tokens")
 
 
+def recorded_model_calls(
+    record: Mapping[str, Any], captured: Sequence[Mapping[str, Any]] = ()
+) -> Sequence[Mapping[str, Any]]:
+    """The model calls Gym recorded for one rollout: those embedded in its record, else ``captured``.
+
+    Gym writes the calls to a file per rollout, and some versions also embed them in the rollout record. The
+    two describe the same calls, so only one is ever read.
+    """
+    capture = record.get("ng_model_call_capture")
+    calls = capture.get("calls") if isinstance(capture, Mapping) else None
+    if isinstance(calls, list) and calls and all(isinstance(call, Mapping) for call in calls):
+        return calls
+    return captured
+
+
 def rollout_to_resource_spans(
     record: Mapping[str, Any],
     *,
@@ -83,14 +98,9 @@ def rollout_to_resource_spans(
     answer = raw_response if isinstance(raw_response, str) and raw_response else None
     response = raw_response if isinstance(raw_response, Mapping) else {}
 
-    capture = record.get("ng_model_call_capture")
-    calls = capture.get("calls") if isinstance(capture, Mapping) else None
-    if isinstance(calls, list) and calls and all(isinstance(call, Mapping) for call in calls):
-        model_calls = calls
-
     llm_spans = [
         _captured_llm_span(call, trace_id=trace_id, parent_id=root_id, seed=identity, ordinal=ordinal)
-        for ordinal, call in enumerate(model_calls)
+        for ordinal, call in enumerate(recorded_model_calls(record, model_calls))
     ] or [_llm_span(record, response, trace_id=trace_id, parent_id=root_id, seed=identity, answer=answer)]
     root = _root_span(record, response, trace_id=trace_id, span_id=root_id, task_id=task_id, answer=answer)
     spans = [

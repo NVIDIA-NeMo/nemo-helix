@@ -8,9 +8,14 @@ Self-contained on purpose: nothing here imports the rest of this SDK, and its on
 outside the evaluator ever wants it. Keep it that way.
 """
 
-from nhx_evals_sdk.ng_trajectory_otlp.convert import SPAN_KIND_ATTRIBUTE, rollout_to_resource_spans
+from nhx_evals_sdk.ng_trajectory_otlp.convert import (
+    SPAN_KIND_ATTRIBUTE,
+    recorded_model_calls,
+    rollout_to_resource_spans,
+)
 
 __all__ = [
     "SPAN_KIND_ATTRIBUTE",
+    "recorded_model_calls",
     "rollout_to_resource_spans",
 ]
