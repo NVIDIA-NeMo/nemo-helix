@@ -996,3 +996,129 @@ export const AllFilterTypes: StoryObj = {
     );
   },
 };
+
+const makeJobCardColumns: ComponentProps<typeof StudioDataView<Job>>['makeColumns'] = (
+  { accessor },
+  { rowSelectionColumn, rowActionsColumn }
+) => [
+  rowSelectionColumn({ size: 48 }),
+  accessor('name', { header: 'Job Name', enableSorting: false }),
+  accessor('model', { header: 'Model', enableSorting: false }),
+  accessor('status', {
+    header: 'Status',
+    enableSorting: false,
+    size: 130,
+    cell: ({ row }) => <StatusBadge status={row.original.status} />,
+  }),
+  accessor('created_at', {
+    header: 'Created',
+    enableSorting: true,
+    size: 160,
+    cell: ({ row }) => formatDate(row.original.created_at),
+  }),
+  accessor('duration', { header: 'Duration', enableSorting: false, size: 120 }),
+  rowActionsColumn({
+    size: 58,
+    enableResizing: false,
+    cell: ({ row }) => (
+      <QuickActionsMenuRoot
+        actions={[{ label: 'View details', onSelect: () => alert(`View: ${row.original.name}`) }]}
+        deleteAction={{ onSelect: () => alert(`Delete: ${row.original.name}`) }}
+      />
+    ),
+  }),
+];
+
+export const CardView: StoryObj = {
+  decorators: [fixedHeightDecorator],
+  name: 'Card View (Jobs)',
+  render: function CardViewStory() {
+    const dataViewState = useStudioDataViewState({
+      defaultSort: [{ id: 'created_at', desc: true }],
+      defaultPageSize: 10,
+      displayMode: 'card',
+    });
+
+    return (
+      <StudioDataView<Job>
+        dataViewState={dataViewState}
+        makeColumns={makeJobCardColumns}
+        cardView
+        searchField="name"
+        onRowClick={(row) => alert(`Card clicked: ${row.name}`)}
+        renderBulkActions={({ selectedRows }) => (
+          <Button
+            color="danger"
+            kind="tertiary"
+            onClick={() => alert(`Delete ${selectedRows.length} jobs`)}
+          >
+            <Trash /> Delete
+          </Button>
+        )}
+        attributes={{ DataViewRoot: { data: JOBS, totalCount: JOBS.length } }}
+      />
+    );
+  },
+};
+
+export const CardViewCustomRenderCard: StoryObj = {
+  decorators: [fixedHeightDecorator],
+  name: 'Card View: Custom renderCard (Jobs)',
+  render: function CardViewCustomStory() {
+    const dataViewState = useStudioDataViewState({ defaultPageSize: 10, displayMode: 'card' });
+
+    return (
+      <StudioDataView<Job>
+        dataViewState={dataViewState}
+        makeColumns={makeJobCardColumns}
+        onRowClick={(row) => alert(`Card clicked: ${row.name}`)}
+        renderCard={(row) => (
+          <Stack gap="density-sm" className="p-density-lg border border-base rounded-lg">
+            <Flex align="center" justify="between" gap="density-sm">
+              <Text kind="label/bold/md">{row.original.name}</Text>
+              <StatusBadge status={row.original.status} />
+            </Flex>
+            <Text kind="body/regular/sm" className="text-secondary">
+              {row.original.model}
+            </Text>
+          </Stack>
+        )}
+        attributes={{ DataViewRoot: { data: JOBS, totalCount: JOBS.length } }}
+      />
+    );
+  },
+};
+
+export const CardViewEmpty: StoryObj = {
+  decorators: [fixedHeightDecorator],
+  name: 'Card View: Empty',
+  render: function CardViewEmptyStory() {
+    const dataViewState = useStudioDataViewState({ defaultPageSize: 10, displayMode: 'card' });
+
+    return (
+      <StudioDataView<Job>
+        dataViewState={dataViewState}
+        makeColumns={makeJobCardColumns}
+        cardView
+        attributes={{ DataViewRoot: { data: [], totalCount: 0 } }}
+      />
+    );
+  },
+};
+
+export const CardViewLoading: StoryObj = {
+  decorators: [fixedHeightDecorator],
+  name: 'Card View: Loading',
+  render: function CardViewLoadingStory() {
+    const dataViewState = useStudioDataViewState({ defaultPageSize: 10, displayMode: 'card' });
+
+    return (
+      <StudioDataView<Job>
+        dataViewState={dataViewState}
+        makeColumns={makeJobCardColumns}
+        cardView
+        attributes={{ DataViewRoot: { data: undefined, totalCount: 0, requestStatus: 'loading' } }}
+      />
+    );
+  },
+};

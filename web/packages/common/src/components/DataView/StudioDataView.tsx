@@ -5,15 +5,17 @@ import { ColumnFilterPanel } from '@nemo/common/src/components/DataView/ColumnFi
 import { FilterPanel } from '@nemo/common/src/components/DataView/FilterPanel';
 import * as DataView from '@nemo/common/src/components/DataView/internal';
 import '@nemo/common/src/components/DataView/StudioDataView.css';
+import { StudioDataViewCard } from '@nemo/common/src/components/DataView/StudioDataViewCard';
 import { StudioDataViewPagination } from '@nemo/common/src/components/DataView/StudioDataViewPagination';
 import { StudioDataViewToolbar } from '@nemo/common/src/components/DataView/StudioDataViewToolbar';
 import {
   type RowClickHandler,
   type RowHrefGetter,
+  RowKeyboardTarget,
   useRowClick,
 } from '@nemo/common/src/components/DataView/useRowClick';
 import { TableEmptyState } from '@nemo/common/src/components/TableEmptyState';
-import { Flex, Block, Stack } from '@nvidia/foundations-react-core';
+import { Flex, Block, Grid, Spinner, Stack } from '@nvidia/foundations-react-core';
 import { type ComponentProps, type ReactNode, type RefObject, useMemo, useState } from 'react';
 
 const PREBUILT_COLUMN_IDS = new Set(['row-selection', 'row-actions', 'row-expansion']);
@@ -24,6 +26,22 @@ const PREBUILT_COLUMN_IDS = new Set(['row-selection', 'row-actions', 'row-expans
  * for seconds. A short skeleton reads the same as a full one.
  */
 const MAX_LOADING_ROWS = 10;
+
+const renderDefaultEmptyState = () => (
+  <Block className="h-full">
+    <TableEmptyState
+      className="py-4"
+      header="No Entries Found"
+      emptyMessage="No entries available."
+    />
+  </Block>
+);
+
+const renderCardLoadingState = () => (
+  <Flex justify="center" align="center" className="flex-1 min-h-[300px]">
+    <Spinner aria-label="Loading contents" />
+  </Flex>
+);
 
 export const ROW_SELECTION_COLUMN_SIZE = 50;
 export const ROW_ACTIONS_COLUMN_SIZE = 50;
@@ -91,6 +109,8 @@ interface Props<DataType> {
    */
   toolbarSlotEnd?: ReactNode;
   tabs?: StudioDataViewTab[];
+  cardView?: boolean;
+  renderCard?: (row: DataView.TanstackTable.Row<DataType>) => ReactNode;
   /**
    * Ref attached to the scrollable container that wraps custom `children`.
    * Pass this to a virtualizer so it can observe the scroll position.
@@ -124,6 +144,8 @@ export const StudioDataView = <DataType,>({
   toolbarSlotStart,
   toolbarSlotEnd,
   tabs,
+  cardView,
+  renderCard,
 }: Props<DataType>) => {
   const [showFilters, setShowFilters] = useState(false);
   const dataViewTabs = useMemo<DataView.DataViewTab[] | undefined>(
@@ -144,9 +166,23 @@ export const StudioDataView = <DataType,>({
   } = useRowClick(onRowClick, data, getRowHref);
 
   const isLoading = attributes?.DataViewRoot?.requestStatus === 'loading';
+  const hasCardView = Boolean(cardView || renderCard);
+  const showCards = hasCardView && dataViewState.displayMode.state === 'card';
+  const rootState = useMemo<DataView.DataViewState>(
+    () =>
+      hasCardView || dataViewState.displayMode.state === 'table'
+        ? dataViewState
+        : {
+            ...dataViewState,
+            displayMode: { ...dataViewState.displayMode, state: 'table' },
+          },
+    [dataViewState, hasCardView]
+  );
+  const renderEmptyState =
+    attributes?.DataViewTableContent?.renderEmptyState ?? renderDefaultEmptyState;
 
   const effectiveMakeColumns: typeof makeColumns = useMemo(() => {
-    const withRowClick = wrapColumns(makeColumns);
+    const withRowClick = showCards ? makeColumns : wrapColumns(makeColumns);
     const withRowActionsGuard: typeof makeColumns = isLoading
       ? (helper, prebuilt) =>
           withRowClick(helper, prebuilt).map((col) =>
@@ -185,12 +221,12 @@ export const StudioDataView = <DataType,>({
         };
       });
     };
-  }, [makeColumns, wrapColumns, maxTwoLines, isLoading]);
+  }, [makeColumns, wrapColumns, maxTwoLines, isLoading, showCards]);
 
   return (
     <DataView.Root
       dataMode="manual"
-      state={dataViewState}
+      state={rootState}
       data={data}
       makeColumns={effectiveMakeColumns}
       loadingRows={Math.min(dataViewState.pagination.state.pageSize, MAX_LOADING_ROWS)}
@@ -214,6 +250,7 @@ export const StudioDataView = <DataType,>({
           searchBarProps={attributes?.DataViewSearchBar}
           slotStart={toolbarSlotStart}
           slotEnd={toolbarSlotEnd}
+          showLayoutToggle={hasCardView}
         />
         <Flex className="min-h-0 h-full">
           {children ? (
@@ -228,18 +265,54 @@ export const StudioDataView = <DataType,>({
                 onAuxClick={rowAuxClickHandler}
                 onMouseOver={rowPrefetchHandler}
                 onFocus={rowFocusHandler}
-                renderEmptyState={() => (
-                  <Block className="h-full">
-                    <TableEmptyState
-                      className="py-4"
-                      header="No Entries Found"
-                      emptyMessage="No entries available."
-                    />
-                  </Block>
-                )}
+                renderEmptyState={renderDefaultEmptyState}
                 {...attributes?.DataViewTableContent}
                 className={`studio-data-view-table flex-1 min-w-0 ${rowClickClassName} ${attributes?.DataViewTableContent?.className ?? ''}`}
               />
+              {showCards && (
+                <Stack
+                  className="flex-1 min-h-0 overflow-auto"
+                  data-testid="studio-data-view-card-scroll-container"
+                >
+                  <DataView.CustomContent<DataType>
+                    renderLoadingState={renderCardLoadingState}
+                    renderEmptyState={renderEmptyState}
+                    renderErrorState={attributes?.DataViewTableContent?.renderErrorState}
+                  >
+                    {({ rows }) => (
+                      <Grid
+                        colMinWidth="min(100%, 280px)"
+                        colBehavior="static"
+                        gap="density-lg"
+                        padding="density-lg"
+                        data-testid="studio-data-view-card-grid"
+                        onClick={rowClickHandler}
+                        onAuxClick={rowAuxClickHandler}
+                        onMouseOver={rowPrefetchHandler}
+                        onFocus={rowFocusHandler}
+                      >
+                        {rows
+                          .filter((row) => row.depth === 0)
+                          .map((row) => (
+                            <Grid
+                              key={row.id}
+                              data-card-index={row.index}
+                              className={`relative min-w-0 rounded ${onRowClick ? 'cursor-pointer' : ''}`}
+                            >
+                              {onRowClick && (
+                                <RowKeyboardTarget
+                                  dataIndex={row.index}
+                                  onActivate={(e) => onRowClick(row.original, row.index, e)}
+                                />
+                              )}
+                              {renderCard ? renderCard(row) : <StudioDataViewCard row={row} />}
+                            </Grid>
+                          ))}
+                      </Grid>
+                    )}
+                  </DataView.CustomContent>
+                </Stack>
+              )}
               <StudioDataViewPagination isEmpty={isEmpty} {...attributes?.DataViewPagination} />
             </div>
           )}
