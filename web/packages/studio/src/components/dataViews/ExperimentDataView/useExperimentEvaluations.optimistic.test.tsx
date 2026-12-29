@@ -9,8 +9,10 @@ import { mockEvaluationsPage, mockExperiment } from '@studio/mocks/intake/experi
 import { mockApiUrl } from '@studio/mocks/mockApiUrl';
 import { server } from '@studio/mocks/node';
 import { TestProviders } from '@studio/tests/util/TestProviders';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, renderHook, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
+import type { PropsWithChildren } from 'react';
 
 const {
   data: [target, first],
@@ -343,10 +345,14 @@ describe('useExperimentEvaluations optimistic removal', () => {
         await waitFor(() => {
           expect(result.current.source.rows[1]).toMatchObject(updatedFirst);
           expect(sourceNames()).toEqual(remainingNames);
+          expect(result.current.other.rows).toMatchObject([saved]);
         });
+        await act(async () => result.current.other.removeFromGroup(result.current.other.rows[0]));
+        expect(result.current.other.rows).toMatchObject([saved]);
+        expect(mutation.started).toHaveBeenCalledOnce();
       } else {
-        expect(await screen.findByTestId('mock-toast-error')).toHaveTextContent(
-          'Failed to remove the evaluation from this experiment.'
+        expect((await screen.findByTestId('mock-toast-error')).textContent).toBe(
+          'Failed to remove the evaluation from this experiment. Removal rejected'
         );
         await waitFor(() => expect(result.current.source.rows).toMatchObject(original));
         expect(screen.getAllByTestId('mock-toast-error')).toHaveLength(1);
@@ -355,6 +361,77 @@ describe('useExperimentEvaluations optimistic removal', () => {
     } finally {
       unmount();
       mutation.release();
+    }
+  });
+
+  function holdSharedRemoval() {
+    const otherGroup = mockExperiment('other-group').id;
+    const member = { ...target, experiment_ids: [experimentId, otherGroup] };
+    const mutation = holdResponse();
+    mockLists((isPinned) => ({ data: isPinned ? [] : [member] }));
+    server.use(
+      http.patch(`${listUrl}/${target.name}`, async ({ request }) => {
+        mutation.started(await request.json());
+        await mutation.gate;
+        return HttpResponse.json({ detail: 'Removal rejected' }, { status: 422 });
+      })
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    function wrapper({ children }: PropsWithChildren) {
+      return (
+        <TestProviders>
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        </TestProviders>
+      );
+    }
+    const renderGroup = (group: string) => renderHook(() => useEvaluationPage(group), { wrapper });
+    return { otherGroup, member, mutation, renderGroup, client };
+  }
+
+  it('blocks a second removal from another group while the first is pending', async () => {
+    const { otherGroup, member, mutation, renderGroup, client } = holdSharedRemoval();
+    const { result: source, unmount: unmountSource } = renderGroup(experimentId);
+    const { result: other, unmount: unmountOther } = renderGroup(otherGroup);
+    try {
+      await waitFor(() => {
+        expect(source.current.rows).toMatchObject([member]);
+        expect(other.current.rows).toMatchObject([member]);
+      });
+      act(() => source.current.removeFromGroup(source.current.rows[0]));
+      await waitFor(() => expect(mutation.started).toHaveBeenCalledOnce());
+
+      await act(async () => other.current.removeFromGroup(other.current.rows[0]));
+      expect(other.current.rows).toMatchObject([member]);
+      expect(mutation.started).toHaveBeenCalledOnce();
+    } finally {
+      unmountSource();
+      unmountOther();
+      mutation.release();
+      client.clear();
+    }
+  });
+
+  it('keeps the row hidden when its group remounts during removal', async () => {
+    const { member, mutation, renderGroup, client } = holdSharedRemoval();
+    const { result: source, unmount: unmountSource } = renderGroup(experimentId);
+    try {
+      await waitFor(() => expect(source.current.rows).toMatchObject([member]));
+      act(() => source.current.removeFromGroup(source.current.rows[0]));
+      await waitFor(() => expect(mutation.started).toHaveBeenCalledOnce());
+      expect(source.current.rows).toEqual([]);
+
+      unmountSource();
+      const { result: remounted, unmount } = renderGroup(experimentId);
+      try {
+        await waitFor(() => expect(remounted.current.isFetching).toBe(false));
+        expect(remounted.current.rows).toEqual([]);
+      } finally {
+        unmount();
+      }
+    } finally {
+      unmountSource();
+      mutation.release();
+      client.clear();
     }
   });
 
