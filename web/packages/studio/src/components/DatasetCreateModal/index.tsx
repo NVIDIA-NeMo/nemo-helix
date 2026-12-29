@@ -42,6 +42,7 @@ interface FilesetListPage {
 interface DatasetCreateModalProps extends Pick<FormModalProps, 'open' | 'onClose'> {
   dataset?: FilesetOutput;
   onDatasetCreated?: (dataset: FilesetOutput) => void;
+  /** Handles a successful edit and dismisses the modal. Defaults to onClose. */
   onDatasetUpdated?: (dataset: FilesetOutput) => void;
   mode?: DatasetCreateModalMode;
   currentFolderPath?: string;
@@ -122,7 +123,19 @@ export const DatasetCreateModal: FC<DatasetCreateModalProps> = ({
         }
         return { previousLists, previousDetail: previousDetail?.description };
       },
-      onSuccess: (dataset) => onDatasetUpdated?.(dataset),
+      onSuccess: (dataset) => {
+        resetForm({
+          ...defaultValues,
+          dataset: { name: dataset.name, description: dataset.description },
+        });
+        toast.success('Dataset updated successfully');
+        // Callers with an update handler own dismissal; onClose is the fallback.
+        if (onDatasetUpdated) {
+          onDatasetUpdated(dataset);
+        } else {
+          onClose();
+        }
+      },
       onError: (error, { workspace, name, data: { description } }, previous) => {
         for (const entry of previous?.previousLists ?? []) {
           queryClient.setQueryData<FilesetListPage>(entry.queryKey, (page) => {
@@ -212,10 +225,8 @@ export const DatasetCreateModal: FC<DatasetCreateModalProps> = ({
         },
       });
     } catch {
-      return;
+      // The mutation already reports the failure. Keep the draft open.
     }
-    toast.success('Dataset updated successfully');
-    resetAndClose();
   };
 
   const onSubmitCreate: SubmitHandler<DatasetCreateFormData> = async (formData) => {
