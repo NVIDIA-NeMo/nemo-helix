@@ -15,7 +15,9 @@ import importlib
 import importlib.util
 from collections.abc import Mapping
 from datetime import timedelta
+from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import pytest
 import sandboxed_gym.job_reaper as job_reaper
@@ -31,7 +33,8 @@ from sandboxed_gym.backends._opensandbox_driver import (
     _resource_requests,
 )
 from sandboxed_gym.backends.base import EpisodeBackendError, UnsupportedEpisodeOperationError
-from sandboxed_gym.config import JOB_ID_METADATA_KEY
+from sandboxed_gym.config import JOB_ID_METADATA_KEY, EgressAllowlist
+from sandboxed_gym.egress import build_egress_policy
 from sandboxed_gym.execd import EXECD_ACCESS_TOKEN_ENV, EXECD_ACCESS_TOKEN_HEADER
 from sandboxed_gym.sandbox_types import SandboxHandle, SandboxResources, SandboxSpec, SandboxStatus
 
@@ -750,3 +753,33 @@ async def test_a_capped_episode_always_gets_cpu_and_memory_limits(
 
 def test_default_limits_stay_within_the_caps():
     assert _resource_limits({}, {}, {"cpu": "0.5", "memory": "1024Mi"}) == {"cpu": "0.5", "memory": "1024Mi"}
+
+
+def _api_error(status: int, code: str) -> Exception:
+    exceptions = importlib.import_module("opensandbox.exceptions")
+    return exceptions.SandboxApiException("boom", status_code=status, error=exceptions.SandboxError(code))
+
+
+@requires_opensandbox
+async def test_a_sandbox_the_server_no_longer_has_counts_as_closed() -> None:
+    """The SDK resends a kill whose reply was lost, and the resend finds nothing left to kill."""
+    sandbox = SimpleNamespace(destroy=AsyncMock(side_effect=_api_error(404, "KUBERNETES::SANDBOX_NOT_FOUND")))
+    driver, handle = _driver_with_sandbox(sandbox)
+    await driver.close(handle)
+
+
+@requires_opensandbox
+@pytest.mark.parametrize(("status", "code"), [(404, "UNEXPECTED_RESPONSE"), (500, "KUBERNETES::API_ERROR")])
+async def test_the_backend_can_retry_a_failed_close(status: int, code: str) -> None:
+    """A 404 from anything but the sandbox service, such as a proxy, does not show the sandbox is gone."""
+    from sandboxed_gym.backends.opensandbox import OpenSandboxEpisodeBackend
+
+    sandbox = SimpleNamespace(destroy=AsyncMock(side_effect=[_api_error(status, code), None]))
+    backend = OpenSandboxEpisodeBackend(egress=build_egress_policy(EgressAllowlist()))
+    backend._handles["sandbox-1"] = SandboxHandle(sandbox_id="sandbox-1", provider_name="opensandbox", raw=sandbox)
+
+    with pytest.raises(Exception, match="boom"):
+        await backend.close("sandbox-1")
+    await backend.close("sandbox-1")
+    await backend.close("sandbox-1")
+    assert sandbox.destroy.await_count == 2

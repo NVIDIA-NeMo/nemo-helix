@@ -7,10 +7,12 @@ Exercises the HTTP app directly rather than through Ray: placement is the actor'
 control worth testing here lives in the app, the sanitizer, or the episode registry.
 """
 
+import asyncio
 import base64
 from collections.abc import Iterator
 from typing import Any
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sandboxed_gym.backends.base import (
@@ -384,6 +386,63 @@ def test_concurrent_episode_budget_is_enforced(backend):
         # Closing one frees its slot.
         assert client.delete(f"/episodes/{first}").status_code == 200
         assert client.post("/episodes", json={"image": APPROVED_IMAGE}).status_code == 201
+
+
+def test_closing_again_confirms_a_teardown_that_already_finished(client, backend, caplog):
+    """The caller retries when the first reply is lost; the episode is torn down and audited once."""
+    episode_id = create_episode(client)
+    with caplog.at_level("INFO", logger="sandboxed_gym.audit"):
+        assert [client.delete(f"/episodes/{episode_id}").status_code for _ in range(3)] == [200, 200, 200]
+
+    assert len(backend.closed) == 1
+    assert [event["event"] for event in _audit_events(caplog)] == ["episode.close"]
+    assert client.get(f"/episodes/{episode_id}").status_code == 404
+
+
+def test_closing_again_retries_a_teardown_that_failed(client, backend, monkeypatch):
+    episode_id = create_episode(client)
+    (backend_id,) = backend._episodes
+    close = backend.close
+    attempts = []
+
+    async def fail_once(target):
+        attempts.append(target)
+        if len(attempts) == 1:
+            raise EpisodeBackendError("kill failed")
+        await close(target)
+
+    monkeypatch.setattr(backend, "close", fail_once)
+    assert client.delete(f"/episodes/{episode_id}").status_code == 502
+    assert client.delete(f"/episodes/{episode_id}").status_code == 200
+    assert client.delete(f"/episodes/{episode_id}").status_code == 200
+    assert attempts == [backend_id, backend_id]
+    assert not backend._episodes
+
+
+async def test_a_close_retried_mid_teardown_waits_for_the_first(backend, monkeypatch):
+    app = build_broker_app(backend=backend, config=make_config(), token=TOKEN)
+    started, finish = asyncio.Event(), asyncio.Event()
+    close = backend.close
+
+    async def slow_close(target):
+        started.set()
+        await finish.wait()
+        await close(target)
+
+    monkeypatch.setattr(backend, "close", slow_close)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://broker", headers={BROKER_AUTH_HEADER: TOKEN}
+    ) as client:
+        created = await client.post("/episodes", json={"image": APPROVED_IMAGE})
+        path = f"/episodes/{created.json()['episode_id']}"
+        first = asyncio.create_task(client.delete(path))
+        await started.wait()
+        second = asyncio.create_task(client.delete(path))
+        await asyncio.sleep(0.05)
+        assert not second.done()
+        finish.set()
+        assert [(await first).status_code, (await second).status_code] == [200, 200]
+    assert len(backend.closed) == 1
 
 
 def test_oversized_request_body_is_refused(backend):

@@ -5,9 +5,28 @@
 
 import asyncio
 import secrets
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 
 from sandboxed_gym.errors import BrokerRequestError
 from sandboxed_gym.wire import BrokerErrorCode
+
+
+def _unknown_episode(episode_id: str) -> BrokerRequestError:
+    return BrokerRequestError(
+        BrokerErrorCode.EPISODE_NOT_FOUND,
+        f"unknown episode: {episode_id}",
+        status_code=404,
+    )
+
+
+@dataclass
+class _Closing:
+    """An episode whose slot is already free. ``backend_id`` is ``None`` once its teardown is confirmed."""
+
+    backend_id: str | None
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 class EpisodeRegistry:
@@ -24,6 +43,7 @@ class EpisodeRegistry:
         # ``None`` marks a reserved-but-not-yet-created episode; it holds a concurrency slot but
         # cannot be resolved by any route.
         self._backend_ids: dict[str, str | None] = {}
+        self._closing: dict[str, _Closing] = {}
 
     async def reserve(self) -> str:
         """Claim a concurrency slot and return a new opaque episode id.
@@ -52,6 +72,27 @@ class EpisodeRegistry:
         async with self._lock:
             return self._backend_ids.pop(episode_id, None)
 
+    @asynccontextmanager
+    async def closing(self, episode_id: str) -> AsyncGenerator[str | None]:
+        """Free an episode's slot and yield the backend id to tear down, or ``None`` if that is already done.
+
+        Leaving the block normally confirms the teardown. If it raises, the next close gets the backend id
+        again. The slot stays free either way, so a teardown that keeps failing cannot use up the job's budget.
+
+        Raises:
+            BrokerRequestError: If this broker never created the episode.
+        """
+        async with self._lock:
+            closing = self._closing.get(episode_id)
+            if closing is None:
+                backend_id = self._backend_ids.pop(episode_id, None)
+                if backend_id is None:
+                    raise _unknown_episode(episode_id)
+                closing = self._closing[episode_id] = _Closing(backend_id)
+        async with closing.lock:
+            yield closing.backend_id
+            closing.backend_id = None
+
     async def resolve(self, episode_id: str) -> str:
         """Return the backend id for an episode this broker owns.
 
@@ -61,11 +102,7 @@ class EpisodeRegistry:
         async with self._lock:
             backend_id = self._backend_ids.get(episode_id)
         if backend_id is None:
-            raise BrokerRequestError(
-                BrokerErrorCode.EPISODE_NOT_FOUND,
-                f"unknown episode: {episode_id}",
-                status_code=404,
-            )
+            raise _unknown_episode(episode_id)
         return backend_id
 
     async def drain(self) -> list[str]:

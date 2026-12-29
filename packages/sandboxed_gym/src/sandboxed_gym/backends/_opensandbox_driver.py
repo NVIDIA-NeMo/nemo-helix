@@ -484,8 +484,17 @@ class OpenSandboxDriver:
             return SandboxStatus.UNKNOWN
 
     async def close(self, handle: SandboxHandle) -> None:
+        """Destroy the sandbox. One the server no longer has counts as closed, since nothing is left to stop."""
         self._workdirs.pop(handle.sandbox_id, None)
-        await self._sandbox(handle).destroy()
+        try:
+            await self._sandbox(handle).destroy()
+        except Exception as exc:
+            # The SDK resends a kill whose reply was lost, and the resend gets this. A 404 with any other code
+            # may come from a proxy and shows nothing about the sandbox.
+            code = getattr(getattr(exc, "error", None), "code", None)
+            if not isinstance(code, str) or not code.endswith("::SANDBOX_NOT_FOUND"):
+                raise
+            LOGGER.info("sandbox %s was already gone; nothing to close", handle.sandbox_id)
 
     async def destroy_sandboxes_matching(self, metadata: Mapping[str, str]) -> tuple[str, ...]:
         """Destroy every sandbox matching ``metadata``.

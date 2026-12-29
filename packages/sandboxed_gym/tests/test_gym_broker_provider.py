@@ -157,3 +157,29 @@ async def test_an_invalid_startup_path_is_refused_before_create(broker, monkeypa
     with pytest.raises(ValueError, match="absolute"):
         await gym.AsyncSandbox(provider()).start(gym.SandboxSpec(image="task:1", files={"repo/a": b""}))
     assert creates == []
+
+
+async def test_stop_is_confirmed_after_the_first_reply_is_lost(broker, monkeypatch):
+    from sandboxed_gym.runtime import broker_provider
+
+    provider, backend = broker
+    app = broker_provider._transport()
+    replies = []
+
+    class LoseFirstDelete(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            response = await app.handle_async_request(request)
+            if request.method == "DELETE":
+                replies.append(response.status_code)
+                if len(replies) == 1:
+                    raise httpx.ReadTimeout("reply lost", request=request)
+            return response
+
+    monkeypatch.setattr(broker_provider, "_transport", LoseFirstDelete)
+    owner = gym.AsyncSandbox(provider())
+    await owner.start(gym.SandboxSpec(image="task:1"))
+    with pytest.raises(httpx.ReadTimeout):
+        await owner.stop()
+    await owner.stop()
+    assert replies == [200, 200]
+    assert not await backend.list_backend_ids("pilot")
