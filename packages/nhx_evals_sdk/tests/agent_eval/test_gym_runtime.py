@@ -21,6 +21,7 @@ import re
 import signal
 import socket
 import sys
+import traceback
 from collections import Counter, deque
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager, suppress
@@ -2674,6 +2675,99 @@ def test_bound_head_rejects_ports_gym_does_not_own_and_names_only_ports(
     assert "token" not in str(excinfo.value)
 
 
+def test_socket_lookup_logs_the_message_the_e2e_test_requires(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # e2e/test_evaluator_plugin.py looks for this text, to show that inspection works in the job container.
+    _stub_listeners(monkeypatch, ("127.0.0.1", 14016))
+    with caplog.at_level(logging.INFO, logger=gym_process.__name__):
+        gym_process.bound_head(_bind_line("127.0.0.1:14016") + _READY, 1)
+    assert caplog.messages == ["Gym head found on port 14016 from its process's sockets."]
+
+
+@pytest.mark.parametrize(
+    ("text", "head"),
+    [
+        (_bind_line("s3cr3t:14016") + _bind_line("127.0.0.1:8123", prefix="(mcqa) ") + _READY, ("s3cr3t", 14016)),
+        (
+            _bind_line("localhost:11000") + _bind_line("localhost:14016") + _READY + _bind_line("localhost:9000"),
+            ("localhost", 14016),
+        ),
+        (_bind_line("0.0.0.0:14016") + _READY, ("127.0.0.1", 14016)),
+        (_bind_line("[::]:14016") + _READY, ("[::1]", 14016)),
+        (_bind_line("127.0.0.1:14016") + "(policy_model) line 34" + _READY, ("127.0.0.1", 14016)),
+    ],
+    ids=["clean", "moved-port", "ipv4-wildcard", "ipv6-wildcard", "garbled-ready-line"],
+)
+def test_blocked_lookup_falls_back_to_the_last_clean_address(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, text: str, head: tuple[str, int]
+) -> None:
+    _stub_listeners(monkeypatch, error=psutil.AccessDenied())
+    with caplog.at_level(logging.INFO, logger=gym_process.__name__):
+        assert gym_process.bound_head(text, 1) == head
+    # One warning, without the logged host, and not the message that says the lookup worked.
+    assert [(record.levelname, record.getMessage()) for record in caplog.records] == [
+        ("WARNING", "Cannot inspect Gym PID 1 (AccessDenied). Using port 14016 from its startup log.")
+    ]
+
+
+@pytest.mark.parametrize(
+    "bindings",
+    [
+        _bind_line("token=EXAMPLE:12345", prefix="(policy_model) line 34"),
+        _bind_line("127.0.0.1:8123", prefix="(mcqa) "),
+    ],
+    ids=["garbled-head-line", "component-only"],
+)
+def test_blocked_lookup_without_a_clean_address_says_what_to_allow(
+    monkeypatch: pytest.MonkeyPatch, bindings: str
+) -> None:
+    _stub_listeners(monkeypatch, error=psutil.AccessDenied())
+    with pytest.raises(RuntimeError, match=r"inspecting PID 1 failed \(AccessDenied\)\. Allow Helix") as excinfo:
+        gym_process.bound_head(bindings + _READY, 1)
+    assert "token" not in str(excinfo.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("host", "status", "message"),
+    [
+        ("token=EXAMPLE", 404, r"Gym head on port 12345 does not support GET /readyz \(HTTP 404\)"),
+        ("token=EXAMPLE", 503, r"Gym head on port 12345 did not report ready on /readyz"),
+        # HTTPX rejects these before it sends anything, and quotes the address in its own error.
+        ("[token=EXAMPLE]", 200, r"Gym announced an invalid head address on port 12345"),
+        ("name:token=EXAMPLE", 200, r"Gym announced an invalid head address on port 12345"),
+    ],
+    ids=["unsupported", "never-ready", "invalid-ipv6", "invalid-port"],
+)
+async def test_errors_after_a_blocked_lookup_never_show_the_logged_host(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    host: str,
+    status: int,
+    message: str,
+) -> None:
+    _stub_listeners(monkeypatch, error=psutil.AccessDenied())
+    transport = httpx.MockTransport(lambda request: httpx.Response(status))
+    monkeypatch.setattr(gym_process, "AsyncClient", lambda **kw: httpx.AsyncClient(transport=transport, **kw))
+    env_log = tmp_path / "gym_env.log"
+    env_log.write_text(_bind_line(f"{host}:12345") + _READY)
+    proc = await asyncio.create_subprocess_exec("sleep", "30")
+    try:
+        with pytest.raises((RuntimeError, TimeoutError), match=message) as excinfo:
+            await GymAgentTaskRunner(config=_config(startup_timeout_s=0.3))._wait_for_servers(
+                env_log, proc, asyncio.create_task(asyncio.sleep(0))
+            )
+    finally:
+        proc.kill()
+        await proc.wait()
+    assert "token" not in "".join(traceback.format_exception(excinfo.value))
+    warnings = [record.getMessage() for record in caplog.records if record.levelno >= logging.WARNING]
+    assert len(warnings) == 1
+    assert "token" not in warnings[0]
+
+
 # Stands in for `gym env start`. The head is a socket in this process; a component is one in a child, which
 # exits when this process does because its stdin closes.
 _FAKE_GYM = """
@@ -2862,7 +2956,8 @@ async def test_unidentified_head_fails_soon_and_within_the_startup_timeout(
 ) -> None:
     _stub_listeners(monkeypatch, error=error)
     env_log = tmp_path / "gym_env.log"
-    env_log.write_text(_bind_line("127.0.0.1:14016") + _READY)
+    # Garbled, because a blocked lookup falls back to a clean line.
+    env_log.write_text(_bind_line("127.0.0.1:14016", prefix="(policy_model) line 34") + _READY)
     proc = await asyncio.create_subprocess_exec("sleep", "30")
     loop = asyncio.get_running_loop()
     started = loop.time()

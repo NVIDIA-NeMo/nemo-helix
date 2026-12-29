@@ -471,7 +471,7 @@ class GymAgentTaskRunner:
             await asyncio.sleep(max(0, min(2, deadline - loop.time())))
         if head is not None:
             raise TimeoutError(
-                f"Gym head at {head[0]}:{head[1]} did not report ready on /readyz within "
+                f"Gym head on port {head[1]} did not report ready on /readyz within "
                 f"startup_timeout_s={cfg.startup_timeout_s}s. Check model endpoint reachability and {env_log}."
             )
         raise TimeoutError(self._startup_timeout_message(text, env_log))
