@@ -514,11 +514,16 @@ def login(
     if base_url is None and "base_url" in cli_context.overrides:
         global_base_url = str(cli_context.overrides["base_url"])
         context_label = f"'{selected_context}'" if selected_context else "the active context"
-        if not typer.confirm(
-            f"--base-url will rewrite the cluster URL of {context_label} to {global_base_url} "
-            "and save the new credentials there. Continue?",
-            default=False,
-        ):
+        try:
+            confirmed = typer.confirm(
+                f"--base-url will rewrite the cluster URL of {context_label} to {global_base_url} "
+                "and save the new credentials there. Continue?",
+                default=False,
+            )
+        except typer.Abort:
+            # Closed stdin (EOF) or Ctrl-C raises Abort instead of returning False.
+            confirmed = False
+        if not confirmed:
             raise AuthError(
                 "Login cancelled. To keep contexts separate, run "
                 f"'nemo auth login --context <name> --base-url {global_base_url}'."

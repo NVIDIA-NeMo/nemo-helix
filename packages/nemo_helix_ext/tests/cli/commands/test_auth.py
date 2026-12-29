@@ -1763,6 +1763,31 @@ def test_auth_login_global_base_url_declined_leaves_config_untouched(
     assert oauth_config_file.read_text() == before
 
 
+def test_auth_login_global_base_url_eof_shows_cancel_hint_and_leaves_config_untouched(
+    oauth_config_file: Path, monkeypatch: pytest.MonkeyPatch
+):
+    discover_calls: list[str] = []
+
+    def discover(base_url: str, **kwargs):
+        discover_calls.append(base_url)
+        return _discover_oidc_config(base_url, **kwargs)
+
+    monkeypatch.setattr("nemo_helix_ext.cli.commands.auth.discover_nhx_config", discover)
+    before = oauth_config_file.read_text()
+
+    result = runner.invoke(
+        app,
+        ["--base-url", "https://other.example.com", "auth", "login", "--username", "user", "--password", "secret"],
+        input="",
+    )
+
+    assert result.exit_code != 0
+    assert "Login cancelled" in result.output
+    assert "--context <name> --base-url https://other.example.com" in " ".join(result.output.split())
+    assert discover_calls == []
+    assert oauth_config_file.read_text() == before
+
+
 def test_auth_login_global_base_url_confirmed_persists_url_with_token(
     oauth_config_file: Path, monkeypatch: pytest.MonkeyPatch
 ):
