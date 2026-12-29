@@ -3,6 +3,7 @@
 
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import {
+  getGetEvaluationQueryKey,
   getListEvaluationsQueryKey,
   type ListEvaluationsQueryError,
   useListEvaluations,
@@ -16,6 +17,7 @@ import type {
   ListEvaluationsParams,
 } from '@nemo/sdk/generated/platform/schema';
 import { hashKey, keepPreviousData, useQueryClient } from '@tanstack/react-query';
+import { AxiosError } from 'axios';
 import { useCallback, useMemo, useRef, useState } from 'react';
 
 /** An API response plus the stable `id` the data view needs. */
@@ -60,8 +62,8 @@ export interface ExperimentEvaluations {
   rows: EvaluationRow[];
   /** Pins the row if unpinned, unpins it otherwise, then refetches both lists. */
   togglePin: (row: EvaluationRow) => void;
-  /** Removes the current group from the evaluation's `experiment_ids`, then refetches. No-ops when
-   * this is the evaluation's only group — every evaluation must belong to at least one. */
+  /** Hides the evaluation immediately while removing its membership in the current group.
+   * No-ops when this is its only group — every evaluation must belong to at least one. */
   removeFromGroup: (row: EvaluationRow) => void;
   /**
    * Row count that drives pagination: the unpinned total. Pinned rows ride atop every page and are
@@ -154,7 +156,7 @@ export function useExperimentEvaluations({
   const pinned = useMemo(() => toRows(pinnedResponse?.data), [pinnedResponse]);
   const unpinned = useMemo(() => toRows(unpinnedResponse?.data), [unpinnedResponse]);
 
-  // Synchronous guard so a row can't fire a second pin/unpin while one is already in flight; the
+  // Synchronous guard so a row can't fire another action while one is already in flight; the
   // name is cleared once the mutation settles.
   const pendingRef = useRef<Set<string>>(new Set());
   const [optimisticPins, setOptimisticPins] = useState(() => new Map<string, OptimisticPin>());
@@ -249,14 +251,46 @@ export function useExperimentEvaluations({
     ]
   );
 
+  const removalScope = hashKey([workspace, experimentId]);
+  const [pendingRemovals, setPendingRemovals] = useState(() => new Map<string, string>());
+  const clearRemoval = (name: string) => {
+    setPendingRemovals((current) => {
+      if (!current.has(name)) {
+        return current;
+      }
+      const next = new Map(current);
+      next.delete(name);
+      return next;
+    });
+  };
   const { mutate: patchEvaluation } = usePatchEvaluation({
     mutation: {
-      onSuccess: () => {
-        toast.success('Removed the evaluation from this experiment.');
-        return invalidateList();
+      onMutate: ({ name }) => {
+        setPendingRemovals((current) => new Map(current).set(name, removalScope));
+        return experimentId;
       },
-      onError: () => toast.error('Failed to remove the evaluation from this experiment.'),
+      onSuccess: (_data, { workspace, name }, sourceExperimentId) => {
+        toast.success('Removed the evaluation from this experiment.');
+        return Promise.all([
+          queryClient.invalidateQueries({
+            queryKey: getListEvaluationsQueryKey(workspace, {
+              filter: { experiment_id: sourceExperimentId },
+            }),
+          }),
+          queryClient.invalidateQueries({
+            queryKey: getGetEvaluationQueryKey(workspace, name),
+            exact: true,
+          }),
+        ]);
+      },
+      onError: (error, { name }) => {
+        clearRemoval(name);
+        const detail: unknown = error instanceof AxiosError ? error.response?.data?.detail : null;
+        const message = 'Failed to remove the evaluation from this experiment.';
+        toast.error(typeof detail === 'string' && detail ? `${message} ${detail}` : message);
+      },
       onSettled: (_data, _error, { name }) => {
+        clearRemoval(name);
         pendingRef.current.delete(name);
       },
     },
@@ -340,6 +374,13 @@ export function useExperimentEvaluations({
       ...movedToUnpinned.filter((row) => !unpinnedNames?.has(row.name)),
     ];
   }, [isUnpinnedPlaceholder, optimisticPins, pinned, pinnedScope, unpinned, unpinnedPage]);
+  const displayedRows = useMemo(
+    () =>
+      pendingRemovals.size
+        ? rows.filter((row) => pendingRemovals.get(row.name) !== removalScope)
+        : rows,
+    [pendingRemovals, removalScope, rows]
+  );
 
   // Pagination covers the unpinned set only — pinned rows are a fixed header repeated atop every
   // page, so counting them would inflate the page count and add trailing pages that show nothing
@@ -357,5 +398,14 @@ export function useExperimentEvaluations({
   // `keepPreviousData`'s in-flight 'success' doesn't bank an about-to-fail sort as the last good one.
   const isSuccess = isUnpinnedSuccess && !isUnpinnedPlaceholder;
 
-  return { rows, togglePin, removeFromGroup, totalCount, error, isLoading, isFetching, isSuccess };
+  return {
+    rows: displayedRows,
+    togglePin,
+    removeFromGroup,
+    totalCount,
+    error,
+    isLoading,
+    isFetching,
+    isSuccess,
+  };
 }
