@@ -9,11 +9,80 @@ import { XL_SELECTOR_TIMEOUT } from '@studio/tests/util/constants';
 import { menuFor } from '@studio/tests/util/menuFor';
 import { TestProviders } from '@studio/tests/util/TestProviders';
 import { render, screen, waitFor, within } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
+import userEvent, { type UserEvent } from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router';
 
 const workspace = 'default';
+
+const secretsUrl = `${PLATFORM_BASE_URL}/apis/secrets/v2/workspaces/${workspace}/secrets`;
+const firstSecret = 'openai-api-key';
+const secondSecret = 'anthropic-api-key';
+const remainingSecret = 'huggingface-token';
+const conflictDetail = 'This secret is still in use.';
+
+const deferDelete = (name: string) => {
+  let resolve!: (response: Response) => void;
+  const promise = new Promise<Response>((resolveResponse) => {
+    resolve = resolveResponse;
+  });
+  server.use(http.delete(`${secretsUrl}/${name}`, () => promise));
+  return resolve;
+};
+
+const conflict = () => HttpResponse.json({ detail: conflictDetail }, { status: 409 });
+
+const serveSecrets = (names: string[]) => {
+  server.use(
+    http.get(secretsUrl, () =>
+      HttpResponse.json({
+        data: names.map((name) => ({
+          name,
+          workspace,
+          description: name === remainingSecret ? 'Updated by the server' : undefined,
+        })),
+        pagination: {
+          page: 1,
+          page_size: 25,
+          current_page_size: names.length,
+          total_pages: 1,
+          total_results: names.length,
+        },
+      })
+    )
+  );
+};
+
+const openDeleteConfirmation = async (user: UserEvent, name: string) => {
+  const row = await screen.findByRole(
+    'row',
+    { name: new RegExp(name) },
+    { timeout: XL_SELECTOR_TIMEOUT }
+  );
+  const trigger = within(row).getByRole('button', { name: 'Open quick actions menu' });
+  await user.click(trigger);
+  await user.click(within(menuFor(trigger)).getByRole('menuitem', { name: 'Delete' }));
+  return screen.findByRole('dialog', { name: `Delete secret '${name}'?` });
+};
+
+const confirmPendingDelete = async (user: UserEvent, name: string, dialog?: HTMLElement) => {
+  const confirmation = dialog ?? (await openDeleteConfirmation(user, name));
+  await user.click(within(confirmation).getByRole('button', { name: 'Delete Secret' }));
+  await waitFor(() => {
+    expect(
+      confirmation,
+      'Confirmation should close before DELETE responds'
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(name),
+      'Selected secret should disappear before DELETE responds'
+    ).not.toBeInTheDocument();
+  });
+};
+
+const expectConflictToast = async () => {
+  expect(await screen.findByTestId('mock-toast-error')).toHaveTextContent(conflictDetail);
+};
 
 const renderComponent = (props?: { onCreate?: () => void }) => {
   return render(
@@ -43,6 +112,107 @@ describe('SecretsDataView', () => {
     expect(
       await screen.findByRole('heading', { name: "Delete secret 'openai-api-key'?" })
     ).toBeInTheDocument();
+  });
+
+  describe('Optimistic deletion', () => {
+    it('closes confirmation and hides only the selected secret before DELETE succeeds', async () => {
+      const user = userEvent.setup();
+      const respond = deferDelete(firstSecret);
+      const { unmount } = renderComponent();
+      try {
+        await confirmPendingDelete(user, firstSecret);
+        expect(screen.getByText(secondSecret)).toBeVisible();
+        expect(screen.getByText(remainingSecret)).toBeVisible();
+
+        serveSecrets([secondSecret, remainingSecret]);
+        respond(new HttpResponse(null, { status: 200 }));
+
+        expect(await screen.findByText('Updated by the server')).toBeVisible();
+        expect(screen.queryByText(firstSecret)).not.toBeInTheDocument();
+        expect(screen.getByText(secondSecret)).toBeVisible();
+        expect(screen.getByText(remainingSecret)).toBeVisible();
+      } finally {
+        unmount();
+        respond(new HttpResponse(null, { status: 200 }));
+      }
+    });
+
+    it('closes confirmation and hides only the selected secret before a 409 restores it', async () => {
+      const user = userEvent.setup();
+      const respond = deferDelete(firstSecret);
+      const { unmount } = renderComponent();
+      try {
+        await confirmPendingDelete(user, firstSecret);
+        expect(screen.getByText(secondSecret)).toBeVisible();
+        expect(screen.getByText(remainingSecret)).toBeVisible();
+
+        respond(conflict());
+
+        expect(await screen.findByText(firstSecret)).toBeVisible();
+        await expectConflictToast();
+        expect(
+          within(screen.getByTestId('mock-toast-container')).getAllByTestId(/^mock-toast-/)
+        ).toHaveLength(1);
+      } finally {
+        unmount();
+        respond(conflict());
+      }
+    });
+
+    it('hides a pending secret without letting its rejection close a newer confirmation', async () => {
+      const user = userEvent.setup();
+      const rejectFirst = deferDelete(firstSecret);
+      const respondToSecond = deferDelete(secondSecret);
+      const { unmount } = renderComponent();
+      try {
+        await confirmPendingDelete(user, firstSecret);
+        const secondDialog = await openDeleteConfirmation(user, secondSecret);
+
+        rejectFirst(conflict());
+
+        expect(await screen.findByText(firstSecret)).toBeInTheDocument();
+        await expectConflictToast();
+        expect(secondDialog).toBeVisible();
+        await confirmPendingDelete(user, secondSecret, secondDialog);
+
+        serveSecrets([firstSecret, remainingSecret]);
+        respondToSecond(new HttpResponse(null, { status: 200 }));
+
+        expect(await screen.findByText('Updated by the server')).toBeVisible();
+        expect(screen.queryByText(secondSecret)).not.toBeInTheDocument();
+      } finally {
+        unmount();
+        rejectFirst(conflict());
+        respondToSecond(new HttpResponse(null, { status: 200 }));
+      }
+    });
+
+    it('hides both pending secrets and does not restore a successful delete when the other fails', async () => {
+      const user = userEvent.setup();
+      const rejectFirst = deferDelete(firstSecret);
+      const respondToSecond = deferDelete(secondSecret);
+      const { unmount } = renderComponent();
+      try {
+        await confirmPendingDelete(user, firstSecret);
+        await confirmPendingDelete(user, secondSecret);
+
+        serveSecrets([firstSecret, remainingSecret]);
+        respondToSecond(new HttpResponse(null, { status: 200 }));
+        expect(await screen.findByText('Updated by the server')).toBeVisible();
+        expect(screen.queryByText(firstSecret)).not.toBeInTheDocument();
+
+        rejectFirst(conflict());
+
+        expect(await screen.findByText(firstSecret)).toBeVisible();
+        await expectConflictToast();
+        expect(screen.queryByText(secondSecret)).not.toBeInTheDocument();
+        expect(screen.getByText(remainingSecret)).toBeVisible();
+      } finally {
+        unmount();
+        rejectFirst(conflict());
+        respondToSecond(new HttpResponse(null, { status: 200 }));
+      }
+    });
   });
 
   describe('Data display', () => {
