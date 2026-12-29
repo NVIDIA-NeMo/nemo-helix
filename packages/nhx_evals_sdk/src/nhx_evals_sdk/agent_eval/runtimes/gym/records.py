@@ -54,7 +54,7 @@ def read_jsonl(path: str | Path, *, tolerant: bool = False) -> list[dict[str, An
                 continue
             try:
                 rows.append(json.loads(stripped))
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):  # json also refuses huge numbers and deep nesting
                 if not tolerant:
                     raise
                 logger.warning("Skipping malformed JSON at %s:%d", path, line_no)

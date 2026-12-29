@@ -676,6 +676,11 @@ def test_failures_sidecar_yields_failed_trials(tmp_path: Path) -> None:
             TrialError(type="ClientResponseError", message='{"status": 503}\n503'),
             id="structured-agent-error-kept",
         ),
+        pytest.param(
+            {"error": "x" * 10_000, "_ng_failure_message": "503"},
+            TrialError(type=UNKNOWN_ERROR_TYPE, message="x" * 8192 + "\n503"),
+            id="long-reason-cut",
+        ),
     ],
 )
 def test_a_failed_attempt_keeps_its_diagnostic_and_model_calls(
@@ -704,7 +709,7 @@ def test_a_failed_attempt_keeps_its_diagnostic_and_model_calls(
 
 
 async def _failed_trial_spans(
-    tmp_path: Path, record: dict[str, Any], calls: list[dict[str, Any]], *, cut_line: bytes = b""
+    tmp_path: Path, record: dict[str, Any], calls: list[dict[str, Any]], *, bad_line: bytes = b""
 ) -> list[Span] | None:
     """The spans in the trace of one failed attempt, or None when the trial claims no trace."""
     tasks = discover_gym_tasks(EXAMPLE)
@@ -717,7 +722,7 @@ async def _failed_trial_spans(
     captures.mkdir(parents=True)
     if calls:
         lines = "".join(json.dumps(call) + "\n" for call in calls)
-        (captures / "0-0.capture.jsonl").write_bytes(lines.encode() + cut_line)
+        (captures / "0-0.capture.jsonl").write_bytes(lines.encode() + bad_line)
 
     (trial,) = trials_from_rollouts(bundle, tasks, index_map, capture_dir=captures, run_id="default-run")
 
@@ -765,14 +770,25 @@ async def test_a_failed_attempt_s_trace_shows_the_model_calls_it_made(tmp_path: 
 
 
 @pytest.mark.asyncio
-async def test_a_capture_cut_off_inside_a_character_keeps_the_calls_before_the_cut(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "bad_line",
+    [
+        pytest.param('{"model_call_id": "c1", "request": "\u65e5'.encode()[:-1], id="cut-off-inside-a-character"),
+        pytest.param(b'{"model_call_id": "c1", "size": %b}' % (b"9" * 5000), id="a-number-json-refuses"),
+    ],
+)
+async def test_a_capture_line_that_does_not_parse_costs_only_that_call(tmp_path: Path, bad_line: bytes) -> None:
     whole = {"model_call_id": "c0", "status_code": 200, "response": {"usage": {"input_tokens": 5, "output_tokens": 2}}}
-    cut_line = '{"model_call_id": "c1", "request": "\u65e5'.encode()[:-1]
 
-    spans = await _failed_trial_spans(tmp_path, {}, [whole], cut_line=cut_line)
+    spans = await _failed_trial_spans(tmp_path, {}, [whole], bad_line=bad_line)
 
     assert spans is not None
     assert len(spans) == 2  # the attempt and its one whole call
+
+
+@pytest.mark.asyncio
+async def test_a_call_no_trace_can_hold_does_not_cost_the_trial(tmp_path: Path) -> None:
+    assert await _failed_trial_spans(tmp_path, {}, [{"latency_ttft_ms": 10**400}]) is None
 
 
 @pytest.mark.asyncio

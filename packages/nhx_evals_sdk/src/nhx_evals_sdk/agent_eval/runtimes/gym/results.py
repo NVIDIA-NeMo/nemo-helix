@@ -112,6 +112,9 @@ _NG_FAILURE_PREFIX = "_ng_failure_"
 #: What the server answered a failed ``/run`` with. A NeMo Gym server answers 500 with its handler's
 #: exception, so this holds the cause that the transport message only gives the status of.
 _NG_FAILURE_RESPONSE_BODY = "_ng_failure_response_body"
+#: Cap on each reason in ``TrialError.message``. The message goes onto the trace's root span, and Intake takes
+#: no span over its request limit. ``metadata["gym_failure_record"]`` keeps the full text.
+_MAX_FAILURE_REASON_CHARS = 8192
 
 
 def _first_text(record: Mapping[str, Any], keys: Sequence[str]) -> str | None:
@@ -152,8 +155,8 @@ def _failure_message(record: Mapping[str, Any]) -> str | None:
     parts: list[str] = []
     for key in (*_FAILURE_MESSAGE_KEYS, _NG_FAILURE_RESPONSE_BODY):
         text = _diagnostic_text(record.get(key), reply=key == _NG_FAILURE_RESPONSE_BODY)
-        if text is not None and text not in parts:
-            parts.append(text)
+        if text is not None and (reason := text[:_MAX_FAILURE_REASON_CHARS]) not in parts:
+            parts.append(reason)
     return "\n".join(parts) or None
 
 
@@ -496,7 +499,7 @@ def _rollout_resource_spans(
         return rollout_to_resource_spans(
             record, run_id=run_id, rollout_id=trial_id, task_id=task_id, model_calls=model_calls
         )
-    except (TypeError, ValueError) as error:
+    except (TypeError, ValueError, OverflowError, RecursionError) as error:
         # A trace is a second view of a result Gym already reported; losing it must not lose the
         # trial, whose reward and output stand on their own.
         logger.warning("Could not build an OTLP trace for trial %s: %s", trial_id, error)
