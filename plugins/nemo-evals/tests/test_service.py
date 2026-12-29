@@ -200,6 +200,22 @@ async def test_flat_agent_target_is_readable_but_cannot_be_submitted(
     assert calls == [("caller", "GET", f"{_JOBS}/agent")]
 
 
+@pytest.mark.parametrize("leftover", [{"model": None}, {"agent": None}, {"model": {"name": "SENTINEL"}}])
+async def test_partly_migrated_target_without_a_kind_gets_one_error_without_its_config(
+    job_api: httpx.AsyncClient, calls, leftover: dict
+) -> None:
+    target = {"source": {"config": {"harness": {"adapter_id": "SENTINEL"}}}, **leftover}
+
+    response = await job_api.post(
+        f"{_EVALS}/agent-evaluate/jobs", json={"spec": {"tasks": "team/suite", "target": target}}
+    )
+
+    assert response.status_code == 422, response.text
+    assert [error["loc"][-2:] for error in response.json()["detail"]] == [["target", "source"]]
+    assert "SENTINEL" not in response.text
+    assert calls == []
+
+
 async def test_reconnect_rejects_the_other_collection_before_rendering_its_spec(job_api: httpx.AsyncClient) -> None:
     client = AsyncEvaluatorClient(base_url="http://testserver", workspace="team", http_client=job_api)
     async_evaluator = AsyncEvaluator(client)

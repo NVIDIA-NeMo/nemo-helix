@@ -601,6 +601,11 @@ completed
   Before resubmitting a saved target, move `agent_name` to `source.name` or `agent_import_path` to
   `source.import_path`. If both were set, keep the import path to run the same agent. Move
   `agent_model_name` to `source.model.name` for a built-in agent or `source.model_name` for an imported agent.
+  If the target set only `agent_model_name`, it ran `oracle`, so name that agent too:
+
+  ```json
+  {"kind": "harbor", "source": {"name": "oracle", "model": {"name": "my-model"}}}
+  ```
 
   <Note>
   Starting in 0.10, a built-in agent names its model as `model: {"name": ...}` (or a gateway model,

@@ -112,7 +112,8 @@ _FLAT_RUNNER_FIELDS = {
 }
 
 
-def _reject_flat_runner_fields(target: Any, *, default_kind: str | None = None) -> Any:
+def reject_flat_runner_fields(target: Any, *, default_kind: str | None = None) -> Any:
+    """Refuse a target that selects its agent with pre-0.8 fields; return any other target unchanged."""
     if not isinstance(target, dict):
         return target
     kind = target.get("kind", default_kind)
@@ -120,9 +121,11 @@ def _reject_flat_runner_fields(target: Any, *, default_kind: str | None = None) 
         # Each target defaults its kind. Without it, agent and model objects can be valid
         # endpoint targets, while the old Gym component and Fabric model slug are strings.
         fields = set.union(*_FLAT_RUNNER_FIELDS.values()).intersection(target)
-        for name in ("agent", "model"):
-            if not isinstance(target.get(name), str):
-                fields.discard(name)
+        # No endpoint target takes a source, so beside one they are always leftovers.
+        if "source" not in target:
+            for name in ("agent", "model"):
+                if not isinstance(target.get(name), str):
+                    fields.discard(name)
     elif isinstance(kind, str) and kind in _FLAT_RUNNER_FIELDS:
         fields = _FLAT_RUNNER_FIELDS[kind].intersection(target)
     else:
@@ -549,7 +552,7 @@ class HarborRunnerTarget(_EvalTarget):
     @classmethod
     def _check_source(cls, data: Any) -> Any:
         # Unlike Fabric and Gym, Harbor defaults to oracle, so a missing source alone is valid.
-        return _reject_flat_runner_fields(data, default_kind="harbor")
+        return reject_flat_runner_fields(data, default_kind="harbor")
 
     @model_validator(mode="after")
     def _agent_kwargs_carry_no_credentials(self) -> Self:
@@ -1215,7 +1218,7 @@ class AgentEvalInputSpec(_AgentEvalSpecCommon):
     """
 
     # Give a single migration hint before the target union reports errors from every alternative.
-    _check_source = field_validator("target", mode="before")(_reject_flat_runner_fields)
+    _check_source = field_validator("target", mode="before")(reject_flat_runner_fields)
 
     tasks: (
         TasksetRef

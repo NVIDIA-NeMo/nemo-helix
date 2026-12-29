@@ -37,7 +37,12 @@ from nemo_evals.api.taskset_run_schemas import TasksetRunInput, TasksetRunStatus
 from nemo_evals.harbor.remote.profile import SandboxSelection
 from nemo_evals.image_builds.models import TERMINAL_BUILD_STATUSES, ImageBuild
 from nemo_evals.jobs.agent_evaluate import DEFAULT_RESULT_NAME, SUMMARY_FILE_NAME
-from nemo_evals.jobs.agent_spec import AgentEvalInputSpec, HarborBuiltinAgentSource, HarborRunnerTarget
+from nemo_evals.jobs.agent_spec import (
+    AgentEvalInputSpec,
+    HarborBuiltinAgentSource,
+    HarborRunnerTarget,
+    reject_flat_runner_fields,
+)
 from nemo_evals.jobs.publication import PublicationOutcome
 from nemo_evals.sandbox_profiles_cli import add_sandbox_profiles_commands
 from nemo_evals.sdk.resources import Evaluator
@@ -708,6 +713,9 @@ def add_runs_commands(app: typer.Typer, client_factory: Callable[[], NemoClient]
                 return
             evaluator = Evaluator.from_client(client)
             spec = _load_spec(spec_file) if spec_file is not None else None
+            if spec is not None:
+                # The full validation needs the published tasks; an old target must fail before anything is published.
+                reject_flat_runner_fields((spec.get("spec") or {}).get("target"))
             if stored_ref is not None and tasks is None:
                 refs, taskset_ref = taskset_members(evaluator, stored_ref), stored_ref
             elif from_stored:
