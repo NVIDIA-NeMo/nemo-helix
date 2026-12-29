@@ -29,8 +29,8 @@ _STATUS_MAP = {
     "cancelled": TaskStatusEnum.CANCELED,
 }
 
-# Same shape the telemetry schema accepts for Safe Synthesizer model IDs.
-_PUBLIC_MODEL_ID = re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]{0,63}/)?[A-Za-z0-9][A-Za-z0-9._-]{0,126}")
+# A ``publisher/repository`` ID, in the shape the telemetry schema accepts for Safe Synthesizer model IDs.
+_PUBLIC_MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._-]{0,126}")
 # Hugging Face organizations that publish base models. A repo name is sent only under one of these,
 # so a private or made-up name is never reported. Add a publisher here to have its models named.
 _PUBLIC_MODEL_PUBLISHERS = frozenset(

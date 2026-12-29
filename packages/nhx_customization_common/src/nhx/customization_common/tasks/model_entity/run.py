@@ -711,13 +711,15 @@ def run(
         )
         logger.info(f"NeMo Helix service URL: {client.base_url}")
 
+        # Resolve before the entity is written: a same-name update replaces the base model's fileset.
+        telemetry_model = runner.telemetry_model(config)
         result, deploy_target = runner.create_model_entity(config)
         logger.info(f"Model entity creation complete: {result}")
 
         runner.launch_model(config, deploy_target)
         progress_reporter.update_progress(
             status=HelixJobStatus.COMPLETED,
-            status_details={"phase": ModelEntityPhase.COMPLETED, "model": runner.telemetry_model(config)},
+            status_details={"phase": ModelEntityPhase.COMPLETED, "model": telemetry_model},
         )
         return 0
 
