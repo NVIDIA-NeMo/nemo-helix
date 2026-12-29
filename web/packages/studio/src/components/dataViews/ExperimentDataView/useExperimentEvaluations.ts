@@ -3,11 +3,12 @@
 
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import {
+  getEvaluation,
   getGetEvaluationQueryKey,
   getListEvaluationsQueryKey,
   type ListEvaluationsQueryError,
+  patchEvaluation,
   useListEvaluations,
-  usePatchEvaluation,
   usePinEvaluation,
   useUnpinEvaluation,
 } from '@nemo/sdk/generated/platform/evaluations';
@@ -21,6 +22,7 @@ import {
   hashKey,
   keepPreviousData,
   type QueryClient,
+  useMutation,
   useMutationState,
   useQueryClient,
 } from '@tanstack/react-query';
@@ -310,56 +312,74 @@ export function useExperimentEvaluations({
       name: removalName(mutation.state.variables),
     }),
   });
-  const { mutate: patchEvaluation } = usePatchEvaluation({
-    mutation: {
-      mutationKey: [REMOVAL_MUTATION_KEY, workspace],
-      onMutate: () => experimentId,
-      onSuccess: ({ experiment_ids }, { workspace, name }, sourceExperimentId) => {
-        toast.success('Removed the evaluation from this experiment.');
-        const remainingLists = experiment_ids.map((experiment_id) => ({
-          queryKey: getListEvaluationsQueryKey(workspace, { filter: { experiment_id } }),
-        }));
-        // Apply just the removal: another board may already have fetched newer memberships.
-        for (const list of remainingLists) {
-          queryClient.setQueriesData<EvaluationResponsesPage>(list, (page) => {
-            const index = page?.data.findIndex((row) => row.name === name) ?? -1;
-            if (!page || index < 0) {
-              return page;
-            }
-            const row = page.data[index];
-            if (!row.experiment_ids.includes(sourceExperimentId)) {
-              return page;
-            }
-            return {
-              ...page,
-              data: page.data.toSpliced(index, 1, {
-                ...row,
-                experiment_ids: row.experiment_ids.filter((id) => id !== sourceExperimentId),
-              }),
-            };
-          });
-        }
-        return Promise.all([
-          queryClient.invalidateQueries({
-            queryKey: getListEvaluationsQueryKey(workspace, {
-              filter: { experiment_id: sourceExperimentId },
+  const { mutate: removeMembership } = useMutation({
+    mutationKey: [REMOVAL_MUTATION_KEY, workspace],
+    mutationFn: async ({
+      workspace,
+      name,
+      sourceExperimentId,
+    }: {
+      workspace: string;
+      name: string;
+      sourceExperimentId: string;
+    }) => {
+      const evaluation = await getEvaluation(workspace, name);
+      if (!evaluation.experiment_ids.includes(sourceExperimentId)) {
+        return evaluation;
+      }
+      const experiment_ids = evaluation.experiment_ids.filter((id) => id !== sourceExperimentId);
+      if (!experiment_ids.length) {
+        throw new Error(LAST_EXPERIMENT_REASON);
+      }
+      return patchEvaluation(workspace, name, { experiment_ids });
+    },
+    onMutate: ({ sourceExperimentId }) => sourceExperimentId,
+    onSuccess: ({ experiment_ids }, { workspace, name, sourceExperimentId }) => {
+      toast.success('Removed the evaluation from this experiment.');
+      const remainingLists = experiment_ids.map((experiment_id) => ({
+        queryKey: getListEvaluationsQueryKey(workspace, { filter: { experiment_id } }),
+      }));
+      // Apply just the removal: another board may already have fetched newer memberships.
+      for (const list of remainingLists) {
+        queryClient.setQueriesData<EvaluationResponsesPage>(list, (page) => {
+          const index = page?.data.findIndex((row) => row.name === name) ?? -1;
+          if (!page || index < 0) {
+            return page;
+          }
+          const row = page.data[index];
+          if (!row.experiment_ids.includes(sourceExperimentId)) {
+            return page;
+          }
+          return {
+            ...page,
+            data: page.data.toSpliced(index, 1, {
+              ...row,
+              experiment_ids: row.experiment_ids.filter((id) => id !== sourceExperimentId),
             }),
+          };
+        });
+      }
+      return Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: getListEvaluationsQueryKey(workspace, {
+            filter: { experiment_id: sourceExperimentId },
           }),
-          ...remainingLists.map((list) => queryClient.invalidateQueries(list)),
-          queryClient.invalidateQueries({
-            queryKey: getGetEvaluationQueryKey(workspace, name),
-            exact: true,
-          }),
-        ]);
-      },
-      onError: (error) => {
-        const detail: unknown = error instanceof AxiosError ? error.response?.data?.detail : null;
-        const message = 'Failed to remove the evaluation from this experiment.';
-        toast.error(typeof detail === 'string' && detail ? `${message} ${detail}` : message);
-      },
-      onSettled: (_data, _error, { workspace, name }) => {
-        evaluationMembershipWrites.release(queryClient, workspace, name);
-      },
+        }),
+        ...remainingLists.map((list) => queryClient.invalidateQueries(list)),
+        queryClient.invalidateQueries({
+          queryKey: getGetEvaluationQueryKey(workspace, name),
+          exact: true,
+        }),
+      ]);
+    },
+    onError: (error) => {
+      const detail: unknown =
+        error instanceof AxiosError ? error.response?.data?.detail : error.message;
+      const message = 'Failed to remove the evaluation from this experiment.';
+      toast.error(typeof detail === 'string' && detail ? `${message} ${detail}` : message);
+    },
+    onSettled: (_data, _error, { workspace, name }) => {
+      evaluationMembershipWrites.release(queryClient, workspace, name);
     },
   });
 
@@ -374,13 +394,9 @@ export function useExperimentEvaluations({
       ) {
         return;
       }
-      patchEvaluation({
-        workspace,
-        name,
-        data: { experiment_ids: row.experiment_ids.filter((id) => id !== experimentId) },
-      });
+      removeMembership({ workspace, name, sourceExperimentId: experimentId });
     },
-    [workspace, experimentId, patchEvaluation, queryClient]
+    [workspace, experimentId, removeMembership, queryClient]
   );
 
   const rows = useMemo<EvaluationRow[]>(() => {

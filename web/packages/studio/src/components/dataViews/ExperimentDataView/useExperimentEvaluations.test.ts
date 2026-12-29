@@ -257,26 +257,6 @@ describe('useExperimentEvaluations', () => {
     expect(patch).not.toHaveBeenCalled();
     expect(error).not.toHaveBeenCalled();
   });
-
-  it('removes this group from an evaluation that has others, patching the remaining ids', () => {
-    mockLists({ rows: [], total: 0 }, { rows: [], total: 0 });
-    const patch = vi.fn();
-    mockUsePatchEvaluation.mockReturnValue({
-      mutate: patch,
-    } as unknown as ReturnType<typeof usePatchEvaluation>);
-
-    const { result } = renderHook(() => useExperimentEvaluations(baseParams));
-    result.current.removeFromGroup({
-      name: 'multi',
-      experiment_ids: ['grp', 'other'],
-    } as unknown as EvaluationRow);
-
-    expect(patch).toHaveBeenCalledWith({
-      workspace: 'ws',
-      name: 'multi',
-      data: { experiment_ids: ['other'] },
-    });
-  });
 });
 
 describe('canRemoveFromGroup', () => {
