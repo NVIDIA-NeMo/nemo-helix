@@ -14,6 +14,7 @@ import type {
   ExperimentResponse,
   ExperimentResponsesPage,
   ExperimentUpdateRequest,
+  ListExperimentsParams,
 } from '@nemo/sdk/generated/platform/schema';
 import { FormField, Stack, TextInput } from '@nvidia/foundations-react-core';
 import { trendVisibilityStorageKey } from '@studio/components/charts/ExperimentTrendChart/visibility';
@@ -70,6 +71,20 @@ function planSettingsEdit(
     return restored;
   };
   return { next, restore };
+}
+
+function leavesFilteredPage(
+  filter: ListExperimentsParams['filter'],
+  previous: ExperimentResponse,
+  next: ExperimentResponse
+) {
+  return (['type', 'is_favorite', 'show_evaluations_over_time'] as const).some((key) => {
+    const value = filter?.[key];
+    if (typeof value === 'boolean') {
+      return (previous[key] ?? false) !== (next[key] ?? false) && (next[key] ?? false) !== value;
+    }
+    return typeof value === 'string' && previous[key] !== next[key] && next[key] !== value;
+  });
 }
 
 export interface ExperimentEditModalProps extends Pick<FormModalProps, 'open' | 'onClose'> {
@@ -144,25 +159,37 @@ const ExperimentEditForm: FC<Omit<ExperimentEditModalProps, 'open'>> = ({
           }
           const index = page.data.findIndex(matches);
           const row = page.data[index];
-          const change = row && planSettingsEdit(row, data);
+          if (!row) {
+            continue;
+          }
+          const change = planSettingsEdit(row, data);
           if (!change) {
             continue;
           }
+          const params = queryKey[1] as ListExperimentsParams | undefined;
+          const evicted = leavesFilteredPage(params?.filter, row, change.next);
           queryClient.setQueryData(queryKey, {
             ...page,
-            data: page.data.toSpliced(index, 1, change.next),
+            data: evicted
+              ? page.data.toSpliced(index, 1)
+              : page.data.toSpliced(index, 1, change.next),
           });
           undo.push(() => {
             queryClient.setQueryData<ExperimentResponsesPage>(queryKey, (current) => {
-              const index = current?.data.findIndex(matches) ?? -1;
-              const row = current?.data[index];
-              if (!current || !row) {
+              if (!current) {
                 return current;
               }
-              const restored = change.restore(row);
-              return restored === row
+              const currentIndex = current.data.findIndex(matches);
+              const currentRow = current.data[currentIndex];
+              if (!currentRow) {
+                return evicted
+                  ? { ...current, data: current.data.toSpliced(index, 0, row) }
+                  : current;
+              }
+              const restored = change.restore(currentRow);
+              return restored === currentRow
                 ? current
-                : { ...current, data: current.data.toSpliced(index, 1, restored) };
+                : { ...current, data: current.data.toSpliced(currentIndex, 1, restored) };
             });
           });
         }
