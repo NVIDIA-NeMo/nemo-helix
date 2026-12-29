@@ -304,6 +304,7 @@ describe('DatasetCreateModal', () => {
         expect(await screen.findByRole('dialog', { name: 'Edit Dataset' })).toBeVisible();
 
         await act(async () => refetch.release());
+        await waitFor(() => expect(queryClient.isMutating()).toBe(0));
         expect(await screen.findByTestId('mock-toast-success')).toHaveTextContent(
           'Dataset updated successfully'
         );
