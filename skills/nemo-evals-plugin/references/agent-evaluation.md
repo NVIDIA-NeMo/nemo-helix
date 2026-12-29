@@ -491,8 +491,8 @@ model as `model=HarborModelName(name=...)`, or as `model=HarborGatewayModel(ref=
 Inference Gateway serves; an imported agent takes `model_name`. Both also take
 `mcp_servers=[{"name": ..., "transport": ..., "url": ...}]` for the run, with no agent to register;
 these MCP servers carry no secrets. They add to the servers a task declares, and one named like a
-task's replaces it. An imported agent must declare `AgentCapabilities(mcp_servers=True)`, or its trials
-fail. A built-in agent also takes `skills=[...]`. Each skill is `{"skill": "workspace/name"}`, a
+task's replaces it. An imported agent given any must declare `AgentCapabilities(mcp_servers=True)`, or
+its trials fail. A built-in agent also takes `skills=[...]`. Each skill is `{"skill": "workspace/name"}`, a
 Skill registered with `nemo agents skills create <name> --fileset <fileset> --path <folder>`, where the
 folder holds a `SKILL.md`; its files are copied at submit. Pass the agent's constructor arguments as
 `agent_kwargs` (a JSON mapping, Harbor's `--ak key=value`). Do not put secrets

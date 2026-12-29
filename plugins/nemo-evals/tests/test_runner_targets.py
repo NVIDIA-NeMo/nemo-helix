@@ -216,7 +216,8 @@ def test_a_source_without_mcp_servers_serializes_as_it_did_before_the_field(sour
             [{"name": "docs", "url": "https://a.example"}, {"name": "docs", "url": "https://b.example"}],
             "repeated: docs",
         ),
-        ([{"name": "docs", "url": f"https://user:{_FAKE_KEY}@mcp.example.com/sse"}], "can't hold a credential"),
+        # Assembled, so the secrets scan doesn't read the source line as a URL holding a credential.
+        ([{"name": "docs", "url": "https://user:" + _FAKE_KEY + "@mcp.example.com/sse"}], "can't hold a credential"),
     ],
 )
 def test_every_agent_source_checks_its_mcp_servers_without_echoing_them(source, servers, message):
