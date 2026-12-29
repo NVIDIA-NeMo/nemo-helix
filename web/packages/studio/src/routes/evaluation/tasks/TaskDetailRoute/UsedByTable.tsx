@@ -19,7 +19,7 @@ import type { ComponentProps, FC } from 'react';
 /** Tasksets in the task's workspace that have it as a member, with the revision each pins. */
 export const UsedByTable: FC<{ task: Task }> = ({ task }) => {
   const rowLinks = useRowLinks((taskset: TaskUsageRow) =>
-    getTasksetDetailRoute(taskset.workspace, taskset.name, { task: taskset.memberRef })
+    getTasksetDetailRoute(taskset.workspace, taskset.name)
   );
   const dataViewState = useStudioDataViewState({ defaultSort: [] });
   const { rows, totalCount, isFetching, error } = useTaskUsage(task, {

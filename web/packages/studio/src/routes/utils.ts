@@ -41,7 +41,7 @@ import {
 import { FilesetDetailTab } from '@studio/routes/FilesetDetailRoute/constants';
 import type { GuardrailChecksSubTab } from '@studio/routes/guardrails/GuardrailChecksTab/constants';
 import { ModelDetailTab } from '@studio/routes/ModelDetailRoute/constants';
-import { createSearchParams, generatePath, type RouteObject } from 'react-router';
+import { generatePath, type RouteObject } from 'react-router';
 
 const gateRoutes = (enabled: boolean, routes: RouteObject | RouteObject[]) => {
   if (!enabled) {
@@ -503,22 +503,15 @@ export const getTaskDetailRoute = (workspace: string, taskName: string, tab?: Ta
 export const getTasksetsRoute = (workspace: string) =>
   generatePath(ROUTES.workspace.tasksets, { workspace });
 
-/** A taskset's page at a tab (a tab other than the first gets its own path segment),
- *  optionally with one member task's drawer open. */
+/** A taskset's page at a tab (a tab other than the first gets its own path segment). */
 export const getTasksetDetailRoute = (
   workspace: string,
   tasksetName: string,
-  options?: { task?: string; tab?: TasksetDetailTab }
-) => {
-  const tab = options?.tab;
-  const base =
-    tab && tab !== TASKSET_DETAIL_TABS[0].value
-      ? generatePath(ROUTES.workspace.tasksetDetailTab, { workspace, tasksetName, tasksetTab: tab })
-      : generatePath(ROUTES.workspace.tasksetDetail, { workspace, tasksetName });
-  return options?.task
-    ? `${base}?${createSearchParams({ [QUERY_PARAMETERS.task]: options.task })}`
-    : base;
-};
+  tab?: TasksetDetailTab
+) =>
+  tab && tab !== TASKSET_DETAIL_TABS[0].value
+    ? generatePath(ROUTES.workspace.tasksetDetailTab, { workspace, tasksetName, tasksetTab: tab })
+    : generatePath(ROUTES.workspace.tasksetDetail, { workspace, tasksetName });
 
 export const getSecretsRoute = (workspace: string) => {
   return generatePath(ROUTES.workspace.secrets, { workspace });
