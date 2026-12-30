@@ -22,7 +22,7 @@ interface AgentSummaryPanelProps {
 export const AgentSummaryPanel: FC<AgentSummaryPanelProps> = ({ workspace, agent, modelNames }) => {
   const modelRoutes = useAgentModelRoutes(workspace, modelNames);
   return (
-    <DetailPanel title="Details">
+    <DetailPanel key={`${workspace}/${agent?.name}`} title="Details">
       <Stack gap="3">
         {agent?.config_format && (
           <KVPair label="Type" value={agent.config_format} size="narrow" orientation="horizontal" />
@@ -73,10 +73,11 @@ export const AgentSummaryPanel: FC<AgentSummaryPanelProps> = ({ workspace, agent
                 label="description"
                 value={agent.description ?? ''}
                 toRequest={(description) => ({ description })}
-                renderEditor={(description, setDescription) => (
+                renderEditor={(description, setDescription, disabled) => (
                   <TextArea
                     value={description}
                     onValueChange={setDescription}
+                    disabled={disabled}
                     rows={4}
                     attributes={{ TextAreaElement: { 'aria-label': 'Description' } }}
                   />

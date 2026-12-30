@@ -21,7 +21,7 @@ interface EditableValueProps {
   value: string;
   children: ReactNode;
   toRequest: (draft: string) => UpdateAgentRequest;
-  renderEditor: (draft: string, setDraft: (draft: string) => void) => ReactNode;
+  renderEditor: (draft: string, setDraft: (draft: string) => void, disabled: boolean) => ReactNode;
 }
 
 export const EditableValue: FC<EditableValueProps> = ({
@@ -67,7 +67,7 @@ export const EditableValue: FC<EditableValueProps> = ({
 
   return (
     <Stack gap="density-sm" className="min-w-0">
-      {renderEditor(draft, setDraft)}
+      {renderEditor(draft, setDraft, isPending)}
       <Flex gap="density-xs" justify="end">
         <Button kind="tertiary" size="small" disabled={isPending} onClick={() => setDraft(null)}>
           Cancel

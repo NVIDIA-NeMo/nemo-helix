@@ -6,6 +6,7 @@ import { useModelsListProviders } from '@nemo/sdk/generated/platform/model-provi
 import { AgentSummaryPanel } from '@studio/routes/agents/AgentDetailRoute/overview/AgentSummaryPanel';
 import { render, screen, waitFor } from '@studio/tests/util/render';
 import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 
 const updateAgent = vi.hoisted(() => vi.fn());
 
@@ -179,6 +180,46 @@ describe('AgentSummaryPanel', () => {
       await waitFor(() => expect(updateAgent).toHaveBeenCalled());
       await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
       expect(screen.getByRole('textbox', { name: 'Description' })).toHaveValue('Old description!');
+    });
+
+    it('locks the draft while saving', async () => {
+      updateAgent.mockReturnValue(new Promise(() => {}));
+      const user = userEvent.setup();
+      render(<AgentSummaryPanel workspace="ws" agent={agent} modelNames={['gpt-4o']} />);
+
+      await user.click(screen.getByRole('button', { name: 'Edit description' }));
+      const input = screen.getByRole('textbox', { name: 'Description' });
+      await user.type(input, '!');
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+
+      await waitFor(() => expect(input).toBeDisabled());
+    });
+
+    it('drops the draft when switching to another agent', async () => {
+      const user = userEvent.setup();
+      const Switcher = () => {
+        const [current, setCurrent] = useState(agent);
+        return (
+          <>
+            <button
+              onClick={() =>
+                setCurrent({ ...agent, name: 'other', description: 'Other description' })
+              }
+            >
+              Switch agent
+            </button>
+            <AgentSummaryPanel workspace="ws" agent={current} modelNames={['gpt-4o']} />
+          </>
+        );
+      };
+      render(<Switcher />);
+
+      await user.click(screen.getByRole('button', { name: 'Edit description' }));
+      await user.type(screen.getByRole('textbox', { name: 'Description' }), '!');
+      await user.click(screen.getByRole('button', { name: 'Switch agent' }));
+
+      expect(screen.queryByRole('textbox', { name: 'Description' })).not.toBeInTheDocument();
+      expect(screen.getByText('Other description')).toBeInTheDocument();
     });
   });
 });
