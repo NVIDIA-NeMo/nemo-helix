@@ -7,6 +7,7 @@ import { Button, PageHeader, Stack, Text } from '@nvidia/foundations-react-core'
 import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { CREATE_SHORTCUT } from '@studio/components/CommandPalette/shortcuts';
 import { AgentsTable, type AgentTableRow } from '@studio/components/dataViews/AgentsDataView';
+import { ROUTES } from '@studio/constants/routes';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import {
   usePluginInstalled,
@@ -20,9 +21,9 @@ import { NewAgentModal } from '@studio/routes/agents/AgentsListRoute/NewAgentMod
 import { isNewAgentTab } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/const';
 import type { NewAgentTab } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/type';
 import { QUERY_PARAMETERS } from '@studio/routes/constants';
-import { getAgentDetailRoute, getAgentsListRoute, getNewAgentRoute } from '@studio/routes/utils';
+import { getAgentDetailRoute, getAgentsListRoute } from '@studio/routes/utils';
 import { type FC, useState } from 'react';
-import { Navigate, useNavigate, useSearchParams } from 'react-router';
+import { generatePath, Navigate, useNavigate, useSearchParams } from 'react-router';
 
 interface AgentsListRouteProps {
   isNew?: boolean;
@@ -73,7 +74,18 @@ export const AgentsListRoute: FC<AgentsListRouteProps> = ({ isNew = false }) => 
   const agentHref = (agent: AgentTableRow) => getAgentDetailRoute(workspace, agent.name);
 
   if (!isNew && isNewAgentTab(legacyMethod)) {
-    return <Navigate to={getNewAgentRoute(workspace, legacyMethod)} replace />;
+    const params = new URLSearchParams(searchParams);
+    params.delete(QUERY_PARAMETERS.register);
+    params.set(QUERY_PARAMETERS.method, legacyMethod);
+    return (
+      <Navigate
+        to={{
+          pathname: generatePath(ROUTES.workspace.agentsNew, { workspace }),
+          search: params.toString(),
+        }}
+        replace
+      />
+    );
   }
 
   if (!pluginsLoaded && !pluginsError) {

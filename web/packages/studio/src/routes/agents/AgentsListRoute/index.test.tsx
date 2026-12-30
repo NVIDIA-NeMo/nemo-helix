@@ -83,9 +83,12 @@ describe('AgentsListRoute register deep link', () => {
     ).toBeInTheDocument();
   });
 
-  it('keeps other search params when it closes', async () => {
+  it.each([
+    ['a new link', `${getNewAgentRoute(workspace, 'git')}&view=grid`],
+    ['an old ?register= link', `${getAgentsListRoute(workspace)}?register=git&view=grid`],
+  ])('keeps other search params when it closes after %s', async (_, url) => {
     const user = userEvent.setup();
-    renderAgentsList(`${getNewAgentRoute(workspace, 'git')}&view=grid`);
+    renderAgentsList(url);
 
     const dialog = await screen.findByRole('dialog', { name: /Register an agent/ });
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
