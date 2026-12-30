@@ -12,7 +12,7 @@ import type {
   ListFilesetFilesResponse,
 } from '@nemo/sdk/generated/platform/schema';
 import { queryClient } from '@studio/api/queryClient';
-import { ROUTES } from '@studio/constants/routes';
+import { ROUTE_PARAMS, ROUTES } from '@studio/constants/routes';
 import { dataset } from '@studio/mocks/datasets';
 import { customizationFiles } from '@studio/mocks/datasets/files';
 import { mockApiUrl } from '@studio/mocks/mockApiUrl';
@@ -67,18 +67,26 @@ function mockDelete(succeeds: boolean, target = selected, other = unrelated) {
   return deletion;
 }
 
-function renderFiles() {
+function renderFiles({ legacyDatasetId = false } = {}) {
+  const pathPrefix = legacyDatasetId ? `/:${ROUTE_PARAMS.filesetId}` : '';
+  const urlPrefix = legacyDatasetId
+    ? `/${encodeURIComponent(`${DEFAULT_WORKSPACE}/${dataset.name}`)}`
+    : '';
+  const url = `${urlPrefix}${filesUrl}`;
   const router = createMemoryRouter(
     [
       {
-        path: ROUTES.workspace.filesetDetail,
+        path: `${pathPrefix}${ROUTES.workspace.filesetDetail}`,
         element: <FilesetDetailRoute />,
         children: [
-          { path: ROUTES.workspace.filesetDetailTab, element: <FilesetDetailTabContent /> },
+          {
+            path: `${pathPrefix}${ROUTES.workspace.filesetDetailTab}`,
+            element: <FilesetDetailTabContent />,
+          },
         ],
       },
     ],
-    { initialEntries: [filesUrl] }
+    { initialEntries: [url] }
   );
   return {
     ...render(
@@ -88,6 +96,7 @@ function renderFiles() {
       { wrapper: TestProviders }
     ),
     router,
+    url,
   };
 }
 
@@ -552,6 +561,37 @@ describe('FilesetDetailRoute file uploads', () => {
   });
 });
 
+async function submitRename(
+  user: ReturnType<typeof userEvent.setup>,
+  scope: HTMLElement,
+  path: string
+) {
+  await user.click(within(scope).getByTestId('quick-actions-menu-trigger'));
+  await user.click(within(scope).getByRole('menuitem', { name: 'Rename' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Edit File' });
+  const name = within(dialog).getByRole('textbox', { name: 'Name' });
+  await user.clear(name);
+  await user.type(name, path);
+  await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+}
+
+async function submitMove(
+  user: ReturnType<typeof userEvent.setup>,
+  destination: string,
+  create = true
+) {
+  await user.click(screen.getByRole('button', { name: 'Move' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Move' });
+  await user.click(within(dialog).getByRole('combobox', { name: 'Folder' }));
+  await user.click(
+    await screen.findByRole('option', { name: create ? 'New Folder' : destination })
+  );
+  if (create) {
+    await user.type(within(dialog).getByRole('textbox', { name: 'Folder Name' }), destination);
+  }
+  await user.click(within(dialog).getByRole('button', { name: 'Move' }));
+}
+
 describe('FilesetDetailRoute file moves', () => {
   const listUrl = mockApiUrl(getFilesListFilesetFilesQueryKey, DEFAULT_WORKSPACE, dataset.name);
 
@@ -577,13 +617,7 @@ describe('FilesetDetailRoute file moves', () => {
     const user = userEvent.setup();
     try {
       const source = await screen.findByRole('row', { name: /Select path archive\.zip/ });
-      await user.click(within(source).getByTestId('quick-actions-menu-trigger'));
-      await user.click(within(source).getByRole('menuitem', { name: 'Rename' }));
-      const dialog = await screen.findByRole('dialog', { name: 'Edit File' });
-      const name = within(dialog).getByRole('textbox', { name: 'Name' });
-      await user.clear(name);
-      await user.type(name, renamed.path);
-      await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+      await submitRename(user, source, renamed.path);
       await waitFor(() => expect(deletion.started).toHaveBeenCalledOnce());
 
       expect.soft(within(source).queryByRole('progressbar', { name: /renaming/i })).toBeVisible();
@@ -640,12 +674,7 @@ describe('FilesetDetailRoute file moves', () => {
         await screen.findByRole('checkbox', { name: `Select path ${selected.path}` })
       );
       await user.click(screen.getByRole('checkbox', { name: `Select path ${unrelated.path}` }));
-      await user.click(screen.getByRole('button', { name: 'Move' }));
-      const dialog = await screen.findByRole('dialog', { name: 'Move' });
-      await user.click(within(dialog).getByRole('combobox', { name: 'Folder' }));
-      await user.click(await screen.findByRole('option', { name: 'New Folder' }));
-      await user.type(within(dialog).getByRole('textbox', { name: 'Folder Name' }), destination);
-      await user.click(within(dialog).getByRole('button', { name: 'Move' }));
+      await submitMove(user, destination);
       await waitFor(() => expect(copying.started).toHaveBeenCalledOnce());
 
       expect.soft(screen.queryAllByRole('progressbar', { name: /moving/i })).toHaveLength(2);
@@ -672,6 +701,179 @@ describe('FilesetDetailRoute file moves', () => {
     } finally {
       unmount();
       copying.release();
+      queryClient.clear();
+    }
+  });
+
+  it('rejects a move with duplicate destination basenames before writing either file', async () => {
+    const first = { ...selected, path: 'one/shared.zip' };
+    const second = { ...unrelated, path: 'two/shared.zip' };
+    const put = vi.fn(() =>
+      HttpResponse.json<FilesetFileOutput>({ ...first, path: 'target/shared.zip' })
+    );
+    const remove = vi.fn(() => HttpResponse.json<FilesetFileOutput>(first));
+    server.use(
+      http.get(listUrl, () =>
+        HttpResponse.json<ListFilesetFilesResponse>({ data: [first, second] })
+      ),
+      http.get(fileUrl(first.path), () => HttpResponse.text('first')),
+      http.get(fileUrl(second.path), () => HttpResponse.text('second')),
+      http.put(fileUrl('target/shared.zip'), put),
+      http.delete(fileUrl(first.path), remove),
+      http.delete(fileUrl(second.path), remove)
+    );
+    const { unmount } = renderFiles();
+    const user = userEvent.setup();
+    try {
+      await screen.findByText('one');
+      await user.type(screen.getByPlaceholderText('Search'), 'shared.zip');
+      for (const file of [first, second]) {
+        await user.click(await screen.findByRole('checkbox', { name: `Select path ${file.path}` }));
+      }
+      await submitMove(user, 'target');
+      await waitFor(() => {
+        expect(put).not.toHaveBeenCalled();
+        expect(remove).not.toHaveBeenCalled();
+        expect(screen.queryByTestId('mock-toast-success')).not.toBeInTheDocument();
+        expect(screen.getByTestId('mock-toast-error')).toBeVisible();
+      });
+    } finally {
+      unmount();
+      queryClient.clear();
+    }
+  });
+
+  it('blocks upload and Replace for the source of a pending rename', async () => {
+    const renamed = { ...selected, path: 'new-name.zip' };
+    const copying = holdResponse();
+    const uploadSource = vi.fn(() => HttpResponse.json<FilesetFileOutput>(selected));
+    server.use(
+      http.get(listUrl, () =>
+        HttpResponse.json<ListFilesetFilesResponse>({ data: [selected, unrelated] })
+      ),
+      http.get(fileUrl(selected.path), () => HttpResponse.text('original')),
+      http.put(fileUrl(renamed.path), async () => {
+        copying.started();
+        await copying.gate;
+        return HttpResponse.json<FilesetFileOutput>(renamed);
+      }),
+      http.put(fileUrl(selected.path), uploadSource),
+      http.delete(fileUrl(selected.path), () => HttpResponse.json<FilesetFileOutput>(selected))
+    );
+    const { router, unmount } = renderFiles();
+    const user = userEvent.setup();
+    try {
+      const source = await screen.findByRole('row', { name: /Select path archive\.zip/ });
+      await submitRename(user, source, renamed.path);
+      await waitFor(() => expect(copying.started).toHaveBeenCalledOnce());
+
+      await act(async () => router.navigate(`${filesUrl}?file=${unrelated.path}`));
+      await act(async () => router.navigate(filesUrl));
+      await submitUpload(user, [new File(['replacement'], selected.path)]);
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: 'Upload files' })).not.toBeInTheDocument()
+      );
+      const replace = screen.queryByRole('button', { name: 'Replace' });
+      expect.soft(replace).not.toBeInTheDocument();
+      if (replace) {
+        await user.click(replace);
+        await waitFor(() =>
+          expect(queryClient.isMutating({ mutationKey: ['filesUploadFile'] })).toBe(0)
+        );
+      }
+      expect(uploadSource).not.toHaveBeenCalled();
+
+      copying.release();
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    } finally {
+      unmount();
+      copying.release();
+      queryClient.clear();
+    }
+  });
+
+  it.each([
+    { route: 'modern fileset route', legacyDatasetId: false },
+    { route: 'legacy ID fixture', legacyDatasetId: true },
+  ])('keeps a newer preview selected after rename on the $route', async ({ legacyDatasetId }) => {
+    const renamed = { ...selected, path: 'new-name.zip' };
+    const newer = { ...unrelated, path: 'newer.zip' };
+    const copying = holdResponse();
+    let files = [selected, newer];
+    server.use(
+      http.get(listUrl, () => HttpResponse.json<ListFilesetFilesResponse>({ data: files })),
+      http.get(fileUrl(selected.path), () => HttpResponse.text('original')),
+      http.put(fileUrl(renamed.path), async () => {
+        copying.started();
+        await copying.gate;
+        files = [...files, renamed];
+        return HttpResponse.json<FilesetFileOutput>(renamed);
+      }),
+      http.delete(fileUrl(selected.path), () => {
+        files = files.filter((file) => file.path !== selected.path);
+        return HttpResponse.json<FilesetFileOutput>(selected);
+      })
+    );
+    const { router, unmount, url } = renderFiles({ legacyDatasetId });
+    const user = userEvent.setup();
+    try {
+      await user.click(await screen.findByText(selected.path));
+      await submitRename(
+        user,
+        await screen.findByTestId('fileset-files-tab-preview'),
+        renamed.path
+      );
+      await waitFor(() => expect(copying.started).toHaveBeenCalledOnce());
+
+      await act(async () => router.navigate(`${url}?file=${newer.path}`));
+      expect(
+        within(screen.getByTestId('fileset-files-tab-preview')).getByText(newer.path)
+      ).toBeVisible();
+      copying.release();
+      expect(await screen.findByTestId('mock-toast-success')).toBeVisible();
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+      expect(new URLSearchParams(router.state.location.search).get('file')).toBe(newer.path);
+    } finally {
+      unmount();
+      copying.release();
+      queryClient.clear();
+    }
+  });
+
+  it('counts only files that change paths when moving a mixed selection', async () => {
+    const alreadyThere = { ...unrelated, path: 'target/already.zip' };
+    const moved = { ...selected, path: `target/${selected.path}` };
+    let files = [selected, alreadyThere];
+    server.use(
+      http.get(listUrl, () => HttpResponse.json<ListFilesetFilesResponse>({ data: files })),
+      http.get(fileUrl(selected.path), () => HttpResponse.text('source')),
+      http.put(fileUrl(moved.path), () => {
+        files = [...files, moved];
+        return HttpResponse.json<FilesetFileOutput>(moved);
+      }),
+      http.delete(fileUrl(selected.path), () => {
+        files = files.filter((file) => file.path !== selected.path);
+        return HttpResponse.json<FilesetFileOutput>(selected);
+      })
+    );
+    const { unmount } = renderFiles();
+    const user = userEvent.setup();
+    try {
+      await user.click(
+        await screen.findByRole('checkbox', { name: `Select path ${selected.path}` })
+      );
+      await user.click(screen.getByText('target'));
+      await user.click(
+        await screen.findByRole('checkbox', { name: `Select path ${alreadyThere.path}` })
+      );
+      await submitMove(user, 'target', false);
+
+      expect(await screen.findByTestId('mock-toast-success')).toHaveTextContent(
+        /^Successfully moved 1 file$/
+      );
+    } finally {
+      unmount();
       queryClient.clear();
     }
   });
