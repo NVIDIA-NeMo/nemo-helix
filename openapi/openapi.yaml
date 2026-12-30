@@ -20449,6 +20449,12 @@ components:
           description: The original revision requested by the user before resolution
             (e.g., 'main'). The 'revision' field contains the resolved commit SHA.
           type: string
+        private:
+          title: Private
+          description: Whether the Hub reported the repository as private when the
+            fileset was created or last refreshed. Set by the Files service; any value
+            sent by a client is replaced. None when unknown.
+          type: boolean
         token_secret:
           allOf:
           - $ref: '#/components/schemas/SecretRef'

@@ -904,6 +904,19 @@ async def test_resolve_config_success(hf_config, mock_hf_api, hf_secrets_empty):
     )
 
 
+@pytest.mark.parametrize(("reported", "expected"), [(True, True), (False, False), (None, None)])
+async def test_resolve_config_records_hub_visibility_over_client_value(
+    mock_hf_api, hf_secrets_empty, reported: bool | None, expected: bool | None
+):
+    """The Hub's answer replaces whatever the client sent, and an unknown answer stays unknown."""
+    mock_hf_api.repo_info.return_value = Mock(sha="abc123def456789", private=reported)
+    config = HuggingfaceStorageConfig(repo_id="test-org/test-repo", private=not reported)
+
+    resolved_config = await HuggingfaceStorageImpl(config, hf_secrets_empty).resolve_config()
+
+    assert resolved_config.private is expected
+
+
 async def test_resolve_config_already_sha(mock_hf_api, hf_secrets_empty):
     """Test resolve_config works when revision is already a commit SHA."""
     config = HuggingfaceStorageConfig(

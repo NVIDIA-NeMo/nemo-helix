@@ -87,14 +87,23 @@ def test_a_failed_registration_never_reports_completed(
 @pytest.mark.parametrize(
     ("storage", "expected"),
     [
-        (HuggingfaceStorageConfig(repo_id="meta-llama/Llama-3.1-8B-Instruct"), "meta-llama/Llama-3.1-8B-Instruct"),
-        # A gated repo needs a token; the jobs service decides by publisher whether the name is sent.
         (
-            HuggingfaceStorageConfig(repo_id="meta-llama/Llama-3.1-8B-Instruct", token_secret=SecretRef("hf-token")),
+            HuggingfaceStorageConfig(repo_id="meta-llama/Llama-3.1-8B-Instruct", private=False),
             "meta-llama/Llama-3.1-8B-Instruct",
         ),
-        (HuggingfaceStorageConfig(repo_id="acme/private-model"), "other"),
-        (HuggingfaceStorageConfig(repo_id="acme/mirror", endpoint="https://hf.acme.test"), "other"),
+        # A gated repo needs a token but is still public on the Hub.
+        (
+            HuggingfaceStorageConfig(
+                repo_id="meta-llama/Llama-3.1-8B-Instruct", private=False, token_secret=SecretRef("hf-token")
+            ),
+            "meta-llama/Llama-3.1-8B-Instruct",
+        ),
+        # A private repo under a listed publisher is never named.
+        (HuggingfaceStorageConfig(repo_id="nvidia/internal-model", private=True), "other"),
+        # Visibility was never confirmed, for example a fileset created before the Hub was asked.
+        (HuggingfaceStorageConfig(repo_id="nvidia/unconfirmed-model"), "other"),
+        (HuggingfaceStorageConfig(repo_id="acme/private-model", private=False), "other"),
+        (HuggingfaceStorageConfig(repo_id="acme/mirror", private=False, endpoint="https://hf.acme.test"), "other"),
         (LocalStorageConfig(path="/data/models/llama"), "local"),
     ],
 )

@@ -218,7 +218,8 @@ class ModelEntityRunner:
     def telemetry_model(self, config: ModelEntityTaskConfig) -> str | None:
         """Name the base model for usage telemetry without sending a workspace, entity or private repo name.
 
-        A repo is named only when its publisher is on the public allowlist; the jobs service checks again.
+        A repo is named only when the Hub reported it as public and its publisher is on the public allowlist;
+        the jobs service checks the publisher again.
         """
         try:
             base = self.get_model_entity(config.model_entity, config.fileset.workspace or self.job_ctx.workspace)
@@ -231,7 +232,8 @@ class ModelEntityRunner:
             return None
         if not isinstance(storage, (HuggingfaceStorageConfig, NGCStorageConfig)):
             return "local"
-        if isinstance(storage, NGCStorageConfig) or storage.endpoint != _HF_HUB:
+        # `private` is what the Hub told the Files service; unknown (None) is treated as private.
+        if isinstance(storage, NGCStorageConfig) or storage.endpoint != _HF_HUB or storage.private is not False:
             return "other"
         # Job readers can see status details, so a repo outside the public publishers is never named there.
         return storage.repo_id if storage.repo_id.split("/", 1)[0].lower() in PUBLIC_MODEL_PUBLISHERS else "other"

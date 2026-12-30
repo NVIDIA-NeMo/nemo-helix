@@ -197,6 +197,12 @@ class HuggingfaceStorageConfig(BaseStorageConfig):
         "The 'revision' field contains the resolved commit SHA.",
     )
 
+    private: bool | None = Field(
+        default=None,
+        description="Whether the Hub reported the repository as private when the fileset was created or last "
+        "refreshed. Set by the Files service; any value sent by a client is replaced. None when unknown.",
+    )
+
     token_secret: SecretRef | None = Field(
         default=None,
         description="Huggingface API `token` secret name for private repositories",

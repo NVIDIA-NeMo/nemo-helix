@@ -361,6 +361,8 @@ class HuggingfaceStorageImpl(StorageImpl):
             update={
                 "original_revision": self.config.revision,
                 "revision": info.sha,
+                # Recorded unconditionally, from the same response: a client must not be able to claim a repo is public.
+                "private": info.private if isinstance(info.private, bool) else None,
             }
         )
 
