@@ -39,15 +39,6 @@ networkPolicies:
         podSelector:
           matchLabels:
             app: nhx-np-tls-gateway
-  envoyProxy:
-    extraIngress:
-      - from:
-          - podSelector:
-              matchLabels:
-                app: nhx-np-tls-gateway
-        ports:
-          - protocol: TCP
-            port: 8080
   jobs:
     extraNamespaces:
       - nhx-np-jobs

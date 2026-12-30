@@ -433,6 +433,10 @@ networkPolicies:
     sameReleasePods:
       # -- Enable ingress from same-release pods.
       enabled: true
+    # -- Allow in-cluster TLS-terminating Ingress or Gateway pods configured in networkPolicies.tlsEndpoint.peers to reach the Envoy proxy pods.
+    tlsEndpoint:
+      # -- Enable ingress from networkPolicies.tlsEndpoint.peers when networkPolicies.tlsEndpoint.enabled is true and peers are configured. Null (auto) allows ingress whenever Envoy is enabled (covering standard Envoy gateway mode and direct_bearer_ingress cutovers); set false when Envoy itself terminates TLS or to override.
+      enabled: null
     # -- Extra NetworkPolicy ingress rules appended to the Envoy proxy policy, for cluster-specific ingress controllers, gateways, monitoring, or debugging pods.
     extraIngress: []
 
@@ -482,6 +486,18 @@ networkPolicies:
       enabled: null
       # -- Optional NetworkPolicy port for the platform API. Empty uses api.service.port.
       port: ""
+    # -- Allow managed job pods to reach the OpenSandbox server when sandboxClusterCapable (or platformConfig.platform.sandbox_cluster_capable) is true.
+    opensandbox:
+      # -- Enable egress to the OpenSandbox server in opensandbox.namespace. Null (auto) allows egress when sandboxClusterCapable (or platformConfig.platform.sandbox_cluster_capable) is true and opensandbox.namespace is set; set true or false to override.
+      enabled: null
+      # -- Optional pod selector for OpenSandbox server pods within opensandbox.namespace. Empty falls back to opensandbox.sandboxNetworkPolicy.serverPodSelector (or all pods in opensandbox.namespace when also empty).
+      podSelector: {}
+      # -- Ports the OpenSandbox server listens on (covers both port 80 from the example manifests/managed deployments and upstream default port 8080).
+      ports:
+        - protocol: TCP
+          port: 80
+        - protocol: TCP
+          port: 8080
     # -- Allow DNS lookup from managed job pods.
     dns:
       # -- Enable egress to DNS pods.

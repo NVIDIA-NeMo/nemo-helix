@@ -124,13 +124,3 @@ nemo-helix:
           ports:
             - protocol: TCP
               port: 8080
-    jobs:
-      extraEgress:
-        # Harbor taskset run jobs create and proxy into sandboxes through opensandbox-server.
-        - to:
-            - namespaceSelector:
-                matchLabels:
-                  kubernetes.io/metadata.name: opensandbox-system
-          ports:
-            - protocol: TCP
-              port: 8080

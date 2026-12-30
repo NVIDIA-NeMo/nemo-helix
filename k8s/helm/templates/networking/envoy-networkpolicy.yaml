@@ -9,6 +9,12 @@ SPDX-License-Identifier: Apache-2.0
 {{- $envoyPort := default .Values.envoyProxy.service.port $envoy.port -}}
 {{- $sameReleasePods := $envoy.sameReleasePods | default dict -}}
 {{- $sameReleasePodsAllowed := ternary $sameReleasePods.enabled true (kindIs "bool" $sameReleasePods.enabled) -}}
+{{- $tlsEndpoint := $np.tlsEndpoint | default dict -}}
+{{- $tlsEndpointEnabled := ternary $tlsEndpoint.enabled true (kindIs "bool" $tlsEndpoint.enabled) -}}
+{{- $tlsEndpointPeers := $tlsEndpoint.peers | default list -}}
+{{- $envoyTlsEndpoint := $envoy.tlsEndpoint | default dict -}}
+{{- $envoyTlsEndpointEnabled := ternary $envoyTlsEndpoint.enabled true (kindIs "bool" $envoyTlsEndpoint.enabled) -}}
+{{- $tlsEndpointAllowed := and $tlsEndpointEnabled (gt (len $tlsEndpointPeers) 0) $envoyTlsEndpointEnabled -}}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -22,13 +28,20 @@ spec:
       {{- include "nemo-helix.selectorLabels" . | nindent 6 }}
   policyTypes:
     - Ingress
-  {{- if or $sameReleasePodsAllowed $envoy.extraIngress }}
+  {{- if or $sameReleasePodsAllowed $tlsEndpointAllowed $envoy.extraIngress }}
   ingress:
     {{- if $sameReleasePodsAllowed }}
     - from:
         - podSelector:
             matchLabels:
               {{- include "nemo-helix.selectorLabels" . | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ $envoyPort }}
+    {{- end }}
+    {{- if $tlsEndpointAllowed }}
+    - from:
+        {{- toYaml $tlsEndpointPeers | nindent 8 }}
       ports:
         - protocol: TCP
           port: {{ $envoyPort }}

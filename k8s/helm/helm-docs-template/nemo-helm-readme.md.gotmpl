@@ -256,12 +256,15 @@ override individual subpolicies as needed for cluster-specific requirements.
 
 When workload identity authentication (`auth.oidc.workload`) is enabled, direct
 workload-to-API pod rules default to `null` (auto-disabled) so workloads route
-through your TLS-terminating endpoint (`networkPolicies.tlsEndpoint`). When
-`auth.direct_bearer_ingress` is also enabled, `networkPolicies.api.tlsEndpoint`
-defaults to `null` (auto-enabled) so in-cluster `networkPolicies.tlsEndpoint.peers`
-can reach the Platform API pods directly without duplicating them in
-`networkPolicies.api.extraIngress`. Setting any direct-API or `api.tlsEndpoint`
-toggle to `true` or `false` overrides the automatic behavior.
+through your TLS-terminating endpoint (`networkPolicies.tlsEndpoint`).
+In-cluster `networkPolicies.tlsEndpoint.peers` are automatically admitted to
+Envoy ingress when Envoy is enabled (`networkPolicies.envoyProxy.tlsEndpoint`,
+default `null`), and to Platform API ingress when `auth.direct_bearer_ingress`
+is enabled (`networkPolicies.api.tlsEndpoint`, default `null`), without
+duplicating them in `extraIngress`. Managed job egress to the OpenSandbox
+server (`networkPolicies.jobs.opensandbox`, default `null`) is automatically
+enabled when `sandboxClusterCapable` is true. Setting any auto-resolved toggle
+to `true` or `false` overrides the automatic behavior.
 
 ### Upgrading with `helm upgrade --reuse-values`
 

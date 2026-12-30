@@ -1000,6 +1000,7 @@ def test_api_tls_endpoint_ingress_stays_closed_in_envoy_mode_and_honors_override
     cutover = network_policies(render("-f", str(fixture), "--set", "envoyProxy.enabled=true", namespace="helix"))
     cutover_api_from = ingress_peers(cutover[(None, "customer-nemo-helix-api-ingress")])
     assert ingress_controller_peer in cutover_api_from
+    assert ingress_controller_peer in ingress_peers(cutover[(None, "customer-nemo-helix-envoy-ingress")])
     assert {
         "podSelector": {
             "matchLabels": {
@@ -1009,3 +1010,94 @@ def test_api_tls_endpoint_ingress_stays_closed_in_envoy_mode_and_honors_override
             }
         }
     } in cutover_api_from
+
+
+def test_envoy_tls_endpoint_ingress_auto_admits_peers_and_honors_overrides() -> None:
+    fixture = CHART / "ci" / "39-network-policies-workload-identity-multins.yaml"
+    ingress_controller_peer = {
+        "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "ingress-nginx"}},
+        "podSelector": {"matchLabels": {"app.kubernetes.io/component": "controller"}},
+    }
+
+    # Standard Envoy mode auto-admits networkPolicies.tlsEndpoint.peers without envoyProxy.extraIngress.
+    rendered = network_policies(render("-f", str(fixture), namespace="helix"))
+    envoy_policy = rendered[(None, "customer-nemo-helix-envoy-ingress")]
+    assert any(
+        ingress_controller_peer in rule.get("from", []) and {"protocol": "TCP", "port": 8080} in rule.get("ports", [])
+        for rule in envoy_policy["spec"].get("ingress", [])
+    )
+    # External LB ipBlocks in tlsEndpoint are for workload egress only and must not be added to Envoy ingress.
+    assert not any("ipBlock" in peer for peer in ingress_peers(envoy_policy))
+
+    # Explicit opt-out suppresses automatic tlsEndpoint ingress (for example when Envoy itself terminates TLS).
+    opted_out = network_policies(
+        render("-f", str(fixture), "--set", "networkPolicies.envoyProxy.tlsEndpoint.enabled=false", namespace="helix")
+    )
+    assert ingress_controller_peer not in ingress_peers(opted_out[(None, "customer-nemo-helix-envoy-ingress")])
+
+    # Disabling top-level tlsEndpoint also suppresses Envoy ingress admission.
+    tls_disabled = network_policies(
+        render("-f", str(fixture), "--set", "networkPolicies.tlsEndpoint.enabled=false", namespace="helix")
+    )
+    assert ingress_controller_peer not in ingress_peers(tls_disabled[(None, "customer-nemo-helix-envoy-ingress")])
+
+
+def test_jobs_opensandbox_egress_auto_enables_with_sandbox_cluster_capable() -> None:
+    opensandbox_peer = {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "opensandbox-system"}}}
+
+    # Disabled by default when sandboxClusterCapable is false.
+    default_policies = network_policies(render("--set", "networkPolicies.enabled=true", namespace="helix"))
+    assert opensandbox_peer not in egress_peers(default_policies[(None, "customer-nemo-helix-jobs-egress")])
+
+    # Auto-enabled when sandboxClusterCapable is true, targeting opensandbox.namespace on ports 80 and 8080.
+    sandbox_policies = network_policies(
+        render("--set", "networkPolicies.enabled=true", "--set", "sandboxClusterCapable=true", namespace="helix")
+    )
+    jobs_policy = sandbox_policies[(None, "customer-nemo-helix-jobs-egress")]
+    assert any(
+        opensandbox_peer in rule.get("to", [])
+        and {"protocol": "TCP", "port": 80} in rule.get("ports", [])
+        and {"protocol": "TCP", "port": 8080} in rule.get("ports", [])
+        for rule in jobs_policy["spec"].get("egress", [])
+    )
+
+    # Also auto-enables via platformConfig.platform.sandbox_cluster_capable and honors custom namespace, selector, and ports.
+    custom_policies = network_policies(
+        render(
+            "--set",
+            "networkPolicies.enabled=true",
+            "--set",
+            "platformConfig.platform.sandbox_cluster_capable=true",
+            "--set",
+            "opensandbox.namespace=custom-sandbox-ns",
+            "--set",
+            "opensandbox.domain=opensandbox-server.custom-sandbox-ns.svc.cluster.local",
+            "--set",
+            "opensandbox.sandboxNetworkPolicy.serverPodSelector.matchLabels.app=opensandbox-server",
+            "--set-json",
+            'networkPolicies.jobs.opensandbox.ports=[{"protocol":"TCP","port":9090}]',
+            namespace="helix",
+        )
+    )
+    custom_peer = {
+        "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "custom-sandbox-ns"}},
+        "podSelector": {"matchLabels": {"app": "opensandbox-server"}},
+    }
+    assert any(
+        custom_peer in rule.get("to", []) and rule.get("ports") == [{"protocol": "TCP", "port": 9090}]
+        for rule in custom_policies[(None, "customer-nemo-helix-jobs-egress")]["spec"].get("egress", [])
+    )
+
+    # Explicit opt-out suppresses the automatic OpenSandbox egress rule.
+    opted_out = network_policies(
+        render(
+            "--set",
+            "networkPolicies.enabled=true",
+            "--set",
+            "sandboxClusterCapable=true",
+            "--set",
+            "networkPolicies.jobs.opensandbox.enabled=false",
+            namespace="helix",
+        )
+    )
+    assert opensandbox_peer not in egress_peers(opted_out[(None, "customer-nemo-helix-jobs-egress")])
