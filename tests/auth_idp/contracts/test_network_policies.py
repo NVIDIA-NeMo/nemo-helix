@@ -11,7 +11,7 @@ import pytest
 from nemo_helix_plugin.jobs.client import JobsClient
 from nemo_helix_plugin.jobs.types import CreateHelixJobRequest
 from nhx.testing import grant_workspace_role
-from nhx.testing.e2e import wait_for_job_logs, wait_for_platform_job
+from nhx.testing.e2e import wait_for_platform_job
 
 from tests.auth_idp.common import managed_workload_workspace_get_command, nhx_api_image, require_capability
 
@@ -119,6 +119,29 @@ def _wait_for_pod_terminal_phase(base: list[str], pod_name: str, timeout: float 
     raise AssertionError(f"Pod {pod_name} did not finish within {timeout}s (last phase={last_phase!r}):\n{logs}")
 
 
+def _wait_for_job_log_messages(
+    client,
+    job_name: str,
+    workspace: str,
+    expected_messages: tuple[str, ...],
+    timeout: float = 240.0,
+    poll_interval: float = 1.0,
+) -> list[str]:
+    deadline = time.monotonic() + timeout
+    jobs_client = JobsClient.from_client(client)
+    messages: list[str] = []
+    while time.monotonic() < deadline:
+        page = jobs_client.list_job_logs(workspace=workspace, name=job_name).page()
+        messages = [log.message for log in page.items]
+        if all(any(expected in message for message in messages) for expected in expected_messages):
+            return messages
+        time.sleep(poll_interval)
+    missing = [expected for expected in expected_messages if not any(expected in message for message in messages)]
+    raise AssertionError(
+        f"Job {job_name} logs missing expected messages after {timeout:.0f}s: {missing}. Got {len(messages)} logs."
+    )
+
+
 def test_network_policies_are_installed_and_block_direct_api_from_managed_job(
     auth_idp_case,
     auth_idp_runtime,
@@ -194,9 +217,16 @@ def test_network_policies_are_installed_and_block_direct_api_from_managed_job(
     completed_job = wait_for_platform_job(e2e_setup_client, job.name, auth_idp_workspace, timeout=240)
     assert completed_job.status == "completed"
 
-    step_logs = wait_for_job_logs(e2e_setup_client, job.name, auth_idp_workspace, min_log_count=1, timeout=240)
-    assert any(f"Successfully retrieved workspace: {auth_idp_workspace}" in log.message for log in step_logs.data)
-    assert any("DIRECT_API_BLOCKED_BY_NETPOL" in log.message for log in step_logs.data)
+    _wait_for_job_log_messages(
+        e2e_setup_client,
+        job.name,
+        auth_idp_workspace,
+        expected_messages=(
+            "DIRECT_API_BLOCKED_BY_NETPOL",
+            f"Successfully retrieved workspace: {auth_idp_workspace}",
+        ),
+        timeout=240,
+    )
 
 
 def test_network_policies_block_unlabelled_plain_model_server_and_sandbox_pods(
