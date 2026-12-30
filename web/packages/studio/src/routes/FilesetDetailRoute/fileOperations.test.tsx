@@ -551,3 +551,128 @@ describe('FilesetDetailRoute file uploads', () => {
     }
   });
 });
+
+describe('FilesetDetailRoute file moves', () => {
+  const listUrl = mockApiUrl(getFilesListFilesetFilesQueryKey, DEFAULT_WORKSPACE, dataset.name);
+
+  it('shows Renaming while pending and reconciles both paths if deleting the original fails', async () => {
+    const renamed: FilesetFileOutput = { ...selected, path: 'renamed.zip' };
+    const deletion = holdResponse();
+    let files = [selected, unrelated];
+    server.use(
+      http.get(listUrl, () => HttpResponse.json<ListFilesetFilesResponse>({ data: files })),
+      http.get(fileUrl(selected.path), () => HttpResponse.text('file contents')),
+      http.put(fileUrl(renamed.path), () => {
+        files = [...files, renamed];
+        return HttpResponse.json<FilesetFileOutput>(renamed);
+      }),
+      http.delete(fileUrl(selected.path), async () => {
+        deletion.started();
+        await deletion.gate;
+        return HttpResponse.json({ detail: conflict }, { status: 409 });
+      })
+    );
+
+    const { unmount } = renderFiles();
+    const user = userEvent.setup();
+    try {
+      const source = await screen.findByRole('row', { name: /Select path archive\.zip/ });
+      await user.click(within(source).getByTestId('quick-actions-menu-trigger'));
+      await user.click(within(source).getByRole('menuitem', { name: 'Rename' }));
+      const dialog = await screen.findByRole('dialog', { name: 'Edit File' });
+      const name = within(dialog).getByRole('textbox', { name: 'Name' });
+      await user.clear(name);
+      await user.type(name, renamed.path);
+      await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+      await waitFor(() => expect(deletion.started).toHaveBeenCalledOnce());
+
+      expect.soft(within(source).queryByRole('progressbar', { name: /renaming/i })).toBeVisible();
+      expect(
+        screen.queryByRole('checkbox', { name: `Select path ${renamed.path}` })
+      ).not.toBeInTheDocument();
+
+      deletion.release();
+      expect.soft(await screen.findByTestId('mock-toast-error')).toHaveTextContent(conflict);
+      expect(
+        await screen.findByRole('checkbox', { name: `Select path ${renamed.path}` })
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('checkbox', { name: `Select path ${selected.path}` })
+      ).toBeInTheDocument();
+      expect(screen.getAllByTestId('mock-toast-error')).toHaveLength(1);
+      expect(screen.queryByTestId('mock-toast-success')).not.toBeInTheDocument();
+    } finally {
+      unmount();
+      deletion.release();
+      queryClient.clear();
+    }
+  });
+
+  it('shows Moving while pending and reflects a partial multi-move without reporting success', async () => {
+    const destination = 'moved';
+    const moved: FilesetFileOutput = { ...selected, path: `${destination}/${selected.path}` };
+    const failedPath = `${destination}/${unrelated.path}`;
+    const copying = holdResponse();
+    let files = [selected, unrelated];
+    server.use(
+      http.get(listUrl, () => HttpResponse.json<ListFilesetFilesResponse>({ data: files })),
+      http.get(fileUrl(selected.path), () => HttpResponse.text('first file contents')),
+      http.get(fileUrl(unrelated.path), () => HttpResponse.text('second file contents')),
+      http.put(fileUrl(moved.path), async () => {
+        copying.started();
+        await copying.gate;
+        files = [...files, moved];
+        return HttpResponse.json<FilesetFileOutput>(moved);
+      }),
+      http.delete(fileUrl(selected.path), () => {
+        files = files.filter(({ path }) => path !== selected.path);
+        return HttpResponse.json<FilesetFileOutput>(selected);
+      }),
+      http.put(fileUrl(failedPath), () =>
+        HttpResponse.json({ detail: 'Destination rejected' }, { status: 409 })
+      )
+    );
+
+    const { unmount } = renderFiles();
+    const user = userEvent.setup();
+    try {
+      await user.click(
+        await screen.findByRole('checkbox', { name: `Select path ${selected.path}` })
+      );
+      await user.click(screen.getByRole('checkbox', { name: `Select path ${unrelated.path}` }));
+      await user.click(screen.getByRole('button', { name: 'Move' }));
+      const dialog = await screen.findByRole('dialog', { name: 'Move' });
+      await user.click(within(dialog).getByRole('combobox', { name: 'Folder' }));
+      await user.click(await screen.findByRole('option', { name: 'New Folder' }));
+      await user.type(within(dialog).getByRole('textbox', { name: 'Folder Name' }), destination);
+      await user.click(within(dialog).getByRole('button', { name: 'Move' }));
+      await waitFor(() => expect(copying.started).toHaveBeenCalledOnce());
+
+      expect.soft(screen.queryAllByRole('progressbar', { name: /moving/i })).toHaveLength(2);
+      expect(
+        screen.queryByRole('checkbox', { name: `Select path ${destination}` })
+      ).not.toBeInTheDocument();
+
+      copying.release();
+      expect(await screen.findByTestId('mock-toast-error')).toBeVisible();
+      await user.click(await screen.findByText(destination));
+      expect(
+        await screen.findByRole('checkbox', { name: `Select path ${moved.path}` })
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole('checkbox', { name: `Select path ${selected.path}` })
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByRole('checkbox', { name: `Select path ${unrelated.path}` })
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole('checkbox', { name: `Select path ${failedPath}` })
+      ).not.toBeInTheDocument();
+      expect(screen.queryByTestId('mock-toast-success')).not.toBeInTheDocument();
+    } finally {
+      unmount();
+      copying.release();
+      queryClient.clear();
+    }
+  });
+});
