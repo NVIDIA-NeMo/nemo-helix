@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { describeApiError, rethrowApiError, toastApiError } from '@agent-hardener/api/apiError';
+import { apiErrorMessage, describeApiError, rethrowApiError, toastApiError } from '@agent-hardener/api/apiError';
 import { AxiosError, type AxiosResponse } from 'axios';
 
 const rejected = (status: number, data: unknown) =>
@@ -19,6 +19,13 @@ it("shows the backend's detail instead of axios' generic message", () => {
 
 it('falls back to the status line when the backend sent no detail', () => {
   expect(describeApiError('Failed to save', rejected(502, {}))).toMatch(/^Failed to save: 502/);
+});
+
+it("shows the caller's fallback, not the status line, when the backend sent no detail", () => {
+  expect(apiErrorMessage(rejected(502, ''), 'Could not read this agent.')).toBe('Could not read this agent.');
+  expect(apiErrorMessage(rejected(404, { detail: 'no such agent' }), 'Could not read this agent.')).toBe(
+    'no such agent'
+  );
 });
 
 it('keeps the message of a non-API error and tolerates non-Error throws', () => {

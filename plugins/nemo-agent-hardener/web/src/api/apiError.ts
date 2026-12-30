@@ -14,8 +14,8 @@ const fieldErrors = (detail: unknown[]): string =>
     .join('; ');
 
 /**
- * Why an API call failed: the backend's `detail` when it sent one, else the response body or status, else
- * the network failure. `isAxiosError`, not `instanceof`: the plugin bundles its own axios.
+ * Why an API call failed: the backend's `detail` when it sent one, else the response body, else the network
+ * failure, else `fallback`. `isAxiosError`, not `instanceof`: the plugin bundles its own axios.
  */
 export const apiErrorMessage = (error: unknown, fallback: string): string => {
   if (!isAxiosError(error)) {return (error instanceof Error ? error.message : String(error ?? '')) || fallback;}
@@ -25,12 +25,17 @@ export const apiErrorMessage = (error: unknown, fallback: string): string => {
   if (Array.isArray(detail) && detail.length) {return fieldErrors(detail);}
   if (typeof data === 'string' && data.trim()) {return data;}
   if (!error.response) {return [error.code && `[${error.code}]`, error.message].filter(Boolean).join(' ');}
-  return `${error.response.status} ${error.response.statusText || error.message}`.trim() || fallback;
+  return fallback;
 };
 
-/** "<label>: <reason>", where the reason is the backend's `detail` whenever the API sent one. */
+const statusLine = (error: unknown): string | undefined =>
+  isAxiosError(error) && error.response
+    ? `${error.response.status} ${error.response.statusText || error.message}`.trim()
+    : undefined;
+
+/** "<label>: <reason>": the reason as `apiErrorMessage` gives it, or the HTTP status when the API sent none. */
 export const describeApiError = (label: string, error: unknown): string =>
-  `${label}: ${apiErrorMessage(error, 'no reason given')}`;
+  `${label}: ${apiErrorMessage(error, statusLine(error) ?? 'no reason given')}`;
 
 /**
  * Runs an API call and rethrows its failure as a plain `Error` carrying the backend's reason. For callbacks
