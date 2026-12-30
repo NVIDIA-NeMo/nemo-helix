@@ -1310,7 +1310,14 @@ def reaps(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, object]]
     return calls
 
 
+@pytest.fixture
+def no_gym_commit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The host reports no Gym commit, for tests whose session has no host to ask."""
+    monkeypatch.setattr("nemo_evals.jobs.gym_sandbox._reported_gym_revision", lambda host: None)
+
+
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_gym_commit")
 async def test_session_runner_records_target_provenance_before_and_after_run(
     monkeypatch: pytest.MonkeyPatch,
     armed: list[tuple[str, dict[str, object], str]],
@@ -1331,6 +1338,8 @@ async def test_session_runner_records_target_provenance_before_and_after_run(
         assert runner.runner_info().config[key] == value
 
     class Session:
+        host = None
+
         def descriptor(self):
             return SimpleNamespace(rollout_url="http://host", rollout_auth_token=None, headers={})
 
@@ -1360,6 +1369,7 @@ async def test_session_runner_records_target_provenance_before_and_after_run(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_gym_commit")
 async def test_a_platform_run_scores_each_reward_component_per_trial(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -1388,6 +1398,8 @@ async def test_a_platform_run_scores_each_reward_component_per_trial(
     components = {0: {"exact": 1.0, "answer_f1": 1.0}, 1: {"exact": 0.0, "answer_f1": 0.5}}
 
     class Session:
+        host = None
+
         def descriptor(self):
             return SimpleNamespace(rollout_url="http://host", rollout_auth_token=None, headers={})
 
@@ -1728,6 +1740,7 @@ def test_a_disk_request_reaches_the_built_host_spec() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_gym_commit")
 async def test_the_runner_arms_the_job_reaper_on_its_own_thread_before_starting_a_host(
     monkeypatch: pytest.MonkeyPatch,
     armed: list[tuple[str, dict[str, object], str]],
@@ -1744,6 +1757,8 @@ async def test_the_runner_arms_the_job_reaper_on_its_own_thread_before_starting_
     started_on: list[tuple[int, str]] = []
 
     class Session:
+        host = None
+
         def descriptor(self):
             return SimpleNamespace(rollout_url="http://host", rollout_auth_token=None, headers={})
 
@@ -1909,6 +1924,7 @@ async def test_a_sandboxed_run_does_not_depend_on_knowing_the_gym_commit(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_gym_commit")
 async def test_a_sandboxed_platform_run_counts_its_rollouts_as_each_chunk_returns(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -1940,6 +1956,8 @@ async def test_a_sandboxed_platform_run_counts_its_rollouts_as_each_chunk_return
         reported.append(details[TRIAL_COUNTS_STATUS_KEY])
 
     class Session:
+        host = None
+
         def descriptor(self):
             return SimpleNamespace(rollout_url="http://host", rollout_auth_token=None, headers={})
 
@@ -1981,6 +1999,7 @@ async def test_a_sandboxed_platform_run_counts_its_rollouts_as_each_chunk_return
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_gym_commit")
 async def test_a_recorded_run_reports_progress_as_it_is_scored(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -2065,6 +2084,7 @@ async def test_a_recorded_run_reports_progress_as_it_is_scored(
 @pytest.mark.parametrize(
     "job_id", ["job-1", SessionBackedGymRunner.LOCAL_JOB_ID], ids=["job", "job-named-like-the-local-label"]
 )
+@pytest.mark.usefixtures("no_gym_commit")
 async def test_a_run_reaps_its_jobs_leftover_sandboxes_before_starting_a_host(
     monkeypatch: pytest.MonkeyPatch,
     reaps: list[tuple[str, dict[str, object]]],
@@ -2081,6 +2101,8 @@ async def test_a_run_reaps_its_jobs_leftover_sandboxes_before_starting_a_host(
     order: list[str] = []
 
     class Session:
+        host = None
+
         def descriptor(self):
             return SimpleNamespace(rollout_url="http://host", rollout_auth_token=None, headers={})
 
@@ -2120,6 +2142,7 @@ async def test_a_run_reaps_its_jobs_leftover_sandboxes_before_starting_a_host(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("job_id", [None, ""], ids=["no-job-id", "empty-job-id"])
+@pytest.mark.usefixtures("no_gym_commit")
 async def test_a_local_run_does_not_sweep_the_label_every_local_run_shares(
     monkeypatch: pytest.MonkeyPatch,
     reaps: list[tuple[str, dict[str, object]]],
@@ -2131,6 +2154,8 @@ async def test_a_local_run_does_not_sweep_the_label_every_local_run_shares(
     from nhx_evals_sdk.agent_eval.runtimes.gym.sandboxed import SandboxedGymAgentTaskRunner
 
     class Session:
+        host = None
+
         def descriptor(self):
             return SimpleNamespace(rollout_url="http://host", rollout_auth_token=None, headers={})
 
