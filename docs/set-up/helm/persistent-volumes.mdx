@@ -139,7 +139,7 @@ On GKE, the Persistent Disk CSI classes (`standard-rwo`, `premium-rwo`) only sup
 
 The first Filestore volume takes about 4 minutes to provision. The PVC keeps showing old `Warning` events after you fix the StorageClass, so read the newest event.
 
-A Filestore instance bills until it is deleted (about $0.25 per hour for 1 TiB on `standard`). `helm uninstall` deletes the PVC, and with the default `reclaimPolicy: Delete` that also deletes the instance and its data. Set `reclaimPolicy: Retain` on the StorageClass to keep the data, and delete the instance yourself when you are done. Delete the PVC before you delete the cluster, or the instance keeps running.
+A Filestore instance bills until it is deleted (about $0.25 per hour for 1 TiB on `standard`). `helm uninstall` deletes the PVC, and with the default `reclaimPolicy: Delete` that also deletes the instance and its data. Set `reclaimPolicy: Retain` on the StorageClass to keep the data, and delete the instance yourself when you are done. Delete the PVC before you delete the cluster, and confirm with `gcloud filestore instances list` that the instance is gone. Deleting the PVC starts the cleanup but does not wait for it, and an instance that outlives its cluster keeps billing.
 
 </Note>
 
