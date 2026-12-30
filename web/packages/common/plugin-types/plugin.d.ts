@@ -10269,11 +10269,6 @@ type DataViewCommonProps<TData> = {
   loadingRows?: number;
 };
 type DataViewProps<TData> = DataViewCommonProps<TData> & WithDataViewDataMode;
-/**
- * The root component for the DataView. All DataView components should be rendered within this
- * component, which provides the context.
- */
-declare function Root<TData>({ autoCellTooltips, className, children, data: _data, dataMode, makeColumns, reactTableOptions, renderCustomRowExpansion, requestStatus, state, totalCount, loadingRows, ...props }: DataViewProps<TData> & FlexProps): JSX$1.Element;
 //#endregion
 //#region src/components/DataView/internal/cells/RowExpansionCell.d.ts
 interface RowExpansionCellProps<TData> extends ButtonProps {
@@ -10600,6 +10595,13 @@ type MakeTriggerCellProps<TData> = {
  * `onSelect` function or a `link` component.
  */
 declare function makeTriggerCell<TData, TValue = unknown>({ link: LinkComponent, onSelect }: MakeTriggerCellProps<TData>): (cellContext: CellContext<TData, TValue>) => JSX$1.Element;
+//#endregion
+//#region src/components/DataView/components/Root.d.ts
+/**
+ * The root component for the DataView. All DataView components should be rendered within this
+ * component, which provides the context.
+ */
+declare function Root<TData>({ makeColumns, ...props }: DataViewProps<TData> & FlexProps): JSX$1.Element;
 //#endregion
 //#region src/components/DataView/components/SearchBar.d.ts
 declare function SearchBar(props: DataViewSearchBarProps): JSX$1.Element;

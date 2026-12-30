@@ -330,7 +330,6 @@ export default [
       `${pathPrefix}packages/common/src/components/DataView/index.ts`,
       `${pathPrefix}packages/common/src/components/DataView/components/**`,
       `${pathPrefix}packages/common/src/components/DataView/internal/**`,
-      `${pathPrefix}packages/common/src/hooks/useStudioDataViewState/filterFieldMap.integration.test.tsx`,
     ],
     rules: {
       '@typescript-eslint/no-restricted-imports': [

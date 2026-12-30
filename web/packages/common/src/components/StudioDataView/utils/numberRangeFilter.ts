@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import type { FilterFn } from '@tanstack/react-table';
 import React from 'react';
 
 /**
@@ -71,6 +72,24 @@ export function isNumberRangeFilter(
     (filter as NumberRangeColumnFilter).filterVariant === 'numberRange'
   );
 }
+
+const isWithinNumberRange: FilterFn<unknown> = (
+  row,
+  columnId,
+  value: NumberRangeFilterValue | undefined
+) => {
+  const rowValue = row.getValue(columnId);
+  if (typeof rowValue !== 'number' || Number.isNaN(rowValue)) {
+    return false;
+  }
+  const { $gte, $lte } = value ?? {};
+  return ($gte == null || rowValue >= $gte) && ($lte == null || rowValue <= $lte);
+};
+
+export const numberRangeFilterFn = Object.assign(isWithinNumberRange, {
+  autoRemove: (value: NumberRangeFilterValue | undefined) =>
+    value == null || (value.$gte == null && value.$lte == null),
+});
 
 /**
  * Formats a `{ $gte, $lte }` numeric range into a readable string for applied
