@@ -270,7 +270,7 @@ export const AgentHardenerManifestDetailRoute: FC = () => {
 
         {runWarGame.failure ? (
           <JobFailureNotice
-            title="War-game failed"
+            label="War-game"
             failure={runWarGame.failure}
             workspace={workspace}
             jobName={runWarGame.jobName}
@@ -279,7 +279,7 @@ export const AgentHardenerManifestDetailRoute: FC = () => {
 
         {gen.failure && !gen.active ? (
           <JobFailureNotice
-            title="Benign-suite generation failed"
+            label="Benign-suite generation"
             failure={gen.failure}
             workspace={workspace}
             jobName={gen.jobName}

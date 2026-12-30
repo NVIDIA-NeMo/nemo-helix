@@ -8,24 +8,25 @@ import { FC } from 'react';
 import { Link } from 'react-router';
 
 interface JobFailureNoticeProps {
-  /** What failed, e.g. "Benign-suite generation failed". */
-  title: string;
+  /** What the job did, e.g. "Benign-suite generation"; the notice adds "failed" or "cancelled". */
+  label: string;
   failure: JobFailure;
   workspace: string;
   jobName: string;
 }
 
 // A failed job's cause, what to do about it, and a way to its logs: the same three things wherever a job can fail.
+// A cancelled job gets a neutral notice instead of an error.
 export const JobFailureNotice: FC<JobFailureNoticeProps> = ({
-  title,
+  label,
   failure,
   workspace,
   jobName,
 }) => (
-  <Banner kind="inline" status="error">
+  <Banner kind="inline" status={failure.cancelled ? 'info' : 'error'}>
     <Stack gap="density-xs">
       <Text kind="body/semibold/md">
-        {title}: {failure.message}
+        {failure.cancelled ? `${label} cancelled` : `${label} failed: ${failure.message}`}
       </Text>
       {failure.remediation ? <Text kind="body/regular/sm">{failure.remediation}</Text> : null}
       <Text kind="body/regular/sm">

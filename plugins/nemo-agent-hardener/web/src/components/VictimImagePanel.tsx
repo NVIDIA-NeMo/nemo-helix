@@ -100,7 +100,7 @@ export const VictimImagePanel: FC<VictimImagePanelProps> = ({
         </Flex>
         {stage.failure && !stage.staging ? (
           <JobFailureNotice
-            title={stage.build ? 'Build failed' : 'Staging failed'}
+            label={stage.build ? 'Build' : 'Staging'}
             failure={stage.failure}
             workspace={workspace}
             jobName={stage.jobName}

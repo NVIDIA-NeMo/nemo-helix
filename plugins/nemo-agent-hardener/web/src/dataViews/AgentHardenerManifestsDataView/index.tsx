@@ -123,7 +123,7 @@ export const AgentHardenerManifestsDataView: FC = () => {
     <>
       {runWarGame.failure ? (
         <JobFailureNotice
-          title="War-game failed"
+          label="War-game"
           failure={runWarGame.failure}
           workspace={workspace}
           jobName={runWarGame.jobName}

@@ -514,7 +514,7 @@ export const HardenPanel: FC<HardenPanelProps> = ({
             <Stack gap="density-xs" className="p-4">
               {sanityFailure && effectiveSanityJob ? (
                 <JobFailureNotice
-                  title="The sanity check did not complete"
+                  label="Sanity check"
                   failure={sanityFailure}
                   workspace={workspace}
                   jobName={effectiveSanityJob}

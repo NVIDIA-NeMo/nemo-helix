@@ -41,6 +41,7 @@ describe('endedJobFailure', () => {
   it('calls a cancelled job cancelled, not failed with a stale message', () => {
     expect(endedJobFailure({ status: 'cancelled', error_details: { message: 'boom' } })).toEqual({
       message: 'The job was cancelled.',
+      cancelled: true,
     });
   });
 });
