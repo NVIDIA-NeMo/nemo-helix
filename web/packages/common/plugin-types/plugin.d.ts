@@ -10609,6 +10609,16 @@ declare namespace index_d_exports {
   export { AppliedFilters, BulkActions, ColumnFilterTag, CopyCell, CustomContent, CustomContentProps, DEFAULT_VIEW_ITEMS, DataMode, DataViewBulkActionsProps, DataViewCommonProps, DataViewContext, DataViewFilterFns, DataViewPaginationProps, DataViewProps, DataViewSearchBarProps, DataViewState, DataViewTab, DateCell, DebouncedTextInput, DebouncedTextInputProps, DefaultCell, DownloadButton, DownloadButtonFileContent, DownloadButtonProps, EditColumnsMenu, FilterItem, FilterMenu, FilterValue, IntentionalAny, LoadingCell, MakeColumns, Pagination, PaginationStatus, PrebuiltColumnIds, PrebuiltColumns, PrepareDownloadContext, QueryStatus, RefreshButton, Root, RowActionsCell, RowActionsCellProps, RowExpansionCell, RowExpansionCellProps, RowExpansionHeaderCell, RowExpansionHeaderCellProps, RowSelectionCell, RowSelectionHeaderCell, SearchBar, StatusResult, StatusResultProps, TSFixMe, TableContent, TableContentProps, Tabs, index_d_exports$1 as TanstackTable, Toolbar, ViewToggleButton, VirtualizedTableContent, VirtualizedTableContentProps, WithDataViewDataMode, filterFunctions, formatMultiCapitalize, formatSimplifiedDateTime, getCellTitle, isCellContext, makeCell, makeDateFormatter, makeTriggerCell, renderCell, useDataViewState, useInnerDataViewContext };
 }
 //#endregion
+//#region src/components/StudioDataView/components/StudioDataViewTableContent.d.ts
+interface StudioDataViewTableContentProps extends Omit<TableContentProps, 'enableColumnReordering' | 'virtualizer'> {
+  /** When true, column headers become draggable for reordering. Pinned columns are excluded. */
+  enableColumnReordering?: boolean;
+}
+/**
+ * The DataView Table content component. For virtualized tables, use `VirtualizedTableContent`.
+ */
+declare const StudioDataViewTableContent: import("react").ForwardRefExoticComponent<Omit<StudioDataViewTableContentProps, "ref"> & import("react").RefAttributes<HTMLTableElement>>;
+//#endregion
 //#region src/components/StudioDataView/hooks/useRowClick.d.ts
 type RowClickHandler<DataType> = (row: DataType, index: number, event: React.MouseEvent) => void;
 /** The in-app path a row opens, or `undefined` when the row opens no page. */
@@ -10716,7 +10726,7 @@ interface Props$4<DataType> {
   scrollContainerRef?: RefObject<HTMLDivElement | null>;
   attributes?: {
     DataViewRoot?: Omit<ComponentProps<typeof Root<DataType>>, 'dataMode' | 'state' | 'makeColumns'>;
-    DataViewTableContent?: ComponentProps<typeof TableContent>;
+    DataViewTableContent?: ComponentProps<typeof StudioDataViewTableContent>;
     DataViewPagination?: ComponentProps<typeof Pagination>;
     DataViewSearchBar?: ComponentProps<typeof SearchBar>;
   };

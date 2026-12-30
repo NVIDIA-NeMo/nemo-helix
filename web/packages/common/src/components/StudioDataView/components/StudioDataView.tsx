@@ -8,6 +8,7 @@ import '@nemo/common/src/components/StudioDataView/styles.css';
 import { StudioDataViewCard } from '@nemo/common/src/components/StudioDataView/components/StudioDataViewCard';
 import { StudioDataViewPagination } from '@nemo/common/src/components/StudioDataView/components/StudioDataViewPagination';
 import { StudioDataViewRoot } from '@nemo/common/src/components/StudioDataView/components/StudioDataViewRoot';
+import { StudioDataViewTableContent } from '@nemo/common/src/components/StudioDataView/components/StudioDataViewTableContent';
 import { StudioDataViewToolbar } from '@nemo/common/src/components/StudioDataView/components/StudioDataViewToolbar';
 import {
   type RowClickHandler,
@@ -122,7 +123,7 @@ interface Props<DataType> {
       ComponentProps<typeof DataView.Root<DataType>>,
       'dataMode' | 'state' | 'makeColumns'
     >;
-    DataViewTableContent?: ComponentProps<typeof DataView.TableContent>;
+    DataViewTableContent?: ComponentProps<typeof StudioDataViewTableContent>;
     DataViewPagination?: ComponentProps<typeof DataView.Pagination>;
     DataViewSearchBar?: ComponentProps<typeof DataView.SearchBar>;
   };
@@ -260,7 +261,7 @@ export const StudioDataView = <DataType,>({
             </Block>
           ) : (
             <div className="flex flex-col flex-1 min-w-0 min-h-0 bg-surface-raised border border-base rounded-lg overflow-hidden">
-              <DataView.TableContent
+              <StudioDataViewTableContent
                 stickyTableHeader={attributes?.DataViewTableContent?.stickyTableHeader ?? true}
                 onClick={rowClickHandler}
                 onAuxClick={rowAuxClickHandler}
