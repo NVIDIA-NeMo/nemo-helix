@@ -1846,8 +1846,8 @@ def _gym_with_packages(root: Path, *packages: str) -> str:
     bin_dir = root / "venv" / "bin"
     bin_dir.mkdir(parents=True)
     python = bin_dir / "python"
-    code = f"import sys; sys.path.insert(0, {str(gym_package.parent)!r}); exec(sys.argv[1])"
-    python.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -I -c {shlex.quote(code)} "$3"\n')
+    code = f"import sys; sys.path.append({str(gym_package.parent)!r}); exec(sys.argv[1])"
+    python.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -P -c {shlex.quote(code)} "$3"\n')
     python.chmod(0o755)
     (bin_dir / "gym").write_text("")
     link = root / "gym"
@@ -1859,14 +1859,24 @@ def _gym_with_packages(root: Path, *packages: str) -> str:
 def test_gym_0_7_is_told_from_the_next_gym_by_its_files(
     tmp_path: Path, packages: tuple[str, ...], expected: bool
 ) -> None:
-    assert is_gym_0_7(_gym_with_packages(tmp_path, *packages)) is expected
+    assert is_gym_0_7(_gym_with_packages(tmp_path, *packages), {}) is expected
+
+
+@pytest.mark.parametrize(("installed", "supplied"), [((), ("rollouts",)), (("rollouts",), ())])
+def test_the_gym_that_pythonpath_supplies_decides_whether_it_is_0_7(
+    tmp_path: Path, installed: tuple[str, ...], supplied: tuple[str, ...]
+) -> None:
+    gym = _gym_with_packages(tmp_path / "installed", *installed)
+    _gym_with_packages(tmp_path / "supplied", *supplied)
+
+    assert is_gym_0_7(gym, {"PYTHONPATH": str(tmp_path / "supplied" / "site")}) is (supplied == ())
 
 
 def test_a_gym_that_cannot_be_inspected_keeps_the_current_rules_and_says_so(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     with caplog.at_level(logging.WARNING):
-        assert is_gym_0_7(str(tmp_path / "gym")) is False
+        assert is_gym_0_7(str(tmp_path / "gym"), {}) is False
 
     assert "Could not tell which Gym" in caplog.text
 
