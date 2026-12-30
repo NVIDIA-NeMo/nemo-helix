@@ -39,6 +39,9 @@ const REGIONS = [
   { label: 'VALIDATOR SWARM', x: 250, y: 540, w: 400, h: 160, color: GROUP_COLOR.validator },
 ];
 
+// A defender that did not apply: grey and dashed, so it reads as neither waiting (dimmed) nor done (filled).
+const SKIPPED_COLOR = '#8a99a3';
+
 const nodeRadius = (n: SwarmNode): number => (n.group === 'victim' ? 40 : n.isManager ? 32 : 26);
 
 const fillFor = (color: string, status: NodeStatus): string => {
@@ -54,6 +57,9 @@ const fillFor = (color: string, status: NodeStatus): string => {
   if (status === 'success') {
     return `${color}44`;
   }
+  if (status === 'skipped') {
+    return `${SKIPPED_COLOR}1f`;
+  }
   return 'rgba(255,255,255,0.03)';
 };
 
@@ -63,6 +69,9 @@ const strokeFor = (color: string, status: NodeStatus): string => {
   }
   if (status === 'blocked') {
     return '#ffab40';
+  }
+  if (status === 'skipped') {
+    return SKIPPED_COLOR;
   }
   return color;
 };
@@ -250,6 +259,7 @@ export const SwarmGraph: FC<SwarmGraphProps> = ({ swarm, selectedId, onSelect })
                 fill={fillFor(color, status)}
                 stroke={strokeFor(color, status)}
                 strokeWidth={selected ? 4 : 2}
+                strokeDasharray={status === 'skipped' ? '4 4' : undefined}
                 opacity={status === 'pending' ? 0.5 : 1}
               />
               <text x={p.x} y={p.y + r + 16} textAnchor="middle" fill="#c9d6de" fontSize={12}>
