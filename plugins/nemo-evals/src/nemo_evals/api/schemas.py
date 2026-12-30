@@ -84,7 +84,7 @@ from nemo_helix_plugin.schema import DatetimeFilter, Filter
 from nhx_evals_sdk.agent_eval.results import AgentEvalMetricOutputCoverage, AgentEvalSummary
 from nhx_evals_sdk.values.common import SecretRef
 from nhx_evals_sdk.values.results import AggregatedMetricResult
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 #: A stored task's content, discriminated by which runner executes it. Widen with more members as
 #: runners land — the same way ``AgentRunnerTarget`` does on the target side.
@@ -514,6 +514,13 @@ class Taskset(BaseModel):
     updated_at: datetime = Field(description="Timestamp the taskset was last updated.")
 
 
+def _reject_nul_in_task_id(task_id: str) -> str:
+    """Reject NUL before the ID can reach a PostgreSQL text lookup."""
+    if "\x00" in task_id:
+        raise ValueError("Task IDs must not contain NUL characters")
+    return task_id
+
+
 class TasksetInput(BaseModel):
     """Create/replace body for a stored taskset (the name comes from the path).
 
@@ -535,7 +542,7 @@ class TasksetInput(BaseModel):
         "Because membership is a set, the stored order is canonical rather than the submitted order: "
         "reordering the same members is not a content change and publishes no revision.",
     )
-    task_ids: list[Annotated[str, Field(min_length=1)]] = Field(
+    task_ids: list[Annotated[str, Field(min_length=1), AfterValidator(_reject_nul_in_task_id)]] = Field(
         default_factory=list, description="Stored task record IDs; mutually exclusive with tasks. Resolved on write."
     )
 
