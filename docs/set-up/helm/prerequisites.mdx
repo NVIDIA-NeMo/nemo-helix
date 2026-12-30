@@ -35,7 +35,8 @@ The chart can run on local or managed Kubernetes clusters when the required stor
 | `minikube` | Single-node smoke testing. Enable or provide a StorageClass and use port-forwarding or the ingress addon for API access. |
 | `kind` | Single-node smoke testing. Provide a static PersistentVolume or StorageClass for the shared PVC and use port-forwarding for API access. |
 | EKS | Configure EFS or another RWX storage backend for shared jobs storage. Use GPU node groups and NVIDIA GPU Operator or device plugin for GPU workloads. Configure EFA only for multi-node GPU jobs. |
-| AKS, GKE, OKE, or on-prem | Configure an RWX-capable StorageClass, GPU node support, ingress or Gateway API, and any cloud-specific high-performance networking before enabling multi-node jobs. |
+| GKE | Use Filestore for shared jobs storage (see [Google Cloud persistent volumes](/documentation/kubernetes-deployment/setup/helm/persistent-volumes#google-cloud-persistent-volumes)). Create GPU node pools with `gpu-driver-version=default`, because the NVIDIA GPU Operator cannot install drivers on Container-Optimized OS. |
+| AKS, OKE, or on-prem | Configure an RWX-capable StorageClass, GPU node support, ingress or Gateway API, and any cloud-specific high-performance networking before enabling multi-node jobs. |
 | OpenShift | Apply the OpenShift security context overrides in [OpenShift](/documentation/kubernetes-deployment/setup/helm/openshift). |
 
 ## Create NGC API key and secrets

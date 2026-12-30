@@ -108,8 +108,8 @@ class GymAgentTaskRunner:
         self._progress = progress
         self._run_aggregations: dict[str, Any] | None = None
         self._native_reward_keys: frozenset[str] = frozenset()
-        self._gym_revision: str | None = None
         self._gym_0_7 = False
+        self._gym_revision: str | None = None
         self._secret_resolver = secret_resolver if secret_resolver is not None else LocalSecretResolver()
         if config.env_secrets and not isinstance(self._secret_resolver, EnvSecretSource):
             raise TypeError(

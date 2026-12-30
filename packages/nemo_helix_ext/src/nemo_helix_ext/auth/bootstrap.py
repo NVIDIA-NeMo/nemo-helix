@@ -42,6 +42,23 @@ _MISSING_REFRESH_CONFIGURATION_MESSAGE = (
     "Stored OIDC refresh credentials do not match this cluster's auth discovery. Run `nemo auth login` again."
 )
 
+
+def _missing_refresh_configuration_message(context: AuthBootstrapContext) -> str:
+    """Explain a refresh that cannot run, naming the stored login.
+
+    The usual cause is a stored login that belongs to another deployment reachable at the same address, such as two
+    clusters port-forwarded to ``localhost:8080`` one after the other. The message names only the context, not the
+    base URL, because providers are cached per context and the same provider can serve clients with different URLs.
+    """
+    return (
+        f"{_MISSING_REFRESH_CONFIGURATION_MESSAGE} "
+        f"The stored login is for context '{context.resolved.context_name}'. If the address you are connecting to "
+        f"now serves a different deployment, run `nemo auth login` for it, "
+        f"or point the SDK at a config file without this login (set NHX_CONFIG_FILE to a new path, "
+        f"or use `nemo auth logout`)."
+    )
+
+
 # Guards _TOKEN_PROVIDER_CACHE; acquired only during dict lookup/insert (fast).
 _TOKEN_PROVIDER_CACHE_LOCK = threading.Lock()
 
@@ -518,7 +535,7 @@ def _build_oauth_token_provider(
             bearer_token_source=refresh_settings.bearer_token_source,
             refresh_kind=refresh_settings.refresh_kind,
             certificate_authority=context.certificate_authority,
-            missing_refresh_configuration_message=_MISSING_REFRESH_CONFIGURATION_MESSAGE,
+            missing_refresh_configuration_message=_missing_refresh_configuration_message(context),
         )
 
     normalized_config_path = _normalize_config_path(context.config_path)
@@ -547,7 +564,7 @@ def _build_oauth_token_provider(
             bearer_token_source=refresh_settings.bearer_token_source,
             refresh_kind=refresh_settings.refresh_kind,
             certificate_authority=context.certificate_authority,
-            missing_refresh_configuration_message=_MISSING_REFRESH_CONFIGURATION_MESSAGE,
+            missing_refresh_configuration_message=_missing_refresh_configuration_message(context),
             load_tokens=load_tokens,
             refresh_lock=refresh_lock,
             on_tokens_refreshed=on_refreshed,

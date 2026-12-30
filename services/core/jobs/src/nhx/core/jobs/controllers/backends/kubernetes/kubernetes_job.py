@@ -472,6 +472,41 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
             if event.involved_object.name.startswith(f"pg-{job.metadata.name}-{job.metadata.uid or ''}")
         ]
 
+    def get_autoscaler_pod_events(self, step: HelixJobStepWithContext, job: V1Job) -> list[KubernetesEventDetails]:
+        """Get the node autoscaler's latest scale-up events on the Job's pods.
+
+        A step waits for capacity while the autoscaler adds nodes. When it cannot (a quota, a stockout, limits that
+        are too small), its only report is a ``FailedScaleUp`` or ``NotTriggerScaleUp`` event on the pod, which is
+        not an event of the Job or the PodGroup.
+        """
+        pod_names = {pod.metadata.name for pod in _pods_for_job(self._core_v1, job, step) if pod.metadata is not None}
+        if not pod_names:
+            return []
+        selected = []
+        for pod_name in sorted(pod_names):
+            try:
+                events = self._core_v1.list_namespaced_event(
+                    namespace=self.namespace,
+                    field_selector=build_event_field_selector(kind="Pod", api_version="v1", name=pod_name),
+                )
+            except ApiException:
+                logger.exception("Failed to get autoscaler events for pod %s of a Kubernetes Job", pod_name)
+                continue
+            selected.extend(
+                {
+                    "type": event.type,
+                    "reason": event.reason,
+                    "message": event.message,
+                    "first_timestamp": str(event.first_timestamp),
+                    "last_timestamp": str(event.last_timestamp),
+                    "count": event.count,
+                }
+                for event in events.items
+                if event.reason in AUTOSCALER_EVENT_REASONS
+            )
+        # Every pod of a gang gets the same event, so keep a few of the most recent.
+        return sorted(selected, key=lambda event: event["last_timestamp"])[-MAX_AUTOSCALER_EVENTS:]
+
     def _sync(self, step: HelixJobStepWithContext) -> JobUpdate:
         """Sync job status from Kubernetes."""
         k8s_job: V1Job | None = self.get_job_by_name(name_for_step(step))
@@ -604,7 +639,7 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
 
     def create_step_update(self, step: HelixJobStepWithContext, job: V1Job) -> JobUpdate:
         if (preempted := self.preempted_update(step, job)) is not None:
-            return preempted
+            return _with_ended_capacity_wait_cleared(step, preempted)
         status, status_details = map_kubernetes_job_status_to_step_status(job, self._core_v1, step)
         error_message: str | None = None
         if status == HelixJobStatus.ERROR:
@@ -612,9 +647,9 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
         status_details["events"] = self.get_kube_job_events(job)
         if status == HelixJobStatus.PENDING and self._execution_profile_config.scheduler_name:
             status_details["events"].extend(self.get_kai_pod_group_events(job))
-        # Status details merge into the stored ones, so an ended wait has to be cleared explicitly.
-        if (step.status_details or {}).get("waiting_for_capacity") and "waiting_for_capacity" not in status_details:
-            status_details.update(waiting_for_capacity=False, scheduling_message=None)
+        if status == HelixJobStatus.PENDING and status_details.get("waiting_for_capacity"):
+            status_details["events"].extend(self.get_autoscaler_pod_events(step, job))
+        status_details = _clear_ended_capacity_wait(step, status_details)
         status_details.update(image_digest_updates(step.status_details, _task_image_id(self._core_v1, job, step)))
         task_has_error = update_all_tasks(self._nemo_client, self._core_v1, self.namespace, step)
         teardown_lifecycle_statuses = {
@@ -779,6 +814,9 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
             return self.create_step_update(step, job)
 
     def sync_pausing(self, step: HelixJobStepWithContext, job: V1Job | None) -> JobUpdate:
+        return _with_ended_capacity_wait_cleared(step, self._sync_pausing(step, job))
+
+    def _sync_pausing(self, step: HelixJobStepWithContext, job: V1Job | None) -> JobUpdate:
         """Leave a pausing workload running until it exits or the pause deadline passes.
 
         Exit 75 is a pause. Exit 0 means training finished. Any other exit is an error.
@@ -1349,6 +1387,27 @@ def map_kubernetes_job_status_to_step_status(
             },
         )
     return mapped_status, details
+
+
+# Events a node autoscaler records on a pod it was asked to make room for.
+AUTOSCALER_EVENT_REASONS = frozenset({"TriggeredScaleUp", "FailedScaleUp", "NotTriggerScaleUp"})
+MAX_AUTOSCALER_EVENTS = 5
+
+
+def _clear_ended_capacity_wait(step: HelixJobStepWithContext, status_details: dict) -> dict:
+    """Status details merge into the stored ones, so a wait for capacity that ended has to be cleared explicitly.
+
+    A step that was waiting (``waiting_for_capacity`` stored as true) and whose new report does not say so any more
+    stops waiting, whatever status it moves to: running, completed, paused.
+    """
+    if (step.status_details or {}).get("waiting_for_capacity") and "waiting_for_capacity" not in status_details:
+        return {**status_details, "waiting_for_capacity": False, "scheduling_message": None}
+    return status_details
+
+
+def _with_ended_capacity_wait_cleared(step: HelixJobStepWithContext, update: JobUpdate) -> JobUpdate:
+    details = _clear_ended_capacity_wait(step, update.status_details or {})
+    return update if details == (update.status_details or {}) else update.model_copy(update={"status_details": details})
 
 
 def _pending_details(message: str, pods: list[PodStatus]) -> KubernetesStatusDetails:
