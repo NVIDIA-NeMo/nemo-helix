@@ -398,7 +398,7 @@ parallelism={
 },
 ```
 
-The total GPU count (`num_gpus_per_node` x `num_nodes`) must be a multiple of the parallelism sizes. See [Understand Configurations and Models](/documentation/customizer-reference/tutorials/understand-configurations-and-models). On Kubernetes, multi-node steps need a gang scheduler, either [KAI Scheduler](/documentation/kubernetes-deployment/setup/helm/kai-scheduler) or Volcano, so that all pods start together or none do. While the cluster autoscaler adds nodes, the step stays `pending` with `status_details.waiting_for_capacity` set to `true`.
+The total GPU count (`num_gpus_per_node` x `num_nodes`) must be a multiple of the parallelism sizes. See [Understanding Models and Training](/documentation/customizer-reference/tutorials/understanding-models-and-training). On Kubernetes, multi-node steps need a gang scheduler, either [KAI Scheduler](/documentation/kubernetes-deployment/setup/helm/kai-scheduler) or Volcano, so that all pods start together or none do. While the cluster autoscaler adds nodes, the step stays `pending` with `status_details.waiting_for_capacity` set to `true`.
 
 `deployment_config` deploys the trained model with vLLM when training finishes, so you don't create the deployment yourself. Set `gpu` to the GPUs the deployment needs, or omit `deployment_config` to skip deployment.
 
