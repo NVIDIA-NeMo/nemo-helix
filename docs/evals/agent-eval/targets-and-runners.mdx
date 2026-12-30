@@ -149,9 +149,10 @@ what the setting is *about*:
 - **The runner** carries the evaluation — including `env_secrets`, which names environment variables
   whose values come from a secret reference. That means the same thing wherever the runner runs;
   only the resolver differs, so a local run resolves it from your environment.
-- **A `GymPlacement`**, passed to `submit`, carries what the deployment decides: `environment` (a
-  staged FileSet, requiring sandboxed execution) and `agent_ref_name` (the agent instance a
-  sandboxed host routes rollouts to). On the target, the agent is one field, `source`, holding the
+- **A `GymPlacement`**, passed to `submit`, carries what the deployment decides: `gym_version` (one of
+  the [Gym versions it offers](/documentation/evaluate-models/agent-eval/gym-runner#choose-a-gym-version)),
+  `environment` (a staged FileSet, requiring sandboxed execution) and `agent_ref_name` (the agent
+  instance a sandboxed host routes rollouts to). On the target, the agent is one field, `source`, holding the
   `component`, its `config`, and that `instance`.
 
 Pass `placement=GymPlacement(environment=...)` to `evaluator.submit` only with a `GymAgentTaskRunner`.

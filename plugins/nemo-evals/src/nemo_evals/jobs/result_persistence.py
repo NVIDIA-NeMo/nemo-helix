@@ -210,6 +210,7 @@ def agent_eval_result_entity(
         scores=summary.scores,
         bundle_ref=bundle_ref,
         summary=AgentEvalResultSummary.from_summary(summary),
+        gym_version=target.gym_version if isinstance(target, GymRunnerTarget) else None,
     )
 
 

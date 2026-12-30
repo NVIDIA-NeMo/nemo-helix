@@ -28,6 +28,7 @@ from nemo_evals.api.schemas import AgentRef, TaskInputs, TaskMetadataList, TaskR
 from nemo_evals.api.task_definitions.evaluator import ResolvedEvaluatorTaskDefinition
 from nemo_evals.api.task_definitions.harbor import ResolvedHarborTaskDefinition
 from nemo_evals.filesets import FilesetRef, is_fileset_glob_pattern
+from nemo_evals.gym_versions import GymVersionName
 from nemo_evals.jobs.gateway_agents import GatewayAgentEnv, gateway_agent_env, validate_gateway_env
 from nemo_evals.jobs.harbor_agent_capabilities import harbor_agent_capabilities, harbor_agent_forbids_option
 from nemo_evals.jobs.publication_spec import PublicationSpec
@@ -743,6 +744,17 @@ def registered_agent_gym_config_path(agent: AgentRef) -> str:
     return f"responses_api_agents/{REGISTERED_AGENT_GYM_COMPONENT}/configs/{registered_agent_gym_instance(agent)}.yaml"
 
 
+#: Left out of the serialized target when unset, so a job that names no version is stored as it was before.
+_GymVersionChoice = Annotated[
+    GymVersionName | None,
+    Field(
+        exclude_if=lambda value: value is None,
+        description="Name of a NeMo Gym version this deployment offers, matched exactly. Omit to use the "
+        "deployment's default Gym. An operator lists the versions in `evals.gym_versions`.",
+    ),
+]
+
+
 class GymRunnerTarget(_EvalTarget):
     """Generate trials by driving a NeMo Gym environment through the SDK's :class:`GymAgentTaskRunner`.
 
@@ -755,6 +767,7 @@ class GymRunnerTarget(_EvalTarget):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     kind: Literal["gym"] = "gym"
+    gym_version: _GymVersionChoice = None
     environment: FilesetRef | None = Field(
         default=None,
         description="Environment FileSet containing a native-v1 or wheels-v1 Gym package. "
@@ -899,13 +912,14 @@ class GymRunnerTarget(_EvalTarget):
 class GymPlacement(BaseModel):
     """Where and how the platform runs a :class:`GymAgentTaskRunner`, supplied at submission.
 
-    Deliberately *not* on ``GymRuntimeConfig``: the local ``gym`` CLI has no equivalent of either,
+    Deliberately *not* on ``GymRuntimeConfig``: the local ``gym`` CLI has no equivalent of any of these,
     so a runner carrying them would hold fields that do nothing wherever it actually runs. A setting
     that means the same thing in both worlds — ``env_secrets`` — stays on the runner.
     """
 
     model_config = ConfigDict(extra="forbid")
 
+    gym_version: _GymVersionChoice = None
     environment: FilesetRef | None = Field(
         default=None,
         description="Environment FileSet containing a native-v1 or wheels-v1 Gym package. "

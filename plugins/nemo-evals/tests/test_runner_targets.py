@@ -35,10 +35,10 @@ from nhx_evals_sdk.values import SecretRef
 from pydantic import ValidationError
 
 #: Target fields a runtime config cannot supply, so a round-trip cannot check them here: ``kind``
-#: discriminates the target union, and the other two come from the ``GymPlacement``.
+#: discriminates the target union. The placement supplies the environment, agent instance and Gym version.
 #: ``resolved_config`` is what submit-time resolution of a registered agent writes; a live runner never has one.
 #: ``docker`` asks the deployment for a Docker-enabled sandboxed Gym host; a local runner uses its own machine's.
-WIRE_ONLY_TARGET_FIELDS = {"kind", "environment", "agent_ref_name", "resolved_config", "docker"}
+WIRE_ONLY_TARGET_FIELDS = {"kind", "environment", "agent_ref_name", "gym_version", "resolved_config", "docker"}
 
 #: The runtime's three agent-selection fields become the target's one ``source``.
 HARBOR_AGENT_VALUES = {
@@ -540,6 +540,7 @@ def test_a_custom_environment_run_with_a_secret_is_submittable_from_a_runner() -
         )
     )
     placement = GymPlacement(
+        gym_version="1.2.3+fix.1",
         environment=FilesetRef(root="evals/gdpval-env"),
         agent_ref_name="gdpval_simple_agent",
     )
@@ -551,7 +552,8 @@ def test_a_custom_environment_run_with_a_secret_is_submittable_from_a_runner() -
     assert target.env_secrets["NVIDIA_API_KEY"].root == "evals/nvidia-api-key"
     assert target.agent_ref_name == "gdpval_simple_agent"
     assert target.agent_config == "responses_api_agents/simple_agent/configs/simple_agent.yaml"
-    AgentEvalInputSpec(tasks=TasksetRef("gdpval"), target=target)
+    spec = AgentEvalInputSpec(tasks=TasksetRef("gdpval"), target=target)
+    assert spec.model_dump(mode="json")["target"]["gym_version"] == "1.2.3+fix.1"
 
 
 def test_a_runner_submitted_without_a_placement_keeps_its_own_agent_config() -> None:
@@ -561,6 +563,15 @@ def test_a_runner_submitted_without_a_placement_keeps_its_own_agent_config() -> 
     assert target.agent_config == "responses_api_agents/simple_agent/configs/simple_agent.yaml"
     assert target.environment is None
     assert target.agent_ref_name is None
+    assert "gym_version" not in target.model_dump()
+
+
+@pytest.mark.parametrize("version", ["", " 1", "1.*", "registry.example/gym:latest", "git+https://example.com/gym"])
+def test_gym_version_requires_a_build_name(version: str) -> None:
+    with pytest.raises(ValidationError, match="gym_version"):
+        GymPlacement(gym_version=version)
+    with pytest.raises(ValidationError, match="gym_version"):
+        GymRunnerTarget(source=GymAgentSource(component="agent", config="c"), gym_version=version)
 
 
 def test_a_placement_for_a_runner_that_cannot_be_placed_is_refused() -> None:

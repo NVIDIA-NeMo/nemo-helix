@@ -4315,6 +4315,12 @@ components:
           - $ref: '#/components/schemas/AgentEvalResultSummary'
           description: Run rollup from the bundle summary; None for records stored
             before it existed.
+        gym_version:
+          title: Gym Version
+          description: NeMo Gym version the run chose, by the name the deployment
+            offers it under; None when it chose none or ran no Gym. Scores from different
+            Gym versions aren't always comparable.
+          type: string
       type: object
       required:
       - id
@@ -6358,6 +6364,14 @@ components:
           const: gym
           title: Kind
           default: gym
+        gym_version:
+          title: Gym Version
+          description: Name of a NeMo Gym version this deployment offers, matched
+            exactly. Omit to use the deployment's default Gym. An operator lists the
+            versions in `evals.gym_versions`.
+          type: string
+          maxLength: 128
+          pattern: ^[A-Za-z0-9][A-Za-z0-9._+-]*$
         environment:
           allOf:
           - $ref: '#/components/schemas/FilesetRef'

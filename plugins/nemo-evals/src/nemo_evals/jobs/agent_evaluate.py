@@ -942,6 +942,12 @@ class _AgentEvalJobBase(NemoJob):
             # their ``endpoint`` metadata, as failed trials' errors do.
             if endpoint is not None and called_target is not endpoint and result.metadata.target is not None:
                 result.metadata.target.config["url"] = endpoint.url
+            if (
+                isinstance(spec.target, GymRunnerTarget)
+                and spec.target.gym_version is not None
+                and result.metadata.target is not None
+            ):
+                result.metadata.target.config["gym_version"] = spec.target.gym_version
 
         files = self._write_result_files(result, ctx.storage.persistent, frozen_tasks)
         # Stage the bundle: agent runtimes can still change files under its evidence while it uploads.

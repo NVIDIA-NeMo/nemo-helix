@@ -49,6 +49,7 @@ def _to_agent_eval(entity: AgentEvalResultEntity) -> AgentEvalResult:
         created_at=created_at,
         updated_at=updated_at,
         summary=entity.summary,
+        gym_version=entity.gym_version,
     )
 
 

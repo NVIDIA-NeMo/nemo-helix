@@ -286,9 +286,14 @@ jobs reject credential-shaped plaintext environment variables.
 From a live runner, `evaluator.submit(tasks=..., target=runner,
 placement=GymPlacement(...))` builds this target without rebuilding it by hand.
 `env_secrets` lives on `GymRuntimeConfig` (it means the same locally, resolved
-from your environment); `environment` and `agent_ref_name` live on the
-`GymPlacement`, because only a deployment can honor them, and the submission
-folds them into the target's `environment` and `source.instance`.
+from your environment); `gym_version`, `environment` and `agent_ref_name` live
+on the `GymPlacement`, because only a deployment can honor them, and the
+submission folds them into the target's `gym_version`, `environment` and
+`source.instance`.
+
+Omit `gym_version` to run the deployment's default Gym. Set it only to a name
+the user gave or the operator listed in `evals.gym_versions`: names match
+exactly, and a refusal lists the ones the deployment offers.
 
 `max_concurrent_tasks` limits tasks evaluated concurrently. Target-specific
 settings such as inference parallelism or Harbor
