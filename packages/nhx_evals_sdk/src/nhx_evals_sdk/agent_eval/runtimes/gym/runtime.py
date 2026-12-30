@@ -295,7 +295,6 @@ class GymAgentTaskRunner:
         """Start the Gym servers, collect against them with ``--no-serve``, then tear them down."""
         cfg = self._config
         gym = gym_executable()
-        self._gym_revision = installed_gym_revision(gym)
         env_log = work_dir / ENV_LOG_NAME
 
         # A symlinked output dir would send Gym's writes outside the bundle, whose upload skips symlinks.
@@ -314,6 +313,7 @@ class GymAgentTaskRunner:
         # hook is wrong for Gym (servers manage their own deps), so disable it for the subprocesses.
         # The output dir is set last so it always points inside the work dir, which a platform job saves.
         subprocess_env = {**gym_invocation_env(cfg, resolved_env), OUTPUT_DIR_ENV: str(output_dir)}
+        self._gym_revision = installed_gym_revision(gym, subprocess_env)
 
         selection = selection_args(cfg, work_dir)
 

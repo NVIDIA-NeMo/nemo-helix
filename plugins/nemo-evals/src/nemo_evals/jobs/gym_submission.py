@@ -37,7 +37,7 @@ from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.files.types import FilesetPurpose
 from nemo_helix_plugin.job_context import JobContext
 from nhx_evals_sdk.agent_eval.runtimes.gym import GymAgentTaskRunner, GymRuntimeConfig, validate_gym_task_row
-from nhx_evals_sdk.agent_eval.runtimes.gym.process import gym_executable, installed_gym_revision
+from nhx_evals_sdk.agent_eval.runtimes.gym.process import gym_executable, gym_invocation_env, installed_gym_revision
 from nhx_evals_sdk.agent_eval.runtimes.gym.progress import RolloutProgress
 
 
@@ -211,28 +211,27 @@ def gym_runtime_target(
             "The agent_config field is required for colocated Gym execution; package-supplied agents "
             "are supported only by the sandboxed Gym host"
         )
-    if approved_gym_revision is not None:
-        installed = installed_gym_revision(gym_executable())
-        require_approved_gym(target.gym_version, approved=approved_gym_revision, running=installed)
-    gym_runtime = GymAgentTaskRunner(
-        config=GymRuntimeConfig(
-            agent=target.agent,
-            agent_config=target.agent_config,
-            resources_server=target.resources_server,
-            model_type=target.model_type,
-            bind_resources_server=target.bind_resources_server,
-            hydra_params=target.hydra_params,
-            env_vars=target.env_vars,
-            env_secrets=target.env_secrets,
-            num_repeats=target.num_repeats,
-            concurrency=target.concurrency,
-            startup_timeout_s=target.startup_timeout_s,
-            collection_timeout_s=target.collection_timeout_s,
-            shutdown_grace_s=target.shutdown_grace_s,
-            reward_key=target.reward_key,
-            scoring=target.scoring,
-        ),
-        secret_resolver=JobEnvSecretSource(workspace=ctx.workspace),
-        progress=progress,
+    config = GymRuntimeConfig(
+        agent=target.agent,
+        agent_config=target.agent_config,
+        resources_server=target.resources_server,
+        model_type=target.model_type,
+        bind_resources_server=target.bind_resources_server,
+        hydra_params=target.hydra_params,
+        env_vars=target.env_vars,
+        env_secrets=target.env_secrets,
+        num_repeats=target.num_repeats,
+        concurrency=target.concurrency,
+        startup_timeout_s=target.startup_timeout_s,
+        collection_timeout_s=target.collection_timeout_s,
+        shutdown_grace_s=target.shutdown_grace_s,
+        reward_key=target.reward_key,
+        scoring=target.scoring,
     )
-    return gym_runtime
+    if approved_gym_revision is not None:
+        # With the environment Gym starts in, because the job's PYTHONPATH can supply another Gym.
+        installed = installed_gym_revision(gym_executable(), gym_invocation_env(config))
+        require_approved_gym(target.gym_version, approved=approved_gym_revision, running=installed)
+    return GymAgentTaskRunner(
+        config=config, secret_resolver=JobEnvSecretSource(workspace=ctx.workspace), progress=progress
+    )

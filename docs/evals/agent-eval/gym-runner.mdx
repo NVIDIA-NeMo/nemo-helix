@@ -598,7 +598,8 @@ The results show which Gym ran:
 
 - `metadata.json` in the result bundle has the name in `target.config.gym_version` and the commit in
   `target.config.gym_revision`. Jobs on the default Gym record the commit too.
-  It is left out when Helix can't tell which commit ran, for example because Gym wasn't installed from Git.
+  It is left out when Helix can't tell which commit ran, for example because Gym wasn't installed from Git,
+  or `PYTHONPATH` points to another copy of Gym.
 - The job's result record has the name in `gym_version`, so you can read it without downloading the bundle.
 
 Be careful when you compare scores from different Gym versions. A new version can change how an

@@ -91,6 +91,6 @@ def require_approved_gym(name: str | None, *, approved: str | None, running: str
         return
     raise GymVersionError(
         f"`gym_version` {name!r} is approved at Gym commit {approved}, but the Gym in its image "
-        f"{f'is commit {running}' if running else 'does not report a commit'}. No rollouts were run. Ask your "
+        f"{f'is commit {running}' if running else 'does not report a commit, or `PYTHONPATH` supplies another Gym'}. No rollouts were run. Ask your "
         "operator to correct the image or `gym_revision` of this version in `evals.gym_versions`."
     )
