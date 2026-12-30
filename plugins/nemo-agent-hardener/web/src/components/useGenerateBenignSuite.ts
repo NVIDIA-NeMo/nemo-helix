@@ -63,7 +63,7 @@ export const useGenerateBenignSuite = (
   // can subscribe to its event stream.
   const resolveRun = async (job: string): Promise<void> => {
     try {
-      const run = await waitForJobRun(workspace, job, { attempts: 15, intervalMs: 1000 });
+      const run = await waitForJobRun(workspace, manifestName, job, { attempts: 15, intervalMs: 1000 });
       if (run) {setRunName(run);}
     } catch (error) {
       toastApiError(toast, 'Could not follow the generation run')(error);

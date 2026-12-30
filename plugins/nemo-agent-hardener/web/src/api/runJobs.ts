@@ -9,7 +9,7 @@ import {
   agentHardenerDeleteSynthBenignJob,
   agentHardenerListRuns,
 } from '@agent-hardener/generated/api';
-import type { AgentHardenerRun, PaginationData } from '@agent-hardener/generated/schema';
+import type { AgentHardenerRun } from '@agent-hardener/generated/schema';
 import { isAxiosError } from 'axios';
 
 interface RunJobTarget {
@@ -73,24 +73,29 @@ interface RunPoll {
 // run's name, or undefined if it never appeared.
 export const waitForJobRun = async (
   workspace: string,
+  manifestId: string,
   jobName: string,
   { attempts, intervalMs, stop }: RunPoll
 ): Promise<string | undefined> => {
   for (let attempt = 0; attempt < attempts && !stop?.(); attempt++) {
-    const name = await findJobRun(workspace, jobName);
+    const name = await findJobRun(workspace, manifestId, jobName);
     if (name) {return name;}
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }
   return undefined;
 };
 
-// Newest first, so the run is almost always on the first page; later pages cover a burst of newer runs.
-const findJobRun = async (workspace: string, jobName: string): Promise<string | undefined> => {
-  for (let page = 1; ; page++) {
-    const response = await agentHardenerListRuns(workspace, { sort: '-created_at', page, page_size: 100 });
-    const run = (response.data as AgentHardenerRun[] | undefined)?.find((r) => r.job_id === jobName);
-    if (run?.name) {return run.name;}
-    const totalPages = (response.pagination as PaginationData | undefined)?.total_pages ?? 1;
-    if (page >= totalPages) {return undefined;}
-  }
+// One request per attempt: the newest runs of the job's own manifest, where a just-created run is always on
+// the first page however many runs the workspace has.
+const findJobRun = async (
+  workspace: string,
+  manifestId: string,
+  jobName: string
+): Promise<string | undefined> => {
+  const { data } = await agentHardenerListRuns(workspace, {
+    sort: '-created_at',
+    page_size: 100,
+    filter: { manifest_id: manifestId },
+  });
+  return (data as AgentHardenerRun[] | undefined)?.find((r) => r.job_id === jobName)?.name;
 };

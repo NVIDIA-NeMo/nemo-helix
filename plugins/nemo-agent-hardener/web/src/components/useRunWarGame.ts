@@ -28,11 +28,15 @@ export const useRunWarGame = (workspace: string) => {
   }, [failure, jobName]);
 
   // Poll snappily (0.5s) over a wide window (~30s) so slow job starts still land on the run.
-  const openRunForJob = async (name: string): Promise<void> => {
+  const openRunForJob = async (manifestId: string, name: string): Promise<void> => {
     const failed = () => failedJob.current === name;
     let run: string | undefined;
     try {
-      run = await waitForJobRun(workspace, name, { attempts: 60, intervalMs: 500, stop: failed });
+      run = await waitForJobRun(workspace, manifestId, name, {
+        attempts: 60,
+        intervalMs: 500,
+        stop: failed,
+      });
     } catch (error) {
       toastApiError(toast, 'Could not open the war-game run')(error);
       return;
@@ -47,10 +51,10 @@ export const useRunWarGame = (workspace: string) => {
 
   const create = useAgentHardenerCreateJob({
     mutation: {
-      onSuccess: (created) => {
+      onSuccess: (created, { data }) => {
         toast.success('War-game started — opening the run…');
         setJobName(created.name);
-        void openRunForJob(created.name);
+        void openRunForJob(data.spec.manifest_id ?? '', created.name);
       },
       onError: toastApiError(toast, 'Failed to start the war-game'),
     },

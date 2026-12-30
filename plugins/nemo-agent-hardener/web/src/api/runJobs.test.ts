@@ -129,29 +129,31 @@ describe('waitForJobRun', () => {
 
   it('resolves the run once the job has created it', async () => {
     request.mockResolvedValueOnce(runs()).mockResolvedValueOnce(runs({ name: 'r1', job_id: job }));
-    await expect(waitForJobRun('default', job, { attempts: 5, intervalMs: 0 })).resolves.toBe('r1');
+    await expect(waitForJobRun('default', 'manifest', job, { attempts: 5, intervalMs: 0 })).resolves.toBe('r1');
     expect(request).toHaveBeenCalledTimes(2);
   });
 
   it('ignores runs of other jobs and gives up after the last attempt', async () => {
     request.mockResolvedValue(runs({ name: 'other', job_id: 'other-job' }));
-    await expect(waitForJobRun('default', job, { attempts: 3, intervalMs: 0 })).resolves.toBeUndefined();
+    await expect(waitForJobRun('default', 'manifest', job, { attempts: 3, intervalMs: 0 })).resolves.toBeUndefined();
     expect(request).toHaveBeenCalledTimes(3);
   });
 
-  it('finds a run that more than a page of newer runs pushed back', async () => {
-    request
-      .mockResolvedValueOnce({ ...runs({ name: 'newer', job_id: 'other-job' }), pagination: { total_pages: 2 } })
-      .mockResolvedValueOnce({ ...runs({ name: 'r1', job_id: job }), pagination: { total_pages: 2 } });
-    await expect(waitForJobRun('default', job, { attempts: 1, intervalMs: 0 })).resolves.toBe('r1');
-    expect(request.mock.calls.map(([config]) => config.params.page)).toEqual([1, 2]);
+  it("asks once per attempt, for the manifest's runs only, however many pages there are", async () => {
+    request.mockResolvedValue({ ...runs({ name: 'other', job_id: 'other-job' }), pagination: { total_pages: 30 } });
+    await waitForJobRun('default', 'manifest', job, { attempts: 2, intervalMs: 0 });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[0][0].params).toMatchObject({
+      sort: '-created_at',
+      filter: { manifest_id: 'manifest' },
+    });
   });
 
   it('stops polling as soon as the caller says to', async () => {
     request.mockResolvedValue(runs());
     const stop = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
     await expect(
-      waitForJobRun('default', job, { attempts: 10, intervalMs: 0, stop })
+      waitForJobRun('default', 'manifest', job, { attempts: 10, intervalMs: 0, stop })
     ).resolves.toBeUndefined();
     expect(request).toHaveBeenCalledTimes(1);
   });
