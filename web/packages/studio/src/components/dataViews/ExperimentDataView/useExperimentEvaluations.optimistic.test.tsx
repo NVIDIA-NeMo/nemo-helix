@@ -10,6 +10,7 @@ import { getListExperimentsQueryKey } from '@nemo/sdk/generated/platform/experim
 import type { EvaluationResponsesPage } from '@nemo/sdk/generated/platform/schema';
 import { AddToGroupModal } from '@studio/components/dataViews/ExperimentDataView/AddToGroupModal';
 import { useExperimentEvaluations } from '@studio/components/dataViews/ExperimentDataView/useExperimentEvaluations';
+import { holdResponse } from '@studio/mocks/holdResponse';
 import { mockEvaluationsPage, mockExperiment } from '@studio/mocks/intake/experiments';
 import { mockApiUrl } from '@studio/mocks/mockApiUrl';
 import { server } from '@studio/mocks/node';
@@ -18,7 +19,7 @@ import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/reac
 import { act, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import type { PropsWithChildren } from 'react';
+import { type PropsWithChildren, useState } from 'react';
 
 const {
   data: [target, first],
@@ -42,15 +43,7 @@ function mockDetail(row: typeof target) {
   );
 }
 
-function holdResponse() {
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  return { gate, release, started: vi.fn() };
-}
-
-function useEvaluationPage(group: string, page = 1) {
+function useEvaluationPage(group: string, page = 1, onEmptyLastPage?: () => void) {
   return useExperimentEvaluations({
     workspace: DEFAULT_WORKSPACE,
     experimentId: group,
@@ -58,6 +51,7 @@ function useEvaluationPage(group: string, page = 1) {
     search: '',
     page,
     pageSize: 20,
+    onEmptyLastPage,
   });
 }
 
@@ -303,26 +297,31 @@ describe('evaluation membership edits', () => {
   function renderMembershipEditors(removeFirst = false) {
     const detail = holdResponse();
     const patch = holdResponse();
-    let disposed = false;
-    mockLists((isPinned) => ({ data: isPinned ? [] : [member] }));
+    let saved = member;
+    mockLists((isPinned, _page, group) => ({
+      data: !isPinned && group && saved.experiment_ids.includes(group) ? [saved] : [],
+    }));
     server.use(
       http.get(mockApiUrl(getListExperimentsQueryKey, DEFAULT_WORKSPACE), () =>
         HttpResponse.json({ data: [destination] })
       ),
       http.get(mockApiUrl(getGetEvaluationQueryKey, DEFAULT_WORKSPACE, member.name), async () => {
-        if (removeFirst && patch.started.mock.calls.length === 0) {
-          return HttpResponse.json(member);
-        }
         detail.started();
-        await detail.gate;
-        return disposed ? new HttpResponse(null, { status: 409 }) : HttpResponse.json(member);
+        if (!removeFirst) {
+          await detail.gate;
+        }
+        return HttpResponse.json(saved);
       }),
-      http.patch(`${listUrl}/${member.name}`, async ({ request }) => {
-        const body: unknown = await request.json();
-        patch.started(body);
-        await patch.gate;
-        return HttpResponse.json({ ...member, ...(typeof body === 'object' && body) });
-      })
+      http.patch<never, { experiment_ids: string[] }>(
+        `${listUrl}/${member.name}`,
+        async ({ request }) => {
+          const body = await request.json();
+          patch.started(body);
+          await patch.gate;
+          saved = { ...saved, experiment_ids: body.experiment_ids };
+          return HttpResponse.json(saved);
+        }
+      )
     );
 
     function wrapper({ children }: PropsWithChildren) {
@@ -339,13 +338,15 @@ describe('evaluation membership edits', () => {
       );
     }
 
-    const { result, unmount } = renderHook(() => useEvaluationPage(experimentId), { wrapper });
+    const { result, unmount } = renderHook(
+      () => ({ ...useEvaluationPage(experimentId), client: useQueryClient() }),
+      { wrapper }
+    );
     return {
       result,
       detail,
       patch,
       dispose() {
-        disposed = true;
         unmount();
         detail.release();
         patch.release();
@@ -360,7 +361,7 @@ describe('evaluation membership edits', () => {
     return user;
   }
 
-  it('blocks Add before reading membership while Remove is pending', async () => {
+  it('queues Add behind Remove and reads the updated memberships when it runs', async () => {
     const { result, detail, patch, dispose } = renderMembershipEditors(true);
     try {
       const user = await selectDestination();
@@ -372,14 +373,24 @@ describe('evaluation membership edits', () => {
 
       await user.click(screen.getByRole('button', { name: 'Add' }));
 
-      expect(detail.started).not.toHaveBeenCalled();
+      expect(screen.getByRole('button', { name: 'Adding…' })).toBeDisabled();
+      expect(detail.started).toHaveBeenCalledOnce();
       expect(patch.started).toHaveBeenCalledOnce();
+
+      patch.release();
+      await waitFor(() =>
+        expect(patch.started).toHaveBeenNthCalledWith(2, {
+          experiment_ids: [other.id, destination.id],
+        })
+      );
+      expect(detail.started).toHaveBeenCalledTimes(2);
+      await waitFor(() => expect(result.current.client.isMutating()).toBe(0));
     } finally {
       dispose();
     }
   });
 
-  it('blocks Remove throughout the membership read and write for Add', async () => {
+  it('hides a queued Remove while Add is reading and writing, then preserves the added membership', async () => {
     const { result, detail, patch, dispose } = renderMembershipEditors();
     try {
       const user = await selectDestination();
@@ -388,8 +399,9 @@ describe('evaluation membership edits', () => {
       await waitFor(() => expect(detail.started).toHaveBeenCalledOnce());
 
       await act(async () => result.current.removeFromGroup(result.current.rows[0]));
-      expect(result.current.rows).toMatchObject([member]);
+      await waitFor(() => expect(result.current.rows).toEqual([]));
       expect(patch.started).not.toHaveBeenCalled();
+      expect(detail.started).toHaveBeenCalledOnce();
 
       detail.release();
       await waitFor(() =>
@@ -397,14 +409,16 @@ describe('evaluation membership edits', () => {
           experiment_ids: [experimentId, other.id, destination.id],
         })
       );
-      await act(async () => result.current.removeFromGroup(result.current.rows[0]));
-      expect(result.current.rows).toMatchObject([member]);
-      expect(patch.started).toHaveBeenCalledOnce();
+      expect(detail.started).toHaveBeenCalledOnce();
 
       patch.release();
-      expect(await screen.findByTestId('mock-toast-success')).toHaveTextContent(
-        `Added to "${destination.name}" with 1 evaluation.`
+      await waitFor(() =>
+        expect(patch.started).toHaveBeenNthCalledWith(2, {
+          experiment_ids: [other.id, destination.id],
+        })
       );
+      expect(detail.started).toHaveBeenCalledTimes(2);
+      await waitFor(() => expect(result.current.client.isMutating()).toBe(0));
     } finally {
       dispose();
     }
@@ -524,7 +538,7 @@ describe('useExperimentEvaluations optimistic removal', () => {
     return { otherGroup, member, mutation, renderGroup, client };
   }
 
-  it('blocks a second removal from another group while the first is pending', async () => {
+  it('queues a second removal from another group while the first is pending', async () => {
     const { otherGroup, member, mutation, renderGroup, client } = holdSharedRemoval();
     const { result: source, unmount: unmountSource } = renderGroup(experimentId);
     const { result: other, unmount: unmountOther } = renderGroup(otherGroup);
@@ -537,8 +551,14 @@ describe('useExperimentEvaluations optimistic removal', () => {
       await waitFor(() => expect(mutation.started).toHaveBeenCalledOnce());
 
       await act(async () => other.current.removeFromGroup(other.current.rows[0]));
-      expect(other.current.rows).toMatchObject([member]);
+      await waitFor(() => expect(other.current.rows).toEqual([]));
       expect(mutation.started).toHaveBeenCalledOnce();
+
+      mutation.release();
+      await waitFor(() =>
+        expect(mutation.started).toHaveBeenNthCalledWith(2, { experiment_ids: [experimentId] })
+      );
+      await waitFor(() => expect(other.current.rows).toMatchObject([member]));
     } finally {
       unmountSource();
       unmountOther();
@@ -634,6 +654,136 @@ describe('useExperimentEvaluations optimistic removal', () => {
       reconciliation.release();
     }
   });
+
+  it('keeps a confirmed removal hidden after a stale list refetch settles', async () => {
+    const otherGroup = mockExperiment('other-group').id;
+    const member = { ...target, experiment_ids: [experimentId, otherGroup] };
+    const refetched = { ...first, dataset_name: 'reconciled-dataset' };
+    const reconciliation = holdResponse();
+    let committed = false;
+    mockDetail(member);
+    mockLists(async (isPinned) => {
+      if (isPinned) {
+        return { data: [] };
+      }
+      if (committed) {
+        reconciliation.started();
+        await reconciliation.gate;
+      }
+      return { data: [member, committed ? refetched : first] };
+    });
+    server.use(
+      http.patch(`${listUrl}/${member.name}`, () => {
+        committed = true;
+        return HttpResponse.json({ ...member, experiment_ids: [otherGroup] });
+      })
+    );
+
+    const { result, unmount } = renderHook(
+      () => ({ page: useEvaluationPage(experimentId), client: useQueryClient() }),
+      { wrapper: TestProviders }
+    );
+    try {
+      await waitFor(() => expect(result.current.page.rows).toMatchObject([member, first]));
+      act(() => result.current.page.removeFromGroup(result.current.page.rows[0]));
+      await waitFor(() => expect(reconciliation.started).toHaveBeenCalledOnce());
+      expect(result.current.page.rows).toMatchObject([first]);
+
+      reconciliation.release();
+      await waitFor(() => {
+        expect(result.current.client.isMutating()).toBe(0);
+        expect(result.current.page.rows).toMatchObject([refetched]);
+      });
+    } finally {
+      unmount();
+      reconciliation.release();
+    }
+  });
+
+  it.each([false, true])(
+    'steps back when queued removals empty the settled last unpinned page (pinned rows: %s)',
+    async (showPinned) => {
+      const otherGroup = mockExperiment('other-group').id;
+      const members = [target, last].map((row) => ({
+        ...row,
+        experiment_ids: [experimentId, otherGroup],
+      }));
+      const rejection = holdResponse();
+      const previousPage = holdResponse();
+      mockLists(async (isPinned, page) => {
+        if (isPinned) {
+          return { data: showPinned ? [pinned] : [] };
+        }
+        if (page === 1) {
+          previousPage.started();
+          await previousPage.gate;
+        }
+        const data = page === 1 ? [first] : members;
+        return {
+          data,
+          pagination: {
+            page,
+            page_size: 20,
+            current_page_size: data.length,
+            total_pages: 2,
+            total_results: 22,
+          },
+        };
+      });
+      for (const row of members) {
+        mockDetail(row);
+        server.use(
+          http.patch(`${listUrl}/${row.name}`, async () => {
+            rejection.started();
+            await rejection.gate;
+            return HttpResponse.json({ detail: 'Removal rejected' }, { status: 422 });
+          })
+        );
+      }
+
+      const { result, unmount } = renderHook(
+        () => {
+          const [page, setPage] = useState(2);
+          const evaluations = useEvaluationPage(experimentId, page, () =>
+            setPage((current) => current - 1)
+          );
+          return { page, evaluations, client: useQueryClient() };
+        },
+        { wrapper: TestProviders }
+      );
+      try {
+        await waitFor(() =>
+          expect(result.current.evaluations.rows.slice(-2)).toMatchObject(members)
+        );
+        const [one, two] = result.current.evaluations.rows.slice(-2);
+        act(() => result.current.evaluations.removeFromGroup(one));
+        await waitFor(() => expect(rejection.started).toHaveBeenCalledOnce());
+        expect(result.current.page).toBe(2);
+
+        act(() => result.current.evaluations.removeFromGroup(two));
+        expect(result.current.page).toBe(1);
+        await waitFor(() => {
+          expect(result.current.evaluations.rows).toMatchObject(showPinned ? [pinned] : []);
+          expect(result.current.evaluations.isLoading).toBe(!showPinned);
+        });
+
+        previousPage.release();
+        rejection.release();
+        await waitFor(() => {
+          expect(rejection.started).toHaveBeenCalledTimes(2);
+          expect(result.current.client.isMutating()).toBe(0);
+          expect(result.current.evaluations.rows).toMatchObject(
+            showPinned ? [pinned, first] : [first]
+          );
+        });
+        expect(result.current.page).toBe(1);
+      } finally {
+        unmount();
+        previousPage.release();
+        rejection.release();
+      }
+    }
+  );
 
   it('preserves a server membership added after the source row was fetched', async () => {
     const otherGroup = mockExperiment('other-group').id;

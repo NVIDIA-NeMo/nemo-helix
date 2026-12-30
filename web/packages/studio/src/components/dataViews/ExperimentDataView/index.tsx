@@ -300,6 +300,11 @@ export const ExperimentDataView: FC<ExperimentDataViewProps> = ({
     page,
     pageSize,
     sort: sortParam,
+    onEmptyLastPage: () =>
+      dataViewState.pagination.set((current) => ({
+        ...current,
+        pageIndex: current.pageIndex - 1,
+      })),
   });
 
   // A metric sort (cost, latency, evaluator score) can fail with 413/503/400. Recover by toasting

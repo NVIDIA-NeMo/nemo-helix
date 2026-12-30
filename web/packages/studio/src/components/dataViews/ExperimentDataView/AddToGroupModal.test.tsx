@@ -14,8 +14,8 @@ import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 
 // Hoisted mocks for the SDK hooks the modal calls.
-const { mockMutateAsync, mockCreateMutateAsync, mockUseListExperiments } = vi.hoisted(() => ({
-  mockMutateAsync: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
+const { mockPatchEvaluation, mockCreateMutateAsync, mockUseListExperiments } = vi.hoisted(() => ({
+  mockPatchEvaluation: vi.fn(),
   mockCreateMutateAsync: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
   mockUseListExperiments: vi.fn<() => { data: unknown; isLoading: boolean }>(),
 }));
@@ -37,7 +37,7 @@ vi.mock('@nemo/sdk/generated/platform/evaluations', async () => {
   );
   return {
     ...actual,
-    usePatchEvaluation: () => ({ mutateAsync: mockMutateAsync, isPending: false }),
+    patchEvaluation: mockPatchEvaluation,
   };
 });
 
@@ -96,8 +96,8 @@ describe('AddToGroupModal', () => {
         )
       )
     );
-    mockMutateAsync.mockReset();
-    mockMutateAsync.mockResolvedValue(undefined);
+    mockPatchEvaluation.mockReset();
+    mockPatchEvaluation.mockResolvedValue(undefined);
     mockCreateMutateAsync.mockReset();
     mockCreateMutateAsync.mockResolvedValue(makeGroup('g-new', 'Regression suite'));
     mockUseListExperiments.mockReset();
@@ -129,16 +129,12 @@ describe('AddToGroupModal', () => {
     await user.click(screen.getByRole('button', { name: 'Add' }));
 
     expect(mockCreateMutateAsync).not.toHaveBeenCalled();
-    await waitFor(() => expect(mockMutateAsync).toHaveBeenCalledTimes(2));
-    expect(mockMutateAsync).toHaveBeenCalledWith({
-      workspace: 'default',
-      name: 'eval-1',
-      data: { experiment_ids: ['g1', 'g3'] },
+    await waitFor(() => expect(mockPatchEvaluation).toHaveBeenCalledTimes(2));
+    expect(mockPatchEvaluation).toHaveBeenCalledWith('default', 'eval-1', {
+      experiment_ids: ['g1', 'g3'],
     });
-    expect(mockMutateAsync).toHaveBeenCalledWith({
-      workspace: 'default',
-      name: 'eval-2',
-      data: { experiment_ids: ['g1', 'g2', 'g3'] },
+    expect(mockPatchEvaluation).toHaveBeenCalledWith('default', 'eval-2', {
+      experiment_ids: ['g1', 'g2', 'g3'],
     });
     await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
   });
@@ -160,11 +156,31 @@ describe('AddToGroupModal', () => {
     await user.click(screen.getByRole('button', { name: 'Add' }));
 
     await waitFor(() => expect(onSuccess).toHaveBeenCalledOnce());
-    expect(mockMutateAsync).toHaveBeenCalledExactlyOnceWith({
-      workspace: 'default',
-      name: evaluation.name,
-      data: { experiment_ids: ['g2', 'g3'] },
+    expect(mockPatchEvaluation).toHaveBeenCalledExactlyOnceWith('default', evaluation.name, {
+      experiment_ids: ['g2', 'g3'],
     });
+  });
+
+  it('adds the remaining evaluations and warns when part of a batch fails', async () => {
+    mockPatchEvaluation.mockImplementation(async (_workspace: string, name: string) => {
+      if (name === 'eval-1') {
+        throw new Error('Write rejected');
+      }
+    });
+    const { onSuccess } = renderModal();
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole('combobox', { name: /experiment/i }));
+    await user.click(await screen.findByRole('option', { name: 'Gamma benchmarks' }));
+    await user.click(screen.getByRole('button', { name: 'Add' }));
+
+    expect(await screen.findByTestId('mock-toast-warning')).toHaveTextContent(
+      `Added to "Gamma benchmarks", but 1 of 2 evaluations couldn't be added.`
+    );
+    expect(mockPatchEvaluation).toHaveBeenCalledWith('default', 'eval-2', {
+      experiment_ids: ['g1', 'g2', 'g3'],
+    });
+    expect(onSuccess).toHaveBeenCalledOnce();
   });
 
   it('creates a new group then adds every selected evaluation to it', async () => {
@@ -181,16 +197,12 @@ describe('AddToGroupModal', () => {
       data: expect.objectContaining({ name: 'regression-suite' }),
     });
     // Added to the id returned by the create call.
-    await waitFor(() => expect(mockMutateAsync).toHaveBeenCalledTimes(2));
-    expect(mockMutateAsync).toHaveBeenCalledWith({
-      workspace: 'default',
-      name: 'eval-1',
-      data: { experiment_ids: ['g1', 'g-new'] },
+    await waitFor(() => expect(mockPatchEvaluation).toHaveBeenCalledTimes(2));
+    expect(mockPatchEvaluation).toHaveBeenCalledWith('default', 'eval-1', {
+      experiment_ids: ['g1', 'g-new'],
     });
-    expect(mockMutateAsync).toHaveBeenCalledWith({
-      workspace: 'default',
-      name: 'eval-2',
-      data: { experiment_ids: ['g1', 'g2', 'g-new'] },
+    expect(mockPatchEvaluation).toHaveBeenCalledWith('default', 'eval-2', {
+      experiment_ids: ['g1', 'g2', 'g-new'],
     });
     await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
   });

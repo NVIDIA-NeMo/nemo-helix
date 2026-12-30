@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import {
   getEvaluation,
@@ -18,15 +19,14 @@ import type {
   EvaluationResponsesPage,
   ListEvaluationsParams,
 } from '@nemo/sdk/generated/platform/schema';
+import { dropFromCachedPages, usePendingVariables } from '@studio/api/optimisticRows';
 import {
   hashKey,
   keepPreviousData,
-  type QueryClient,
   useMutation,
-  useMutationState,
+  type UseMutationResult,
   useQueryClient,
 } from '@tanstack/react-query';
-import { AxiosError } from 'axios';
 import { useCallback, useMemo, useRef, useState } from 'react';
 
 /** An API response plus the stable `id` the data view needs. */
@@ -49,37 +49,139 @@ const toRows = (experiments: EvaluationResponse[] | undefined): EvaluationRow[] 
  */
 const MAX_PINNED_ROWS = 100;
 
-const REMOVAL_MUTATION_KEY = 'remove-evaluation-from-experiment';
+const EVALUATION_MEMBERSHIP_KEY = ['evaluation-membership'] as const;
 
-const membershipWrites = new WeakMap<QueryClient, Set<string>>();
+type MembershipIntent = { workspace: string; experimentId: string } & (
+  | { kind: 'add'; names: string[] }
+  | { kind: 'remove'; name: string }
+);
 
-/** Serialize membership replacements in this client, including any read and reconciliation. */
-export const evaluationMembershipWrites = {
-  acquire(client: QueryClient, workspace: string, name: string) {
-    const key = hashKey([workspace, name]);
-    let pending = membershipWrites.get(client);
-    if (!pending) {
-      pending = new Set();
-      membershipWrites.set(client, pending);
-    }
-    if (pending.has(key)) {
-      return false;
-    }
-    pending.add(key);
-    return true;
-  },
-  release(client: QueryClient, workspace: string, name: string) {
-    membershipWrites.get(client)?.delete(hashKey([workspace, name]));
-  },
-};
+interface MembershipResult {
+  failed: number;
+  evaluation?: EvaluationResponse;
+}
 
-const removalName = (variables: unknown) =>
-  variables &&
-  typeof variables === 'object' &&
-  'name' in variables &&
-  typeof variables.name === 'string'
-    ? variables.name
-    : undefined;
+const evaluationGroupKey = (workspace: string, experimentId: string) =>
+  getListEvaluationsQueryKey(workspace, { filter: { experiment_id: experimentId } });
+
+/** Membership writes replace the entire set, so serialize reads and writes within a workspace. */
+export function useEvaluationMembership(
+  workspace: string
+): UseMutationResult<MembershipResult, Error, MembershipIntent> {
+  const client = useQueryClient();
+  const toast = useToast();
+  return useMutation<MembershipResult, Error, MembershipIntent>({
+    mutationKey: EVALUATION_MEMBERSHIP_KEY,
+    scope: { id: hashKey([...EVALUATION_MEMBERSHIP_KEY, workspace]) },
+    mutationFn: async (intent: MembershipIntent) => {
+      const { workspace, experimentId } = intent;
+      if (intent.kind === 'add') {
+        const results = await Promise.allSettled(
+          intent.names.map(async (name) => {
+            const { experiment_ids } = await getEvaluation(workspace, name);
+            if (!experiment_ids.includes(experimentId)) {
+              await patchEvaluation(workspace, name, {
+                experiment_ids: [...experiment_ids, experimentId],
+              });
+            }
+          })
+        );
+        return { failed: results.filter((result) => result.status === 'rejected').length };
+      }
+
+      const evaluation = await getEvaluation(workspace, intent.name);
+      if (!evaluation.experiment_ids.includes(experimentId)) {
+        return { evaluation, failed: 0 };
+      }
+      const experiment_ids = evaluation.experiment_ids.filter((id) => id !== experimentId);
+      if (!experiment_ids.length) {
+        throw new Error(LAST_EXPERIMENT_REASON);
+      }
+      return {
+        evaluation: await patchEvaluation(workspace, intent.name, { experiment_ids }),
+        failed: 0,
+      };
+    },
+    onSuccess: ({ evaluation }, intent) => {
+      if (intent.kind !== 'remove' || !evaluation) {
+        return;
+      }
+      const { workspace, experimentId, name } = intent;
+      dropFromCachedPages<EvaluationResponse>(
+        client,
+        evaluationGroupKey(workspace, experimentId),
+        (row) => row.name === name
+      );
+      toast.success('Removed the evaluation from this experiment.');
+
+      // Apply just the removal: another board may already have fetched newer memberships.
+      for (const remainingId of evaluation.experiment_ids) {
+        client.setQueriesData<EvaluationResponsesPage>(
+          { queryKey: evaluationGroupKey(workspace, remainingId) },
+          (page) => {
+            const index = page?.data.findIndex((row) => row.name === name) ?? -1;
+            if (!page || index < 0) {
+              return page;
+            }
+            const row = page.data[index];
+            if (!row.experiment_ids.includes(experimentId)) {
+              return page;
+            }
+            return {
+              ...page,
+              data: page.data.toSpliced(index, 1, {
+                ...row,
+                experiment_ids: row.experiment_ids.filter((id) => id !== experimentId),
+              }),
+            };
+          }
+        );
+      }
+    },
+    onError: (error, intent) => {
+      if (intent.kind === 'remove') {
+        const message = 'Failed to remove the evaluation from this experiment.';
+        const detail = getErrorMessage(error);
+        toast.error(detail ? `${message} ${detail}` : message);
+      }
+    },
+    onSettled: async (result, _error, intent) => {
+      const { workspace, experimentId } = intent;
+      if (intent.kind === 'add') {
+        await Promise.all([
+          client.invalidateQueries({ queryKey: getListEvaluationsQueryKey(workspace) }),
+          ...intent.names.map((name) =>
+            client.invalidateQueries({
+              queryKey: getGetEvaluationQueryKey(workspace, name),
+              exact: true,
+            })
+          ),
+        ]);
+        return;
+      }
+
+      const sourceKey = evaluationGroupKey(workspace, experimentId);
+      await Promise.all([
+        client.invalidateQueries({ queryKey: sourceKey }),
+        ...(result?.evaluation?.experiment_ids ?? []).map((id) =>
+          client.invalidateQueries({ queryKey: evaluationGroupKey(workspace, id) })
+        ),
+        client.invalidateQueries({
+          queryKey: getGetEvaluationQueryKey(workspace, intent.name),
+          exact: true,
+        }),
+      ]);
+      if (result?.evaluation) {
+        // A stale reconciliation response must not resurrect a confirmed removal.
+        dropFromCachedPages<EvaluationResponse>(
+          client,
+          sourceKey,
+          (row) => row.name === intent.name
+        );
+      }
+    },
+  });
+}
 
 interface OptimisticPin {
   readonly row: EvaluationRow;
@@ -96,6 +198,8 @@ export interface UseExperimentEvaluationsParams {
   pageSize: number;
   /** Omit (undefined) when no column sort is active; the API then defaults to -created_at. */
   sort?: ListEvaluationsSortParam;
+  /** Steps back when an accepted removal empties the settled last unpinned page. */
+  onEmptyLastPage?: () => void;
 }
 
 export interface ExperimentEvaluations {
@@ -113,7 +217,7 @@ export interface ExperimentEvaluations {
    */
   totalCount: number;
   error: ListEvaluationsQueryError | null;
-  /** True until both queries have loaded once; ignores background refetches (page changes, pins). */
+  /** True on initial load or when placeholder data has no visible rows. */
   isLoading: boolean;
   /** True when either query is fetching */
   isFetching: boolean;
@@ -140,15 +244,25 @@ export function useExperimentEvaluations({
   page,
   pageSize,
   sort,
+  onEmptyLastPage,
 }: UseExperimentEvaluationsParams): ExperimentEvaluations {
   const queryClient = useQueryClient();
   const toast = useToast();
   const isRemoving = useCallback(
-    (name: string) =>
+    (name: string, group?: string) =>
       queryClient.isMutating({
-        mutationKey: [REMOVAL_MUTATION_KEY, workspace],
+        mutationKey: EVALUATION_MEMBERSHIP_KEY,
         exact: true,
-        predicate: (mutation) => removalName(mutation.state.variables) === name,
+        predicate: (mutation) => {
+          // This exact key belongs only to the membership mutation.
+          const intent = mutation.state.variables as MembershipIntent;
+          return (
+            intent.kind === 'remove' &&
+            intent.workspace === workspace &&
+            intent.name === name &&
+            (group === undefined || intent.experimentId === group)
+          );
+        },
       }) > 0,
     [queryClient, workspace]
   );
@@ -205,8 +319,9 @@ export function useExperimentEvaluations({
 
   const pinned = useMemo(() => toRows(pinnedResponse?.data), [pinnedResponse]);
   const unpinned = useMemo(() => toRows(unpinnedResponse?.data), [unpinnedResponse]);
+  const unpinnedTotal = unpinnedResponse?.pagination?.total_results ?? unpinned.length;
 
-  // Pin actions are guarded locally; removals share a guard across all boards in the workspace.
+  // Guard pin actions locally and against pending removals anywhere in the workspace.
   const pendingRef = useRef<Set<string>>(new Set());
   const [optimisticPins, setOptimisticPins] = useState(() => new Map<string, OptimisticPin>());
   const clearOptimisticPin = useCallback((name: string) => {
@@ -301,102 +416,49 @@ export function useExperimentEvaluations({
     ]
   );
 
-  const pendingRemovals = useMutationState({
-    filters: {
-      mutationKey: [REMOVAL_MUTATION_KEY],
-      status: 'pending',
-    },
-    select: (mutation) => ({
-      workspace: mutation.options.mutationKey?.[1],
-      sourceExperimentId: mutation.state.context,
-      name: removalName(mutation.state.variables),
-    }),
-  });
-  const { mutate: removeMembership } = useMutation({
-    mutationKey: [REMOVAL_MUTATION_KEY, workspace],
-    mutationFn: async ({
-      workspace,
-      name,
-      sourceExperimentId,
-    }: {
-      workspace: string;
-      name: string;
-      sourceExperimentId: string;
-    }) => {
-      const evaluation = await getEvaluation(workspace, name);
-      if (!evaluation.experiment_ids.includes(sourceExperimentId)) {
-        return evaluation;
-      }
-      const experiment_ids = evaluation.experiment_ids.filter((id) => id !== sourceExperimentId);
-      if (!experiment_ids.length) {
-        throw new Error(LAST_EXPERIMENT_REASON);
-      }
-      return patchEvaluation(workspace, name, { experiment_ids });
-    },
-    onMutate: ({ sourceExperimentId }) => sourceExperimentId,
-    onSuccess: ({ experiment_ids }, { workspace, name, sourceExperimentId }) => {
-      toast.success('Removed the evaluation from this experiment.');
-      const remainingLists = experiment_ids.map((experiment_id) => ({
-        queryKey: getListEvaluationsQueryKey(workspace, { filter: { experiment_id } }),
-      }));
-      // Apply just the removal: another board may already have fetched newer memberships.
-      for (const list of remainingLists) {
-        queryClient.setQueriesData<EvaluationResponsesPage>(list, (page) => {
-          const index = page?.data.findIndex((row) => row.name === name) ?? -1;
-          if (!page || index < 0) {
-            return page;
-          }
-          const row = page.data[index];
-          if (!row.experiment_ids.includes(sourceExperimentId)) {
-            return page;
-          }
-          return {
-            ...page,
-            data: page.data.toSpliced(index, 1, {
-              ...row,
-              experiment_ids: row.experiment_ids.filter((id) => id !== sourceExperimentId),
-            }),
-          };
-        });
-      }
-      return Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: getListEvaluationsQueryKey(workspace, {
-            filter: { experiment_id: sourceExperimentId },
-          }),
-        }),
-        ...remainingLists.map((list) => queryClient.invalidateQueries(list)),
-        queryClient.invalidateQueries({
-          queryKey: getGetEvaluationQueryKey(workspace, name),
-          exact: true,
-        }),
-      ]);
-    },
-    onError: (error) => {
-      const detail: unknown =
-        error instanceof AxiosError ? error.response?.data?.detail : error.message;
-      const message = 'Failed to remove the evaluation from this experiment.';
-      toast.error(typeof detail === 'string' && detail ? `${message} ${detail}` : message);
-    },
-    onSettled: (_data, _error, { workspace, name }) => {
-      evaluationMembershipWrites.release(queryClient, workspace, name);
-    },
-  });
-
+  const pendingMembership = usePendingVariables<MembershipIntent>(EVALUATION_MEMBERSHIP_KEY);
+  const { mutate: changeMembership } = useEvaluationMembership(workspace);
   const removeFromGroup = useCallback(
     (row: EvaluationRow) => {
       const { name } = row;
-      // The API rejects an empty `experiment_ids`, so block removing an evaluation's only group.
+      // Do not enqueue duplicates, race a pin, or remove the only displayed membership.
       if (
         pendingRef.current.has(name) ||
         !canRemoveFromGroup(row) ||
-        !evaluationMembershipWrites.acquire(queryClient, workspace, name)
+        isRemoving(name, experimentId)
       ) {
         return;
       }
-      removeMembership({ workspace, name, sourceExperimentId: experimentId });
+
+      const isLastPage = page > 1 && page === Math.ceil(unpinnedTotal / pageSize);
+      const emptiesPage =
+        isLastPage &&
+        isUnpinnedSuccess &&
+        !isUnpinnedPlaceholder &&
+        row.pinned_at == null &&
+        unpinned.some((candidate) => candidate.name === name) &&
+        unpinned.every(
+          (candidate) => candidate.name === name || isRemoving(candidate.name, experimentId)
+        );
+
+      changeMembership({ kind: 'remove', workspace, experimentId, name });
+      if (emptiesPage) {
+        onEmptyLastPage?.();
+      }
     },
-    [workspace, experimentId, removeMembership, queryClient]
+    [
+      changeMembership,
+      experimentId,
+      isRemoving,
+      isUnpinnedPlaceholder,
+      isUnpinnedSuccess,
+      onEmptyLastPage,
+      page,
+      pageSize,
+      unpinned,
+      unpinnedTotal,
+      workspace,
+    ]
   );
 
   const rows = useMemo<EvaluationRow[]>(() => {
@@ -457,25 +519,32 @@ export function useExperimentEvaluations({
     ];
   }, [isUnpinnedPlaceholder, optimisticPins, pinned, pinnedScope, unpinned, unpinnedPage]);
   const displayedRows = useMemo(() => {
-    const hidden = pendingRemovals.filter(
-      (removal) => removal.workspace === workspace && removal.sourceExperimentId === experimentId
-    );
-    return hidden.length
-      ? rows.filter((row) => !hidden.some((removal) => removal.name === row.name))
-      : rows;
-  }, [experimentId, pendingRemovals, rows, workspace]);
+    const hidden = new Set<string>();
+    for (const intent of pendingMembership) {
+      if (
+        intent.kind === 'remove' &&
+        intent.workspace === workspace &&
+        intent.experimentId === experimentId
+      ) {
+        hidden.add(intent.name);
+      }
+    }
+    return hidden.size ? rows.filter((row) => !hidden.has(row.name)) : rows;
+  }, [experimentId, pendingMembership, rows, workspace]);
 
   // Pagination covers the unpinned set only — pinned rows are a fixed header repeated atop every
   // page, so counting them would inflate the page count and add trailing pages that show nothing
   // but the (already-visible) pinned rows. Fall back to the pinned count when nothing is unpinned so
   // a fully-pinned group still renders a single page instead of reading as empty.
-  const unpinnedTotal = unpinnedResponse?.pagination?.total_results ?? unpinned.length;
   const totalCount = unpinnedTotal > 0 ? unpinnedTotal : pinned.length;
   const error = pinnedError ?? unpinnedError;
   // react-query's per-query isLoading is true only on first load (keepPreviousData keeps data across
   // refetches, so isPending stays false). OR-ing the two keeps the table in its loading state until
   // both lists have loaded once, rather than clearing as soon as the faster query returns.
-  const isLoading = isPinnedLoading || isUnpinnedLoading;
+  const isLoading =
+    isPinnedLoading ||
+    isUnpinnedLoading ||
+    (!displayedRows.length && (isPinnedPlaceholder || isUnpinnedPlaceholder));
   const isFetching = isPinnedFetching || isUnpinnedFetching;
   // Sort-error recovery keys off the unpinned (sort-carrying) query. Exclude placeholder data so
   // `keepPreviousData`'s in-flight 'success' doesn't bank an about-to-fail sort as the last good one.

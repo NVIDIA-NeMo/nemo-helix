@@ -6,11 +6,6 @@ import { FormModal, type FormModalProps } from '@nemo/common/src/components/Form
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { Add } from '@nemo/icons/icons';
 import {
-  getEvaluation,
-  getListEvaluationsQueryKey,
-  usePatchEvaluation,
-} from '@nemo/sdk/generated/platform/evaluations';
-import {
   getListExperimentsQueryKey,
   useCreateExperiment,
   useListExperiments,
@@ -30,7 +25,7 @@ import {
 } from '@nvidia/foundations-react-core';
 import {
   type EvaluationRow,
-  evaluationMembershipWrites,
+  useEvaluationMembership,
 } from '@studio/components/dataViews/ExperimentDataView/useExperimentEvaluations';
 import { DefaultSortControl } from '@studio/components/DefaultSortControl';
 import { DEFAULT_SORT } from '@studio/components/DefaultSortControl/util';
@@ -123,48 +118,21 @@ export const AddToGroupModal: FC<AddToGroupModalProps> = ({
     [groups]
   );
 
-  const { mutateAsync: patchEvaluation } = usePatchEvaluation();
-  const [isAdding, setIsAdding] = useState(false);
+  const { mutateAsync: changeMembership, isPending: isAdding } = useEvaluationMembership(workspace);
   const { mutateAsync: createExperiment, isPending: isCreatingGroup } = useCreateExperiment();
 
   const busy = isAdding || isCreatingGroup;
   const count = evaluations.length;
   const countLabel = `${count} ${count === 1 ? 'evaluation' : 'evaluations'}`;
 
-  // Add every selected evaluation to `groupId` by PATCHing its membership with the group merged in.
-  // Membership is a replace, so send the full desired set (existing + new, de-duped); re-adding a group
-  // the evaluation already belongs to is a no-op. Best-effort: returns how many failed rather than
-  // throwing on the first error.
-  const associateEvaluations = async (groupId: string): Promise<number> => {
-    setIsAdding(true);
-    const acquired = evaluations.filter(({ name }) =>
-      evaluationMembershipWrites.acquire(queryClient, workspace, name)
-    );
-    try {
-      const results = await Promise.allSettled(
-        acquired.map(async ({ name }) => {
-          // The dialog may have been open while another board changed the memberships.
-          const { experiment_ids } = await getEvaluation(workspace, name);
-          if (!experiment_ids.includes(groupId)) {
-            await patchEvaluation({
-              workspace,
-              name,
-              data: { experiment_ids: [...experiment_ids, groupId] },
-            });
-          }
-        })
-      );
-      const succeeded = results.filter((result) => result.status === 'fulfilled').length;
-      if (succeeded) {
-        await queryClient.invalidateQueries({ queryKey: getListEvaluationsQueryKey(workspace) });
-      }
-      return count - succeeded;
-    } finally {
-      for (const { name } of acquired) {
-        evaluationMembershipWrites.release(queryClient, workspace, name);
-      }
-      setIsAdding(false);
-    }
+  const associateEvaluations = async (experimentId: string) => {
+    const { failed } = await changeMembership({
+      kind: 'add',
+      workspace,
+      experimentId,
+      names: evaluations.map(({ name }) => name),
+    });
+    return failed;
   };
 
   // Shared finish for both paths once the target group's membership writes have settled.
