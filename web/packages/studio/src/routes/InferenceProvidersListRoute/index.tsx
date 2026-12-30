@@ -20,9 +20,12 @@ import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
 import { QUERY_PARAMETERS } from '@studio/routes/constants';
 import { CreateInferenceProviderSidePanel } from '@studio/routes/InferenceProvidersListRoute/CreateInferenceProviderSidePanel';
 import type { InferenceProviderPresetId } from '@studio/routes/InferenceProvidersListRoute/CreateInferenceProviderSidePanel/inferenceProviderPresets';
-import { getWorkspaceInferenceProvidersRoute } from '@studio/routes/utils';
+import {
+  getWorkspaceInferenceProvidersRoute,
+  getWorkspaceNewInferenceProviderRoute,
+} from '@studio/routes/utils';
 import { type FC, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router';
+import { Navigate, useNavigate, useSearchParams } from 'react-router';
 
 interface InferenceProvidersListRouteProps {
   isNew?: boolean;
@@ -62,6 +65,15 @@ export const InferenceProvidersListRoute: FC<InferenceProvidersListRouteProps> =
       perform: () => setIsCreatePanelOpen(true),
     },
   ]);
+
+  if (!isNew && searchParams.get(QUERY_PARAMETERS.create) === 'true') {
+    return (
+      <Navigate
+        to={getWorkspaceNewInferenceProviderRoute(workspace, { preset: presetFromUrl })}
+        replace
+      />
+    );
+  }
 
   const addProviderButton = (
     <Button color="brand" onClick={() => setIsCreatePanelOpen(true)}>

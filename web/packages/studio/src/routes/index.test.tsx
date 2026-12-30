@@ -122,6 +122,7 @@ describe('Routes', () => {
           (tab) => `${ROUTES.workspace.agentDetail}/${tab}`
         ),
         ROUTES.workspace.agentEvaluationDetail,
+        ROUTES.workspace.agentEvaluationDetailLegacy,
         ROUTES.workspace.agentEvaluationNew,
         ROUTES.workspace.baseModels,
         ROUTES.workspace.baseModelsNew,

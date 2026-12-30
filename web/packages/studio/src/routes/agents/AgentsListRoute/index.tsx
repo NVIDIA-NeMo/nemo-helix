@@ -20,9 +20,9 @@ import { NewAgentModal } from '@studio/routes/agents/AgentsListRoute/NewAgentMod
 import { isNewAgentTab } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/const';
 import type { NewAgentTab } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/type';
 import { QUERY_PARAMETERS } from '@studio/routes/constants';
-import { getAgentDetailRoute, getAgentsListRoute } from '@studio/routes/utils';
+import { getAgentDetailRoute, getAgentsListRoute, getNewAgentRoute } from '@studio/routes/utils';
 import { type FC, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router';
+import { Navigate, useNavigate, useSearchParams } from 'react-router';
 
 interface AgentsListRouteProps {
   isNew?: boolean;
@@ -41,6 +41,7 @@ export const AgentsListRoute: FC<AgentsListRouteProps> = ({ isNew = false }) => 
 
   const method = searchParams.get(QUERY_PARAMETERS.method);
   const methodFromUrl = isNewAgentTab(method) ? method : 'upload';
+  const legacyMethod = searchParams.get(QUERY_PARAMETERS.register);
   const closeNewAgent = () => {
     setNewAgentTab(null);
     if (isNew) {
@@ -70,6 +71,10 @@ export const AgentsListRoute: FC<AgentsListRouteProps> = ({ isNew = false }) => 
   ]);
 
   const agentHref = (agent: AgentTableRow) => getAgentDetailRoute(workspace, agent.name);
+
+  if (!isNew && isNewAgentTab(legacyMethod)) {
+    return <Navigate to={getNewAgentRoute(workspace, legacyMethod)} replace />;
+  }
 
   if (!pluginsLoaded && !pluginsError) {
     return null;

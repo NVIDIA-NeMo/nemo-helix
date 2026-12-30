@@ -66,7 +66,7 @@ STUDIO_LINK_DESTINATIONS: dict[str, StudioLinkDestination] = {
     ),
     "agent_evaluation": StudioLinkDestination(
         "Agent evaluation {name}",
-        "/workspaces/{workspace}/agents/evaluations/{name}",
+        "/workspaces/{workspace}/agents/evaluations/jobs/{name}",
         aliases=("agent_evaluation_detail",),
         requires_name=True,
     ),

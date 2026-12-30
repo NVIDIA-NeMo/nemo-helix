@@ -264,10 +264,12 @@ export const getWorkspaceInferenceProvidersRoute = (workspace: string): string =
 
 export const getWorkspaceNewInferenceProviderRoute = (
   workspace: string,
-  options: { preset: string }
+  options: { preset?: string } = {}
 ): string => {
   const path = generatePath(ROUTES.workspace.inferenceProvidersNew, { workspace });
-  return `${path}?${new URLSearchParams({ [QUERY_PARAMETERS.preset]: options.preset })}`;
+  return options.preset
+    ? `${path}?${new URLSearchParams({ [QUERY_PARAMETERS.preset]: options.preset })}`
+    : path;
 };
 
 export const getWorkspaceVirtualModelsRoute = (workspace: string) => {

@@ -116,4 +116,23 @@ describe('AgentsListRoute register deep link', () => {
       within(dialog).getByRole('tab', { name: 'Register with code upload', selected: true })
     ).toBeInTheDocument();
   });
+
+  it('opens the register modal from an old ?register= link', async () => {
+    renderAgentsList(`${getAgentsListRoute(workspace)}?register=git`);
+
+    const dialog = await screen.findByRole('dialog', { name: /Register an agent/ });
+    expect(
+      within(dialog).getByRole('tab', { name: 'Register from Git', selected: true })
+    ).toBeInTheDocument();
+    expect(screen.getByTestId(LOCATION_DISPLAY_TEST_ID)).toHaveTextContent(
+      getNewAgentRoute(workspace, 'git')
+    );
+  });
+
+  it('ignores an old ?register= link with a method it does not know', async () => {
+    renderAgentsList(`${getAgentsListRoute(workspace)}?register=nonsense`);
+
+    expect(await screen.findByRole('button', { name: 'Register Agent' })).toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: /Register an agent/ })).not.toBeInTheDocument();
+  });
 });

@@ -47,7 +47,7 @@ beforeEach(() => {
   getJobDetailRouteMock.mockReset().mockReturnValue('/jobs/studio-job-1');
   getAgentEvaluationDetailRouteMock
     .mockReset()
-    .mockReturnValue('/workspaces/default/agents/evaluations/eval-job-1');
+    .mockReturnValue('/workspaces/default/agents/evaluations/jobs/eval-job-1');
 });
 
 describe('getStringArg', () => {
@@ -91,7 +91,7 @@ describe('getJobProgressDetailRoute', () => {
         jobType: JOB_PROGRESS_JOB_TYPE.AGENT_EVALUATION,
         workspace: 'default',
       })
-    ).toBe('/workspaces/default/agents/evaluations/eval-job-1');
+    ).toBe('/workspaces/default/agents/evaluations/jobs/eval-job-1');
 
     expect(getAgentEvaluationDetailRouteMock).toHaveBeenCalledWith('default', 'eval-job-1');
   });

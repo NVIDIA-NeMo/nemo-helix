@@ -189,8 +189,10 @@ export const ROUTES = {
     agentDeploymentsList: `/workspaces/:${P.workspace}/agent-deployments`,
     agentDeploymentDetail: `/workspaces/:${P.workspace}/agent-deployments/:${P.agentDeploymentName}`,
     /** Detail view for a single agent-evaluation job. */
-    agentEvaluationDetail: `/workspaces/:${P.workspace}/agents/evaluations/:${P.agentEvalJobName}`,
-    agentOptimizationDetail: `/workspaces/:${P.workspace}/agents/optimizations/:${P.optimizeJobName}`,
+    agentEvaluationDetail: `/workspaces/:${P.workspace}/agents/evaluations/jobs/:${P.agentEvalJobName}`,
+    agentEvaluationDetailLegacy: `/workspaces/:${P.workspace}/agents/evaluations/:${P.agentEvalJobName}`,
+    agentOptimizationDetail: `/workspaces/:${P.workspace}/agents/optimizations/jobs/:${P.optimizeJobName}`,
+    agentOptimizationDetailLegacy: `/workspaces/:${P.workspace}/agents/optimizations/:${P.optimizeJobName}`,
     modelCompare: `/workspaces/:${P.workspace}/playground`,
     agentMonitor: `/workspaces/:${P.workspace}/agents/monitor`,
     /** Plugin-owned page; the plugin's internal router owns sub-paths via a `/*` suffix. */

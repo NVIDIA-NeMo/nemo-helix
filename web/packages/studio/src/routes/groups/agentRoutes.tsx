@@ -6,6 +6,7 @@ import { ENTITY_ICONS } from '@nemo/common/src/constants/entityIcons';
 import { AGENT_OPTIMIZATIONS_ENABLED, MONITOR_ENABLED } from '@studio/constants/environment';
 import { ROUTES } from '@studio/constants/routes';
 import { AGENT_DETAIL_PAGES } from '@studio/routes/agents/AgentDetailRoute/tabs';
+import { LegacyAgentJobRedirect } from '@studio/routes/agents/LegacyAgentJobRedirect';
 import { iconColorClass } from '@studio/routes/constants';
 import { lazyRoute } from '@studio/routes/lazyRoute';
 import { gateIntakeRoutes, getAgentMonitorRoute } from '@studio/routes/utils';
@@ -79,12 +80,20 @@ export const agentRoutes: RouteObject[] = [
     element: <AgentEvaluationDetailRoute />,
     errorElement: <RouteErrorPanel title="Agent Evaluation" />,
   },
+  {
+    path: ROUTES.workspace.agentEvaluationDetailLegacy,
+    element: <LegacyAgentJobRedirect to={ROUTES.workspace.agentEvaluationDetail} />,
+  },
   ...(AgentOptimizationDetailRoute
     ? [
         {
           path: ROUTES.workspace.agentOptimizationDetail,
           element: <AgentOptimizationDetailRoute />,
           errorElement: <RouteErrorPanel title="Agent Optimization" />,
+        },
+        {
+          path: ROUTES.workspace.agentOptimizationDetailLegacy,
+          element: <LegacyAgentJobRedirect to={ROUTES.workspace.agentOptimizationDetail} />,
         },
       ]
     : []),

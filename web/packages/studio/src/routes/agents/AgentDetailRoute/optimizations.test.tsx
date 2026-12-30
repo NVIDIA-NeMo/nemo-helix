@@ -8,6 +8,7 @@ vi.hoisted(() => {
 });
 
 import type { RunStrategyJob } from '@nemo/sdk/generated/agent-optimization/schema';
+import { useAgentsGetAgent } from '@nemo/sdk/generated/agents/agents';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { workspace1 } from '@studio/mocks/entity-store/projects';
 import { mockOptimizeJobs } from '@studio/mocks/handlers/agentOptimizeJobs';
@@ -255,6 +256,10 @@ describe('AgentDetailRoute optimizations tab', () => {
   });
 
   describe('arriving at /optimizations/new', () => {
+    const AgentLookupStatus = () => (
+      <output aria-label="Agent lookup">{useAgentsGetAgent(workspace, agentName).status}</output>
+    );
+
     const renderArrivingToOptimize = () =>
       renderRoute(undefined, {
         history: getAgentOptimizeRoute(workspace, agentName),
@@ -264,6 +269,7 @@ describe('AgentDetailRoute optimizations tab', () => {
               <>
                 <Outlet />
                 <LocationDisplay />
+                <AgentLookupStatus />
               </>
             ),
             children: agentDetailRoutes,
@@ -297,17 +303,16 @@ describe('AgentDetailRoute optimizations tab', () => {
     });
 
     it('does not open it for an agent that does not exist', async () => {
-      let agentRequests = 0;
       server.use(
-        http.get(`${PLATFORM_BASE_URL}/apis/agents/v2/workspaces/:workspace/agents/:name`, () => {
-          agentRequests += 1;
-          return HttpResponse.json({ detail: 'Not found' }, { status: 404 });
-        })
+        http.get(`${PLATFORM_BASE_URL}/apis/agents/v2/workspaces/:workspace/agents/:name`, () =>
+          HttpResponse.json({ detail: 'Not found' }, { status: 404 })
+        )
       );
       renderArrivingToOptimize();
 
-      expect(await screen.findByRole('tab', { name: 'Optimizations' })).toBeInTheDocument();
-      await waitFor(() => expect(agentRequests).toBeGreaterThan(0));
+      await waitFor(() =>
+        expect(screen.getByRole('status', { name: 'Agent lookup' })).toHaveTextContent('error')
+      );
       expect(screen.queryByRole('dialog', { name: 'Optimize agent' })).not.toBeInTheDocument();
     });
   });

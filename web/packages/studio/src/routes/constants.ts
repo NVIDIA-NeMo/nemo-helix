@@ -15,6 +15,8 @@ export const QUERY_PARAMETERS = {
   compareWith: 'compareWith',
   tab: 'tab',
   method: 'method',
+  register: 'register',
+  create: 'create',
   preset: 'preset',
 } as const;
 

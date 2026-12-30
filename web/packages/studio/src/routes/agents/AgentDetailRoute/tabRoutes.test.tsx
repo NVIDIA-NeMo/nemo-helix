@@ -1,10 +1,19 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+vi.hoisted(() => {
+  vi.stubEnv('VITE_FF_AGENT_OPTIMIZATIONS_ENABLED', 'true');
+});
+
 import { ROUTES } from '@studio/constants/routes';
 import { workspace1 } from '@studio/mocks/entity-store/projects';
 import { agentRoutes } from '@studio/routes/groups/agentRoutes';
-import { getAgentDetailRoute, getAgentTabRoute } from '@studio/routes/utils';
+import {
+  getAgentDetailRoute,
+  getAgentEvaluationDetailRoute,
+  getAgentOptimizationDetailRoute,
+  getAgentTabRoute,
+} from '@studio/routes/utils';
 import { agentDetailRoutes } from '@studio/tests/util/agentDetailRoutes';
 import { LOCATION_DISPLAY_TEST_ID } from '@studio/tests/util/constants';
 import { LocationDisplay } from '@studio/tests/util/LocationDisplay';
@@ -27,14 +36,35 @@ const PageWithBack = () => {
 };
 
 describe('agent tab routes', () => {
-  it('keeps the tabs of an agent named `evaluations` apart from evaluation job pages', () => {
-    const matchedPath = (path: string) => matchRoutes(agentRoutes, path)?.at(-1)?.route.path;
+  const matchedPath = (path: string) => matchRoutes(agentRoutes, path)?.at(-1)?.route.path;
 
+  it('keeps the tabs of an agent named `evaluations`', () => {
     expect(matchedPath(getAgentTabRoute(workspace, 'evaluations', 'logs'))).toBe(
       `${ROUTES.workspace.agentDetail}/logs`
     );
-    expect(matchedPath(`/workspaces/${workspace}/agents/evaluations/job-1`)).toBe(
-      ROUTES.workspace.agentEvaluationDetail
+  });
+
+  it.each([
+    ['evaluation', getAgentEvaluationDetailRoute, ROUTES.workspace.agentEvaluationDetail],
+    ['optimization', getAgentOptimizationDetailRoute, ROUTES.workspace.agentOptimizationDetail],
+  ])('opens an %s job named after a tab', (_kind, getRoute, path) => {
+    expect(matchedPath(getRoute(workspace, 'logs'))).toBe(path);
+  });
+
+  it.each([
+    ['evaluations', getAgentEvaluationDetailRoute, ROUTES.workspace.agentEvaluationDetail],
+    ['optimizations', getAgentOptimizationDetailRoute, ROUTES.workspace.agentOptimizationDetail],
+  ])('redirects an old /agents/%s/:job link', async (section, getRoute, path) => {
+    renderRoute(undefined, {
+      history: `/workspaces/${workspace}/agents/${section}/job-1`,
+      routes: [
+        { path, element: <LocationDisplay /> },
+        ...agentRoutes.filter((route) => route.path !== path),
+      ],
+    });
+
+    expect((await screen.findByTestId(LOCATION_DISPLAY_TEST_ID)).textContent).toBe(
+      getRoute(workspace, 'job-1')
     );
   });
 

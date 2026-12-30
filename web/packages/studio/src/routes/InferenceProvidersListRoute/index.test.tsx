@@ -73,4 +73,13 @@ describe('InferenceProvidersListRoute', () => {
     );
     expect(screen.getByRole('button', { name: 'Add Provider' })).toBeInTheDocument();
   });
+
+  it.each([
+    ['?create=true&preset=build', 'build'],
+    ['?create=true', ''],
+  ])('opens the panel from an old %s link', async (search, preset) => {
+    renderPage(`${getWorkspaceInferenceProvidersRoute('default')}${search}`);
+
+    expect((await screen.findByTestId('create-provider-panel')).textContent).toBe(preset);
+  });
 });
