@@ -24,9 +24,15 @@ vi.mock('@nemo/sdk/generated/agents/agents', async (importOriginal) => {
 vi.mock('@nemo/common/src/components/ModelSelectV2/WorkspaceModelSelect', () => ({
   WorkspaceModelSelect: ({
     onValueChange,
+    disabled,
   }: {
     onValueChange: (selection: { model: string }) => void;
-  }) => <button onClick={() => onValueChange({ model: 'default/new' })}>Pick new model</button>,
+    disabled?: boolean;
+  }) => (
+    <button disabled={disabled} onClick={() => onValueChange({ model: 'default/new' })}>
+      Pick new model
+    </button>
+  ),
 }));
 
 vi.mock('@nemo/sdk/generated/platform/model-providers', () => ({
@@ -280,6 +286,19 @@ describe('AgentSummaryPanel', () => {
       await user.click(screen.getByRole('button', { name: 'Save' }));
 
       await waitFor(() => expect(input).toBeDisabled());
+    });
+
+    it('locks the model picker while saving', async () => {
+      updateAgent.mockReturnValue(new Promise(() => {}));
+      const user = userEvent.setup();
+      render(<AgentSummaryPanel workspace="ws" agent={agent} modelNames={['gpt-4o']} />);
+
+      await user.click(screen.getByRole('button', { name: 'Edit model' }));
+      const picker = screen.getByRole('button', { name: 'Pick new model' });
+      await user.click(picker);
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+
+      await waitFor(() => expect(picker).toBeDisabled());
     });
 
     it('drops the draft when switching to another agent', async () => {

@@ -68,7 +68,7 @@ export const AgentSummaryPanel: FC<AgentSummaryPanelProps> = ({ workspace, agent
                       toRequest={(model) => ({
                         config: replaceAgentModel(agent.config, name, model),
                       })}
-                      renderEditor={(model, setModel) => (
+                      renderEditor={(model, setModel, disabled) => (
                         <WorkspaceModelSelect
                           workspace={workspace}
                           include={hasModelProvider}
@@ -76,6 +76,7 @@ export const AgentSummaryPanel: FC<AgentSummaryPanelProps> = ({ workspace, agent
                           onValueChange={(selection) =>
                             setModel(stripWorkspacePrefix(selection.model, workspace))
                           }
+                          disabled={disabled}
                           hideAdapters
                           fullWidth
                           aria-label="Model"
