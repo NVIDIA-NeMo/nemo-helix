@@ -196,6 +196,8 @@ class _StubHostProvider:
     name = "stub"
 
     def __init__(self) -> None:
+        #: What the orchestrator configured the provider with.
+        self.options: dict[str, Any] = {}
         self.created: list[Any] = []
         self.destroyed: list[str] = []
         self._server: ThreadingHTTPServer | None = None
@@ -237,8 +239,13 @@ def stub_provider(monkeypatch: pytest.MonkeyPatch) -> Iterator[_StubHostProvider
     _StubGymHostHandler.post_received = threading.Event()
     _StubGymHostHandler.in_flight = _StubGymHostHandler.peak_in_flight = 0
     provider = _StubHostProvider()
+
+    def get_host_provider(name: str, options: dict[str, Any] | None = None) -> _StubHostProvider:
+        provider.options = options or {}
+        return provider
+
     # Patched where the orchestrator looks it up, so the orchestrator itself stays untouched.
-    monkeypatch.setattr("sandboxed_gym.orchestrator.get_host_provider", lambda *a, **k: provider)
+    monkeypatch.setattr("sandboxed_gym.orchestrator.get_host_provider", get_host_provider)
     yield provider
 
 
@@ -413,6 +420,8 @@ async def test_a_chosen_gym_version_collects_only_from_its_approved_commit(
             await runner.run_tasks(_tasks(tmp_path), AgentEvalRunConfig(work_dir=tmp_path))
         assert _StubGymHostHandler.received_payloads == []
 
+    # OpenSandbox's own readiness check has to expect this commit too, or it refuses the version's image.
+    assert stub_provider.options["required_gym_revision"] == "a" * 40
     (spec,) = stub_provider.created
     assert spec.runtime_image == image
     assert stub_provider.destroyed == ["stub-host"]

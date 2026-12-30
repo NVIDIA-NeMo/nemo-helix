@@ -832,7 +832,7 @@ GYM_HEAD_LOOKUP_LOG_TEXT = "from its process's sockets"
 
 
 def _recorded_gym_revision(bundle: Path) -> str | None:
-    """The commit the Gym that ran reported. A job that names a `gym_version` is checked against the same reading."""
+    """The commit the Gym that ran reported."""
     metadata = json.loads((bundle / "metadata.json").read_text(encoding="utf-8"))
     return metadata["target"]["config"].get("gym_revision")
 
