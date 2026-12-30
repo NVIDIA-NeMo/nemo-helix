@@ -440,7 +440,7 @@ def test_a_rollout_given_up_at_the_deadline_releases_its_batch(
     def do_post(handler: Any) -> None:
         body = handler.rfile.read(int(handler.headers["Content-Length"]))
         handler.rfile = io.BytesIO(body)
-        if not handler.path.endswith(route) or json.loads(body).get("ack"):
+        if stop.is_set() or not handler.path.endswith(route) or json.loads(body).get("ack"):
             handle(handler)
             return
         # The host handles the request; only its answer never finishes.
@@ -461,11 +461,17 @@ def test_a_rollout_given_up_at_the_deadline_releases_its_batch(
         rollout_admission_window_s=60,
         rollout_timeout_s=0.5,
     )
+    before = set(threading.enumerate())
     try:
         rows = run_coro_sync(session.arun_rollouts([{"_ng_task_index": 0}]))
         held = dict(runtime._ASYNC_ROLLOUTS._entries)
     finally:
         stop.set()
+        # The abandoned request ends once the host answers it. Left running, it would reach the next test's host.
+        abandoned = [t for t in threading.enumerate() if t not in before and t.name == "gym-rollout"]
+        for thread in abandoned:
+            thread.join(5)
+    assert abandoned and not any(thread.is_alive() for thread in abandoned)
     assert [row["_ng_failure_class"] for row in rows] == ["unconfirmed_collection"]
     assert len(helper.batches) == 1
     assert held == {}
