@@ -1834,7 +1834,7 @@ def test_env_vars_can_restore_rays_uv_hook() -> None:
     assert env["RAY_ENABLE_UV_RUN_RUNTIME_ENV"] == "1"
 
 
-def _gym_environment(root: Path, *packages: str) -> str:
+def _gym_with_packages(root: Path, *packages: str) -> str:
     """A ``gym`` on PATH, linked to an environment whose interpreter finds a Gym with these packages."""
     gym_package = root / "site" / "nemo_gym"
     for package in ("cli", *packages):
@@ -1857,7 +1857,7 @@ def _gym_environment(root: Path, *packages: str) -> str:
 def test_gym_0_7_is_told_from_the_next_gym_by_its_files(
     tmp_path: Path, packages: tuple[str, ...], expected: bool
 ) -> None:
-    assert is_gym_0_7(_gym_environment(tmp_path, *packages)) is expected
+    assert is_gym_0_7(_gym_with_packages(tmp_path, *packages)) is expected
 
 
 def test_a_gym_that_cannot_be_inspected_keeps_the_current_rules_and_says_so(
