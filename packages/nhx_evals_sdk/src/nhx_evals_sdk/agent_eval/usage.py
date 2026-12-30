@@ -23,6 +23,7 @@ from nhx_evals_sdk.agent_eval.trials import (
     RunnerInfo,
     TrialMeasurements,
 )
+from nhx_evals_sdk.agent_inference import STREAM_ERROR_KEY
 from nhx_evals_sdk.values.evidence import EVIDENCE_FORMAT_JSON, EVIDENCE_TRACE, EvidenceDescriptor
 from pydantic import BaseModel, Field, computed_field
 
@@ -253,7 +254,8 @@ def _usage_by_model(trial: AgentEvalTrial, target: RunnerInfo) -> UsageByModel:
     if kept is not None:
         return UsageByModel.model_validate(kept.data)
     if target.kind != "model":
-        return UsageByModel()
+        # A streamed reply that broke off or reported an error may only have the counts so far.
+        return UsageByModel(source="agent", complete=not trial.metadata.get(STREAM_ERROR_KEY))
     usage = ModelUsage.from_measurements(trial.measurements)
     usage.calls = 1
     usage.calls_missing_usage = int(usage.input_tokens is None or usage.output_tokens is None)

@@ -819,7 +819,8 @@ def _usage_by_model(data: Mapping[str, Any], *, trial_id: str) -> UsageByModel:
 
     Returns:
         The usage of each model, or no models when Harbor has no split. It's complete when the agent's reports
-        cover the trial and each of them has an input and an output count, in its total or for all its models.
+        cover the trial and each of them has an input and an output count for all its models, or in a total that
+        makes up for what a model lacks.
     """
     reports, cover_trial = _agent_reports(data, trial_id=trial_id)
     usage = UsageByModel(source="agent")
@@ -829,9 +830,17 @@ def _usage_by_model(data: Mapping[str, Any], *, trial_id: str) -> UsageByModel:
         counts = by_model.items() if isinstance(by_model, Mapping) else ()
         split = {model: _known_tokens(tokens, trial_id=trial_id) for model, tokens in counts}
         split = {model: tokens for model, tokens in split.items() if tokens.total_tokens is not None}
+        listed = ModelUsage()
         for model, tokens in split.items():
+            listed.add(tokens)
             usage.models.setdefault(model, ModelUsage()).add(tokens)
-        full_totals &= _has_both_counts(_known_tokens(report, trial_id=trial_id))
+        total = _known_tokens(report, trial_id=trial_id)
+        # The total only has a count that a model lacks when it's higher than what the other models add up to.
+        more = total.beyond(listed)
+        full_totals &= _has_both_counts(total) and all(
+            (tokens.input_tokens or more.input_tokens) and (tokens.output_tokens or more.output_tokens)
+            for tokens in split.values()
+        )
         full_splits &= bool(split) and all(_has_both_counts(tokens) for tokens in split.values())
     usage.complete = cover_trial and (full_totals or full_splits)
     return usage

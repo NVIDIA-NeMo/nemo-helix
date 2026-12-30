@@ -9,10 +9,11 @@ The tokens that Harbor and Fabric report are tested with those runners.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
 from nhx_evals_sdk.agent_eval.metrics import AgentPhaseSuccessMetric
@@ -419,8 +420,14 @@ async def _live_usage(
             raise RuntimeError("no reply")
         return {"choices": [{"message": {"role": "assistant", "content": ANSWER}}], **given}
 
+    return await _live_usage_from(AgentEvaluator(inference_fn=reply), work_dir, target, tasks=len(replies))
+
+
+async def _live_usage_from(
+    evaluator: AgentEvaluator, work_dir: Path, target: Model | Agent, *, tasks: int
+) -> dict[str, Any]:
     params = RunConfigOnlineModel if isinstance(target, Model) else RunConfigOnline
-    result = await AgentEvaluator(inference_fn=reply).run(
+    result = await evaluator.run(
         tasks=[
             AgentEvalTask(
                 id=f"task-{index}",
@@ -428,7 +435,7 @@ async def _live_usage(
                 inputs={"instruction": f"Task {index}."},
                 metrics=[AgentPhaseSuccessMetric()],
             )
-            for index in range(len(replies))
+            for index in range(tasks)
         ],
         target=target,
         config=AgentEvalRunConfig(params=params(ignore_request_failure=True, allow_reasoning_fallback=False)),
@@ -494,6 +501,41 @@ async def test_a_deployed_agent_is_counted_by_what_its_reply_reports(tmp_path: P
         (None, False, None),
     ]
     assert (saved["complete"], saved["incomplete_trials"]) == (False, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("ending", "total", "complete"),
+    [
+        pytest.param({"usage": {"prompt_tokens": 30, "completion_tokens": 3}}, 33, True, id="whole"),
+        pytest.param({"error": "overloaded"}, 31, False, id="error"),
+        pytest.param(httpx.ReadError("dropped"), 31, False, id="lost-connection"),
+    ],
+)
+async def test_a_streamed_reply_that_breaks_off_leaves_the_trial_incomplete(
+    tmp_path: Path, ending: dict[str, Any] | Exception, total: int, complete: bool
+) -> None:
+    async def stream() -> AsyncIterator[bytes]:
+        so_far = {"answer": ANSWER, "usage": {"prompt_tokens": 30, "completion_tokens": 1}}
+        yield f"data: {json.dumps(so_far)}\n".encode()
+        if isinstance(ending, Exception):
+            raise ending
+        yield f"data: {json.dumps(ending)}\n".encode()
+
+    agent = GenericAgent(
+        name="agent",
+        url="https://agent.test",
+        body={"input": "{{ instruction }}"},
+        response_path="$.answer",
+        stream=True,
+    )
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=stream()))
+    async with httpx.AsyncClient(transport=transport) as client:
+        saved = await _live_usage_from(AgentEvaluator(client=client), tmp_path, agent, tasks=1)
+
+    (trial,) = saved["trials"]
+    assert (trial["tokens"]["total_tokens"], trial["source"], trial["complete"]) == (total, "agent", complete)
+    assert saved["complete"] is complete
 
 
 @pytest.mark.parametrize(

@@ -3142,20 +3142,26 @@ def test_a_harbor_run_counts_the_tokens_its_agents_reported(tmp_path: Path) -> N
 @pytest.mark.parametrize(
     ("totals", "total", "complete"),
     [
-        pytest.param({}, 100, False, id="unknown"),
-        pytest.param({"n_input_tokens": 100, "n_output_tokens": 0}, 100, False, id="zero-in-the-total-too"),
-        pytest.param({"n_input_tokens": 100, "n_output_tokens": 10}, 110, True, id="known-from-the-total"),
+        pytest.param({}, 155, False, id="unknown"),
+        pytest.param({"n_input_tokens": 150, "n_output_tokens": 0}, 155, False, id="zero-in-the-total-too"),
+        pytest.param({"n_input_tokens": 150, "n_output_tokens": 5}, 155, False, id="missing-from-the-total-too"),
+        pytest.param({"n_input_tokens": 150, "n_output_tokens": 15}, 165, True, id="known-from-the-total"),
     ],
 )
 def test_a_zero_in_the_tokens_by_model_is_a_count_harbor_does_not_know(
     tmp_path: Path, totals: dict[str, int], total: int, complete: bool
 ) -> None:
-    by_model = {"model-a": {"n_input_tokens": 100}, "never-counted": {}}
+    by_model = {
+        "model-a": {"n_input_tokens": 100},
+        "model-b": {"n_input_tokens": 50, "n_output_tokens": 5},
+        "never-counted": {},
+    }
 
     (trial,) = _harbor_usage(tmp_path, [{**totals, "model_usage": by_model}], attempts=1).trials
 
     assert {name: model.model_dump(exclude_none=True) for name, model in trial.models.items()} == {
-        "model-a": {"input_tokens": 100, "total_tokens": 100}
+        "model-a": {"input_tokens": 100, "total_tokens": 100},
+        "model-b": {"input_tokens": 50, "output_tokens": 5, "total_tokens": 55},
     }
     assert (trial.tokens.total_tokens, trial.complete) == (total, complete)
 

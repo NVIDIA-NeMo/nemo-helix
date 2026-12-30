@@ -61,6 +61,8 @@ from nhx_evals_sdk.values.evidence import (
     EvidenceDescriptor,
 )
 
+#: Metadata key for the error in a streamed reply, or ``None`` when it had none.
+STREAM_ERROR_KEY = "stream_error"
 # Default timeout for agent requests (seconds).
 _DEFAULT_TIMEOUT = 120.0
 
@@ -581,7 +583,7 @@ async def _invoke_http_agent(
             "event_count": capture.event_count,
             "final_payload": capture.final_payload,
             "http_status": capture.status_code,
-            "stream_error": capture.error,
+            STREAM_ERROR_KEY: capture.error,
             **translation_metadata,
         },
     )

@@ -254,9 +254,9 @@ each model and in each trial:
   and nobody recorded the calls. The rest of the agent's total is in `unattributed`.
 - `source` is `model_calls` when the recorded calls cover all of the tokens, `agent` when some of the tokens
   are only in the agent's own report, and `null` when the trial has neither.
-- `complete` is `false` when a count is missing, the runner noted that it missed a call, or a planned trial
-  left no result. The totals may then be too low. `missing_trials` and `incomplete_trials` count the trials
-  affected.
+- `complete` is `false` when a count is missing, the runner noted that it missed a call, a streamed reply broke
+  off or reported an error, or a planned trial left no result. The totals may then be too low. `missing_trials`
+  and `incomplete_trials` count the trials affected.
 - `runtime_sec` is how long the agent or model worked on the trial. For NeMo Gym, it's the time from the start
   of the first recorded model call to the end of the last.
 - `trace` says where the trial's trace is. The path is relative to the bundle unless the file lies outside it.
@@ -274,7 +274,8 @@ Where the counts come from depends on what you evaluate:
 | A Python function or your own runner | none | the counts it puts in each trial's `measurements` |
 
 A run without any of these, such as a deployed agent that sends no usage or a Fabric run without
-`capture_trajectory`, still writes the file, with `null` counts and `complete` set to `false`.
+`capture_trajectory`, still writes the file, with `null` counts and `complete` set to `false`. The default
+endpoint of a NeMo Agent Toolkit agent, `/generate/full`, sends no usage.
 
 Harbor and its agents write 0 for a count they don't know, so a Harbor trial whose input or output is 0 is
 marked incomplete. When a Harbor task has several steps, the file adds them up. If the agent continued one
