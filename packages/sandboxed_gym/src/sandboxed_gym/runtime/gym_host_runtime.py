@@ -1006,7 +1006,7 @@ def _work_venv_root(work_path: str) -> Path:
     """The venv root under the work mount, separate for each Gym commit.
 
     The work mount can outlive this host, and Gym runs a component from any finished venv it finds. A venv
-    another Gym build left there must not run this one's servers.
+    another Gym build left there must not run this one's servers. Images that record no commit share one root.
     """
     return Path(work_path, COMPONENT_VENV_ROOT_SUBDIR, _IMAGE_GYM_REVISION or "")
 
