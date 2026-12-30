@@ -17,9 +17,10 @@ Only targets with old fields and no ``source`` change, so a rerun finds nothing 
 mixes both shapes is left as it is. Rows are locked while they are rewritten (PostgreSQL), and
 ``db_version`` is bumped so a writer still holding an old copy fails its optimistic-lock check.
 
-No server older than 0.10 may run against the database during or after this migration. Before 0.8 it
-can't read the new shape and still stores the old one; 0.8 and 0.9 can't read a built-in Harbor agent's
-``model`` object.
+Drain and stop every old API pod, 0.10 to 0.12 included, before this migration starts. Otherwise a rerun
+already in progress can store an attempt in the old shape, which Evals can't open. Don't start a server
+older than 0.10 afterwards: before 0.8 it can't read the new shape and still stores the old one, and 0.8
+and 0.9 can't read a built-in Harbor agent's ``model`` object.
 
 Revision ID: c4b7e2f9a1d6
 Revises: a1d5e8c3f720
