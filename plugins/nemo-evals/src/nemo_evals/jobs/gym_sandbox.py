@@ -20,6 +20,8 @@ from __future__ import annotations
 import asyncio
 import functools
 import importlib.util
+import json
+import logging
 import math
 import os
 import posixpath
@@ -54,6 +56,8 @@ from nhx_sandbox.harbor_opensandbox_services import SandboxAgentBundle
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sandboxed_gym.host import models as gym_host_models
 from sandboxed_gym.runtime.gym_host_runtime import UV_OFFLINE_ENV_KEY
+
+logger = logging.getLogger(__name__)
 
 #: The host's ``ROUTE_FAILURES_TO_SIDECAR_ENV_KEY``, spelled out rather than imported: the nemo-helix wheel
 #: depends on the published nemo-sandboxed-gym 0.2.0, which predates it. A test keeps the two equal.
@@ -670,6 +674,13 @@ def serve_config(
     }
 
 
+def _reported_gym_revision(host: gym_host_models.GymHostHandle) -> str | None:
+    """The Gym commit the host reports on ``/health``, or ``None`` when its image records none."""
+    with gym_host_models.open_host(host, host.health_url, timeout=30) as response:
+        revision = json.load(response).get("gym_revision")
+    return revision if isinstance(revision, str) else None
+
+
 class SessionBackedGymRunner:
     """Provisions a sandboxed Gym host for the duration of one ``run_tasks`` and collects from it.
 
@@ -817,6 +828,7 @@ class SessionBackedGymRunner:
         # `start` provisions a host and blocks on its readiness probe, so it runs off the event loop.
         session = await asyncio.to_thread(orchestrator.start, serve)
         try:
+            await self._record_gym(session)
             descriptor = session.descriptor()
             self._delegate = SandboxedGymAgentTaskRunner(
                 config=SandboxedGymRuntimeConfig(
@@ -839,6 +851,16 @@ class SessionBackedGymRunner:
             return await self._delegate.run_tasks(tasks, config)
         finally:
             await asyncio.to_thread(session.shutdown)
+
+    async def _record_gym(self, session: Any) -> None:
+        """Record which Gym commit the host runs. The run doesn't depend on the answer, so a failure only warns."""
+        try:
+            revision = await asyncio.to_thread(_reported_gym_revision, session.host)
+        except Exception:
+            logger.warning("Could not read which Gym commit the sandbox runs", exc_info=True)
+            return
+        if revision is not None:
+            self._rollout_settings["gym_revision"] = revision
 
 
 async def collect_reporting(

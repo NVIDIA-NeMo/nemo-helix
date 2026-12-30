@@ -36,6 +36,7 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.process import (
     gym_executable,
     gym_invocation_env,
     head_ready,
+    installed_gym_revision,
     pending_servers,
     pump_stream,
     terminate,
@@ -106,6 +107,7 @@ class GymAgentTaskRunner:
         self._progress = progress
         self._run_aggregations: dict[str, Any] | None = None
         self._native_reward_keys: frozenset[str] = frozenset()
+        self._gym_revision: str | None = None
         self._secret_resolver = secret_resolver if secret_resolver is not None else LocalSecretResolver()
         if config.env_secrets and not isinstance(self._secret_resolver, EnvSecretSource):
             raise TypeError(
@@ -150,6 +152,9 @@ class GymAgentTaskRunner:
         are redacted by key (see :func:`redact_credentials`) rather than trusted. ``env_vars``
         needs it at least as much: environment variables are the conventional way to pass an API
         key, so a caller doing the obvious thing would otherwise write one into the run bundle.
+
+        ``gym_revision``, the commit of the Gym that ran, is there after a run whose Gym was installed from Git.
+        Scores from different Gym builds aren't always comparable.
         """
         cfg = self._config
         return RunnerInfo(
@@ -167,6 +172,7 @@ class GymAgentTaskRunner:
                 "env_vars": redact_credentials(cfg.env_vars),
                 "env_secrets": {name: ref.root for name, ref in cfg.env_secrets.items()},
                 "reward_key": cfg.reward_key,
+                **({"gym_revision": self._gym_revision} if self._gym_revision is not None else {}),
             },
         )
 
@@ -180,6 +186,7 @@ class GymAgentTaskRunner:
         reject_reward_views(tasks, cfg.scoring)
         self._run_aggregations = None  # reset per run so a reused runner never leaks a prior run's numbers
         self._native_reward_keys = frozenset()
+        self._gym_revision = None
         # don't cache the resolved env secrets in self because they may change between runs
         resolved_env = env_secret_values(cfg.env_secrets, self._secret_resolver)
         # Provenance for the log line only — the file Gym actually reads is the normalized one we
@@ -288,6 +295,7 @@ class GymAgentTaskRunner:
         """Start the Gym servers, collect against them with ``--no-serve``, then tear them down."""
         cfg = self._config
         gym = gym_executable()
+        self._gym_revision = installed_gym_revision(gym)
         env_log = work_dir / ENV_LOG_NAME
 
         # A symlinked output dir would send Gym's writes outside the bundle, whose upload skips symlinks.
