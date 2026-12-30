@@ -2604,6 +2604,16 @@ def test_bound_head_ignores_component_ports_and_incomplete_startup() -> None:
     assert gym_process.bound_head(head + component + ready) == ("127.0.0.1", 14016)
 
 
+def test_bound_head_handles_spliced_supervisor_stdout_line() -> None:
+    spliced_head = (
+        "Starting `mcqa_simple_agent` from venv /app/responses_api_agents/simple_agent/.venv"
+        "INFO:     Uvicorn running on http://127.0.0.1:11000 (Press CTRL+C to quit)\n"
+    )
+    component = "(mcqa) INFO:     Uvicorn running on http://127.0.0.1:16890 (Press CTRL+C to quit)\n"
+    ready = "All 6 / 6 servers ready! Polling every 60s\n"
+    assert gym_process.bound_head(spliced_head + component + ready) == ("127.0.0.1", 11000)
+
+
 @pytest.mark.parametrize(
     ("bind", "probe"),
     [

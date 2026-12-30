@@ -66,9 +66,15 @@ def gym_executable() -> str:
     return resolved
 
 
-# Gym prefixes child output with "(instance)". Only the supervisor's own Uvicorn
+# Gym prefixes child output with "(instance) ". Only the supervisor's own Uvicorn
 # announcement identifies the head, which may have moved after a bind conflict.
-_HEAD_BIND = re.compile(r"^INFO:[ \t]+Uvicorn running on http://([^\s/@?#]+):(\d+)\s", re.MULTILINE)
+# Under load, the head thread's Uvicorn line can splice onto an un-newlined
+# supervisor stdout line (e.g. "Starting `...` from venv .../.venvINFO: ..."),
+# so match anywhere on a line that does not start with a child "(instance) " prefix.
+_HEAD_BIND = re.compile(
+    r"^(?!\([^)\n]+\)[ \t]).*?INFO:[ \t]+Uvicorn running on http://([^\s/@?#]+):(\d+)\s",
+    re.MULTILINE,
+)
 
 
 def bound_head(text: str) -> tuple[str, int] | None:
