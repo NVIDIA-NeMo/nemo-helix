@@ -9,6 +9,7 @@ from typing import Any, List, NamedTuple, Optional, Set
 from nemo_helix_plugin.filter_ops import ElemMatchCondition
 from nhx.common.api.filter import FilterOperation, FilterOperator, FilterRepository
 from nhx.core.entities.app.repository.exceptions import InvalidFilterError
+from nhx.core.entities.app.repository.sqlalchemy.models import DBWorkspace
 from sqlalchemy import (
     JSON,
     ColumnElement,
@@ -52,6 +53,8 @@ class SQLAlchemyFilterRepository(FilterRepository):
         model: Any,
         relationship_child_workspaces: Optional[Set[str]] = None,
         dialect_name: Optional[str] = None,
+        *,
+        exclude_deleting_workspaces: bool = False,
     ):
         """Initialize repository with SQLAlchemy model class or alias.
 
@@ -62,10 +65,12 @@ class SQLAlchemyFilterRepository(FilterRepository):
                 is unconstrained. An empty set makes relationship EXISTS match nothing.
             dialect_name: Database dialect (``"sqlite"`` or ``"postgresql"``). Required only by
                 operators whose SQL differs per backend (``$elemMatch``).
+            exclude_deleting_workspaces: Limit relationship matches to active workspaces.
         """
         self.model = model
         self._relationship_child_workspaces = relationship_child_workspaces
         self._dialect_name = dialect_name
+        self._exclude_deleting_workspaces = exclude_deleting_workspaces
 
     def _get_json_element(self, column: ColumnElement, path: List[str]) -> ColumnElement:
         """Navigate to a nested JSON element using subscript operators.
@@ -410,6 +415,7 @@ class SQLAlchemyFilterRepository(FilterRepository):
             child_alias,
             relationship_child_workspaces=self._relationship_child_workspaces,
             dialect_name=self._dialect_name,
+            exclude_deleting_workspaces=self._exclude_deleting_workspaces,
         )
 
         conditions = [child_alias.entity_type == target_entity_type]
@@ -423,6 +429,11 @@ class SQLAlchemyFilterRepository(FilterRepository):
                 conditions.append(false())
             else:
                 conditions.append(child_alias.workspace.in_(list(self._relationship_child_workspaces)))
+
+        if self._exclude_deleting_workspaces:
+            conditions.append(
+                child_alias.workspace.in_(select(DBWorkspace.name).where(DBWorkspace.deletion_stage.is_(None)))
+            )
 
         if child_condition is not None:
             conditions.append(child_condition.apply(child_repo))

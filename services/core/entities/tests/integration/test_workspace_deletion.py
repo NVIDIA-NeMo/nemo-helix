@@ -16,13 +16,13 @@ from nhx.core.entities.app.repository import WorkspaceRepositoryInterface
 from nhx.core.entities.entities import WorkspaceDeletionStage
 
 
-def _create_service_principal_auth_client() -> AuthClient:
+def _create_service_principal_auth_client(delegate: str | None) -> AuthClient:
     """Create a mock AuthClient for service principal testing."""
     principal = Principal(
         id="service:entities",
         email=None,
         groups=[],
-        on_behalf_of=None,
+        on_behalf_of=delegate,
     )
     auth_client = MagicMock(spec=AuthClient)
     auth_client.principal = principal
@@ -188,8 +188,9 @@ class TestWorkspaceDeletionBehavior:
         assert response.status_code == 404
         assert "not found" in response.json()["detail"].lower()
 
-    async def test_service_principal_can_access_deleting_workspace(self, client: AsyncClient, ctx, repos):
-        """Test that service principals can access entities in workspaces being deleted."""
+    @pytest.mark.parametrize("delegate", [None, "workspace-user"])
+    async def test_only_direct_service_can_access_deleting_workspace(self, client: AsyncClient, ctx, repos, delegate):
+        """Only direct service calls retain access during workspace cleanup."""
         workspace_name = "test-deleting-ws6"
 
         # Create a workspace and an entity
@@ -212,10 +213,17 @@ class TestWorkspaceDeletionBehavior:
             deletion_stage=WorkspaceDeletionStage.DELETING,
         )
 
-        # Override auth client with service principal
-        app.dependency_overrides[get_auth_client] = _create_service_principal_auth_client
+        app.dependency_overrides[get_auth_client] = lambda: _create_service_principal_auth_client(delegate)
 
         try:
+            if delegate is not None:
+                response = await client.put(
+                    f"/apis/entities/v2/workspaces/{workspace_name}/entities/customization_config/test-config",
+                    json={"data": {"target_id": "llama-3-8b"}},
+                )
+                assert response.status_code == 404
+                return
+
             # Service principal should be able to list entities
             response = await client.get(f"/apis/entities/v2/workspaces/{workspace_name}/entities/customization_config")
             assert response.status_code == 200
@@ -252,6 +260,51 @@ class TestWorkspaceDeletionBehavior:
         finally:
             # Clean up override
             app.dependency_overrides.clear()
+
+    @pytest.mark.parametrize("delegate", [None, "workspace-user"])
+    async def test_wildcard_list_filters_deleting_workspaces_for_delegated_callers(
+        self, client: AsyncClient, repos, delegate: str | None
+    ):
+        workspaces = ("deleting-wildcard", "active-wildcard")
+        for workspace, result in zip(workspaces, ("deleting", "active"), strict=True):
+            response = await client.post("/apis/entities/v2/workspaces", json={"name": workspace})
+            assert response.status_code == 201
+            response = await client.post(
+                f"/apis/entities/v2/workspaces/{workspace}/entities/customization_config",
+                json={"name": "test-config", "data": {"result": result}},
+            )
+            assert response.status_code == 201
+
+        workspace_repo: WorkspaceRepositoryInterface = repos["workspace"]
+        await workspace_repo.mark_workspace_for_deletion(
+            name=workspaces[0],
+            deletion_stage=WorkspaceDeletionStage.DELETING,
+        )
+
+        app.dependency_overrides[get_auth_client] = lambda: _create_service_principal_auth_client(delegate)
+        try:
+            response = await client.get(
+                "/apis/entities/v2/workspaces/-/entities/customization_config",
+                params={"workspaces": ",".join(workspaces), "count_by": "data.result", "page_size": 1},
+            )
+            assert response.status_code == 200
+            body = response.json()
+            expected_counts = {"active": 1} if delegate is not None else {"deleting": 1, "active": 1}
+            assert body["group_counts"] == expected_counts
+            assert body["pagination"]["total_results"] == len(expected_counts)
+
+            response = await client.get(
+                "/apis/entities/v2/workspaces/-/entities/customization_config",
+                params={"workspaces": ",".join(workspaces), "distinct_on": "name", "count_by": "data.result"},
+            )
+            assert response.status_code == 200
+            body = response.json()
+            expected = "active" if delegate is not None else "deleting"
+            assert [entity["data"]["result"] for entity in body["data"]] == [expected]
+            assert body["pagination"]["total_results"] == 1
+            assert body["group_counts"] == {expected: 1}
+        finally:
+            app.dependency_overrides.pop(get_auth_client)
 
     async def test_mark_failed_advances_updated_at(self, client: AsyncClient, repos):
         workspace_name = "mark-failed-bumps-updated-at"
