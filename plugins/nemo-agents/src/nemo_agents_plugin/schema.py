@@ -58,6 +58,9 @@ from nemo_helix_plugin.agents.types import (
 from nemo_helix_plugin.agents.types import (
     RegisterAgentRequest as RegisterAgentRequest,
 )
+from nemo_helix_plugin.agents.types import (
+    UpdateAgentRequest as UpdateAgentRequest,
+)
 from nemo_helix_plugin.api.filter import ComparisonOperation, FilterOperation, LogicalOperation
 from nemo_helix_plugin.api.parsed_filter import ENTITY_BASE_FIELDS
 from nemo_helix_plugin.schema import NemoFilter, NemoListResponse

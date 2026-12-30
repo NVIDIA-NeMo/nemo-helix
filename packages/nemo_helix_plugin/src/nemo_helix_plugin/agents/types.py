@@ -20,7 +20,7 @@ from nemo_helix_plugin.jobs.schemas import (
 )
 from nemo_helix_plugin.openshell.types import GatewayProviderBinding
 from nemo_helix_plugin.refs import ENTITY_REF_PATTERN, FilesetRef
-from nemo_helix_plugin.schema import Page
+from nemo_helix_plugin.schema import NullInSpec, Page
 from pydantic import (
     AfterValidator,
     BaseModel,
@@ -98,10 +98,11 @@ PostRunActionKinds: TypeAlias = Annotated[
     PlainSerializer(sorted, return_type=list[str], when_used="json"),
 ]
 
-CONTEXT_SCHEMA_DESCRIPTION = (
+_CONTEXT_SCHEMA_RULES = (
     "JSON Schema the per-run `context` of an execute job must match. Checked when the job is "
-    "created; set `additionalProperties: false` to reject unknown keys. Omit to accept any context."
+    "created; set `additionalProperties: false` to reject unknown keys."
 )
+CONTEXT_SCHEMA_DESCRIPTION = f"{_CONTEXT_SCHEMA_RULES} Omit to accept any context."
 DEFAULT_INPUT_DESCRIPTION = "Prompt an execute job uses when its request omits `input`."
 POST_RUN_ACTIONS_DESCRIPTION = (
     "Post-run action kinds an execute job of this agent may choose. A job that names none runs "
@@ -588,7 +589,7 @@ class RegisterAgentRequest(BaseModel):
     def _validate_plugin_managed_agent(self) -> Self:
         if self.plugin_managed_agent is None:
             return self
-        derived = sorted(self.model_fields_set & _DERIVED_FROM_TYPE_FIELDS)
+        derived = sorted(self.model_fields_set & DERIVED_FROM_TYPE_FIELDS)
         if derived:
             raise ValueError(
                 f"{', '.join(derived)} cannot be set with plugin_managed_agent: the agent's type supplies "
@@ -598,9 +599,44 @@ class RegisterAgentRequest(BaseModel):
 
 
 # What a plugin-managed agent type supplies, so a request may not set it too.
-_DERIVED_FROM_TYPE_FIELDS = frozenset(
+DERIVED_FROM_TYPE_FIELDS = frozenset(
     {"config", "config_format", "context_schema", "default_input", "post_run_actions", "reference"}
 )
+
+
+class UpdateAgentRequest(BaseModel):
+    """Request body for ``PATCH /v2/workspaces/{workspace}/agents/{name}``.
+
+    Omitted fields keep their stored values. ``config`` is merged; every other field is replaced.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    description: str = Field(default_factory=str, description="Human-readable description.")
+    labels: Labels = Field(default_factory=dict, description=f"{LABELS_DESCRIPTION} Replaces all stored labels.")
+    config: JsonMap = Field(
+        default_factory=dict,
+        description=(
+            "JSON merge patch (RFC 7396) for the stored config: objects merge by key, null removes a key, and "
+            "lists and scalars are replaced. The merged config must be valid for the agent's config_format. "
+            "Removing a key that has a default resets it to that default."
+        ),
+    )
+    context_schema: Annotated[JsonMap | None, NullInSpec()] = Field(
+        default=None,
+        description=f"{_CONTEXT_SCHEMA_RULES} Omit to keep the stored schema; null clears it, so any context is accepted.",
+    )
+    default_input: Annotated[str | None, NullInSpec()] = Field(
+        default=None,
+        description=f"{DEFAULT_INPUT_DESCRIPTION} Null clears it.",
+    )
+    post_run_actions: PostRunActionKinds = Field(
+        default_factory=_default_post_run_actions, description=POST_RUN_ACTIONS_DESCRIPTION
+    )
+    reference: Annotated[ReferenceConfig | None, NullInSpec()] = Field(
+        default=None,
+        description="Agent source and container references. Replaces the stored reference; null clears it.",
+    )
 
 
 class CreateSampleAgentRequest(BaseModel):

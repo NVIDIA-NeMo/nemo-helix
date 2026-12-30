@@ -39,6 +39,7 @@ from nemo_helix_plugin.agents.types import (
     LogLine,
     RegisterAgentRequest,
     Skill,
+    UpdateAgentRequest,
 )
 from nemo_helix_plugin.client.types import BinaryContent, CursorPagination, Paginated, PreparedRequest, Stream
 from pydantic import JsonValue
@@ -72,6 +73,17 @@ def test_register_agent() -> None:
     assert _json_body(prepared) == {"name": "calc", "config": {"workflow": {}}}
     assert prepared.on_conflict_get is not None
     assert prepared.on_conflict_get.path_params == {"workspace": "default", "name": "calc"}
+
+
+def test_update_agent_sends_only_set_fields() -> None:
+    body = UpdateAgentRequest(config={"instructions": None}, default_input=None)
+    prepared = endpoints.update_agent(workspace="default", name="calc", body=body)
+
+    assert prepared.method == "PATCH"
+    assert prepared.path_template == f"{_PREFIX}/agents/{{name}}"
+    assert prepared.path_params == {"workspace": "default", "name": "calc"}
+    assert prepared.response_type is Agent
+    assert _json_body(prepared) == {"config": {"instructions": None}, "default_input": None}
 
 
 def test_list_and_get_agents() -> None:
