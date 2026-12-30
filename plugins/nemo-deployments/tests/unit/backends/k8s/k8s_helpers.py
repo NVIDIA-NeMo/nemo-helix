@@ -82,7 +82,7 @@ def with_workload_identity(
     *,
     workload_kind: str = "agent_deployment",
     workload_id: str = "logical-task",
-    service_account_name: str = "dep-sa",
+    service_account_name: str = "nemo-deployments-workload",
 ) -> DeploymentConfig:
     return config.model_copy(
         update={
@@ -105,7 +105,7 @@ def live_pod(
     owner_kind: str | None = None,
     owner_name: str | None = None,
     owner_uid: str | None = None,
-    service_account_name: str = "default",
+    service_account_name: str = "nemo-deployments-workload",
 ) -> client.V1Pod:
     owner_references = (
         [

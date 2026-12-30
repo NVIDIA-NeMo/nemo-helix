@@ -35,6 +35,7 @@ from nemo_deployments_plugin.backends.k8s.status import (
     status_from_job,
 )
 from nemo_deployments_plugin.backends.k8s.workload_identity import (
+    DEFAULT_WORKLOAD_SERVICE_ACCOUNT,
     POD_LIST_UNAVAILABLE,
     PodListResult,
     job_pod_uid_delegation_pods,
@@ -281,16 +282,12 @@ async def _read_job_pod_uid_delegation_pods_for_create(
     namespace: str,
     job_name: str,
     job_uid: str | None,
-    config: DeploymentConfig,
-    k8s_config: K8sDeploymentConfig | None,
 ) -> PodListResult:
     loop = asyncio.get_running_loop()
     deadline = loop.time() + WORKLOAD_IDENTITY_POD_WAIT_TIMEOUT_SECONDS
     while True:
         pods = await read_job_pods(clients, namespace=namespace, job_name=job_name)
         delegation_pods = job_pod_uid_delegation_pods(
-            config=config,
-            k8s_config=k8s_config,
             job_name=job_name,
             job_uid=job_uid,
             pods=pods,
@@ -425,8 +422,6 @@ async def create_job(
                 namespace=namespace,
                 job_name=job_name,
                 job_uid=_metadata_uid(job),
-                config=config,
-                k8s_config=k8s_config,
             )
             await reconcile_pod_uid_delegations(
                 workload_delegation_store,
@@ -435,7 +430,11 @@ async def create_job(
                 workspace=workspace,
                 deployment_name=name,
                 namespace=namespace,
-                k8s_config=k8s_config,
+                workload_service_account_name=(
+                    executor_defaults.workload_service_account_name
+                    if executor_defaults is not None
+                    else DEFAULT_WORKLOAD_SERVICE_ACCOUNT
+                ),
                 pods=pods,
             )
         if update.status in ("SUCCEEDED", "FAILED"):
@@ -462,6 +461,7 @@ async def read_job_status(
     backoff_limit: int,
     config: DeploymentConfig | None = None,
     auth_context: AuthContext | None = None,
+    workload_service_account_name: str = DEFAULT_WORKLOAD_SERVICE_ACCOUNT,
     workload_delegation_store: WorkloadDelegationStore | None = None,
 ) -> BackendStatusUpdate:
     job_name = k8s_deployment_resource_name(workspace, name)
@@ -504,10 +504,8 @@ async def read_job_status(
                 workspace=workspace,
                 deployment_name=name,
                 namespace=namespace,
-                k8s_config=k8s_config,
+                workload_service_account_name=workload_service_account_name,
                 pods=job_pod_uid_delegation_pods(
-                    config=config,
-                    k8s_config=k8s_config,
                     job_name=job_name,
                     job_uid=_metadata_uid(job),
                     pods=pods,

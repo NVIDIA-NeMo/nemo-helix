@@ -1901,6 +1901,7 @@ async def test_proxy_is_automatic_without_provider_bindings(
     openshell_backend._executor_config.platform_egress = HelixEgressConfig(host="platform")
     with (
         patch("nemo_deployments_plugin.backends.openshell.backend.platform_auth_enabled", return_value=auth_enabled),
+        patch("nemo_deployments_plugin.deployment_auth.platform_auth_enabled", return_value=auth_enabled),
         patch.object(openshell_backend, "_marker_exists", return_value=False),
         patch.object(openshell_backend, "_deliver_config_files", return_value=None),
         patch.object(openshell_backend, "_launch_serve", return_value=None) as launch,

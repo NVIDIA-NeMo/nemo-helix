@@ -381,8 +381,7 @@ class OpenShellDeploymentBackend(DeploymentBackend):
             channel.close()
 
     async def _load_deployment_config(self, workspace: str, config_name: str) -> DeploymentConfig:
-        config = await self._entities.get(DeploymentConfig, config_name, workspace=workspace)
-        return resolve_deployment_auth_config(config)
+        return await self._entities.get(DeploymentConfig, config_name, workspace=workspace)
 
     async def create_deployment(
         self,
@@ -423,6 +422,7 @@ class OpenShellDeploymentBackend(DeploymentBackend):
 
         try:
             config = await self._load_deployment_config(workspace, config_name)
+            config = resolve_deployment_auth_config(config)
             if platform_auth_enabled():
                 creator_id = (
                     (auth_context.principal_on_behalf_of or auth_context.principal_id) if auth_context else None
@@ -854,14 +854,16 @@ class OpenShellDeploymentBackend(DeploymentBackend):
                 return
             deployment = await self._entities.get(Deployment, name, workspace=workspace)
             config = await self._load_deployment_config(workspace, deployment.deployment_config)
+            config = resolve_deployment_auth_config(config)
             grants = await self._workload_delegations.list_by_workload(
-                workload_delegation_scope(workspace=workspace, deployment_name=name, config=config)
+                workload_delegation_scope(workspace=workspace, deployment_name=name, config=None)
             )
             grant = next(
                 (
                     grant
                     for grant in grants
-                    if grant.workload_generation == _PLATFORM_ACCESS_GENERATION
+                    if grant.job_id is None
+                    and grant.workload_generation == _PLATFORM_ACCESS_GENERATION
                     and grant.revoked_at is None
                     and grant.opaque_subject_token_hash
                 ),
@@ -1043,8 +1045,10 @@ class OpenShellDeploymentBackend(DeploymentBackend):
         config_name = dict(sandbox.metadata.labels).get(CONFIG_NAME_LABEL)
         if not config_name:
             return BackendStatusUpdate(status="FAILED", status_message="Sandbox is missing its deployment-config label")
+        deployment_name = sandbox.metadata.labels.get(DEPLOYMENT_NAME_LABEL)
         try:
             config = await self._load_deployment_config(workspace, config_name)
+            config = resolve_deployment_auth_config(config)
         except Exception as exc:
             return BackendStatusUpdate(status="FAILED", status_message=f"Failed to load deployment config: {exc}")
         container = config.containers[0]
@@ -1096,7 +1100,6 @@ class OpenShellDeploymentBackend(DeploymentBackend):
             elif platform_auth_enabled():
                 try:
                     upstream = self._platform_proxy_upstream(config)
-                    deployment_name = sandbox.metadata.labels.get(DEPLOYMENT_NAME_LABEL)
                     if not deployment_name:
                         raise ValueError("Sandbox is missing its deployment-name label for proxy delegation.")
                     deployment = await self._entities.get(Deployment, deployment_name, workspace=workspace)

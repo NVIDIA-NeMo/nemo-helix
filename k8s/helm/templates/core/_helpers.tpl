@@ -109,6 +109,19 @@ Create the name of the Jobs service account to use (for pods created by the jobs
 {{- end }}
 {{- end }}
 
+{{- define "nhx-core.deploymentsServiceAccountName" -}}
+{{- $account := .Values.core.deployments.serviceAccount -}}
+{{- $name := $account.name -}}
+{{- if $account.create -}}
+{{- $prefix := include "nemo-helix.fullname" . | trunc 51 | trimSuffix "-" -}}
+{{- $name = default (printf "%s-deployments" $prefix) $name -}}
+{{- end -}}
+{{- if or (eq $name "default") (not (regexMatch "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" $name)) -}}
+{{- fail "core.deployments.serviceAccount.name must be a dedicated lowercase DNS-1123 label" -}}
+{{- end -}}
+{{- $name -}}
+{{- end }}
+
 {{/*
 Create the PVC name
 */}}

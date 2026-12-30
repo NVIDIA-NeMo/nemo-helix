@@ -22,7 +22,7 @@ from kubernetes.client.rest import ApiException
 from nemo_deployments_plugin.auth_proxy import build_auth_proxy_container, is_auth_proxy_container
 from nemo_deployments_plugin.backends.k8s.client import k8s_client_module
 from nemo_deployments_plugin.backends.k8s.status import resource_labels_match
-from nemo_deployments_plugin.backends.k8s.workload_identity import service_account_name as workload_service_account_name
+from nemo_deployments_plugin.backends.k8s.workload_identity import DEFAULT_WORKLOAD_SERVICE_ACCOUNT
 from nemo_deployments_plugin.backends.labels import (
     k8s_deployment_configmap_name,
     k8s_deployment_secret_name,
@@ -177,6 +177,7 @@ class ExecutorK8sDefaults:
     them unset (per-entity wins wholesale).
     """
 
+    workload_service_account_name: str = DEFAULT_WORKLOAD_SERVICE_ACCOUNT
     pod_annotations: dict[str, str] = field(default_factory=dict)
     node_selector: dict[str, str] = field(default_factory=dict)
     tolerations: list[dict[str, Any]] = field(default_factory=list)
@@ -371,18 +372,6 @@ def build_workload_identity_volume(config: DeploymentConfig) -> client.V1Volume:
             ]
         ),
     )
-
-
-def pod_service_account_name(
-    *,
-    config: DeploymentConfig,
-    k8s_config: K8sDeploymentConfig | None,
-) -> str | None:
-    if workload_identity_enabled(config):
-        return workload_service_account_name(config=config, k8s_config=k8s_config)
-    if k8s_config is not None and k8s_config.service_account:
-        return k8s_config.service_account
-    return None
 
 
 def _workload_identity_mount() -> VolumeMount:
@@ -685,9 +674,12 @@ def compile_workload(
         security_context = build_pod_security_context(k8s_config.security_context)
         if security_context is not None:
             pod_spec_kwargs["security_context"] = security_context
-    effective_service_account_name = pod_service_account_name(config=config, k8s_config=k8s_config)
-    if effective_service_account_name:
-        pod_spec_kwargs["service_account_name"] = effective_service_account_name
+    pod_spec_kwargs["service_account_name"] = (
+        executor_defaults.workload_service_account_name
+        if executor_defaults is not None
+        else DEFAULT_WORKLOAD_SERVICE_ACCOUNT
+    )
+    pod_spec_kwargs["automount_service_account_token"] = False
 
     # Apply executor-level defaults as the BASE layer, shared by every consumer
     # (models, agents, ...). A per-entity K8sDeploymentConfig value (set above)

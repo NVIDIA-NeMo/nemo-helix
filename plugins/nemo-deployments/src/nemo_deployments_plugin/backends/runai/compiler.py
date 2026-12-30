@@ -43,8 +43,8 @@ def _validate(config: DeploymentConfig, k8s: K8sDeploymentConfig | None, executo
         "a securityContext runAsGroup without runAsUser": bool(
             sc and sc.run_as_user is None and sc.run_as_group is not None
         ),
-        "k8s nodeSelector, affinity, topologySpreadConstraints or serviceAccount": bool(
-            k8s and (k8s.node_selector or k8s.affinity or k8s.topology_spread_constraints or k8s.service_account)
+        "k8s nodeSelector, affinity or topologySpreadConstraints": bool(
+            k8s and (k8s.node_selector or k8s.affinity or k8s.topology_spread_constraints)
         ),
     }
     if extra := sorted(

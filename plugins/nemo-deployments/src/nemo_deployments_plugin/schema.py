@@ -28,7 +28,6 @@ from nemo_deployments_plugin.entities import (
     VolumeBackendConfig,
     VolumeMount,
     VolumeStatus,
-    WorkloadIdentitySpec,
 )
 from nemo_deployments_plugin.quantity import quantity_bytes
 from nemo_helix_plugin.schema import NemoFilter, NemoListResponse
@@ -125,7 +124,6 @@ class CreateDeploymentConfigRequest(BaseModel):
             "Null keeps the runtime default."
         ),
     )
-    workload_identity: WorkloadIdentitySpec | None = Field(default=None, alias="workloadIdentity")
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -139,10 +137,22 @@ class CreateDeploymentConfigRequest(BaseModel):
                 "auth_proxy_sidecar_identity",
                 "authProxySidecarOnBehalfOf",
                 "auth_proxy_sidecar_on_behalf_of",
+                "workloadIdentity",
+                "workload_identity",
+                "explicitWorkloadIdentity",
+                "explicit_workload_identity",
             )
         ):
-            raise ValueError("auth-proxy identity and delegation are managed by the server")
+            raise ValueError("Auth-proxy identity, delegation, and workload identity are managed by the server")
         return data
+
+    @field_validator("backend_config", mode="before")
+    @classmethod
+    def reject_kubernetes_service_account(cls, value: Any) -> Any:
+        k8s = value.get("k8s") if isinstance(value, dict) else None
+        if isinstance(k8s, dict) and ("serviceAccount" in k8s or "service_account" in k8s):
+            raise ValueError("Kubernetes workload service accounts are managed by the platform")
+        return value
 
     @field_validator("labels")
     @classmethod

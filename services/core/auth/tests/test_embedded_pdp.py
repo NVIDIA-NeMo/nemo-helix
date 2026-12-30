@@ -101,7 +101,6 @@ def test_legacy_proxy_preserves_creator_group_authorization(
         patch("nemo_deployments_plugin.auth_proxy._upstream_base_url", return_value="http://platform.test"),
     ):
         plan = plan_deployment_auth(
-            service_identity="models",
             on_behalf_of="user:alice",
             auth_context=creator,
             workload_name="puller",
@@ -113,7 +112,6 @@ def test_legacy_proxy_preserves_creator_group_authorization(
                 name="puller",
                 workspace="default",
                 auth_proxy_sidecar=True,
-                auth_proxy_sidecar_identity=plan.auth_proxy_identity,
                 auth_proxy_sidecar_on_behalf_of=plan.auth_proxy_on_behalf_of if explicit_delegation else None,
             ),
             auth_context=creator,
@@ -154,7 +152,7 @@ def test_legacy_proxy_preserves_creator_group_authorization(
             )
     assert response.status_code == (200 if has_group_grant else 403)
     sent = route.calls.last.request.headers
-    assert sent["x-nhx-principal-id"] == "service:models"
+    assert sent["x-nhx-principal-id"] == "service:deployments"
     assert sent["x-nhx-principal-on-behalf-of"] == "user:alice"
     assert sent["x-nhx-principal-on-behalf-of-groups"] == "research"
     assert sent["x-nhx-principal-on-behalf-of-email"] == "alice@example.test"

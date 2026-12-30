@@ -2109,7 +2109,9 @@ async def test_read_status_failed_and_releases_gpu_when_missing_one_shot(
 async def test_read_status_observes_exited_never_container_without_removing(
     docker_backend: DockerDeploymentBackend,
     mock_docker_client: MagicMock,
+    mock_entities: AsyncMock,
 ) -> None:
+    mock_entities.get.return_value = sample_config()
     container = MagicMock()
     container.id = "abc123def456"
     container.status = "exited"
@@ -2136,7 +2138,9 @@ async def test_read_status_observes_exited_never_container_without_removing(
 async def test_read_status_retries_exited_on_failure_container_under_backoff_limit(
     docker_backend: DockerDeploymentBackend,
     mock_docker_client: MagicMock,
+    mock_entities: AsyncMock,
 ) -> None:
+    mock_entities.get.return_value = sample_config()
     container = MagicMock()
     container.id = "abc123def456"
     container.status = "exited"
@@ -2167,7 +2171,9 @@ async def test_read_status_retries_exited_on_failure_container_under_backoff_lim
 async def test_read_status_fails_exited_on_failure_container_after_backoff_limit(
     docker_backend: DockerDeploymentBackend,
     mock_docker_client: MagicMock,
+    mock_entities: AsyncMock,
 ) -> None:
+    mock_entities.get.return_value = sample_config()
     container = MagicMock()
     container.id = "abc123def456"
     container.status = "exited"
@@ -2197,7 +2203,9 @@ async def test_read_status_fails_exited_on_failure_container_after_backoff_limit
 async def test_read_status_treats_zero_on_failure_backoff_as_unlimited(
     docker_backend: DockerDeploymentBackend,
     mock_docker_client: MagicMock,
+    mock_entities: AsyncMock,
 ) -> None:
+    mock_entities.get.return_value = sample_config()
     container = MagicMock()
     container.id = "abc123def456"
     container.status = "exited"

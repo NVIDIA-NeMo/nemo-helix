@@ -1,13 +1,22 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+from asyncio import CancelledError
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
+import httpx
 import pytest
+from fastapi import FastAPI
+from nemo_deployments_plugin.api.v2 import deployments as deployments_api
+from nemo_deployments_plugin.api.v2.dependencies import get_entity_client
+from nemo_deployments_plugin.deployment_auth import resolve_deployment_auth_config
+from nemo_deployments_plugin.entities import DeploymentConfig
 from nemo_helix_plugin.auth import AuthContext as DeploymentAuthContext
+from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import NotFoundError
+from nemo_helix_plugin.deployments.client import AsyncDeploymentsClient
 from nemo_helix_plugin.deployments.types import (
     CreateDeploymentConfigRequest,
     CreateDeploymentRequest,
@@ -23,7 +32,15 @@ from nemo_helix_plugin.deployments.types import (
 from nemo_helix_plugin.deployments.types import (
     Volume as VolumeDTO,
 )
-from nhx.common.config import Runtime
+from nhx.common.auth.client import AuthClient
+from nhx.common.auth.middleware import AuthorizationMiddleware
+from nhx.common.auth.models import Principal
+from nhx.common.auth.token_claims import ActorClaims, TokenClaims
+from nhx.common.auth.token_resolver import ResolvedBearerToken, ResolvedTokenKind
+from nhx.common.auth.workload_tokens import ServiceWorkloadAccessTokenProvider
+from nhx.common.client_factory import get_async_nemo_client
+from nhx.common.config import AuthConfig, Configuration, Runtime
+from nhx.common.config.base import OIDCConfig, OIDCPublicClientConfig, OIDCWorkloadConfig
 from nhx.core.models.app import ModelWeightsType
 from nhx.core.models.controllers.backends.backends import DeploymentStatusUpdate
 from nhx.core.models.controllers.backends.common import DeploymentConfigView
@@ -62,8 +79,7 @@ def _resolved() -> ResolvedPluginDeployment:
 # The models backend is a pure HTTP consumer of the deployments plugin, so tests
 # mock the AsyncDeploymentsClient. Single reads return an envelope whose .data()
 # yields the DTO (or the get raises NotFoundError); lists return an envelope whose
-# .items() is an async iterator. with_headers() returns the same client so the
-# on-behalf-of create chain works.
+# .items() is an async iterator.
 # ---------------------------------------------------------------------------
 
 
@@ -84,9 +100,7 @@ def _list_envelope(items: list[object]) -> Mock:
 
 
 def _client_mock() -> AsyncMock:
-    client = AsyncMock()
-    client.with_headers = Mock(return_value=client)
-    return client
+    return AsyncMock()
 
 
 def _install_empty_teardown(client: AsyncMock) -> None:
@@ -711,18 +725,39 @@ async def test_delete_stays_deleting_while_volume_teardown_pending() -> None:
 
 
 @pytest.mark.asyncio
-async def test_create_acts_on_behalf_of_requester() -> None:
+@pytest.mark.parametrize(
+    "error", [None, RuntimeError("create failed"), CancelledError()], ids=["success", "failure", "cancelled"]
+)
+async def test_create_acts_on_behalf_of_requester_and_closes_transport(error: BaseException | None) -> None:
     auth_context = DeploymentAuthContext(principal_id="user:alice", principal_groups=["research"])
     resolved = _resolved()
     resolved.deployment.auth_context = auth_context
     client = _client_mock()
     client.create_volume = AsyncMock()
     client.create_deployment_config = AsyncMock()
-    client.create_deployment = AsyncMock()
+    http = httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200)))
+    owner = AsyncNemoClient(base_url="https://helix", http_client=http, owns_http_client=True)
+
+    def create_deployment(*, workspace: str, body: CreateDeploymentRequest) -> None:
+        assert workspace == "default"
+        assert body.name.startswith("my-dep")
+        assert not http.is_closed
+        if error is not None:
+            raise error
+
+    client.create_deployment = AsyncMock(side_effect=create_deployment)
     _install_empty_teardown(client)
     backend = _backend_with_client(client)
 
     with (
+        patch(
+            "nhx.core.models.controllers.backends.deployments_plugin.backend.get_async_nemo_client",
+            return_value=owner,
+        ) as sdk,
+        patch(
+            "nhx.core.models.controllers.backends.deployments_plugin.backend.AsyncDeploymentsClient.from_client",
+            return_value=client,
+        ),
         patch(
             "nhx.core.models.controllers.backends.deployments_plugin.backend.resolve_plugin_deployment",
             return_value=resolved,
@@ -732,14 +767,111 @@ async def test_create_acts_on_behalf_of_requester() -> None:
             return_value="local-k8s",
         ),
     ):
-        result = await backend.create_model_deployment(_ctx())
+        if isinstance(error, CancelledError):
+            with pytest.raises(CancelledError):
+                await backend.create_model_deployment(_ctx())
+        else:
+            result = await backend.create_model_deployment(_ctx())
+            assert result.status == ("PENDING" if error is None else "ERROR")
+            assert result.error_details == (None if error is None else {"error": str(error)})
 
-    assert result.status == "PENDING"
+    assert client.create_deployment.await_count == (2 if error is None else 1)
+    assert http.is_closed
     # Every create is issued on behalf of the requester (not the models service).
-    client.with_headers.assert_called_once()
-    headers = client.with_headers.call_args.args[0]
-    assert headers["X-NHX-Principal-On-Behalf-Of"] == "user:alice"
-    assert headers["X-NHX-Principal-On-Behalf-Of-Groups"] == "research"
+    sdk.assert_called_once()
+    assert sdk.call_args.kwargs["as_service"] == "models"
+    creator = sdk.call_args.kwargs["on_behalf_of"]
+    assert creator.id == "user:alice"
+    assert creator.groups == ["research"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("auth_enabled", "token_exchange"),
+    [(False, False), (True, False), (True, True)],
+    ids=["auth-off", "trusted-headers", "workload-token-exchange"],
+)
+async def test_models_deployment_sdk_preserves_creator_in_each_auth_mode(
+    auth_enabled: bool, token_exchange: bool
+) -> None:
+    config = AuthConfig(
+        enabled=auth_enabled,
+        policy_decision_point_base_url="http://auth",
+        oidc=OIDCConfig(
+            enabled=token_exchange,
+            audience="helix",
+            issuer="https://issuer.example.com",
+            public_client=OIDCPublicClientConfig(client_id="helix-public"),
+            workload=(
+                OIDCWorkloadConfig(client_id="helix-workload", token_private_key_file="unused.pem")
+                if token_exchange
+                else None
+            ),
+        ),
+    )
+    app = FastAPI()
+    app.include_router(deployments_api.router, prefix="/apis/deployments/v2/workspaces/{workspace}")
+    app.add_middleware(AuthorizationMiddleware, service_name="deployments")
+    entities = AsyncMock()
+    entities.list.return_value = SimpleNamespace(data=[], pagination=None)
+    entities.create.side_effect = lambda deployment: deployment
+    app.dependency_overrides[get_entity_client] = lambda: entities
+    creator = Principal(id="user:alice", groups=["research"])
+    claims = TokenClaims(
+        subject=creator.id,
+        email=None,
+        groups=creator.groups,
+        scopes=[],
+        raw_claims={},
+        actor=ActorClaims(subject="service:models", groups=[]),
+    )
+    bearer = ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.WORKLOAD_ACCESS_TOKEN)
+    Configuration.set_override(config)
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://helix") as http:
+            # Use the normal service client factory and the actual receiving route.
+            # Stub token issuance, token verification and the policy decision.
+            api = AsyncDeploymentsClient.from_client(
+                get_async_nemo_client(
+                    as_service="models",
+                    internal=True,
+                    on_behalf_of=creator,
+                    base_url="https://helix",
+                    http_client=http,
+                )
+            )
+            with (
+                patch.object(
+                    ServiceWorkloadAccessTokenProvider, "get_access_token_async", return_value="models-token"
+                ) as issue,
+                patch("nhx.common.auth.middleware.resolve_bearer_token", new=AsyncMock(return_value=bearer)) as verify,
+                patch.object(AuthClient, "authorize_request", return_value=SimpleNamespace(allowed=True)),
+            ):
+                result = await api.create_deployment(
+                    workspace="default",
+                    body=CreateDeploymentRequest(name="demo-puller", deployment_config="demo-puller"),
+                )
+
+            assert bool(issue.await_count) is token_exchange
+            assert bool(verify.await_count) is token_exchange
+            assert result.data().name == "demo-puller"
+            saved = entities.create.await_args.args[0]
+            assert saved.auth_context.principal_id == "service:models"
+            assert saved.auth_context.principal_on_behalf_of == creator.id
+            assert saved.auth_context.principal_on_behalf_of_groups == creator.groups
+            assert saved.auth_context.service_attributes == {}
+
+            runtime_config = resolve_deployment_auth_config(DeploymentConfig(name="demo-puller", workspace="default"))
+            assert runtime_config.auth_proxy_sidecar is auth_enabled
+            assert runtime_config.auth_proxy_sidecar_identity == ("deployments" if auth_enabled else None)
+            if token_exchange:
+                assert runtime_config.workload_identity is not None
+                assert runtime_config.workload_identity.workload_kind is None
+                assert runtime_config.workload_identity.workload_id is None
+            else:
+                assert runtime_config.workload_identity is None
+    finally:
+        Configuration.clear_override(AuthConfig)
 
 
 def _managed_config(workspace: str, name: str, *, role: str = "server", managed: bool = True) -> DeploymentConfigDTO:

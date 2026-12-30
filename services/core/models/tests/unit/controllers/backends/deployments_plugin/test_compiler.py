@@ -929,46 +929,6 @@ def test_lora_sidecar_rewrites_loopback_nhx_base_url_for_docker() -> None:
     assert bridge_env["NHX_BASE_URL"] == "http://172.16.83.1:8080"
 
 
-def test_compile_model_deployment_adds_workload_identity_when_auth_context_present() -> None:
-    resolved = _resolved("vllm")
-    resolved.deployment.auth_context = AuthContext(principal_id="user:alice", principal_groups=["research"])
-    resolved.deployment.entity_version = 3
-
-    with (
-        patch(
-            "nhx.core.models.controllers.backends.deployments_plugin.compiler.is_workload_identity_token_exchange_enabled",
-            return_value=True,
-        ),
-        patch(
-            "nhx.core.models.controllers.backends.deployments_plugin.compiler.get_workload_identity_token_audience",
-            return_value="model-audience",
-        ),
-    ):
-        compiled = compile_model_deployment(resolved, DeploymentsPluginConfig())
-
-    assert compiled.puller_config is not None
-    assert compiled.puller_config.workload_identity is not None
-    assert compiled.server_config.workload_identity is not None
-    assert compiled.puller_config.workload_identity.workload_kind == "model_deployment"
-    assert compiled.puller_config.workload_identity.workload_id == "my-dep/v3"
-    assert compiled.puller_config.workload_identity.token_audience == "model-audience"
-    assert compiled.server_config.workload_identity.workload_id == "my-dep/v3"
-    assert compiled.server_config.workload_identity.token_audience == "model-audience"
-
-
-def test_server_workload_identity_can_be_left_to_the_puller() -> None:
-    resolved = _resolved("vllm")
-    resolved.deployment.auth_context = AuthContext(principal_id="user:alice", principal_groups=["research"])
-    with patch(
-        "nhx.core.models.controllers.backends.deployments_plugin.compiler.is_workload_identity_token_exchange_enabled",
-        return_value=True,
-    ):
-        compiled = compile_model_deployment(resolved, DeploymentsPluginConfig(server_workload_identity=False))
-
-    assert compiled.server_config.workload_identity is None
-    assert compiled.puller_config is not None and compiled.puller_config.workload_identity is not None
-
-
 @pytest.mark.parametrize("engine", ["vllm", "nim", "generic"])
 @pytest.mark.parametrize("runtime", [Runtime.KUBERNETES, Runtime.DOCKER])
 @pytest.mark.parametrize("exchange", [False, True])
@@ -985,10 +945,6 @@ def test_authenticated_weight_puller_uses_creator_scoped_proxy(
         "nemo_deployments_plugin.deployment_auth.is_workload_identity_token_exchange_enabled", lambda: exchange
     )
     monkeypatch.setattr("nemo_deployments_plugin.deployment_auth.auth_proxy_port", lambda: 8090)
-    monkeypatch.setattr(
-        "nhx.core.models.controllers.backends.deployments_plugin.compiler.is_workload_identity_token_exchange_enabled",
-        lambda: exchange,
-    )
 
     compiled = compile_model_deployment(resolved, DeploymentsPluginConfig())
 
@@ -1001,10 +957,8 @@ def test_authenticated_weight_puller_uses_creator_scoped_proxy(
     else:
         assert "--proxy-health-url" not in puller.containers[0].args
     assert "HF_TOKEN" not in env
-    assert puller.auth_proxy_sidecar is True
-    assert puller.auth_proxy_sidecar_identity == "models"
-    assert puller.auth_proxy_sidecar_on_behalf_of == (None if exchange else "user:alice")
-    assert (puller.workload_identity is not None) is exchange
+    assert not puller.auth_proxy_sidecar
+    assert puller.workload_identity is None
     request = deployment_config_create_request(puller)
     payload = request.model_dump(by_alias=True, exclude_none=True)
     assert "authProxySidecar" not in payload
@@ -1012,8 +966,8 @@ def test_authenticated_weight_puller_uses_creator_scoped_proxy(
     # creator context captured when the controller creates the Deployment.
     assert "authProxySidecarIdentity" not in payload
     assert "authProxySidecarOnBehalfOf" not in payload
-    server_request = CreateDeploymentConfigRequest.model_validate(payload)
-    assert (server_request.workload_identity is not None) is exchange
+    assert "workloadIdentity" not in payload
+    CreateDeploymentConfigRequest.model_validate(payload)
 
 
 @pytest.mark.parametrize("exchange", [False, True])

@@ -191,7 +191,6 @@ class DockerDeploymentConfig(BaseModel):
 
 class K8sDeploymentConfig(BaseModel):
     namespace: str | None = None
-    service_account: str | None = Field(default=None, alias="serviceAccount")
     node_selector: dict[str, str] = Field(default_factory=dict, alias="nodeSelector")
     tolerations: list[Toleration] = Field(default_factory=list)
     affinity: Affinity | None = None
@@ -366,6 +365,7 @@ class DeploymentConfig(NemoEntity, entity_type=ENTITY_TYPE_DEPLOYMENT_CONFIG):
     auth_proxy_sidecar: bool = Field(
         default=False,
         alias="authProxySidecar",
+        exclude=True,
         description=(
             "Server-managed indication that platform authentication requires a loopback auth proxy. "
             "Persisted values do not disable automatic injection. Workloads target the proxy on localhost."
@@ -374,6 +374,7 @@ class DeploymentConfig(NemoEntity, entity_type=ENTITY_TYPE_DEPLOYMENT_CONFIG):
     auth_proxy_sidecar_identity: str | None = Field(
         default=None,
         alias="authProxySidecarIdentity",
+        exclude=True,
         description=(
             "Server-managed service-principal name the auth-proxy sidecar stamps (interpolated into "
             "'X-NHX-Principal-Id: service:<identity>'). Defaults to deployments for generic workloads."
@@ -382,24 +383,38 @@ class DeploymentConfig(NemoEntity, entity_type=ENTITY_TYPE_DEPLOYMENT_CONFIG):
     auth_proxy_sidecar_on_behalf_of: str | None = Field(
         default=None,
         alias="authProxySidecarOnBehalfOf",
+        exclude=True,
         description=(
             "Server-managed delegation hint, validated against the Deployment's captured creator. "
             "Container backends derive delegation from that creator even when this field is absent. "
             "The public create API does not accept this field."
         ),
     )
-    workload_identity: WorkloadIdentitySpec | None = Field(default=None, alias="workloadIdentity")
-    explicit_workload_identity: bool = Field(
-        default=False,
-        alias="explicitWorkloadIdentity",
-        description=(
-            "Server-managed: whether the create request itself enabled `workloadIdentity`, as opposed to the "
-            "platform adding it. Executors that cannot honor a workload identity reject a requested one and "
-            "ignore one the platform added."
-        ),
-    )
+    workload_identity: WorkloadIdentitySpec | None = Field(default=None, alias="workloadIdentity", exclude=True)
 
     model_config = {"populate_by_name": True}
+
+    @model_validator(mode="before")
+    @classmethod
+    def discard_stored_auth(cls, value: Any) -> Any:
+        # EntityBase flattens Entity.data into the input before validating the entity.
+        if isinstance(value, dict) and "data" in value:
+            return {
+                key: item
+                for key, item in value.items()
+                if key
+                not in {
+                    "auth_proxy_sidecar",
+                    "authProxySidecar",
+                    "auth_proxy_sidecar_identity",
+                    "authProxySidecarIdentity",
+                    "auth_proxy_sidecar_on_behalf_of",
+                    "authProxySidecarOnBehalfOf",
+                    "workload_identity",
+                    "workloadIdentity",
+                }
+            }
+        return value
 
     @model_validator(mode="after")
     def _validate_workload_identity_env(self) -> DeploymentConfig:

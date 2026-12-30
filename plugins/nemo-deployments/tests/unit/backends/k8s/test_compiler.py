@@ -149,6 +149,8 @@ def test_compile_deployment_includes_init_and_sidecar() -> None:
     pod_spec = _serialized(compiled.pod_spec_kwargs)
     assert pod_spec == {
         "restart_policy": "Always",
+        "service_account_name": "nemo-deployments-workload",
+        "automount_service_account_token": False,
         "init_containers": [
             {
                 "name": "bootstrap",
@@ -247,7 +249,8 @@ def test_compile_applies_k8s_deployment_config() -> None:
         pod_restart_policy="Always",
     )
     pod_spec = _serialized(compiled.pod_spec_kwargs)
-    assert pod_spec["service_account_name"] == "deploy-sa"
+    assert pod_spec["service_account_name"] == "nemo-deployments-workload"
+    assert pod_spec["automount_service_account_token"] is False
     assert pod_spec["tolerations"][0]["key"] == "gpu"
     affinity = compiled.pod_spec_kwargs["affinity"]
     assert affinity.node_affinity is not None
@@ -255,8 +258,11 @@ def test_compile_applies_k8s_deployment_config() -> None:
     assert security_context.run_as_user == 1000
 
 
-def test_compile_workload_identity_prefers_workload_service_account() -> None:
-    config = with_workload_identity(sample_always_config(), service_account_name="workload-sa")
+@pytest.mark.parametrize("managed_identity", [False, True])
+def test_compile_workload_uses_executor_service_account(managed_identity: bool) -> None:
+    config = sample_always_config()
+    if managed_identity:
+        config = with_workload_identity(config, service_account_name="workload-sa")
     k8s_config = K8sDeploymentConfig.model_validate({"serviceAccount": "pod-sa"})
     compiled = compile_workload(
         config=config,
@@ -265,11 +271,16 @@ def test_compile_workload_identity_prefers_workload_service_account() -> None:
         labels={"managed-by": "nemo-deployments"},
         k8s_config=k8s_config,
         pod_restart_policy="Always",
+        executor_defaults=ExecutorK8sDefaults(workload_service_account_name="release-deployments"),
     )
 
     pod_spec = _serialized(compiled.pod_spec_kwargs)
-    assert pod_spec["service_account_name"] == "workload-sa"
-    assert any(volume["name"] == WORKLOAD_IDENTITY_VOLUME_NAME for volume in pod_spec["volumes"])
+    assert pod_spec["service_account_name"] == "release-deployments"
+    assert pod_spec["automount_service_account_token"] is False
+    assert (
+        any(volume["name"] == WORKLOAD_IDENTITY_VOLUME_NAME for volume in pod_spec.get("volumes", []))
+        == managed_identity
+    )
 
 
 def test_compile_applies_node_selector() -> None:

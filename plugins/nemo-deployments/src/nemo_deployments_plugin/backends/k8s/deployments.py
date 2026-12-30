@@ -44,6 +44,7 @@ from nemo_deployments_plugin.backends.k8s.status import (
     status_from_deployment,
 )
 from nemo_deployments_plugin.backends.k8s.workload_identity import (
+    DEFAULT_WORKLOAD_SERVICE_ACCOUNT,
     POD_LIST_UNAVAILABLE,
     PodListResult,
     PodListUnavailable,
@@ -289,7 +290,6 @@ async def _read_deployment_pod_uid_delegation_pods(
     resource_name: str,
     deployment: V1Deployment,
     config: DeploymentConfig,
-    k8s_config: K8sDeploymentConfig | None,
     pods: PodListResult,
 ) -> PodListResult:
     if not workload_identity_requested(config) or isinstance(pods, PodListUnavailable):
@@ -300,8 +300,6 @@ async def _read_deployment_pod_uid_delegation_pods(
         match_labels=app_selector_labels(resource_name),
     )
     return deployment_pod_uid_delegation_pods(
-        config=config,
-        k8s_config=k8s_config,
         resource_name=resource_name,
         deployment_uid=_metadata_uid(deployment),
         replica_sets=replica_set_owners,
@@ -534,7 +532,6 @@ async def create_deployment(
                 resource_name=resource_name,
                 deployment=deployment,
                 config=config,
-                k8s_config=k8s_config,
                 pods=pods,
             )
             await reconcile_pod_uid_delegations(
@@ -544,7 +541,11 @@ async def create_deployment(
                 workspace=workspace,
                 deployment_name=name,
                 namespace=namespace,
-                k8s_config=k8s_config,
+                workload_service_account_name=(
+                    executor_defaults.workload_service_account_name
+                    if executor_defaults is not None
+                    else DEFAULT_WORKLOAD_SERVICE_ACCOUNT
+                ),
                 pods=pod_uid_delegation_pods,
             )
         pod = _newest_available_pod(pods)
@@ -575,6 +576,7 @@ async def read_deployment_status(
     containers: tuple[Container, ...],
     config: DeploymentConfig | None = None,
     auth_context: AuthContext | None = None,
+    workload_service_account_name: str = DEFAULT_WORKLOAD_SERVICE_ACCOUNT,
     workload_delegation_store: WorkloadDelegationStore | None = None,
 ) -> BackendStatusUpdate:
     resource_name = k8s_deployment_resource_name(workspace, name)
@@ -626,7 +628,6 @@ async def read_deployment_status(
                 resource_name=resource_name,
                 deployment=deployment,
                 config=config,
-                k8s_config=k8s_config,
                 pods=pods,
             )
             await reconcile_pod_uid_delegations(
@@ -636,7 +637,7 @@ async def read_deployment_status(
                 workspace=workspace,
                 deployment_name=name,
                 namespace=namespace,
-                k8s_config=k8s_config,
+                workload_service_account_name=workload_service_account_name,
                 pods=pod_uid_delegation_pods,
             )
         pod = _newest_available_pod(pods)

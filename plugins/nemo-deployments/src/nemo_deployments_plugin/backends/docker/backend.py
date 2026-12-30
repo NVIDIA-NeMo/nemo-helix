@@ -1913,23 +1913,23 @@ class DockerDeploymentBackend(DeploymentBackend):
         return None
 
     async def _resolve_restart_policy(self, workspace: str, name: str) -> RestartPolicy:
-        config = await self._load_config_for_deployment_entity(workspace, name)
-        if config is not None:
-            return config.restart_policy
+        stored = await self._load_config_for_deployment_entity(workspace, name)
+        if stored is not None:
+            return stored.restart_policy
         return "Always"
 
     async def _load_config_from_labels(self, workspace: str, labels: dict[str, str]) -> DeploymentConfig | None:
         config_name = labels.get(CONFIG_NAME_LABEL)
-        if not config_name:
-            return await self._load_config_for_deployment_entity(
-                workspace,
-                labels.get(DEPLOYMENT_NAME_LABEL, ""),
-            )
+        name = labels.get(DEPLOYMENT_NAME_LABEL, "")
         try:
-            config = await self._entities.get(DeploymentConfig, config_name, workspace=workspace)
+            if config_name:
+                return await self._load_deployment_config(workspace, config_name)
+            stored = await self._load_config_for_deployment_entity(workspace, name)
+            if stored is not None:
+                return resolve_deployment_auth_config(stored)
         except Exception:
             return None
-        return config if isinstance(config, DeploymentConfig) else None
+        return None
 
     async def _load_config_for_deployment_entity(
         self,
@@ -1949,7 +1949,9 @@ class DockerDeploymentBackend(DeploymentBackend):
             )
         except Exception:
             return None
-        return config if isinstance(config, DeploymentConfig) else None
+        if isinstance(config, DeploymentConfig):
+            return config
+        return None
 
     def _extract_host_ports(self, container: DockerContainer, *, protocol: str | None = None) -> dict[int, int]:
         """Map container port -> published host port.

@@ -25,13 +25,11 @@ from nemo_deployments_plugin.entities import (
     Volume,
     VolumeBackendConfig,
     VolumeMount,
-    WorkloadIdentitySpec,
 )
 from nemo_deployments_plugin.secrets import platform_ngc_secret_ref
 from nemo_helix_plugin.auth import AuthContext
 from nemo_helix_plugin.config import get_platform_config
 from nemo_helix_plugin.jobs.image import get_qualified_image
-from nhx.common.auth import get_workload_identity_token_audience, is_workload_identity_token_exchange_enabled
 from nhx.common.config import Runtime
 from nhx.core.models.app import ModelWeightsType
 from nhx.core.models.app.constants import MODEL_MANAGED_BY_LABEL, MODEL_MANAGED_BY_MODELS_CONTROLLER
@@ -142,23 +140,6 @@ def _weighted(resolved: ResolvedPluginDeployment, engine: str) -> bool:
     if engine == ENGINE_NIM:
         return is_files
     return is_files or bool(resolved.model_entity and resolved.model_entity.fileset)
-
-
-def _model_deployment_workload_id(resolved: ResolvedPluginDeployment) -> str:
-    return f"{resolved.deployment.name}/v{resolved.deployment.entity_version}"
-
-
-def _workload_identity_for_model(resolved: ResolvedPluginDeployment) -> WorkloadIdentitySpec | None:
-    if resolved.deployment.auth_context is None:
-        return None
-    if not is_workload_identity_token_exchange_enabled():
-        return None
-    return WorkloadIdentitySpec(
-        enabled=True,
-        workloadKind="model_deployment",
-        workloadId=_model_deployment_workload_id(resolved),
-        tokenAudience=get_workload_identity_token_audience(),
-    )
 
 
 def _env(values: dict[str, str]) -> list[EnvVar]:
@@ -279,7 +260,6 @@ def compile_model_deployment(
         else None
     )
     backend_config = k8s_backend if k8s_backend is not None and k8s_backend.k8s is not None else None
-    workload_identity = _workload_identity_for_model(resolved)
     volume = None
     scratch_volume = None
     puller_config = None
@@ -287,7 +267,6 @@ def compile_model_deployment(
         source_auth_context = resolved.deployment.auth_context
         auth_context = AuthContext.model_validate(source_auth_context.model_dump()) if source_auth_context else None
         auth_plan = plan_deployment_auth(
-            service_identity="models",
             on_behalf_of=(auth_context.principal_on_behalf_of or auth_context.principal_id) if auth_context else None,
             auth_context=auth_context,
             workload_name=resolved.deployment.name,
@@ -354,10 +333,6 @@ def compile_model_deployment(
             restartPolicy="OnFailure",
             backoffLimit=config.max_restart_count,
             backendConfig=backend_config or DeploymentBackendConfig(),
-            workloadIdentity=workload_identity,
-            auth_proxy_sidecar=auth_plan.auth_proxy_base_url is not None,
-            auth_proxy_sidecar_identity=auth_plan.auth_proxy_identity,
-            auth_proxy_sidecar_on_behalf_of=auth_plan.auth_proxy_on_behalf_of,
         )
 
     tool_call_inits = tool_call_plugin_init_containers(
@@ -504,7 +479,6 @@ def compile_model_deployment(
         labels=server_labels,
         restartPolicy="Always",
         backendConfig=backend_config or DeploymentBackendConfig(),
-        workloadIdentity=workload_identity if config.server_workload_identity else None,
     )
     if engine == ENGINE_NIM:
         apply_nim_override_config(

@@ -97,20 +97,13 @@ class K8sDeploymentBackend(DeploymentBackend):
     async def _read_deployment_config(self, workspace: str, config_name: str) -> DeploymentConfig:
         return await self._entities.get(DeploymentConfig, config_name, workspace=workspace)
 
-    async def _load_deployment_config(self, workspace: str, config_name: str) -> DeploymentConfig:
-        config = await self._read_deployment_config(workspace, config_name)
-        return self._resolve_deployment_auth_config(config)
-
-    def _resolve_deployment_auth_config(self, config: DeploymentConfig) -> DeploymentConfig:
-        return resolve_deployment_auth_config(config)
-
-    async def _load_deployment_context(
+    async def _read_deployment_context(
         self,
         workspace: str,
         name: str,
     ) -> tuple[Deployment, DeploymentConfig, dict[str, Any]]:
         deployment = await self._entities.get(Deployment, name, workspace=workspace)
-        config = await self._load_deployment_config(workspace, deployment.deployment_config)
+        config = await self._read_deployment_config(workspace, deployment.deployment_config)
         backend_config = config.backend_config.model_dump(by_alias=True, exclude_none=True)
         return deployment, config, backend_config
 
@@ -125,7 +118,8 @@ class K8sDeploymentBackend(DeploymentBackend):
         auth_context: AuthContext | None = None,
     ) -> BackendStatusUpdate:
         try:
-            config = await self._load_deployment_config(workspace, config_name)
+            stored_config = await self._read_deployment_config(workspace, config_name)
+            config = resolve_deployment_auth_config(stored_config)
             # k8s keeps secret_ref env vars intact and mounts their resolved
             # values through a single per-deployment Secret via envFrom, so the
             # plaintext never lands in the pod manifest.
@@ -176,7 +170,8 @@ class K8sDeploymentBackend(DeploymentBackend):
 
     async def read_status(self, *, workspace: str, name: str) -> BackendStatusUpdate:
         try:
-            deployment, config, backend_config = await self._load_deployment_context(workspace, name)
+            deployment, config, backend_config = await self._read_deployment_context(workspace, name)
+            config = resolve_deployment_auth_config(config)
         except NemoEntityNotFoundError:
             return BackendStatusUpdate(
                 status="FAILED",
@@ -202,6 +197,7 @@ class K8sDeploymentBackend(DeploymentBackend):
                 containers=tuple(config.containers),
                 config=config,
                 auth_context=deployment.auth_context,
+                workload_service_account_name=self._executor_config.workload_service_account_name,
                 workload_delegation_store=self._workload_delegations,
             )
 
@@ -216,12 +212,13 @@ class K8sDeploymentBackend(DeploymentBackend):
             backoff_limit=config.backoff_limit,
             config=config,
             auth_context=deployment.auth_context,
+            workload_service_account_name=self._executor_config.workload_service_account_name,
             workload_delegation_store=self._workload_delegations,
         )
 
     async def delete_deployment(self, workspace: str, name: str) -> BackendStatusUpdate:
         try:
-            _deployment, config, backend_config = await self._load_deployment_context(workspace, name)
+            _deployment, config, backend_config = await self._read_deployment_context(workspace, name)
         except NemoEntityNotFoundError:
             scope_labels = self._job_ops.deployment_scope_labels(workspace, name)
             deployment_result = await self._deployment_ops.delete_deployment(
@@ -299,7 +296,7 @@ class K8sDeploymentBackend(DeploymentBackend):
         tail: int = 100,
     ) -> LogResult:
         try:
-            _, config, backend_config = await self._load_deployment_context(workspace, name)
+            _, config, backend_config = await self._read_deployment_context(workspace, name)
         except NemoEntityNotFoundError:
             return LogResult(lines=[f"Deployment '{name}' not found in workspace '{workspace}'"])
         except Exception as exc:

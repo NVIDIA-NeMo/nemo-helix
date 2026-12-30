@@ -3,6 +3,7 @@
 
 import time
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from typing import Any, NamedTuple
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -20,6 +21,8 @@ from nemo_deployments_plugin.backends.runai import backend as be
 from nemo_deployments_plugin.backends.runai import models as m
 from nemo_deployments_plugin.backends.runai.client import RunaiApiError
 from nemo_helix_plugin.client.constants import WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR
+from nemo_helix_plugin.entities.base import _convert_api_entity_to_model
+from nemo_helix_plugin.entities.types import Entity
 
 WORKLOAD = be.runai_workload_name("default", "dep1")
 LOCAL = f"http://{WORKLOAD}.{NS}.svc.cluster.local"
@@ -140,22 +143,28 @@ async def test_runai_inference_creates_without_resolving_kubernetes_auth(
     backend: be.RunaiDeploymentBackend, runai: AsyncMock, stored_auth: bool
 ) -> None:
     backend._runai_config = backend._runai_config.model_copy(update={"authorization_type": "authenticatedUsers"})
+    data = make_config()._get_data_fields()
+    if stored_auth:
+        data.update(auth_proxy_sidecar=True, workload_identity={"enabled": True}, explicit_workload_identity=True)
+    config = _convert_api_entity_to_model(
+        Entity(
+            id="cfg-id",
+            name="cfg",
+            workspace="default",
+            entity_type="deployments_deployment_config",
+            data=data,
+            created_at=datetime.now(UTC),
+            updated_at=datetime.now(UTC),
+            db_version=1,
+        ),
+        ent.DeploymentConfig,
+    )
     with (
-        patch.object(deployment_auth, "platform_auth_enabled", return_value=True),
-        patch.object(deployment_auth, "is_workload_identity_token_exchange_enabled", return_value=True),
+        patch.object(backend._entities, "get", return_value=config),
+        patch.object(k8s_backend, "resolve_deployment_auth_config") as resolve_auth,
     ):
-        config = make_config()
-        if stored_auth:
-            config = deployment_auth.resolve_deployment_auth_config(config)
-            assert config.auth_proxy_sidecar and config.workload_identity
-        with (
-            patch.object(backend._entities, "get", return_value=config),
-            patch.object(
-                k8s_backend, "resolve_deployment_auth_config", wraps=deployment_auth.resolve_deployment_auth_config
-            ) as resolve_auth,
-        ):
-            assert (await _create(backend)).status == "STARTING"
-        resolve_auth.assert_not_called()
+        assert (await _create(backend)).status == "STARTING"
+    resolve_auth.assert_not_called()
 
     runai.create_inference.assert_awaited_once()
     (request,) = runai.create_inference.call_args.args
@@ -209,27 +218,16 @@ async def test_runai_inference_lifecycle_uses_the_same_config_with_platform_auth
 
 
 @pytest.mark.asyncio
-async def test_an_explicit_workload_identity_is_rejected_not_dropped(
-    backend: be.RunaiDeploymentBackend, runai: AsyncMock
-) -> None:
-    # Even the bare spec the platform would have added anyway: the caller asked for it.
-    config = make_config().model_copy(
-        update={"workload_identity": ent.WorkloadIdentitySpec(enabled=True), "explicit_workload_identity": True}
-    )
-    with patch.object(backend._entities, "get", return_value=config):
-        update = await _create(backend)
-    assert (update.status, "workload identity" in update.status_message) == ("FAILED", True)
-    runai.create_inference.assert_not_awaited()
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("restart_policy", ["Never", "OnFailure"])
 async def test_jobs_keep_the_kubernetes_backend_and_its_platform_auth(
-    backend: be.RunaiDeploymentBackend, runai: AsyncMock, restart_policy: ent.RestartPolicy
+    backend: be.RunaiDeploymentBackend,
+    runai: AsyncMock,
+    stored_config: ent.DeploymentConfig,
+    restart_policy: ent.RestartPolicy,
 ) -> None:
+    stored_config.restart_policy = restart_policy
     result = BackendStatusUpdate(status="STARTING", status_message="job")
     with (
-        patch.object(backend._entities, "get", return_value=make_config(restart_policy)),
         patch.object(deployment_auth, "platform_auth_enabled", return_value=True),
         patch.object(deployment_auth, "is_workload_identity_token_exchange_enabled", return_value=True),
         patch.object(k8s_backend, "resolve_deployment_secret_env", return_value={}),

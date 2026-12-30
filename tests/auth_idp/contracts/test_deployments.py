@@ -221,12 +221,6 @@ def test_provider_workload_deployment_runs_with_managed_obo(
                 "env": [dict(item) for item in runtime_config.env],
             }
         ],
-        "workloadIdentity": {
-            "enabled": True,
-            "workloadKind": "auth_idp_deployment_e2e",
-            "workloadId": deployment_name,
-            "tokenExpirationSeconds": 900,
-        },
     }
     if runtime_config.config_files:
         deployment_config_body["configFiles"] = [dict(item) for item in runtime_config.config_files]
