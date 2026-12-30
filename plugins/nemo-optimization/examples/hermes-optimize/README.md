@@ -241,11 +241,22 @@ nemo agents optimize run-strategy \
 **Success:** same as Example 1 (`status: completed`, `n_trials: 2`), with log
 line `Resolved agent 'hermes-optimize-chatonly' to platform agent ...`.
 
-The overlay turns the judge's thinking off with
+All the example configs turn the judge's thinking off with
 `inference.extra_body.chat_template_kwargs.enable_thinking: false`. A thinking
-judge can spend its token budget before writing the JSON score, and every trial
-then scores 0 with `Error in evaluator from parsing judge LLM response`. Options
-outside the OpenAI client's signature must go under `extra_body`.
+judge can spend its token budget before writing the JSON score. The trial then
+fails with a token budget error, or scores 0 with `Error in evaluator from
+parsing judge LLM response`. Options outside the OpenAI client's signature must
+go under `extra_body`.
+
+The judge uses the `max_tokens` or `max_completion_tokens` set on its entry
+under `models`, unless the evaluator's `inference` block sets either one. Set
+only one of the two in the same place. A platform `agent.yaml` accepts only
+`max_tokens` directly on a model, so put `max_completion_tokens` under that
+model's `extensions`, or in the evaluator's `inference`.
+
+If the judge shares the agent's model entry, it shares that limit too, so give
+the judge its own limit under `inference`. If you turn thinking back on, raise
+the limit so the judge still has room to write its score.
 
 To replace the stored config after editing `agent.yaml`:
 
