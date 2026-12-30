@@ -110,7 +110,8 @@ class EpisodeResources(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    cpu: float | None = Field(default=None, gt=0)
+    #: At least one millicore: the backend sends whole millicores, and less would become a zero limit.
+    cpu: float | None = Field(default=None, ge=0.001)
     memory_mib: int | None = Field(default=None, gt=0)
     disk_gib: int | None = Field(default=None, gt=0)
     gpu: int | None = Field(default=None, ge=0)

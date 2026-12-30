@@ -383,3 +383,10 @@ def test_gym_host_uses_an_immutable_qualified_source_without_runtime_rewrites() 
     assert "*/mlflow-*.dist-info/METADATA" in dockerfile
     assert "*/ray/jars/*" in dockerfile
     assert "*/ray/_private/runtime_env/agent/thirdparty_files/aiohttp-*.dist-info" in dockerfile
+
+
+def test_gym_host_broker_is_discoverable_in_owner_and_codex_environments() -> None:
+    dockerfile = (ROOT / "docker/gym-host/Dockerfile").read_text()
+    assert 'get_provider_class("helix_broker")' in dockerfile
+    assert "/responses_api_agents/codex_agent/.venv" in dockerfile
+    assert "COPY --from=builder /opt/gym-wheels /opt/gym-wheels" in dockerfile

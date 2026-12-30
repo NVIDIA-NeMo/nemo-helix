@@ -18,6 +18,7 @@ from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 import sandboxed_gym.host.opensandbox as gym_host_opensandbox
@@ -1975,6 +1976,87 @@ async def test_a_sandboxed_platform_run_counts_its_rollouts_as_each_chunk_return
 
 
 @pytest.mark.asyncio
+async def test_a_recorded_run_reports_progress_as_it_is_scored(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    reaps: list[tuple[str, dict[str, object]]],
+    armed: list[tuple[str, dict[str, object], str]],
+) -> None:
+    import sandboxed_gym
+    from nemo_evals.jobs import gym_sandbox
+    from nemo_evals.jobs.gym_scoring import COLLECTOR_RECORD
+    from nemo_evals.jobs.trial_counter import GymTrialCounter
+    from nemo_evals.taskset_runs.trials import TRIAL_COUNTS_STATUS_KEY
+    from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
+    from nhx_evals_sdk.agent_eval.runtimes.gym import GymRewardMetric, discover_gym_tasks
+    from nhx_evals_sdk.agent_eval.runtimes.gym.records import NG_ROLLOUT_INDEX, NG_TASK_INDEX
+    from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig
+
+    rows = tmp_path / "rows.jsonl"
+    rows.write_text(
+        "".join(json.dumps({"responses_create_params": {"input": f"q{i}"}, "id": i}) + "\n" for i in range(2)),
+        encoding="utf-8",
+    )
+    reported: list[dict[str, Any]] = []
+
+    async def publish(details: dict[str, Any]) -> None:
+        reported.append(details[TRIAL_COUNTS_STATUS_KEY])
+
+    class Session:
+        host = None
+
+        def descriptor(self):
+            return SimpleNamespace(rollout_url="http://host", rollout_auth_token=None, headers={})
+
+        def shutdown(self):
+            pass
+
+        async def arun_rollouts(self, examples, *, on_results):
+            replies = [{key: example[key] for key in (NG_TASK_INDEX, NG_ROLLOUT_INDEX)} for example in examples]
+            replies = [reply | {"reward": 1.0} for reply in replies]
+            replies[0][COLLECTOR_RECORD] = dict(replies[0])
+            for reply in replies:
+                await on_results([reply])
+            return replies
+
+    class Orchestrator:
+        def start(self, config):
+            return Session()
+
+    monkeypatch.setattr(sandboxed_gym, "SandboxedGymOrchestrator", Orchestrator)
+    monkeypatch.setattr(gym_sandbox, "_require_rollout_recording", lambda host: None)
+    limits = dict(
+        host_ttl_s=10440,
+        episode_ttl_s=9000,
+        max_exec_timeout_s=5490,
+        max_request_bytes=42000000,
+        min_dispatch_budget_s=8840,
+    )
+    job = target(collection_timeout_s=9000)
+    plan = resolve_sandbox_plan(
+        capable_config(sandboxed_gym_limits={"long": limits}), job, profile="long", sandbox_server_protocol="http"
+    )
+    assert plan is not None and plan.record_rollouts
+    runner = SessionBackedGymRunner(
+        target=job,
+        plan=plan,
+        job_id="job-1",
+        job_uid="0d4f5a6e-1c2b-4f3a-9e8d-7c6b5a4f3e2d",
+        progress=GymTrialCounter(publish, reward_key="reward"),
+    )
+
+    result = await AgentEvaluator().run(
+        tasks=discover_gym_tasks(rows, metrics=[GymRewardMetric()]),
+        target=runner,
+        config=AgentEvalRunConfig(work_dir=tmp_path / "run"),
+    )
+
+    assert reported[-1]["phases"] == {"succeeded": 1, "errored": 1}
+    assert reported[-1]["errors"] == {"unconfirmed_collection": 1}
+    assert [trial.error.type if trial.error else None for trial in result.trials] == [None, "unconfirmed_collection"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "job_id", ["job-1", SessionBackedGymRunner.LOCAL_JOB_ID], ids=["job", "job-named-like-the-local-label"]
 )
@@ -2102,6 +2184,183 @@ def test_docker_without_a_fileset_uses_job_local_mounts_without_a_pvc() -> None:
     spec = built_host_spec(plan, sandbox_id="unique-job-id")
     assert spec.environment_mount.pvc_claim == "unique-job-id"
     assert spec.workspace_mount.pvc_claim == "unique-job-id"
+
+
+def test_gym_profile_limits_survive_serialization_and_reach_both_backends():
+    from sandboxed_gym import SandboxedGymServeConfig
+
+    limits = dict(host_ttl_s=10440, episode_ttl_s=9000, max_exec_timeout_s=5490, max_request_bytes=42000000)
+    config = capable_config(sandboxed_gym_limits={"long": limits})
+    plan = resolve_sandbox_plan(config, target(), profile="long", sandbox_server_protocol="http")
+    assert plan is not None
+    restored = SandboxPlan.model_validate_json(plan.serialized())
+    payload = serve_config(target(), restored, job_id="job-7", sandbox_id="job-7")
+    serve = SandboxedGymServeConfig.model_validate(payload)
+    assert serve.sandbox.ttl_s == 10440
+    broker = serve.broker_config()
+    assert broker.max_ttl_s == 9000
+    assert broker.max_exec_timeout_s == 5490
+    assert broker.max_request_bytes == 42000000
+    assert broker.reject_excess_timeouts and broker.derive_resource_limits
+    assert serve.sandbox.max_request_bytes == 42000000
+    connection = {"protocol": "http", "use_server_proxy": True}
+    assert serve.sandbox.host_provider_options["connection"] == connection
+    assert broker.backend_options["connection"] == connection
+    other = resolve_sandbox_plan(config, target(), profile="ordinary", sandbox_server_protocol="http")
+    assert other is not None
+    assert '"limits"' not in other.serialized()
+    assert other.host_provider_options == {"connection": {"protocol": "http"}}
+    assert "max_ttl_s" not in serve_config(target(), other, job_id="job-7", sandbox_id="job-7")["episode_broker"]
+
+
+def test_bounded_profile_can_only_narrow_deployment_egress():
+    limits = dict(host_ttl_s=10440, episode_ttl_s=9000, max_exec_timeout_s=5490, max_request_bytes=42000000)
+    config = capable_config(sandboxed_gym_limits={"long": dict(limits, egress_allow=["extra.test:443"])})
+    with pytest.raises(SandboxUnavailableError, match="widen"):
+        resolve_sandbox_plan(config, target(), profile="long", sandbox_server_protocol="https")
+    config = capable_config(
+        sandbox_egress_allow=["extra.test:443"], sandboxed_gym_limits={"long": dict(limits, egress_allow=[])}
+    )
+    plan = resolve_sandbox_plan(config, target(), profile="long", sandbox_server_protocol="https")
+    assert plan and plan.egress_allow == ()
+
+
+def test_bounded_profile_cannot_narrow_away_the_only_model_route():
+    limits = dict(host_ttl_s=10440, episode_ttl_s=9000, max_exec_timeout_s=5490, max_request_bytes=42000000)
+    options: dict[str, Any] = dict(
+        sandbox_policy_base_urls=(),
+        sandbox_egress_allow=["model.test:443"],
+        sandboxed_gym_limits={"long": dict(limits, egress_allow=[])},
+    )
+    with pytest.raises(SandboxUnavailableError, match="no route to a model"):
+        resolve_sandbox_plan(capable_config(**options), target(), profile="long", sandbox_server_protocol="http")
+
+    platform_egress = capable_config(
+        **options,
+        sandbox_host_provider="sandbox-backend",
+        sandbox_host_provider_options={"backend": "managed", "platform_egress": True},
+        sandbox_episode_backend="memory",
+        sandbox_allow_insecure_memory_backend=True,
+    )
+    assert resolve_sandbox_plan(platform_egress, target(), profile="long") is not None
+
+
+def test_long_profile_admission_uses_collection_deadline_and_one_attempt():
+    from sandboxed_gym.orchestrator import _LOST_REPLY_GRACE_S, _RELEASE_TIMEOUT_S
+
+    limits = dict(
+        host_ttl_s=10440,
+        episode_ttl_s=9000,
+        max_exec_timeout_s=5490,
+        max_request_bytes=42000000,
+        min_dispatch_budget_s=8840,
+    )
+    config = capable_config(sandboxed_gym_limits={"long": limits})
+    job = target(concurrency=3, collection_timeout_s=9000)
+    plan = resolve_sandbox_plan(config, job, profile="long", sandbox_server_protocol="http")
+    assert plan is not None
+    payload = serve_config(job, plan, job_id="job-7", sandbox_id="job-7")
+    assert plan.record_rollouts
+    assert payload["host_env"]["NHX_GYM_RECORD_ROLLOUTS"] == "1"
+    for options in ({"reward_key": "custom_score"}, {"scoring": "external"}):
+        custom = target(concurrency=3, collection_timeout_s=9000, **options)
+        with pytest.raises(SandboxUnavailableError, match="scalar Gym scoring"):
+            resolve_sandbox_plan(config, custom, profile="long", sandbox_server_protocol="http")
+        ordinary = resolve_sandbox_plan(capable_config(), custom, profile="long", sandbox_server_protocol="http")
+        assert ordinary is not None and not ordinary.record_rollouts
+    assert payload["sandbox"]["rollout_admission_window_s"] == 160
+    assert payload["sandbox"]["rollout_max_attempts"] == 1
+    # The last row starts 160s in and ends by 8880s, so its failure is reported before collection ends at 9000s.
+    assert payload["sandbox"]["rollout_timeout_s"] == 8720
+    # A host that stops answering is given up on a grace period later, then its batch is released. Both must fit.
+    assert 160 + 8720 + _LOST_REPLY_GRACE_S + _RELEASE_TIMEOUT_S < 9000
+    with pytest.raises(SandboxUnavailableError, match="8840.*8839"):
+        resolve_sandbox_plan(config, target(collection_timeout_s=8839), profile="long", sandbox_server_protocol="http")
+    with pytest.raises(ValueError, match="greater than 120"):
+        capable_config(sandboxed_gym_limits={"long": limits | {"min_dispatch_budget_s": 120}})
+
+
+@pytest.mark.parametrize("protocol", ["sync", "async"])
+async def test_one_hung_bounded_rollout_fails_alone(monkeypatch: pytest.MonkeyPatch, protocol: str) -> None:
+    """Against the real host handler: the hung row reaches its own deadline and its finished siblings are kept."""
+    from http.server import ThreadingHTTPServer
+
+    from sandboxed_gym import SandboxedGymServeConfig
+    from sandboxed_gym.config import BrokerEndpoint
+    from sandboxed_gym.host.models import GymHostHandle
+    from sandboxed_gym.orchestrator import SandboxedGymSession
+    from sandboxed_gym.runtime import gym_host_runtime as runtime
+
+    class Helper:
+        def run_examples(self, examples, *args, **kwargs):
+            async def run(row):
+                if row["_ng_task_index"] == 0:
+                    await asyncio.sleep(3600)
+                result = {**row, "reward": 1.0}
+                return row, {**result, "_nhx_collector_record": result}
+
+            return (run(row) for row in examples)
+
+    limits = dict(
+        host_ttl_s=10440,
+        episode_ttl_s=9000,
+        max_exec_timeout_s=5490,
+        max_request_bytes=42000000,
+        min_dispatch_budget_s=121,
+    )
+    config = capable_config(sandboxed_gym_limits={"long": limits}, sandbox_rollout_protocol=protocol)
+    job = target(concurrency=2, collection_timeout_s=126)
+    plan = resolve_sandbox_plan(config, job, profile="long", sandbox_server_protocol="http")
+    assert plan is not None
+    serve = SandboxedGymServeConfig.model_validate(serve_config(job, plan, job_id="job-7", sandbox_id="job-7"))
+    assert serve.sandbox.rollout_timeout_s == 1
+
+    monkeypatch.setattr(runtime, "_READY", True)
+    monkeypatch.setattr(runtime, "_HEAD_SERVER_CONFIG", object())
+    monkeypatch.setattr(runtime, "_ROLLOUT_HELPER", Helper())
+    monkeypatch.setattr(runtime, "_ASYNC_ROLLOUTS", runtime.AsyncRollouts())
+    monkeypatch.setattr(runtime.Handler, "rollout_deadline_s", serve.sandbox.rollout_timeout_s)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), runtime.Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    session = SandboxedGymSession(
+        cfg=serve,
+        broker_server=MagicMock(),
+        broker=BrokerEndpoint(url="http://broker:1", host="broker", port=1, token="t"),
+        host_provider=MagicMock(),
+        host=GymHostHandle(host_id="h", health_url=f"{url}/health", rollout_url=f"{url}/rollouts/run", headers={}),
+    )
+    examples = [{"_ng_task_index": i, "_ng_rollout_index": 0, "_ng_rollout_id": f"r{i}"} for i in range(4)]
+    try:
+        rows = await collect_within(session.arun_rollouts, examples, timeout_s=20)
+    finally:
+        await asyncio.to_thread(server.shutdown)
+        server.server_close()
+    assert {row["_ng_task_index"]: row.get("reward", row.get("_ng_failure_class")) for row in rows} == {
+        0: "unconfirmed_collection",
+        1: 1.0,
+        2: 1.0,
+        3: 1.0,
+    }
+
+
+@pytest.mark.parametrize("bounded", [True, False])
+def test_a_collection_that_can_outlast_its_host_is_refused(bounded: bool) -> None:
+    limits = dict(host_ttl_s=9600, episode_ttl_s=9000, max_exec_timeout_s=5490, max_request_bytes=42000000)
+    if bounded:
+        limits["min_dispatch_budget_s"] = 8840
+
+    def resolve(**options: Any) -> SandboxPlan | None:
+        config = capable_config(sandboxed_gym_limits={"long": limits})
+        return resolve_sandbox_plan(config, target(**options), profile="long", sandbox_server_protocol="http")
+
+    # The host's lifetime starts before Gym does, so startup uses part of it.
+    assert resolve(collection_timeout_s=9000, startup_timeout_s=600) is not None
+    with pytest.raises(SandboxUnavailableError, match="host_ttl_s=9600"):
+        resolve(collection_timeout_s=9000, startup_timeout_s=601)
+    with pytest.raises(SandboxUnavailableError, match="host_ttl_s=9600"):
+        resolve(collection_timeout_s=9601, startup_timeout_s=1)
 
 
 def test_named_codex_keeps_policy_and_literal_metadata_keys():

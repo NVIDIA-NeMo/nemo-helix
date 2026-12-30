@@ -60,6 +60,7 @@ class OpenSandboxEpisodeBackend:
         create: Mapping[str, Any] | None = None,
         probe: Mapping[str, Any] | None = None,
         operations: Mapping[str, Any] | None = None,
+        resource_caps: Mapping[str, str] | None = None,
         verification: Literal["off", "default_action", "strict"] = "default_action",
     ) -> None:
         self.egress = egress
@@ -67,6 +68,7 @@ class OpenSandboxEpisodeBackend:
         self._connection = dict(connection) if connection else {}
         self._provider = OpenSandboxDriver(
             connection=self._connection,
+            resource_caps=resource_caps,
             create=create_options_with_policy(create, egress),
             probe=probe,
             operations=operations,
@@ -273,11 +275,12 @@ class OpenSandboxEpisodeBackend:
             await manager.close()
 
     async def close(self, backend_id: str) -> None:
-        """Terminate the episode. Idempotent."""
-        handle = self._handles.pop(backend_id, None)
+        """Terminate the episode. Idempotent, and a close that failed can be repeated."""
+        handle = self._handles.get(backend_id)
         if handle is None:
             return
         await self._provider.close(handle)
+        self._handles.pop(backend_id, None)
 
     async def aclose(self) -> None:
         """Release provider-scoped resources."""
