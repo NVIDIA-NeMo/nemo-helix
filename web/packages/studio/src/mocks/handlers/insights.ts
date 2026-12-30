@@ -95,21 +95,23 @@ const parseJobFilter = (request: Request): Record<string, unknown> => {
 export const analysisJobHandlers = (jobs: () => ExecuteJob[]) => [
   http.get(EXECUTE_JOBS_URL, ({ request }) => {
     const filter = parseJobFilter(request);
-    const pageSize = Number(new URL(request.url).searchParams.get('page_size') ?? 20);
+    const params = new URL(request.url).searchParams;
+    const pageSize = Number(params.get('page_size') ?? 20);
+    const page = Number(params.get('page') ?? 1);
     const matches = jobs().filter(
       ({ spec }) =>
         (filter['spec.plugin_managed_agent_type'] === undefined ||
           spec.plugin_managed_agent_type === filter['spec.plugin_managed_agent_type']) &&
         (filter['spec.subject'] === undefined || spec.subject === filter['spec.subject'])
     );
-    const data = matches.slice(0, pageSize);
+    const data = matches.slice((page - 1) * pageSize, page * pageSize);
     return HttpResponse.json({
       data,
       pagination: {
-        page: 1,
+        page,
         page_size: pageSize,
         current_page_size: data.length,
-        total_pages: matches.length > 0 ? 1 : 0,
+        total_pages: Math.ceil(matches.length / pageSize),
         total_results: matches.length,
       },
     });

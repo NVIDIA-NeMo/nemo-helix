@@ -1,10 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import {
-  sinceFor,
-  toDateTimeLocalValue,
-} from '@studio/routes/agents/AgentDetailRoute/analysis/analysisSince';
+import { sinceFor } from '@studio/routes/agents/AgentDetailRoute/analysis/analysisSince';
 
 const now = new Date('2026-10-09T12:00:00Z');
 
@@ -15,29 +12,38 @@ describe('sinceFor', () => {
     );
   });
 
-  it('counts the day and week presets back from now', () => {
+  it('counts the day, week, two-week and month presets back from now', () => {
     expect(sinceFor('day', { now })).toBe('2026-10-08T12:00:00.000Z');
     expect(sinceFor('week', { now })).toBe('2026-10-02T12:00:00.000Z');
+    expect(sinceFor('two-weeks', { now })).toBe('2026-09-25T12:00:00.000Z');
+    expect(sinceFor('month', { now })).toBe('2026-09-09T12:00:00.000Z');
   });
 
-  it('has no bound for all history, a missing cursor, or an unusable custom value', () => {
+  it('clamps Last month to the end of a shorter month', () => {
+    const endOfMarch = new Date(2026, 2, 31, 12);
+    expect(sinceFor('month', { now: endOfMarch })).toBe(new Date(2026, 1, 28, 12).toISOString());
+  });
+
+  it('has no bound for all history, a missing cursor, or an unusable custom date', () => {
     expect(sinceFor('all', { now })).toBeUndefined();
     expect(sinceFor('periodic-cursor', { now })).toBeUndefined();
-    expect(sinceFor('custom', { now, custom: '' })).toBeUndefined();
-    expect(sinceFor('custom', { now, custom: 'not a date' })).toBeUndefined();
+    expect(sinceFor('custom', { now })).toBeUndefined();
+    expect(sinceFor('custom', { now, custom: new Date('not a date') })).toBeUndefined();
   });
 
-  it('rejects a custom value in the future', () => {
-    expect(
-      sinceFor('custom', { now, custom: toDateTimeLocalValue(new Date(now.getTime() + 60_000)) })
-    ).toBeUndefined();
+  it('rejects a custom date after today', () => {
+    expect(sinceFor('custom', { now, custom: new Date(2026, 9, 12) })).toBeUndefined();
   });
 
-  it('round-trips a custom value through the datetime-local format', () => {
-    const local = toDateTimeLocalValue(new Date(2026, 9, 1, 8, 5));
-    expect(local).toBe('2026-10-01T08:05');
-    expect(sinceFor('custom', { now, custom: local })).toBe(
-      new Date(2026, 9, 1, 8, 5).toISOString()
+  it('starts a custom date at local midnight', () => {
+    expect(sinceFor('custom', { now, custom: new Date(2026, 9, 1, 15, 30) })).toBe(
+      new Date(2026, 9, 1).toISOString()
+    );
+  });
+
+  it('accepts today as a custom date', () => {
+    expect(sinceFor('custom', { now, custom: now })).toBe(
+      new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString()
     );
   });
 });

@@ -76,5 +76,13 @@ export enum OptimizationView {
 export const isOptimizationView = (value: string | null): value is OptimizationView =>
   Object.values(OptimizationView).some((view) => view === value);
 
+export enum InsightsView {
+  Insights = 'insights',
+  Jobs = 'jobs',
+}
+
+export const isInsightsView = (value: string | null): value is InsightsView =>
+  Object.values(InsightsView).some((view) => view === value);
+
 export const isAgentDetailTab = (value: string | null): value is AgentDetailTab =>
   AGENT_DETAIL_TABS.some((tab) => tab.value === value);

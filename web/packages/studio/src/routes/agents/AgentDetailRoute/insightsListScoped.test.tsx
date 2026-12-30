@@ -69,13 +69,11 @@ describe('AgentDetailRoute insights tab insights list (flag on)', () => {
     expect(agentParams).not.toContain(null);
   });
 
-  it('keeps the analysis config panel available above the list', async () => {
+  it('offers Get Insights above the list', async () => {
     renderTab();
 
-    await screen.findByRole('button', { name: 'Run analysis now' });
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Run analysis now' })).toBeEnabled()
-    );
+    await screen.findByRole('button', { name: 'Get Insights' });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Get Insights' })).toBeEnabled());
   });
 
   it('opens the insight detail route when a row is clicked', async () => {

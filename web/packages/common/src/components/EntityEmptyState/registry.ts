@@ -242,6 +242,10 @@ export const ENTITY_EMPTY_STATES: Record<EmptyStateEntityKey, EmptyStateDescript
       'nemo agents execute --agent compass-analyst --spec \'{"context": {"agent": "<agent-name>"}}\' --workspace <workspace>',
     skillPrompt: 'Help me run my first analysis of my agent with the nemo-compass skill',
   },
+  analysisRuns: {
+    heading: 'No analysis runs yet',
+    subheading: "Choose Get Insights to analyze this agent's traces.",
+  },
   insightExperiments: {
     heading: 'No experiments yet',
     subheading: 'This insight has no linked experiments yet.',
