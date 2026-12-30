@@ -176,16 +176,22 @@ async def test_normal_observer_shutdown_releases_worker(tmp_path, caplog):
         threads.append(threading.current_thread())
         entered.set()
 
-    with patch.object(LocalProgressObserver, "poll", poll):
+    # A poll interval far longer than the shutdown wait means only waking on cancel
+    # can avoid "shutdown timed out"; both are long enough for loaded CI runners.
+    with (
+        patch.object(LocalProgressObserver, "poll", poll),
+        patch("nemo_agents_plugin.fabric.progress._POLL_SECONDS", 60),
+        patch("nemo_agents_plugin.fabric.progress._WORKER_SHUTDOWN_SECONDS", 10),
+    ):
         task = asyncio.create_task(_observer(tmp_path).run())
-        async with asyncio.timeout(1):
+        async with asyncio.timeout(30):  # Hang guard only.
             while not entered.is_set():
                 await asyncio.sleep(0.001)
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
     for thread in threads:
-        thread.join(timeout=0.1)
+        thread.join(timeout=10)
     assert len(threads) == 1 and not threads[0].is_alive()
     assert "shutdown timed out" not in caplog.text
 
@@ -437,7 +443,10 @@ async def test_real_nonstreaming_deadline_cancels_invocation_and_closes_runtime(
         return await run_fabric_agent_once(request, fabric=Fabric())
 
     with patch("nemo_agents_plugin.fabric.invocation.run_fabric_agent_once", invoke):
-        async with asyncio.timeout(1):
+        # Hang guard only: the 0.02s invocation deadline is what the test exercises.
+        # Keep it generous because it also covers worker-thread directory setup,
+        # which can stall for over a second on loaded CI runners.
+        async with asyncio.timeout(30):
             with pytest.raises(FabricRuntimeTimeoutError):
                 await invoke_agent_config_request_once(
                     AgentConfigInvocationRequest(
