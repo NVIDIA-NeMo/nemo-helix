@@ -40,6 +40,7 @@ from nhx.automodel.app.jobs.training.schemas import (
     TrainingStepConfig,
 )
 from nhx.automodel.config import config
+from nhx.automodel.entities.validators import require_fused_linear_cross_entropy_compatible
 from nhx.automodel.entities.values import Precision, TrainingType
 from nhx.automodel.images import AUTOMODEL_PYTHON_ENTRYPOINT, get_training_image
 from nhx.automodel.tasks.training.backends.registry import uses_custom_automodel_impl
@@ -374,6 +375,7 @@ def _translate_training_config(
         lora=lora,
         kd=kd,
         activation_checkpointing=training.activation_checkpointing,
+        fused_linear_cross_entropy=training.fused_linear_cross_entropy,
         mtp=MTPConfig.model_validate(training.mtp.model_dump(mode="python")) if training.mtp else None,
         backend=BackendConfig.model_validate(training.backend.model_dump(mode="python")) if training.backend else None,
         freeze_modules=_translate_module_selectors(training.freeze_modules),
@@ -403,6 +405,14 @@ def _reject_inapplicable_options(training: AnyTraining, recipe: TrainingRecipe, 
         raise ValueError(
             "mask_generation_prompt applies only to chat-format data in the text sft recipe, not to "
             "vision-language models or the bi_encoder and cross_encoder recipes."
+        )
+    if training.fused_linear_cross_entropy:
+        # The schema validators see only an explicit recipe; `auto` resolves from the checkpoint head here.
+        require_fused_linear_cross_entropy_compatible(
+            is_distillation=TrainingType(training.type).is_distillation,
+            recipe=recipe.value,
+            precision=training.precision,
+            tensor_parallel_size=training.parallelism.tensor_parallel_size,
         )
 
 

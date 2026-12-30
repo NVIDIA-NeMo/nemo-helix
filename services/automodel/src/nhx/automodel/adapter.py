@@ -76,6 +76,7 @@ def _build_training_block(spec: dict[str, Any]) -> SFTTraining | DistillationTra
         "sequence_packing_max_samples": batch.get("sequence_packing_max_samples", 1000),
         "packed_sequence_size": batch.get("packed_sequence_size"),
         "activation_checkpointing": training.get("activation_checkpointing", False),
+        "fused_linear_cross_entropy": training.get("fused_linear_cross_entropy", False),
         "mtp": training.get("mtp"),
         "backend": training.get("backend"),
         "shuffle": (spec.get("dataset") or {}).get("shuffle", True) if isinstance(spec.get("dataset"), dict) else True,
