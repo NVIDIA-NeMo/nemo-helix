@@ -87,7 +87,7 @@ import os, yaml
 with open("e2e/k8s/values/authentik-taskset-runs.yaml", encoding="utf-8") as f:
     values = yaml.safe_load(f) or {}
 configured = ((values.get("nemo-helix") or {}).get("builder") or {}).get("namespace")
-ns = configured or f"{os.environ[\"NAMESPACE\"]}-builds"
+ns = configured or (os.environ["NAMESPACE"] + "-builds")
 print(ns[:63].rstrip("-"))
 ')"
 tls_peers_json="$(NAMESPACE="${NAMESPACE}" python3 -c '
