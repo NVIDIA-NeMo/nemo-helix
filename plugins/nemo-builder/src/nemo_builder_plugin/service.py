@@ -262,6 +262,10 @@ def _build_router() -> APIRouter:
 
         Listing doesn't settle: the `builder-settle` controller fails the abandoned ones.
         """
+        for parameter, value in (("job", job), ("build_set", build_set)):
+            if value is not None and "\x00" in value:
+                raise HTTPException(status_code=422, detail=f"Invalid {parameter}: NUL characters are not allowed.")
+
         filters: dict[str, object] = {}
         if job is not None:
             filters["provenance.job"] = f"{workspace}/{job}"
