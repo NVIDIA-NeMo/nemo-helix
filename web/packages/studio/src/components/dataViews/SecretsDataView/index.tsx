@@ -21,26 +21,18 @@ import { ErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { QuickActionsMenuRoot } from '@nemo/common/src/components/QuickActionsMenu/QuickActionsMenuRoot';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
-import type {
-  HelixSecretResponse,
-  HelixSecretResponsesPage,
-} from '@nemo/sdk/generated/platform/schema';
+import type { HelixSecretResponse } from '@nemo/sdk/generated/platform/schema';
 import {
   getSecretsDeleteSecretMutationKey,
   getSecretsListSecretsQueryKey,
-  type SecretsDeleteSecretMutationError,
   type SecretsDeleteSecretMutationVariables,
   useSecretsDeleteSecret,
   useSecretsListSecrets,
 } from '@nemo/sdk/generated/platform/secrets';
 import { Stack, Text } from '@nvidia/foundations-react-core';
+import { dropFromCachedPages, usePendingVariables } from '@studio/api/optimisticRows';
 import { EditSecretModal } from '@studio/routes/SecretsListRoute/EditSecretModal';
-import {
-  keepPreviousData,
-  type QueryKey,
-  useMutationState,
-  useQueryClient,
-} from '@tanstack/react-query';
+import { keepPreviousData, useQueryClient } from '@tanstack/react-query';
 import { type ComponentProps, type FC, useCallback, useEffect, useMemo, useState } from 'react';
 
 export interface SecretsDataViewProps {
@@ -54,12 +46,6 @@ export interface SecretsDataViewProps {
 type SecretWithId = HelixSecretResponse & { id: string };
 
 type ModalState = 'delete' | 'edit' | 'none';
-
-interface RemovedSecret {
-  queryKey: QueryKey;
-  secret: HelixSecretResponse;
-  index: number;
-}
 
 export const SecretsDataView: FC<SecretsDataViewProps> = ({ workspace, onCreate, attributes }) => {
   const queryClient = useQueryClient();
@@ -100,70 +86,43 @@ export const SecretsDataView: FC<SecretsDataViewProps> = ({ workspace, onCreate,
     }
   }, [totalPages, isSuccess, isPlaceholderData, isFetching, pageIndex, pageSize, setPagination]);
 
-  const listQueries = { queryKey: getSecretsListSecretsQueryKey(workspace) };
+  const listQueryKey = getSecretsListSecretsQueryKey(workspace);
   const mutationKey = [...getSecretsDeleteSecretMutationKey(), workspace];
-  const deleteSecretMutation = useSecretsDeleteSecret<
-    SecretsDeleteSecretMutationError,
-    RemovedSecret[]
-  >({
+  const deleteSecretMutation = useSecretsDeleteSecret({
     mutation: {
       mutationKey,
-      onMutate: async ({ name }) => {
-        await queryClient.cancelQueries(listQueries);
-        const removed: RemovedSecret[] = [];
-        for (const [queryKey, page] of queryClient.getQueriesData<HelixSecretResponsesPage>(
-          listQueries
-        )) {
-          const index = page?.data.findIndex((secret) => secret.name === name) ?? -1;
-          if (page && index !== -1) {
-            removed.push({ queryKey, secret: page.data[index]!, index });
-            queryClient.setQueryData(queryKey, { ...page, data: page.data.toSpliced(index, 1) });
-          }
-        }
-        return removed;
-      },
-      onError: (_error, { name }, removed) => {
-        for (const { queryKey, secret, index } of removed ?? []) {
-          queryClient.setQueryData<HelixSecretResponsesPage>(queryKey, (page) =>
-            page && !page.data.some((row) => row.name === name)
-              ? { ...page, data: page.data.toSpliced(index, 0, secret) }
-              : page
-          );
-        }
-      },
       onSuccess: async (_data, { name }) => {
-        // A refetch during the delete may have put the row back in the cache.
-        await queryClient.cancelQueries(listQueries);
-        queryClient.setQueriesData<HelixSecretResponsesPage>(listQueries, (page) => {
-          const index = page?.data.findIndex((secret) => secret.name === name) ?? -1;
-          return page && index !== -1 ? { ...page, data: page.data.toSpliced(index, 1) } : page;
-        });
+        await queryClient.cancelQueries({ queryKey: listQueryKey });
+        dropFromCachedPages<HelixSecretResponse>(
+          queryClient,
+          listQueryKey,
+          (row) => row.name === name
+        );
       },
       onSettled: () => {
-        void queryClient.invalidateQueries(listQueries);
+        void queryClient.invalidateQueries({ queryKey: listQueryKey });
       },
     },
   });
 
-  // Another delete can refresh these pages while this workspace still has pending deletes.
-  const pendingDeletes = useMutationState({
-    filters: { mutationKey, exact: true, status: 'pending' },
-    select: ({ state }) => (state.variables as SecretsDeleteSecretMutationVariables).name,
-  });
+  const pendingDeletes = usePendingVariables<SecretsDeleteSecretMutationVariables>(mutationKey);
+  const pendingNames = useMemo(
+    () => new Set(pendingDeletes.map(({ name }) => name)),
+    [pendingDeletes]
+  );
 
   // The API does not support server-side search.
   const searchBar = dataViewState.searchBar.state;
   const filteredSecrets = useMemo(() => {
     const secrets = data?.data ?? [];
-    if (!searchBar && pendingDeletes.length === 0) {
+    if (!searchBar && pendingNames.size === 0) {
       return secrets;
     }
     const search = searchBar.toLowerCase();
     return secrets.filter(
-      ({ name }) =>
-        !pendingDeletes.includes(name) && (!search || name.toLowerCase().includes(search))
+      ({ name }) => !pendingNames.has(name) && (!search || name.toLowerCase().includes(search))
     );
-  }, [data?.data, pendingDeletes, searchBar]);
+  }, [data?.data, pendingNames, searchBar]);
 
   // Add id to each secret for DataView
   const secretsWithId = useMemo<SecretWithId[]>(
@@ -186,6 +145,15 @@ export const SecretsDataView: FC<SecretsDataViewProps> = ({ workspace, onCreate,
     }
 
     handleModalClose();
+    if (
+      !isPlaceholderData &&
+      pageIndex > 0 &&
+      pageIndex + 1 === totalPages &&
+      data?.data.some((row) => row.name === name) &&
+      data.data.every((row) => row.name === name || pendingNames.has(row.name))
+    ) {
+      setPagination({ pageIndex: pageIndex - 1, pageSize });
+    }
     await deleteSecretMutation.mutateAsync({ workspace, name });
     return true;
   };

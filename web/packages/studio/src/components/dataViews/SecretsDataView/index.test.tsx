@@ -6,14 +6,16 @@ import { DEFAULT_WORKSPACE } from '@nemo/common/src/models/constants';
 import type { HelixSecretResponsesPage } from '@nemo/sdk/generated/platform/schema';
 import { SecretsDataView } from '@studio/components/dataViews/SecretsDataView';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
+import { holdResponse } from '@studio/mocks/holdResponse';
 import { server } from '@studio/mocks/node';
 import { XL_SELECTOR_TIMEOUT } from '@studio/tests/util/constants';
 import { menuFor } from '@studio/tests/util/menuFor';
 import { TestProviders } from '@studio/tests/util/TestProviders';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent, { type UserEvent } from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { MemoryRouter } from 'react-router';
+import { createMemoryRouter } from 'react-router';
+import { RouterProvider } from 'react-router/dom';
 
 const SECRETS_URL = `${PLATFORM_BASE_URL}/apis/secrets/v2/workspaces/${DEFAULT_WORKSPACE}/secrets`;
 const FIRST_SECRET = 'openai-api-key';
@@ -21,18 +23,10 @@ const SECOND_SECRET = 'anthropic-api-key';
 const REMAINING_SECRET = 'huggingface-token';
 const CONFLICT_DETAIL = 'This secret is still in use.';
 
-const deferResponse = () => {
-  let resolve!: (response: Response) => void;
-  const promise = new Promise<Response>((resolveResponse) => {
-    resolve = resolveResponse;
-  });
-  return { promise, resolve };
-};
-
 const deferDelete = (name: string) => {
-  const { promise, resolve } = deferResponse();
-  server.use(http.delete(`${SECRETS_URL}/${name}`, () => promise));
-  return resolve;
+  const { gate, release } = holdResponse<Response>();
+  server.use(http.delete(`${SECRETS_URL}/${name}`, () => gate));
+  return release;
 };
 
 const conflict = () => HttpResponse.json({ detail: CONFLICT_DETAIL }, { status: 409 });
@@ -55,6 +49,21 @@ const secretPage = (names: string[], page = 1, pageSize = 25, total = names.leng
 
 const serveSecrets = (names: string[]) => {
   server.use(http.get(SECRETS_URL, () => secretPage(names)));
+};
+
+const firstPageSecrets = Array.from({ length: 10 }, (_, index) => `survivor-${index + 1}`);
+
+const servePagedSecrets = (getFinalPage: () => string[]) => {
+  server.use(
+    http.get(SECRETS_URL, ({ request }) => {
+      const search = new URL(request.url).searchParams;
+      const page = Number(search.get('page'));
+      const pageSize = Number(search.get('page_size'));
+      const names = [...firstPageSecrets, ...getFinalPage()];
+      const start = (page - 1) * pageSize;
+      return secretPage(names.slice(start, start + pageSize), page, pageSize, names.length);
+    })
+  );
 };
 
 const openDeleteConfirmation = async (user: UserEvent, name: string) => {
@@ -89,13 +98,18 @@ const expectConflictToast = async () => {
 };
 
 const renderComponent = (props?: { onCreate?: () => void }, initialEntry = '/') => {
-  return render(
-    <MemoryRouter initialEntries={[initialEntry]}>
-      <TestProviders>
-        <SecretsDataView workspace={DEFAULT_WORKSPACE} {...props} />
-      </TestProviders>
-    </MemoryRouter>
+  const router = createMemoryRouter(
+    [{ path: '/', element: <SecretsDataView workspace={DEFAULT_WORKSPACE} {...props} /> }],
+    { initialEntries: [initialEntry] }
   );
+  return {
+    router,
+    ...render(
+      <TestProviders>
+        <RouterProvider router={router} />
+      </TestProviders>
+    ),
+  };
 };
 
 describe('SecretsDataView', () => {
@@ -166,16 +180,20 @@ describe('SecretsDataView', () => {
     it('keeps restored and unaffected secrets visible during a rejected delete reconciliation', async () => {
       const user = userEvent.setup();
       const respondToDelete = deferDelete(FIRST_SECRET);
-      const reconciliation = deferResponse();
-      const getAfterDelete = vi.fn(() => reconciliation.promise);
+      const reconciliation = holdResponse<Response>();
       const { unmount } = renderComponent();
       try {
         await confirmPendingDelete(user, FIRST_SECRET);
-        server.use(http.get(SECRETS_URL, getAfterDelete));
+        server.use(
+          http.get(SECRETS_URL, () => {
+            reconciliation.started();
+            return reconciliation.gate;
+          })
+        );
         respondToDelete(conflict());
 
         await expectConflictToast();
-        await waitFor(() => expect(getAfterDelete).toHaveBeenCalled());
+        await waitFor(() => expect(reconciliation.started).toHaveBeenCalled());
         for (const name of [FIRST_SECRET, SECOND_SECRET, REMAINING_SECRET]) {
           const secret = screen.queryByText(name);
           expect(
@@ -187,45 +205,103 @@ describe('SecretsDataView', () => {
       } finally {
         unmount();
         respondToDelete(conflict());
-        reconciliation.resolve(secretPage([FIRST_SECRET, SECOND_SECRET, REMAINING_SECRET]));
+        reconciliation.release(secretPage([FIRST_SECRET, SECOND_SECRET, REMAINING_SECRET]));
       }
     });
 
-    it('returns to the last valid page when deleting the only secret on the final page', async () => {
+    it('returns to the previous page before deleting the final page’s only secret succeeds', async () => {
       const user = userEvent.setup();
-      const survivors = Array.from({ length: 10 }, (_, index) => `survivor-${index + 1}`);
       const respond = deferDelete(FIRST_SECRET);
       let deleted = false;
-      server.use(
-        http.get(SECRETS_URL, ({ request }) => {
-          const search = new URL(request.url).searchParams;
-          const page = Number(search.get('page'));
-          const pageSize = Number(search.get('page_size'));
-          const names = deleted ? survivors : [...survivors, FIRST_SECRET];
-          const start = (page - 1) * pageSize;
-          return secretPage(names.slice(start, start + pageSize), page, pageSize, names.length);
-        })
-      );
-      const { unmount } = renderComponent(undefined, '?page=2&page_size=10');
+      servePagedSecrets(() => (deleted ? [] : [FIRST_SECRET]));
+      const { unmount } = renderComponent(undefined, '/?page=2&page_size=10');
       try {
         await confirmPendingDelete(user, FIRST_SECRET);
+        expect(await screen.findByText('survivor-1')).toBeVisible();
+
         deleted = true;
         respond(new HttpResponse(null, { status: 200 }));
-
-        await waitFor(() => {
-          const survivor = screen.queryByText('survivor-1');
-          expect(
-            survivor,
-            'Deleting the final page’s only secret should return to the last valid page'
-          ).not.toBeNull();
-          expect(survivor).toBeVisible();
-        });
-        expect(screen.getByText('survivor-10')).toBeVisible();
-        expect(screen.queryByText(FIRST_SECRET)).not.toBeInTheDocument();
       } finally {
         unmount();
         respond(new HttpResponse(null, { status: 200 }));
       }
+    });
+
+    it('steps back when concurrent deletes empty the final page and stays there on failure', async () => {
+      const user = userEvent.setup();
+      const rejectFirst = deferDelete(FIRST_SECRET);
+      const rejectSecond = deferDelete(SECOND_SECRET);
+      servePagedSecrets(() => [FIRST_SECRET, SECOND_SECRET]);
+      const { unmount } = renderComponent(undefined, '/?page=2&page_size=10');
+      try {
+        await confirmPendingDelete(user, FIRST_SECRET);
+        expect(screen.getByText(SECOND_SECRET)).toBeVisible();
+        await confirmPendingDelete(user, SECOND_SECRET);
+        expect(await screen.findByText('survivor-1')).toBeVisible();
+
+        rejectSecond(conflict());
+        await expectConflictToast();
+        expect(screen.getByText('survivor-1')).toBeVisible();
+        expect(screen.queryByText(SECOND_SECRET)).not.toBeInTheDocument();
+      } finally {
+        unmount();
+        rejectFirst(conflict());
+        rejectSecond(conflict());
+      }
+    });
+
+    it('does not step back when another server row is hidden by search', async () => {
+      const user = userEvent.setup();
+      const reject = deferDelete(FIRST_SECRET);
+      servePagedSecrets(() => [FIRST_SECRET, SECOND_SECRET]);
+      const { router, unmount } = renderComponent(
+        undefined,
+        `/?page=2&page_size=10&s=${FIRST_SECRET}`
+      );
+      try {
+        await screen.findByText(FIRST_SECRET);
+        expect(screen.queryByText(SECOND_SECRET)).not.toBeInTheDocument();
+        await confirmPendingDelete(user, FIRST_SECRET);
+        expect(new URLSearchParams(router.state.location.search).get('page')).toBe('2');
+
+        reject(conflict());
+        expect(await screen.findByText(FIRST_SECRET)).toBeVisible();
+      } finally {
+        unmount();
+        reject(conflict());
+      }
+    });
+
+    it('does not step back based on placeholder data while another page size is loading', async () => {
+      const user = userEvent.setup();
+      const reject = deferDelete(FIRST_SECRET);
+      const nextPage = holdResponse<Response>();
+      servePagedSecrets(() => [FIRST_SECRET]);
+      const { router, unmount } = renderComponent(undefined, '/?page=2&page_size=10');
+      try {
+        const dialog = await openDeleteConfirmation(user, FIRST_SECRET);
+        server.use(
+          http.get(SECRETS_URL, () => {
+            nextPage.started();
+            return nextPage.gate;
+          })
+        );
+        await act(async () => router.navigate('/?page=2&page_size=25'));
+        await waitFor(() => expect(nextPage.started).toHaveBeenCalled());
+        await confirmPendingDelete(user, FIRST_SECRET, dialog);
+        expect(new URLSearchParams(router.state.location.search).get('page')).toBe('2');
+      } finally {
+        unmount();
+        nextPage.release(secretPage([SECOND_SECRET], 2, 25, 26));
+        reject(conflict());
+      }
+    });
+
+    it('returns to the last valid page when the server reports a stale page number', async () => {
+      servePagedSecrets(() => []);
+      renderComponent(undefined, '/?page=3&page_size=10');
+
+      expect(await screen.findByText('survivor-1')).toBeVisible();
     });
 
     it('hides a pending secret without letting its rejection close a newer confirmation', async () => {
