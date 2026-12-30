@@ -149,7 +149,7 @@ def service(monkeypatch: pytest.MonkeyPatch) -> _Service:
     return fake
 
 
-def _adopt(monkeypatch: pytest.MonkeyPatch, toml: str, config: AgentHardenerConfig) -> tuple[httpx.Response, list[Any]]:
+def _adopt(monkeypatch: pytest.MonkeyPatch, toml: str, config: AgentHardenerConfig) -> tuple[Any, list[Any]]:
     """Adopt a run's plugins.toml; the response, and the components of each agent update."""
     monkeypatch.setattr(runs_module.AgentHardenerConfig, "get", lambda: config)
     saved: list[Any] = []

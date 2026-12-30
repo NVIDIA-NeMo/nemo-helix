@@ -48,6 +48,7 @@ from nemo_agent_hardener_plugin.jobs.execution import (
     _build_native_subprocess_env,
     _run_one_shot,
     _run_service_driven,
+    delete_leftover_guardrails,
 )
 from nemo_agent_hardener_plugin.jobs.manifest import (
     _agent_staleness_warning,
@@ -613,45 +614,53 @@ class AgentHardenerRunJob(NemoJob):
         # Benign suite: an uploaded suite (if supplied) overrides the manifest's cached suite for this run.
         benign_override = _uploaded_benign_suite(config.get("benign_suite_fileset") or None, sdk, ctx)
 
-        # `driver: "service"` (Studio) drives the interview/review HITL via the serve service; otherwise the
-        # default one-shot `agent-hardener run` (TTY interview when interactive).
-        if config.get("driver") == "service":
-            outcome = _run_service_driven(
-                invocation_manifest,
-                env_file,
-                plugin_config,
-                ctx,
-                sdk,
-                agent_name,
-                port,
-                manifest_id=manifest_id,
-                cached_suite=cached_suite,
-                stop_after_synth=bool(config.get("stop_after_synth")),
-                prepared_run_name=config.get("run_name") or None,
-                rounds=rounds,
-                replay_args=replay_args,
-                benign_suite_override=benign_override,
-                source_run=str(config.get("source_run") or ""),
-                model_env=model_env,
-            )
-        else:
-            # One-shot `agent-hardener run` consumes a suite; it never synthesizes. Prefer an uploaded override,
-            # else fall back to the manifest's cached suite (from a prior `synth-benign`), written to a CSV.
-            suite_for_run = benign_override
-            if suite_for_run is None and cached_suite:
-                suite_csv = ctx.storage.persistent / "benign-suite.csv"
-                benign_suite.write_suite(suite_csv, cached_suite)
-                suite_for_run = str(suite_csv)
-            outcome = _run_one_shot(
-                invocation_manifest,
-                env_file,
-                plugin_config,
-                ctx,
-                replay_args,
-                benign_suite=suite_for_run,
-                model_env=model_env,
-                rounds=rounds,
-            )
+        try:
+            # `driver: "service"` (Studio) drives the interview/review HITL via the serve service; otherwise the
+            # default one-shot `agent-hardener run` (TTY interview when interactive).
+            if config.get("driver") == "service":
+                outcome = _run_service_driven(
+                    invocation_manifest,
+                    env_file,
+                    plugin_config,
+                    ctx,
+                    sdk,
+                    agent_name,
+                    port,
+                    manifest_id=manifest_id,
+                    cached_suite=cached_suite,
+                    stop_after_synth=bool(config.get("stop_after_synth")),
+                    prepared_run_name=config.get("run_name") or None,
+                    rounds=rounds,
+                    replay_args=replay_args,
+                    benign_suite_override=benign_override,
+                    source_run=str(config.get("source_run") or ""),
+                    model_env=model_env,
+                )
+            else:
+                # One-shot `agent-hardener run` consumes a suite; it never synthesizes. Prefer an uploaded override,
+                # else fall back to the manifest's cached suite (from a prior `synth-benign`), written to a CSV.
+                suite_for_run = benign_override
+                if suite_for_run is None and cached_suite:
+                    suite_csv = ctx.storage.persistent / "benign-suite.csv"
+                    benign_suite.write_suite(suite_csv, cached_suite)
+                    suite_for_run = str(suite_csv)
+                outcome = _run_one_shot(
+                    invocation_manifest,
+                    env_file,
+                    plugin_config,
+                    ctx,
+                    replay_args,
+                    benign_suite=suite_for_run,
+                    model_env=model_env,
+                    rounds=rounds,
+                )
+        finally:  # also when the job is cancelled, which raises SystemExit
+            if artifact_capture.run_dir is not None:
+                delete_leftover_guardrails(
+                    invocation_manifest,
+                    artifact_capture.run_dir,
+                    _build_native_subprocess_env(plugin_config, model_env),
+                )
 
         # Record the run's garak hitlog so a later run (e.g. the Harden-tab sanity check) can replay it;
         # per-job storage doesn't survive across runs. A replay produces no new hits but carries forward the

@@ -16,7 +16,6 @@ import subprocess
 import sys
 from collections.abc import Iterable
 from pathlib import Path
-from subprocess import run
 from typing import Any, NamedTuple, cast
 from urllib.parse import urlsplit
 
@@ -626,6 +625,34 @@ async def unprovided_host_secrets(
     )
 
 
+#: How long a stopped command may clean up. The platform usually ends the whole job sooner: 30 s after a cancel in a
+#: container, and a subprocess profile's ``graceful_shutdown_timeout_seconds`` on a host.
+_STOP_TIMEOUT_S = 60
+
+
+def run_until_stopped(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
+    """``subprocess.run`` for a command that cleans up when it is told to stop.
+
+    ``subprocess.run`` kills its child when this process is interrupted. A cancelled ``agent-hardener run`` then
+    never deletes its sandbox, nor its guardrails in the NeMo Guardrails service.
+    """
+    process = subprocess.Popen(cmd, **kwargs)
+    try:
+        return subprocess.CompletedProcess(cmd, process.wait())
+    except BaseException as exc:
+        try:
+            # Ctrl-C reaches the command too, and a second signal would interrupt the cleanup it started.
+            if not isinstance(exc, KeyboardInterrupt):
+                process.terminate()
+            process.wait(timeout=_STOP_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            logger.warning("%s did not stop within %ds; killing it", cmd[0], _STOP_TIMEOUT_S)
+        finally:
+            process.kill()  # does nothing once the command has exited
+            process.wait()
+        raise
+
+
 def execute(
     cmd: list[str], env: dict[str, str], log_path: Path, ctx: JobContext, *, artifact_name: str
 ) -> tuple[subprocess.CompletedProcess, str, Any]:
@@ -637,16 +664,15 @@ def execute(
     ``(completed, log_text, log_ref)``.
     """
     if sys.stdin.isatty():
-        completed = run(cmd, text=True, check=False, env=env)  # inherits the terminal
+        completed = run_until_stopped(cmd, text=True, env=env)  # inherits the terminal
         return completed, "", None
     with log_path.open("w", encoding="utf-8") as log_file:
-        completed = run(
+        completed = run_until_stopped(
             cmd,
             stdin=subprocess.DEVNULL,
             stdout=log_file,
             stderr=subprocess.STDOUT,
             text=True,
-            check=False,
             env=env,
         )
     log_text = log_path.read_text(encoding="utf-8") if log_path.exists() else ""

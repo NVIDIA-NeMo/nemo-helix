@@ -15,14 +15,17 @@ record's name — the job finalizes it rather than leaving it orphaned as ``runn
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import httpx
 import yaml
 from nemo_agent_hardener_plugin.cli.client import base_url
-from nemo_agent_hardener_plugin.config import AgentHardenerConfig, read_env_file
+from nemo_agent_hardener_plugin.config import NEMO_GUARDRAILS_TOKEN_ENVVAR, AgentHardenerConfig, read_env_file
 from nemo_agent_hardener_plugin.jobs import _common, benign_suite
 from nemo_agent_hardener_plugin.jobs.errors import (
     AGENT_HARDENER_ERROR_FILE_ENVVAR,
@@ -49,6 +52,11 @@ _EVENT_SINK_URL_ENVVAR = "AGENT_HARDENER_EVENT_SINK_URL"
 # captured stdout — shows only one line per warning, so without this a job would lose the detail.
 _LOG_FILE_ENVVAR = "AGENT_HARDENER_LOG_FILE"
 _EVENT_SINK_HEADERS_ENVVAR = "AGENT_HARDENER_EVENT_SINK_HEADERS"
+# Where a run lists what it stored in the NeMo Guardrails service, and when each was deleted. Duplicated from
+# ``agent_hardener.appliers.nemo_guardrails_applier`` rather than imported: agent-hardener is not a dependency.
+_SERVICE_CONFIGS_FILENAME = "service_configs.json"
+#: Per request. Short, because a cancelled job is killed soon: after 10 s by default on a host.
+_CLEANUP_TIMEOUT_S = 5
 _NHX_PRINCIPAL_ENVVAR = "NHX_PRINCIPAL"
 _LEGACY_PLATFORM_ENV_PREFIX = "NM" + "P_"
 _PLATFORM_AUTH_ENVVARS = frozenset(
@@ -555,3 +563,39 @@ def _teardown_sandbox(bin_path: Any, manifest: str, env: dict[str, str], ctx: Jo
         _common.execute(down_cmd, env, ctx.storage.persistent / "down.log", ctx, artifact_name="down-log")
     except Exception:  # teardown is a best-effort safety net; never mask the original outcome
         logger.warning("failed to tear down victim sandbox after service-driven run", exc_info=True)
+
+
+def delete_leftover_guardrails(manifest: str, run_dir: Path, env: dict[str, str]) -> None:
+    """Delete the guardrails a run left in the NeMo Guardrails service. Best-effort: never masks the run outcome.
+
+    A run deletes its own when it ends. Some are left when it was killed, or when the service did not answer then.
+    ``agent-hardener down --run`` is no help here: it stops at the sandbox when that is already gone. And nobody can
+    run it later, because it needs this job's manifest and run directory.
+    """
+    inventory = run_dir / _SERVICE_CONFIGS_FILENAME
+    try:
+        entries = json.loads(inventory.read_text(encoding="utf-8")) if inventory.exists() else []
+        left = [entry for entry in entries if "deleted_at" not in entry]
+        if not left:
+            return
+        service = yaml.safe_load(Path(manifest).read_text(encoding="utf-8"))["enforcement"]["nemo_guardrails"]
+        token = env.get(service.get("token_env") or NEMO_GUARDRAILS_TOKEN_ENVVAR)
+        url = (service.get("host_url") or service["url"]).rstrip("/")
+        try:
+            with httpx.Client(
+                headers={"Authorization": f"Bearer {token}"} if token else {}, timeout=_CLEANUP_TIMEOUT_S
+            ) as client:
+                for entry in left:
+                    response = client.delete(
+                        f"{url}/apis/guardrails/v2/workspaces/{entry['workspace']}/configs/{entry['name']}"
+                    )
+                    if response.is_success or response.status_code == httpx.codes.NOT_FOUND:
+                        entry["deleted_at"] = datetime.now(UTC).isoformat()
+        finally:
+            inventory.write_text(json.dumps(entries, indent=2), encoding="utf-8")
+            if names := [f"{entry['workspace']}/{entry['name']}" for entry in left if "deleted_at" not in entry]:
+                logger.warning(
+                    "Delete these by hand, they are still in the NeMo Guardrails service: %s", ", ".join(names)
+                )
+    except Exception:
+        logger.warning("failed to delete the run's guardrails from the NeMo Guardrails service", exc_info=True)

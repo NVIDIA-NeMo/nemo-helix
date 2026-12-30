@@ -490,6 +490,10 @@ CLI-only. `uv tool uninstall openshell`, then use the curl installer above.
 | `NEMO_AGENT_HARDENER_NEMO_GUARDRAILS_TOKEN_SECRET` | unset | NeMo Secret with a token for the guardrails API. The sandbox gets it, so limit it to that API |
 | `NEMO_AGENT_HARDENER_EVENTS_DIR` | unset | Deprecated and ignored: live run events are kept in the Entity Store |
 
+A cancelled war-game deletes its sandbox, and its guardrails in the NeMo Guardrails service, before it stops. A host
+job gets 10 seconds for that by default: if either is left behind, raise `graceful_shutdown_timeout_seconds` on the
+platform's `subprocess` execution profile.
+
 All `NEMO_AGENT_HARDENER_*` values can also be set via Helm `platformConfig.agent_hardener.*`. On Helm, war-game and
 benign-suite jobs are refused unless `container_jobs` is `true`. When enabled, the jobs run in the
 `nhx-agent-hardener-tasks` image, which ships both venvs and the `openshell` CLI, so `setup` is not needed; see
