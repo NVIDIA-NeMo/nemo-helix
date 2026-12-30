@@ -30,6 +30,7 @@ from nemo_evals.harbor.agent_setup_egress import (
     AgentSetupEgress,
 )
 from nemo_evals.harbor.setup_cleanup import KILL_CONNECTION_HOLDERS_SCRIPT, LIST_PROCESSES_SCRIPT, SYSTEM_PATH
+from nhx_evals_sdk.agent_eval.runtimes.harbor.runtime import _refuse_agent_without_mcp_servers_argument
 
 SETUP_HOSTS = ["registry.npmjs.org", "pypi.org"]
 SNAPSHOT = ("1:100", "7:250")
@@ -194,6 +195,20 @@ def test_the_real_agent_keeps_the_trials_mcp_servers_and_skills(tmp_path):
 
     assert (agent.mcp_servers, agent.skills_dir) == ([server], "/harbor/skills")
     assert agent.capabilities.mcp_servers and agent.capabilities.skills
+
+
+def test_a_real_agent_that_takes_no_mcp_servers_is_still_reported_as_such(tmp_path, monkeypatch):
+    """The SDK recognises that error by where it was raised, which is the wrapper here rather than Harbor."""
+
+    def narrow_init(self, logs_dir, model_name=None, logger=None, extra_env=None) -> None: ...
+
+    _override_inner(monkeypatch, NopAgent, __init__=narrow_init)
+    config = AgentConfig(import_path=SETUP_EGRESS_AGENT, kwargs={INNER_AGENT_KWARG: "nop"})
+    with pytest.raises(TypeError) as excinfo:
+        AgentFactory.create_agent_from_config(config, logs_dir=tmp_path, mcp_servers=[])
+
+    with pytest.raises(ValueError, match="does not support MCP servers"):
+        _refuse_agent_without_mcp_servers_argument(ExceptionGroup("trials", [excinfo.value]))
 
 
 async def test_setup_runs_inside_the_window(tmp_path, monkeypatch):

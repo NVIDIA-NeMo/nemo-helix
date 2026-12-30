@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 from harbor.agents.base import BaseAgent
 from harbor.agents.capabilities import AgentCapabilities
+from harbor.agents.factory import AgentFactory
 from harbor.environments.base import BaseEnvironment, ExecResult
 from nhx_evals_sdk.agent_eval.runtimes.harbor.runtime import (
     HarborEnvironmentConfig,
@@ -54,6 +55,13 @@ class _Environment(BaseEnvironment):
         return ExecResult(stdout="", stderr="", return_code=0)
 
 
+class _BrokenEnvironment(_Environment):
+    """Can't be created, because a call it makes rejects an argument with the same name as the agent's."""
+
+    def __init__(self, *args: Any, **kwargs: Any):
+        raise TypeError("connect() got an unexpected keyword argument 'mcp_servers'")
+
+
 class _Agent(BaseAgent):
     """Declares no capabilities, as a custom agent does by default."""
 
@@ -84,14 +92,33 @@ class _NarrowAgent(_Agent):
         super().__init__(logs_dir, model_name, logger, extra_env=extra_env)
 
 
+class _StandInAgent(_Agent):
+    """Creates the real agent in its place, as the Evals plugin's setup egress wrapper does."""
+
+    def __new__(cls, *args: Any, **kwargs: Any) -> Any:
+        return _NarrowAgent(*args, **kwargs)
+
+
 class _BrokenAgent(_McpAgent):
-    """Takes MCP servers, but can't be created for a reason of its own."""
+    """Takes MCP servers, but a call it makes with them rejects them."""
 
     def __init__(self, *args: Any, **kwargs: Any):
-        raise TypeError("_BrokenAgent.__init__() got an unexpected keyword argument 'temperature'")
+        raise TypeError("connect() got an unexpected keyword argument 'mcp_servers'")
 
 
-async def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, agent: type[_Agent]) -> list[dict[str, Any] | None]:
+class _AgentWithoutEnv(_McpAgent):
+    """Takes MCP servers, but not the variables Harbor also passes to every agent."""
+
+    def __init__(self, logs_dir: Path, model_name: str | None = None, logger: Any = None, mcp_servers: Any = None):
+        super().__init__(logs_dir, model_name, logger, mcp_servers)
+
+
+async def _run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    agent: type[_Agent],
+    environment: type[_Environment] = _Environment,
+) -> list[dict[str, Any] | None]:
     """Run ``agent`` over a task with its own MCP servers and one without; returns each trial's exception."""
     monkeypatch.setitem(sys.modules, _MODULE, sys.modules[__name__])
     monkeypatch.setattr(_Agent, "given", {})
@@ -109,7 +136,7 @@ async def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, agent: type[_Age
             "job_name": "job",
             "agent_import_path": f"{_MODULE}:{agent.__name__}",
             "mcp_servers": [{"name": "docs", "url": "https://run.example.com/sse"}],
-            "environment": HarborEnvironmentConfig(import_path=f"{_MODULE}:_Environment"),
+            "environment": HarborEnvironmentConfig(import_path=f"{_MODULE}:{environment.__name__}"),
         }
     )
     job_dir, run_job = _build_native_job(config, tmp_path / "dataset", None, env_templates={})
@@ -141,24 +168,40 @@ async def test_an_imported_agent_that_declares_no_mcp_support_fails_each_trial_s
     assert _Agent.given == {}
 
 
+@pytest.mark.parametrize("agent", [_NarrowAgent, _StandInAgent])
 async def test_an_imported_agent_whose_constructor_takes_no_mcp_servers_fails_the_run_saying_so(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, agent: type[_Agent]
 ) -> None:
     """Harbor's own error is a task group's, whose message names neither the agent nor the cause."""
     with pytest.raises(ValueError, match=r"does not support MCP servers.*_NarrowAgent.*'mcp_servers'"):
-        await _run(tmp_path, monkeypatch, _NarrowAgent)
+        await _run(tmp_path, monkeypatch, agent)
 
 
-async def test_another_constructor_error_is_not_reported_as_missing_mcp_support(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("agent", "environment", "message"),
+    [
+        (_McpAgent, _BrokenEnvironment, r"connect\(\) .* 'mcp_servers'"),
+        (_BrokenAgent, _Environment, r"connect\(\) .* 'mcp_servers'"),
+        (_AgentWithoutEnv, _Environment, "'extra_env'"),
+    ],
+)
+async def test_another_creation_error_is_not_reported_as_missing_mcp_support(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    agent: type[_Agent],
+    environment: type[_Environment],
+    message: str,
 ) -> None:
     with pytest.raises(ExceptionGroup) as excinfo:
-        await _run(tmp_path, monkeypatch, _BrokenAgent)
-    assert excinfo.group_contains(TypeError, match="'temperature'")
+        await _run(tmp_path, monkeypatch, agent, environment)
+    assert excinfo.group_contains(TypeError, match=message)
 
 
-def test_an_error_beside_the_missing_argument_is_not_hidden() -> None:
-    missing = TypeError("Agent.__init__() got an unexpected keyword argument 'mcp_servers'")
+def test_an_error_beside_the_missing_argument_is_not_hidden(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, _MODULE, sys.modules[__name__])
+    with pytest.raises(TypeError) as excinfo:
+        AgentFactory.create_agent_from_import_path(f"{_MODULE}:_NarrowAgent", logs_dir=tmp_path, mcp_servers=[])
+    missing = excinfo.value
 
     _refuse_agent_without_mcp_servers_argument(ExceptionGroup("trials", [missing, RuntimeError("disk full")]))
 
