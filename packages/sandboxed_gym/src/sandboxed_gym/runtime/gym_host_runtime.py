@@ -23,6 +23,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -165,6 +166,9 @@ _DEFAULT_HTTP_PORT = 8080
 _IMAGE_GYM_REVISION: str | None = None
 #: The ``nemo_gym`` package directory found before the job's variables or staged wheels changed the import path.
 _STARTUP_GYM_DIR: str | None = None
+#: Whether the image's Gym is a 0.7 release. Set at startup from its files, because development builds of the
+#: next Gym also call themselves 0.7.0.
+_GYM_0_7: bool = False
 _READY: bool = False
 _BOOTSTRAP_ERROR: dict[str, Any] | None = None
 _RUN_HELPER: Any = None
@@ -1349,10 +1353,17 @@ def bootstrap_gym_host() -> tuple[Any, Any, Any]:
     if overrides := os.environ.get(HOST_OVERRIDES_ENV_KEY):
         # Gym generates the Ray pin during parsing and caches the result for RunHelper.
         # Its explicit uv --overrides replaces UV_OVERRIDE, so include the image pins there too.
-        from nemo_gym.config.global_config import HEAD_SERVER_CONSTRAINTS_KEY_NAME
-
         resolved = get_global_config_dict(parser_config)
-        resolved[HEAD_SERVER_CONSTRAINTS_KEY_NAME].extend(Path(overrides).read_text().splitlines())
+        if _GYM_0_7:
+            # Gym 0.7 has no list of constraints. It adds these words to each server's `uv pip install` command,
+            # where a repeated --override adds to the ones Gym passes.
+            from nemo_gym.global_config import HEAD_SERVER_DEPS_KEY_NAME
+
+            resolved[HEAD_SERVER_DEPS_KEY_NAME].append(f"--override={shlex.quote(overrides)}")
+        else:
+            from nemo_gym.config.global_config import HEAD_SERVER_CONSTRAINTS_KEY_NAME
+
+            resolved[HEAD_SERVER_CONSTRAINTS_KEY_NAME].extend(Path(overrides).read_text().splitlines())
 
     run_helper = RunHelper()
     run_helper.start(parser_config)
@@ -1377,6 +1388,10 @@ NG_ATTEMPT_INDEX = "_ng_attempt_index"
 #: ``_ng_rollout_index`` would complete the pair, but Gym assigns it, so a caller cannot stamp it
 #: on the way out.
 SG_EXAMPLE_ID = "_sg_example_id"
+
+#: Marks a result from Gym 0.7, which doesn't check rewards. The Evals SDK then reads a reward such as ``true``
+#: or ``"0.8"`` as a number, as it did while Gym 0.7 was the default.
+GYM_0_7_RESULT_KEY = "_nhx_gym_0_7"
 
 _ROW_IDENTITY_KEYS = (NG_TASK_INDEX, NG_ROLLOUT_INDEX, NG_ATTEMPT_INDEX, SG_EXAMPLE_ID, "_ng_rollout_id")
 
@@ -1592,7 +1607,8 @@ async def _collect_rollout_results(
     options = {"route_failures_to_sidecar": True} if route_failures_to_sidecar else {}
     for task in rollout_helper.run_examples(examples=examples, head_server_config=head_server_config, **options):
         row, nemo_gym_result = await task
-        flat = route_failures_to_sidecar and not _native_task(row)
+        # Gym 0.7 has neither these completion rules nor the types that check a failure, so its reply is the result.
+        flat = route_failures_to_sidecar and not _GYM_0_7 and not _native_task(row)
         result = _flat_result(row, nemo_gym_result) if flat else nemo_gym_result
         if not isinstance(result, dict):
             results.append(result)
@@ -1601,6 +1617,8 @@ async def _collect_rollout_results(
         # Only host reads count against the capture budget. Never trust a producer's transport field.
         if MODEL_CALLS_RESULT_KEY in result:
             result = {key: value for key, value in result.items() if key != MODEL_CALLS_RESULT_KEY}
+        if route_failures_to_sidecar and _GYM_0_7:
+            result = {**result, GYM_0_7_RESULT_KEY: True}
         if capture_dir is not None and isinstance(nemo_gym_result, dict) and not (flat and result.get("_ng_omitted")):
             calls, spent = _read_capture(capture_dir, result, budget=remaining)
             if calls:
@@ -2328,6 +2346,11 @@ def _require_gym_import_matches_startup(
     )
 
 
+def _is_gym_0_7(gym_dir: str | None) -> bool:
+    """Whether the Gym in ``gym_dir`` is a 0.7 release: the next one moved rollout collection to its own package."""
+    return gym_dir is not None and not Path(gym_dir, "rollouts").is_dir()
+
+
 def image_gym_revision() -> str | None:
     """Read PEP 610 provenance before applying the job environment or staging custom wheels."""
     from importlib.metadata import PackageNotFoundError, distribution
@@ -2342,10 +2365,11 @@ def image_gym_revision() -> str | None:
 
 def main() -> None:
     global _READY, _BOOTSTRAP_ERROR, _RUN_HELPER, _HEAD_SERVER_CONFIG, _ROLLOUT_HELPER
-    global _IMAGE_GYM_REVISION, _STARTUP_GYM_DIR
+    global _IMAGE_GYM_REVISION, _STARTUP_GYM_DIR, _GYM_0_7
 
     _IMAGE_GYM_REVISION = image_gym_revision()
     _STARTUP_GYM_DIR = _gym_package_dir(_import_path())
+    _GYM_0_7 = _is_gym_0_7(_STARTUP_GYM_DIR)
 
     # execd's token reaches this process as the sandbox's own environment. Drop it before starting anything,
     # so neither the container engine nor a Gym server inherits it: environment code that held it could run

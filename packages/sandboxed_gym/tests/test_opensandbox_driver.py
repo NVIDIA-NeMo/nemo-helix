@@ -15,7 +15,9 @@ import importlib
 import importlib.util
 from collections.abc import Mapping
 from datetime import timedelta
+from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import pytest
 import sandboxed_gym.job_reaper as job_reaper
@@ -31,7 +33,8 @@ from sandboxed_gym.backends._opensandbox_driver import (
     _resource_requests,
 )
 from sandboxed_gym.backends.base import EpisodeBackendError, UnsupportedEpisodeOperationError
-from sandboxed_gym.config import JOB_ID_METADATA_KEY
+from sandboxed_gym.config import JOB_ID_METADATA_KEY, EgressAllowlist
+from sandboxed_gym.egress import build_egress_policy
 from sandboxed_gym.execd import EXECD_ACCESS_TOKEN_ENV, EXECD_ACCESS_TOKEN_HEADER
 from sandboxed_gym.sandbox_types import SandboxHandle, SandboxResources, SandboxSpec, SandboxStatus
 
@@ -702,3 +705,94 @@ async def test_an_open_create_can_be_rolled_back_by_the_jobs_reaper(monkeypatch:
     cleanup_filters.clear()
     await rollback()
     assert cleanup_filters == [{_SANDBOX_CREATE_ATTEMPT_ID_METADATA_KEY: attempt_id}]
+
+
+def test_episode_limits_default_to_typed_requests_and_cannot_undercut_them():
+    requests = _resource_requests(spec_with(cpu=2, memory_mib=8192, disk_gib=20))
+    assert _resource_limits({}, requests) == requests
+    assert _resource_limits({"resource": {"cpu": "3"}}, requests) == {**requests, "cpu": "3"}
+    for name, limit in (("cpu", "1999m"), ("memory", "7Gi"), ("ephemeral-storage", "19Gi")):
+        with pytest.raises(ValueError, match=name):
+            _resource_limits({"resource": {name: limit}}, requests)
+
+    with pytest.raises(ValueError, match="exceeds cap"):
+        _resource_limits({"resource": {"cpu": "4"}}, requests, {"cpu": "3"})
+
+
+def test_the_default_disk_limit_follows_the_operators_cap_and_setting() -> None:
+    caps = {"cpu": "8", "memory": "32Gi"}
+    defaults = {"cpu": "1", "memory": "2Gi"}
+    assert _resource_limits({}, {}, caps | {"ephemeral-storage": "5Gi"}) == defaults | {"ephemeral-storage": "5Gi"}
+    configured = {"ephemeral-storage": "40Gi"}
+    assert _resource_limits({"resource": configured}, {}, caps | {"ephemeral-storage": "128Gi"}) == {
+        **defaults,
+        **configured,
+    }
+    # An operator who sets no disk cap gets no disk limit.
+    assert _resource_limits({}, {}, caps) == defaults
+
+
+@requires_opensandbox
+@replaces_sdk_entry_points
+@pytest.mark.parametrize(
+    ("requested", "expected"),
+    [
+        ({}, {"cpu": "1", "memory": "2Gi", "ephemeral-storage": "20Gi"}),
+        ({"cpu": 2}, {"cpu": "2000m", "memory": "2Gi", "ephemeral-storage": "20Gi"}),
+        ({"memory_mib": 4096}, {"cpu": "1", "memory": "4096Mi", "ephemeral-storage": "20Gi"}),
+        ({"disk_gib": 50}, {"cpu": "1", "memory": "2Gi", "ephemeral-storage": "50Gi"}),
+    ],
+)
+async def test_a_capped_episode_always_gets_every_limit(
+    monkeypatch: pytest.MonkeyPatch, requested: dict[str, int], expected: dict[str, str]
+) -> None:
+    # The SDK fills in its defaults only when `resource` is empty, so a partial map would drop a limit.
+    from types import SimpleNamespace
+
+    Sandbox = getattr(importlib.import_module("opensandbox"), "Sandbox")
+    captured: dict[str, object] = {}
+
+    async def capture_create(image: str, **kwargs: object) -> object:
+        captured.update(kwargs)
+        return SimpleNamespace(id="sandbox-1")
+
+    monkeypatch.setattr(Sandbox, "create", staticmethod(capture_create))
+    driver = OpenSandboxDriver(resource_caps={"cpu": "8.0", "memory": "32768Mi", "ephemeral-storage": "128Gi"})
+
+    await driver.create(spec_with(**requested))
+
+    assert captured["resource"] == expected
+
+
+def test_default_limits_stay_within_the_caps():
+    assert _resource_limits({}, {}, {"cpu": "0.5", "memory": "1024Mi"}) == {"cpu": "0.5", "memory": "1024Mi"}
+
+
+def _api_error(status: int, code: str) -> Exception:
+    exceptions = importlib.import_module("opensandbox.exceptions")
+    return exceptions.SandboxApiException("boom", status_code=status, error=exceptions.SandboxError(code))
+
+
+@requires_opensandbox
+async def test_a_sandbox_the_server_no_longer_has_counts_as_closed() -> None:
+    """The SDK resends a kill whose reply was lost, and the resend finds nothing left to kill."""
+    sandbox = SimpleNamespace(destroy=AsyncMock(side_effect=_api_error(404, "KUBERNETES::SANDBOX_NOT_FOUND")))
+    driver, handle = _driver_with_sandbox(sandbox)
+    await driver.close(handle)
+
+
+@requires_opensandbox
+@pytest.mark.parametrize(("status", "code"), [(404, "UNEXPECTED_RESPONSE"), (500, "KUBERNETES::API_ERROR")])
+async def test_the_backend_can_retry_a_failed_close(status: int, code: str) -> None:
+    """A 404 from anything but the sandbox service, such as a proxy, does not show the sandbox is gone."""
+    from sandboxed_gym.backends.opensandbox import OpenSandboxEpisodeBackend
+
+    sandbox = SimpleNamespace(destroy=AsyncMock(side_effect=[_api_error(status, code), None]))
+    backend = OpenSandboxEpisodeBackend(egress=build_egress_policy(EgressAllowlist()))
+    backend._handles["sandbox-1"] = SandboxHandle(sandbox_id="sandbox-1", provider_name="opensandbox", raw=sandbox)
+
+    with pytest.raises(Exception, match="boom"):
+        await backend.close("sandbox-1")
+    await backend.close("sandbox-1")
+    await backend.close("sandbox-1")
+    assert sandbox.destroy.await_count == 2

@@ -35,7 +35,7 @@ models:
     base_url: https://inference-api.nvidia.com/v1
     api_key_env: NVIDIA_API_KEY
     temperature: 0.0
-    max_tokens: 512
+    max_tokens: 2048
 instructions:
   system:
     content: |
@@ -124,6 +124,10 @@ eval:
     accuracy:
       _type: tunable_rag_evaluator
       llm_name: judge
+      inference:
+        extra_body:
+          chat_template_kwargs:
+            enable_thinking: false
       default_scoring: true
       default_score_weights:
         coverage: 0.5

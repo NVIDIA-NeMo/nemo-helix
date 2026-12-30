@@ -23,6 +23,7 @@ import logging
 import secrets
 from collections.abc import Mapping
 from datetime import timedelta
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
@@ -30,9 +31,11 @@ from sandboxed_gym import job_reaper
 from sandboxed_gym.backends.base import EpisodeBackendError, UnsupportedEpisodeOperationError
 from sandboxed_gym.config import JOB_ID_METADATA_KEY
 from sandboxed_gym.execd import EXECD_ACCESS_TOKEN_ENV, EXECD_ACCESS_TOKEN_HEADER
+from sandboxed_gym.quantity import quantity_bytes
 from sandboxed_gym.sandbox_types import (
     SandboxExecResult,
     SandboxHandle,
+    SandboxResources,
     SandboxSpec,
     SandboxStatus,
 )
@@ -48,6 +51,13 @@ PROVIDER_NAME = "opensandbox"
 
 #: Correlates one create request with a resource whose response may have been lost.
 _SANDBOX_CREATE_ATTEMPT_ID_METADATA_KEY = "sandbox_create_attempt_id"
+
+#: The limits ``Sandbox.create`` substitutes, but only when it is given none at all.
+_SDK_DEFAULT_LIMITS = {"cpu": "1", "memory": "2Gi"}
+
+#: The disk limit of a capped episode that requests no disk. The SDK has no default for it. Not the cap itself:
+#: Kubernetes also uses a limit without a request as the request, so each episode would reserve that much disk.
+_DEFAULT_DISK_LIMIT = "20Gi"
 
 #: Sandbox lifecycle names the SDK reports that do not match ours one-for-one.
 _STATUS_ALIASES = {
@@ -69,6 +79,7 @@ def _resource_requests(spec: SandboxSpec) -> dict[str, str]:
     ``ephemeral-storage`` name for the same reason.
     """
     resources = spec.resources
+    assert isinstance(resources, SandboxResources)  # normalized by SandboxSpec.__post_init__
     requests: dict[str, str] = {}
     if resources.cpu is not None:
         requests["cpu"] = f"{int(resources.cpu * 1000)}m"
@@ -104,7 +115,17 @@ def _exec_identity(user: str | int | None) -> dict[str, int]:
     raise UnsupportedEpisodeOperationError(f"this backend can only exec as a numeric uid, not the name {user!r}")
 
 
-def _resource_limits(create_options: Mapping[str, Any]) -> dict[str, str] | None:
+def _quantity(name: str, value: str) -> Decimal:
+    if name in ("memory", "ephemeral-storage"):
+        return Decimal(quantity_bytes(value))
+    if name == "cpu" and value.endswith("m"):
+        return Decimal(value[:-1]) / 1000
+    return Decimal(value)
+
+
+def _resource_limits(
+    create_options: Mapping[str, Any], requests: Mapping[str, str] | None = None, caps: Mapping[str, str] | None = None
+) -> dict[str, str] | None:
     """Operator-configured resource *limits*, distinct from the per-episode requests.
 
     ``resource_requests`` is what the episode asks to be scheduled with; ``resource`` is the hard
@@ -112,9 +133,27 @@ def _resource_limits(create_options: Mapping[str, Any]) -> dict[str, str] | None
     not neutral: ``Sandbox.create`` substitutes ``{"cpu": "1", "memory": "2Gi"}``. A host given
     larger requests but the default cap is killed or throttled partway through an episode, which
     surfaces as an unexplained episode failure rather than as a resource error.
+
+    The SDK substitutes nothing into a partial mapping, so with ``caps`` a missing cpu or memory limit
+    gets the SDK's default here, and a missing disk limit ``_DEFAULT_DISK_LIMIT`` when disk is capped, each
+    lowered to the cap. Otherwise an episode could drop a limit by not requesting that resource.
     """
-    limits = create_options.get("resource")
-    return {str(k): str(v) for k, v in limits.items()} if limits else None
+    limits = {str(k): str(v) for k, v in (create_options.get("resource") or {}).items()}
+    for name, request in (requests or {}).items():
+        limit = limits.setdefault(name, request)
+        if _quantity(name, request) > _quantity(name, limit):
+            raise ValueError(f"{name} request {request} exceeds limit {limit}")
+    if caps is not None:
+        defaults = dict(_SDK_DEFAULT_LIMITS)
+        if "ephemeral-storage" in caps:
+            defaults["ephemeral-storage"] = _DEFAULT_DISK_LIMIT
+        for name, default in defaults.items():
+            cap = caps.get(name, default)
+            limits.setdefault(name, cap if _quantity(name, cap) < _quantity(name, default) else default)
+    for name, cap in (caps or {}).items():
+        if name in limits and _quantity(name, limits[name]) > _quantity(name, cap):
+            raise ValueError(f"{name} limit {limits[name]} exceeds cap {cap}")
+    return limits or None
 
 
 def _network_policy(create_options: Mapping[str, Any]) -> Any:
@@ -242,7 +281,11 @@ class OpenSandboxDriver:
         probe: Mapping[str, Any] | None = None,
         operations: Mapping[str, Any] | None = None,
         sdk: Mapping[str, Any] | None = None,
+        resource_caps: Mapping[str, object] | None = None,
     ) -> None:
+        self._resource_caps = (
+            {name: str(value) for name, value in resource_caps.items()} if resource_caps is not None else None
+        )
         self._sdk = dict(sdk) if sdk is not None else None
         self._connection = dict(connection) if connection else {}
         # Listing and orphan cleanup use this one, so it carries no sandbox's execd token. Every call made through a
@@ -299,6 +342,10 @@ class OpenSandboxDriver:
         if spec.image is None:
             raise EpisodeBackendError("an episode image is required")
 
+        requests = _resource_requests(spec)
+        limits = _resource_limits(
+            self._create_options, requests if self._resource_caps is not None else None, self._resource_caps
+        )
         create_attempt_id = uuid4().hex
         metadata = {**spec.metadata, _SANDBOX_CREATE_ATTEMPT_ID_METADATA_KEY: create_attempt_id}
         execd_access_token = secrets.token_urlsafe(32)
@@ -318,8 +365,8 @@ class OpenSandboxDriver:
                     ready_timeout=timedelta(seconds=spec.ready_timeout_s or 30.0),
                     env={**spec.env, EXECD_ACCESS_TOKEN_ENV: execd_access_token},
                     metadata=metadata,
-                    resource=_resource_limits(self._create_options),
-                    resource_requests=_resource_requests(spec) or None,
+                    resource=limits,
+                    resource_requests=requests or None,
                     network_policy=_network_policy(self._create_options),
                     extensions=_extensions(self._create_options, spec),
                     entrypoint=list(spec.entrypoint) if spec.entrypoint else None,
@@ -380,7 +427,7 @@ class OpenSandboxDriver:
         return reattached
 
     def _sandbox(self, handle: SandboxHandle) -> Sandbox:
-        return handle.raw  # ty: ignore[invalid-return-type] - provider-owned opaque state
+        return handle.raw
 
     async def exec(
         self,
@@ -444,8 +491,17 @@ class OpenSandboxDriver:
             return SandboxStatus.UNKNOWN
 
     async def close(self, handle: SandboxHandle) -> None:
+        """Destroy the sandbox. One the server no longer has counts as closed, since nothing is left to stop."""
         self._workdirs.pop(handle.sandbox_id, None)
-        await self._sandbox(handle).destroy()
+        try:
+            await self._sandbox(handle).destroy()
+        except Exception as exc:
+            # The SDK resends a kill whose reply was lost, and the resend gets this. A 404 with any other code
+            # may come from a proxy and shows nothing about the sandbox.
+            code = getattr(getattr(exc, "error", None), "code", None)
+            if not isinstance(code, str) or not code.endswith("::SANDBOX_NOT_FOUND"):
+                raise
+            LOGGER.info("sandbox %s was already gone; nothing to close", handle.sandbox_id)
 
     async def destroy_sandboxes_matching(self, metadata: Mapping[str, str]) -> tuple[str, ...]:
         """Destroy every sandbox matching ``metadata``.

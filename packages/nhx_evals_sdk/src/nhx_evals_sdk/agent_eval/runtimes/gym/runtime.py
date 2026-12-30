@@ -37,6 +37,7 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.process import (
     gym_invocation_env,
     head_ready,
     installed_gym_revision,
+    is_gym_0_7,
     pending_servers,
     pump_stream,
     terminate,
@@ -108,6 +109,7 @@ class GymAgentTaskRunner:
         self._run_aggregations: dict[str, Any] | None = None
         self._native_reward_keys: frozenset[str] = frozenset()
         self._gym_revision: str | None = None
+        self._gym_0_7 = False
         self._secret_resolver = secret_resolver if secret_resolver is not None else LocalSecretResolver()
         if config.env_secrets and not isinstance(self._secret_resolver, EnvSecretSource):
             raise TypeError(
@@ -235,6 +237,7 @@ class GymAgentTaskRunner:
             reward_key=cfg.reward_key,
             capture_dir=model_call_capture_dir(work_dir),
             scoring=cfg.scoring,
+            gym_0_7=self._gym_0_7,
         )
         require_full_coverage(tasks, covered_task_ids={trial.task_id for trial in trials}, rollouts_path=rollouts_path)
         self._native_reward_keys = natively_scored_reward_keys(
@@ -296,6 +299,7 @@ class GymAgentTaskRunner:
         cfg = self._config
         gym = gym_executable()
         self._gym_revision = installed_gym_revision(gym)
+        self._gym_0_7 = is_gym_0_7(gym)
         env_log = work_dir / ENV_LOG_NAME
 
         # A symlinked output dir would send Gym's writes outside the bundle, whose upload skips symlinks.
@@ -397,7 +401,7 @@ class GymAgentTaskRunner:
             start_new_session=True,
         )
         follower = (
-            RolloutFileFollower([output_path, failures_path_for(output_path)], self._progress)
+            RolloutFileFollower([output_path, failures_path_for(output_path)], self._progress, gym_0_7=self._gym_0_7)
             if self._progress is not None
             else None
         )

@@ -27,6 +27,7 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.config import DEFAULT_REWARD_KEY, Gym
 from nhx_evals_sdk.agent_eval.runtimes.gym.records import (
     ENV_LOG_NAME,
     FABRIC_RESULT_KEY,
+    GYM_0_7_KEY,
     NG_ATTEMPT_INDEX,
     NG_FAILURE_CLASS,
     NG_ROLLOUT_INDEX,
@@ -699,8 +700,20 @@ def _unscored_execution(record: Mapping[str, Any]) -> bool:
 
 
 def selected_reward(record: Mapping[str, Any], reward_key: str) -> float | None:
-    """Read a measurement from a successful Gym rollout, without coercing strings or booleans."""
-    return None if _unscored_execution(record) else as_finite_float(record.get(reward_key))
+    """Read a measurement from a successful Gym rollout.
+
+    Strings and booleans aren't measurements, except from Gym 0.7: environments written for it can report them,
+    and they counted while it was the default Gym.
+    """
+    if _unscored_execution(record):
+        return None
+    value = record.get(reward_key)
+    if value is not None and record.get(GYM_0_7_KEY) is True:
+        try:
+            value = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+    return as_finite_float(value)
 
 
 def _reward_components(record: Mapping[str, Any]) -> dict[str, float]:
@@ -911,6 +924,7 @@ def trials_from_rollouts(
     reward_key: str = DEFAULT_REWARD_KEY,
     capture_dir: Path | None = None,
     scoring: GymScoring = "gym",
+    gym_0_7: bool = False,
 ) -> list[AgentEvalTrial]:
     """Fan Gym's rollout records out into one :class:`AgentEvalTrial` per attempt.
 
@@ -918,6 +932,8 @@ def trials_from_rollouts(
     and failures from the ``*_failures.jsonl`` sidecar (FAILED — so a failed attempt is counted and
     diagnosed rather than silently dropped). Every record is attributed to its task by
     ``_ng_task_index`` → ``index_to_task_id``, the map we stamped in :func:`materialize_dataset`.
+
+    ``gym_0_7`` says Gym 0.7 wrote the files. A sandboxed host marks each record itself.
     """
     if not run_id:
         raise ValueError("run_id must be nonempty when reading Gym evidence")
@@ -958,6 +974,8 @@ def trials_from_rollouts(
     #: status, since the failures sidecar also produces FAILED trials for unrelated reasons.
     empty_output_task_ids: set[str] = set()
     for record in read_jsonl(rollouts_path):
+        if gym_0_7:
+            record[GYM_0_7_KEY] = True
         task_id = _resolve_task_id(record, index_to_task_id)
         if task_id is None:
             # No usable index (an unknown one raises). Skipping is right, but silence is not: with

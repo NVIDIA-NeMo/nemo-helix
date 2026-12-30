@@ -18,6 +18,7 @@ import logging
 import math
 import os
 import re
+import shlex
 import signal
 import socket
 import sys
@@ -60,10 +61,11 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.process import (
     gym_executable,
     gym_invocation_env,
     installed_gym_revision,
+    is_gym_0_7,
     pending_servers,
     pump_stream,
 )
-from nhx_evals_sdk.agent_eval.runtimes.gym.records import NG_ATTEMPT_INDEX, NG_ROLLOUT_INDEX, NG_TASK_INDEX
+from nhx_evals_sdk.agent_eval.runtimes.gym.records import GYM_0_7_KEY, NG_ATTEMPT_INDEX, NG_ROLLOUT_INDEX, NG_TASK_INDEX
 from nhx_evals_sdk.agent_eval.runtimes.gym.results import (
     _INPUT_TOKEN_KEYS,
     _TOKEN_USAGE_KEYS,
@@ -79,6 +81,7 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.results import (
     read_run_aggregations,
     require_full_coverage,
     rollout_failure,
+    selected_reward,
     trials_from_rollouts,
 )
 from nhx_evals_sdk.agent_eval.runtimes.gym.runtime import FIRST_ERROR_CONTEXT_LINES, FIRST_ERROR_LINE_MAX_CHARS
@@ -1830,6 +1833,83 @@ def test_env_vars_can_restore_rays_uv_hook() -> None:
     # needs a way to put it back, so an explicit value has to outrank it.
     env = gym_invocation_env(_config(env_vars={"RAY_ENABLE_UV_RUN_RUNTIME_ENV": "1"}))
     assert env["RAY_ENABLE_UV_RUN_RUNTIME_ENV"] == "1"
+
+
+def _gym_with_packages(root: Path, *packages: str) -> str:
+    """A ``gym`` on PATH, linked to an environment whose interpreter finds a Gym with these packages."""
+    gym_package = root / "site" / "nemo_gym"
+    for package in ("cli", *packages):
+        (gym_package / package).mkdir(parents=True)
+    # Found, never imported: Gym's own import is slow and has side effects.
+    (gym_package / "__init__.py").write_text("raise RuntimeError('imported')\n")
+    bin_dir = root / "venv" / "bin"
+    bin_dir.mkdir(parents=True)
+    python = bin_dir / "python"
+    code = f"import sys; sys.path.insert(0, {str(gym_package.parent)!r}); exec(sys.argv[1])"
+    python.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -I -c {shlex.quote(code)} "$3"\n')
+    python.chmod(0o755)
+    (bin_dir / "gym").write_text("")
+    link = root / "gym"
+    link.symlink_to(bin_dir / "gym")
+    return str(link)
+
+
+@pytest.mark.parametrize(("packages", "expected"), [((), True), (("rollouts",), False)])
+def test_gym_0_7_is_told_from_the_next_gym_by_its_files(
+    tmp_path: Path, packages: tuple[str, ...], expected: bool
+) -> None:
+    assert is_gym_0_7(_gym_with_packages(tmp_path, *packages)) is expected
+
+
+def test_a_gym_that_cannot_be_inspected_keeps_the_current_rules_and_says_so(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        assert is_gym_0_7(str(tmp_path / "gym")) is False
+
+    assert "Could not tell which Gym" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("value", "current", "gym_0_7"),
+    [
+        (0.5, 0.5, 0.5),
+        (True, None, 1.0),
+        ("0.8", None, 0.8),
+        ("high", None, None),
+        (None, None, None),
+        ([1], None, None),
+        (float("nan"), None, None),
+        ("inf", None, None),
+    ],
+)
+def test_only_gym_0_7_rewards_are_read_from_strings_and_booleans(
+    value: Any, current: float | None, gym_0_7: float | None
+) -> None:
+    record = {"response": {}, "reward": value}
+
+    assert selected_reward(record, "reward") == current
+    assert selected_reward({**record, GYM_0_7_KEY: True}, "reward") == gym_0_7
+
+
+@pytest.mark.parametrize(("gym_0_7", "scored"), [(True, True), (False, False)])
+def test_trials_read_rewards_by_the_gym_that_wrote_them(tmp_path: Path, gym_0_7: bool, scored: bool) -> None:
+    tasks, index_map = _two_tasks_and_map(tmp_path)
+    rollouts = tmp_path / "rollouts.jsonl"
+    line = json.dumps({NG_TASK_INDEX: 0, NG_ROLLOUT_INDEX: 0, "response": {}, "reward": True}) + "\n"
+    rollouts.write_text(line)
+
+    (trial,) = trials_from_rollouts(rollouts, tasks, index_map, run_id="run", gym_0_7=gym_0_7)
+
+    assert (trial.status is AgentEvalTrialStatus.COMPLETED) is scored
+    # The mark is for reading only; Gym's file stays as Gym wrote it.
+    assert rollouts.read_text() == line
+
+
+def test_the_gym_0_7_mark_matches_the_sandboxed_hosts() -> None:
+    host = Path(__file__).parents[3] / "sandboxed_gym/src/sandboxed_gym/runtime/gym_host_runtime.py"
+
+    assert f'GYM_0_7_RESULT_KEY = "{GYM_0_7_KEY}"' in host.read_text(encoding="utf-8")
 
 
 def test_gym_executable_reports_how_to_install_when_absent(monkeypatch: pytest.MonkeyPatch) -> None:
