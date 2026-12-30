@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { zodResolver } from '@hookform/resolvers/zod';
+import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import { ControlledTextInput } from '@nemo/common/src/components/form/ControlledTextInput';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { logger } from '@nemo/common/src/utils/logger';
@@ -160,7 +161,7 @@ export const AddToFolderModal: FC<AddToFolderModalProps> = ({
 
   const { mutateAsync: moveFiles, isPending } = useDatasetFilesMove({
     onError: (err) => {
-      toast.error(`Failed to move files: ${err.message}`);
+      toast.error(getErrorMessage(err, 'Failed to move files.'));
       handleClose();
       onComplete?.();
     },
@@ -222,12 +223,17 @@ export const AddToFolderModal: FC<AddToFolderModalProps> = ({
       return;
     }
 
-    await moveFiles({
-      workspace,
-      name: datasetName,
-      filePaths: allFilePaths,
-      targetFolder,
-    });
+    try {
+      await moveFiles({
+        workspace,
+        name: datasetName,
+        filePaths: allFilePaths,
+        targetFolder,
+      });
+    } catch {
+      // The mutation reports the API error and reconciles files already copied or moved.
+      return;
+    }
 
     // Show success message
     toast.success(
@@ -264,7 +270,7 @@ export const AddToFolderModal: FC<AddToFolderModalProps> = ({
             disabled={!selectedFolder || isLoading || isPending}
             loading={isPending}
           >
-            Move
+            {isPending ? 'Moving…' : 'Move'}
           </Button>
         </Flex>
       }

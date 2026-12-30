@@ -219,6 +219,8 @@ export const FilesetFileExplorer: FC<FilesetFileExplorerProps> = ({
     isFolderSubtreeExpanded,
     folderHasSubfolders,
     datasetId,
+    workspace,
+    datasetName,
     currentFolder,
     onFileSelect,
     isReadWriteDataset,

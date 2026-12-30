@@ -3,9 +3,12 @@
 
 import type { FilesetFileOutput } from '@nemo/sdk/generated/platform/schema';
 import type { EntityIdentifier } from '@studio/api/common/types';
-import { invalidateDatasetCaches } from '@studio/api/datasets/invalidateDatasetCaches';
-import { renameDatasetFile } from '@studio/api/datasets/useDatasetFileRename';
-import { type UseMutationOptions, useMutation } from '@tanstack/react-query';
+import {
+  FILESET_RELOCATION_KEY,
+  reconcileFileRelocation,
+  renameDatasetFile,
+} from '@studio/api/datasets/useDatasetFileRename';
+import { type UseMutationOptions, useMutation, useQueryClient } from '@tanstack/react-query';
 
 type MoveDatasetFilesParams = Required<EntityIdentifier> & {
   /** Array of file paths to move */
@@ -37,6 +40,7 @@ const getNewFilePath = (originalPath: string, targetFolder: string): string => {
 };
 
 export const useDatasetFilesMove = (options?: UseDatasetFilesMoveOptions) => {
+  const queryClient = useQueryClient();
   const moveDatasetFiles = async ({
     workspace,
     name,
@@ -54,7 +58,7 @@ export const useDatasetFilesMove = (options?: UseDatasetFilesMoveOptions) => {
       }
 
       // Reuse the rename logic (download → upload → delete)
-      const result = await renameDatasetFile({ workspace, name, path, newFilePath });
+      const result = await renameDatasetFile(queryClient, { workspace, name, path, newFilePath });
       results.push(result);
     }
 
@@ -63,15 +67,16 @@ export const useDatasetFilesMove = (options?: UseDatasetFilesMoveOptions) => {
 
   return useMutation({
     ...options,
+    mutationKey: [...FILESET_RELOCATION_KEY, 'move'],
     mutationFn: moveDatasetFiles,
-    onSuccess: (data, variables, onMutateResult, context) => {
-      invalidateDatasetCaches(variables.workspace, variables.name, ['files']);
-      options?.onSuccess?.(data, variables, onMutateResult, context);
-    },
-    onError: (error, variables, onMutateResult, context) => {
-      // Also refetch on error to show actual server state (some files may have moved)
-      invalidateDatasetCaches(variables.workspace, variables.name, ['files']);
-      options?.onError?.(error, variables, onMutateResult, context);
+    onSettled: async (data, error, variables, onMutateResult, context) => {
+      const { workspace, name, filePaths, targetFolder } = variables;
+      const paths = new Set(filePaths);
+      for (const path of filePaths) {
+        paths.add(getNewFilePath(path, targetFolder));
+      }
+      await reconcileFileRelocation(queryClient, workspace, name, paths);
+      await options?.onSettled?.(data, error, variables, onMutateResult, context);
     },
   });
 };

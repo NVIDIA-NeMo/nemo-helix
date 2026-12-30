@@ -295,7 +295,7 @@ describe('AddToFolderModal', () => {
 
       render(<AddToFolderModal {...defaultProps} />);
 
-      const moveButton = await screen.findByRole('button', { name: /Move/i });
+      const moveButton = await screen.findByRole('button', { name: 'Moving…' });
       await waitFor(() => expect(moveButton).toBeDisabled());
     });
 
