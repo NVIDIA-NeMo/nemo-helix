@@ -812,3 +812,21 @@ include = ["packages/sandboxed_gym/src/sandboxed_gym/runtime/broker_provider.py"
 
 [tool.ty.overrides.analysis]
 allowed-unresolved-imports = ["nemo_gym.sandbox.providers.base"]
+
+# The DeepSWE builder and FileSet entry points run in the pinned Gym environment.
+[[tool.ty.overrides]]
+include = [
+  "plugins/nemo-evals/examples/deepswe_gym/deepswe.py",
+  "plugins/nemo-evals/examples/deepswe_gym/golden_agent.py",
+  "plugins/nemo-evals/examples/deepswe_gym/golden_relay.py",
+]
+
+[tool.ty.overrides.analysis]
+allowed-unresolved-imports = [
+  "resources_servers.deepswe",
+  "nemo_gym.client",
+  "nemo_gym.config",
+  "nemo_gym.config.config_types",
+  "nemo_gym.server_runtime",
+  "nemo_gym.utils",
+]
