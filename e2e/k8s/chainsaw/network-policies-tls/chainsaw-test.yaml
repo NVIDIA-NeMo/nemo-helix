@@ -1018,6 +1018,30 @@ spec:
                     state:
                       terminated:
                         exitCode: 28
+        # Kaniko sandboxes have cluster DNS egress disabled by default
+        # (networkPolicies.builder.sandbox.dns.enabled=false), so resolve the
+        # target Service ClusterIPs outside the sandbox and inject them via
+        # curl --resolve. That tests the egress block directly (and preserves
+        # TLS SNI/certificate verification on the HTTPS probe) rather than
+        # failing on blocked DNS.
+        - patch:
+            resource:
+              apiVersion: v1
+              kind: Service
+              metadata:
+                name: nemo-helix-api
+            outputs:
+              - name: apiClusterIP
+                value: (spec.clusterIP)
+        - patch:
+            resource:
+              apiVersion: v1
+              kind: Service
+              metadata:
+                name: nhx-np-tls-gateway
+            outputs:
+              - name: tlsGatewayClusterIP
+                value: (spec.clusterIP)
         - apply:
             resource:
               apiVersion: v1
@@ -1035,6 +1059,8 @@ spec:
                     command:
                       - curl
                       - -sS
+                      - --resolve
+                      - (join('', ['nemo-helix-api.', $namespace, '.svc.cluster.local:8080:', $apiClusterIP]))
                       - --connect-timeout
                       - "8"
                       - --max-time
@@ -1094,6 +1120,8 @@ spec:
                       - -sS
                       - --cacert
                       - /etc/tls/tls.crt
+                      - --resolve
+                      - (join('', ['nhx-np-tls-gateway.', $namespace, '.svc.cluster.local:443:', $tlsGatewayClusterIP]))
                       - --connect-timeout
                       - "8"
                       - --max-time
