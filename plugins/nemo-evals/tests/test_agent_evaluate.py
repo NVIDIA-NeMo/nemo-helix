@@ -26,6 +26,7 @@ from nemo_evals.cli import EvaluatorPluginCLI
 from nemo_evals.config import EvaluatorConfig
 from nemo_evals.filesets import FilesetRef
 from nemo_evals.gateway.policy import ModelAccess, ModelPolicy
+from nemo_evals.gym_versions import GymVersionError
 from nemo_evals.jobs import agent_evaluate, run_outcome
 from nemo_evals.jobs.agent_compiler import _environment
 from nemo_evals.jobs.agent_evaluate import (
@@ -67,7 +68,7 @@ from nemo_evals.jobs.kinds.evaluator import _to_runtime_task
 from nemo_evals.jobs.publication import PublicationOutcome
 from nemo_evals.jobs.publication_spec import IntakePublicationSpec, PublicationSpec
 from nemo_evals.jobs.run_outcome import STATUS_DETAILS_KEY
-from nemo_evals.jobs.secret_env import JobEnvSecretSource, SecretEnvError
+from nemo_evals.jobs.secret_env import GYM_REVISION_ENVVAR, JobEnvSecretSource, SecretEnvError
 from nemo_evals.jobs.trial_counter import GymTrialCounter, TrialCounter
 from nemo_evals.metric_refs import MetricRef
 from nemo_evals.shared.metric_bundles.bundles import MetricBundle, bundle_metric
@@ -589,7 +590,7 @@ def test_cli_agent_evaluate_forwards_result_ignore_patterns(tmp_path: Path, mock
     assert submitted_spec["result_ignore_patterns"] == spec.result_ignore_patterns
 
 
-def _run_sandboxed_gym_job(ctx: JobContext, mocker: MockerFixture) -> Path:
+def _run_sandboxed_gym_job(ctx: JobContext, mocker: MockerFixture, *, gym_version: str | None = None) -> Path:
     """Run a one-task sandboxed Gym job with the host call faked; return the downloaded artifact."""
 
     async def host(_runner: SandboxedGymAgentTaskRunner, examples: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -619,11 +620,24 @@ def _run_sandboxed_gym_job(ctx: JobContext, mocker: MockerFixture) -> Path:
     spec = AgentEvalSpec(
         tasks=[task],
         target=GymRunnerTarget(
-            source=GymAgentSource(component="simple_agent", config="simple_agent.yaml"), resources_server="mcqa"
+            source=GymAgentSource(component="simple_agent", config="simple_agent.yaml"),
+            resources_server="mcqa",
+            gym_version=gym_version,
         ),
     )
     AgentEvalJob().run(spec.model_dump(), ctx=ctx, client=_sync_sdk_with_identity())
     return ctx.storage.persistent / "results" / DEFAULT_RESULT_NAME
+
+
+@pytest.mark.parametrize("gym_version", [None, "0.7.1+fix.1"])
+def test_a_gym_job_records_the_version_it_chose_in_its_results(
+    tmp_path: Path, mocker: MockerFixture, gym_version: str | None
+) -> None:
+    downloaded = _run_sandboxed_gym_job(_job_context(tmp_path), mocker, gym_version=gym_version)
+
+    config = json.loads((downloaded / "metadata.json").read_text(encoding="utf-8"))["target"]["config"]
+    assert config.get("gym_version") == gym_version
+    assert ("gym_version" in config) is (gym_version is not None)
 
 
 def test_agent_eval_job_keeps_sandboxed_gym_evidence_inside_the_downloadable_bundle(
@@ -1176,6 +1190,51 @@ def test_resolve_target_passes_job_storage_to_sandboxed_gym(
     assert target._workspace == ctx.workspace
     assert prompt_template is None
     assert params is None
+
+
+def test_resolve_target_holds_a_sandboxed_gym_version_to_its_approved_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(GYM_SANDBOX_PLAN_ENVVAR, _sandbox_plan().model_dump_json())
+    monkeypatch.setenv(GYM_REVISION_ENVVAR, "a" * 40)
+
+    runner, _, _ = AgentEvalJob._resolve_target(_colocated_gym_target(gym_version="0.7.1"), _job_context(tmp_path))
+
+    assert isinstance(runner, SessionBackedGymRunner)
+    assert runner._approved_gym_revision == "a" * 40
+
+
+@pytest.mark.parametrize("installed", ["a" * 40, "b" * 40, None], ids=["approved", "another-commit", "no-commit"])
+def test_a_job_container_runs_a_gym_version_only_at_its_approved_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, installed: str | None
+) -> None:
+    """An operator can list the wrong image or commit, and its scores would be reported as the version's."""
+    monkeypatch.delenv(GYM_SANDBOX_PLAN_ENVVAR, raising=False)
+    monkeypatch.setenv(GYM_REVISION_ENVVAR, "a" * 40)
+    monkeypatch.setattr("nemo_evals.jobs.gym_submission.gym_executable", lambda: "/opt/gym-venv/bin/gym")
+    monkeypatch.setattr("nemo_evals.jobs.gym_submission.installed_gym_revision", lambda gym: installed)
+    gym_target = _colocated_gym_target(gym_version="0.7.1")
+
+    if installed == "a" * 40:
+        runner, _, _ = AgentEvalJob._resolve_target(gym_target, _job_context(tmp_path))
+        assert isinstance(runner, GymAgentTaskRunner)
+        return
+    with pytest.raises(GymVersionError, match="No rollouts were run"):
+        AgentEvalJob._resolve_target(gym_target, _job_context(tmp_path))
+
+
+@pytest.mark.parametrize("sandboxed", [False, True])
+def test_a_gym_version_is_refused_where_nothing_approved_its_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sandboxed: bool
+) -> None:
+    """A local run picks no image, so it would run whichever `gym` is on PATH under the version's name."""
+    monkeypatch.delenv(GYM_REVISION_ENVVAR, raising=False)
+    monkeypatch.delenv(GYM_SANDBOX_PLAN_ENVVAR, raising=False)
+    if sandboxed:
+        monkeypatch.setenv(GYM_SANDBOX_PLAN_ENVVAR, _sandbox_plan().model_dump_json())
+
+    with pytest.raises(GymVersionError, match="needs a submitted platform job"):
+        AgentEvalJob._resolve_target(_colocated_gym_target(gym_version="0.7.1"), _job_context(tmp_path))
 
 
 def test_resolve_target_rejects_unsandboxed_custom_environment(
@@ -3844,10 +3903,11 @@ async def test_profile_sandbox_opt_in_does_not_bypass_capability_gate(mocker: Mo
         )
 
 
-def _colocated_gym_target() -> GymRunnerTarget:
+def _colocated_gym_target(*, gym_version: str | None = None) -> GymRunnerTarget:
     return GymRunnerTarget(
         source=GymAgentSource(component="simple_agent", config="configs/simple_agent.yaml"),
         resources_server="mcqa",
+        gym_version=gym_version,
     )
 
 
@@ -3873,6 +3933,109 @@ async def _compile_gym(target: GymRunnerTarget, *, profile: str | None) -> Helix
         profile=profile,
     )
     return HelixJobSpec.model_validate(compiled)
+
+
+def _offer_gym_versions(mocker: MockerFixture, versions: dict[str, Any], *, subprocess: bool = False) -> None:
+    """A deployment that offers ``versions`` and runs Gym in the job container, or sandboxed on profile `isolated`."""
+    _use_gym_profile_settings(
+        mocker,
+        gym_versions=versions,
+        gym_tasks_image="registry.example.com/gym-tasks:default",
+        sandboxed_gym_profiles={"isolated": True},
+        sandbox_cluster_capable=True,
+        sandbox_host_provider="docker",
+        sandbox_runtime_image="registry.example.com/gym-host:default",
+        sandbox_policy_base_urls=("https://integrate.api.nvidia.com/v1",),
+    )
+    _patch_execution_profiles(
+        mocker,
+        [
+            SubprocessJobExecutionProfile(profile=name) if subprocess else _k8s_profile(name)
+            for name in ("gym", "isolated")
+        ],
+    )
+
+
+_GYM_0_7_1 = {
+    "gym_revision": "a" * 40,
+    "tasks_image": "registry.example.com/gym-tasks:0.7.1",
+    "host_image": "registry.example.com/gym-host:0.7.1",
+}
+
+
+def _step_environment(job_spec: HelixJobSpec) -> dict[str, str | None]:
+    return {item.name: item.value for item in job_spec.steps[-1].environment or []}
+
+
+async def test_a_gym_version_in_the_job_container_runs_its_tasks_image(mocker: MockerFixture) -> None:
+    _offer_gym_versions(mocker, {"0.7.1": _GYM_0_7_1})
+
+    job_spec = await _compile_gym(_colocated_gym_target(gym_version="0.7.1"), profile=None)
+
+    _assert_agent_eval_step_entrypoint(
+        job_spec,
+        expected_image="registry.example.com/gym-tasks:0.7.1",
+        expected_entrypoint=("/app/.venv/bin/python", "-m"),
+    )
+    assert _step_environment(job_spec)[GYM_REVISION_ENVVAR] == "a" * 40
+    assert cast(dict[str, Any], job_spec.steps[-1].config)["target"]["gym_version"] == "0.7.1"
+
+
+async def test_a_gym_version_in_a_sandbox_runs_its_host_image(mocker: MockerFixture) -> None:
+    _offer_gym_versions(mocker, {"0.7.1": _GYM_0_7_1})
+
+    job_spec = await _compile_gym(_colocated_gym_target(gym_version="0.7.1"), profile="isolated")
+
+    # The job's own container only drives the sandbox, so its image stays the default.
+    _assert_agent_eval_step_entrypoint(job_spec, expected_image="registry.example.com/tasks:test")
+    environment = _step_environment(job_spec)
+    assert environment[GYM_REVISION_ENVVAR] == "a" * 40
+    plan = environment[GYM_SANDBOX_PLAN_ENVVAR]
+    assert plan is not None
+    assert SandboxPlan.model_validate_json(plan).runtime_image == "registry.example.com/gym-host:0.7.1"
+
+
+@pytest.mark.parametrize("profile", [None, "isolated"], ids=["job-container", "sandbox"])
+async def test_a_job_that_names_no_gym_version_compiles_to_the_same_job(
+    mocker: MockerFixture, profile: str | None
+) -> None:
+    """Listing versions must not change a default run, and nor must the new field when it isn't set."""
+    _offer_gym_versions(mocker, {})
+    without_versions = await _compile_gym(_colocated_gym_target(), profile=profile)
+    _offer_gym_versions(mocker, {"0.7.1": _GYM_0_7_1})
+    with_versions = await _compile_gym(_colocated_gym_target(), profile=profile)
+
+    assert with_versions == without_versions
+    assert GYM_REVISION_ENVVAR not in _step_environment(with_versions)
+    assert "gym_version" not in cast(dict[str, Any], with_versions.steps[-1].config)["target"]
+
+
+@pytest.mark.parametrize("profile", [None, "isolated"], ids=["job-container", "sandbox"])
+async def test_an_unknown_gym_version_is_refused_at_submission(mocker: MockerFixture, profile: str | None) -> None:
+    _offer_gym_versions(mocker, {"0.7.1": _GYM_0_7_1})
+
+    with pytest.raises(HelixJobCompilationError, match=r"does not offer `gym_version` '0\.7\.2'\. It offers 0\.7\.1\."):
+        await _compile_gym(_colocated_gym_target(gym_version="0.7.2"), profile=profile)
+
+
+async def test_a_gym_version_without_a_tasks_image_is_refused_in_the_job_container(mocker: MockerFixture) -> None:
+    host_only = {name: value for name, value in _GYM_0_7_1.items() if name != "tasks_image"}
+    _offer_gym_versions(mocker, {"0.7.1": host_only})
+
+    with pytest.raises(HelixJobCompilationError, match="can't run in the job container, .* has no `tasks_image`"):
+        await _compile_gym(_colocated_gym_target(gym_version="0.7.1"), profile=None)
+
+
+async def test_a_subprocess_job_can_choose_a_gym_version_only_in_a_sandbox(mocker: MockerFixture) -> None:
+    """Without a sandbox it runs the host's own `gym`, whichever version that is."""
+    _offer_gym_versions(mocker, {"0.7.1": _GYM_0_7_1}, subprocess=True)
+
+    with pytest.raises(HelixJobCompilationError, match="`gym_version` can't be chosen on this execution profile"):
+        await _compile_gym(_colocated_gym_target(gym_version="0.7.1"), profile=None)
+
+    job_spec = await _compile_gym(_colocated_gym_target(gym_version="0.7.1"), profile="isolated")
+    assert isinstance(job_spec.steps[-1].executor, SubprocessExecutionProvider)
+    assert _step_environment(job_spec)[GYM_REVISION_ENVVAR] == "a" * 40
 
 
 async def test_colocated_gym_without_a_profile_runs_on_the_gym_profile(mocker: MockerFixture) -> None:

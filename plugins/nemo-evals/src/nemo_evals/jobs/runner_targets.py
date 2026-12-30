@@ -55,8 +55,8 @@ class UnsubmittableRunnerError(TypeError):
 def runner_to_target(runner: AgentTaskRunner, placement: GymPlacement | None = None) -> AgentRunnerTarget:
     """The target spec that reproduces ``runner`` as a job, placed by ``placement``.
 
-    ``placement`` carries what the deployment decides rather than what the evaluation is — a staged
-    environment FileSet, the agent instance a sandboxed host routes to. It is runner-specific, so
+    ``placement`` carries what the deployment decides rather than what the evaluation is — the Gym version,
+    a staged environment FileSet, the agent instance a sandboxed host routes to. It is runner-specific, so
     supplying one for a runner that cannot be placed is refused rather than ignored.
 
     Raises:
@@ -189,6 +189,7 @@ def _gym_target(runner: GymAgentTaskRunner, placement: GymPlacement) -> GymRunne
     target = GymRunnerTarget(
         **config.model_dump(exclude={"agent", "agent_config"}),
         source=GymAgentSource(component=config.agent, config=config.agent_config, instance=placement.agent_ref_name),
+        gym_version=placement.gym_version,
         environment=placement.environment,
     )
     try:

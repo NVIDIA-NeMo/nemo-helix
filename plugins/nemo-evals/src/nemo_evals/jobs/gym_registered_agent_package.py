@@ -185,6 +185,14 @@ def host_gym_constraints(lock_text: str | None = None) -> list[str]:
     return sorted(pins)
 
 
+def host_gym_revision(lock_text: str | None = None) -> str:
+    """The NeMo Gym commit in the host lock: the build a registered agent's package is resolved for."""
+    lock = tomllib.loads(lock_text if lock_text is not None else _host_lock_text())
+    (source,) = [package["source"] for package in lock["package"] if package["name"] == "nemo-gym"]
+    # uv writes a Git source as `<url>?rev=<requested>#<resolved commit>`.
+    return source["git"].rpartition("#")[2]
+
+
 def _merged_manifest(root: Path, config_path: str, agent_name: str) -> dict[str, Any]:
     manifest_path = root / ENVIRONMENT_MANIFEST_FILENAME
     if not manifest_path.is_file():

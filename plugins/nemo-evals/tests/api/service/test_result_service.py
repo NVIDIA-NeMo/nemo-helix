@@ -172,12 +172,13 @@ async def test_get_returns_typed_dto(service: ResultService, fake: _FakeEntityCl
 
 
 async def test_list_maps_entities_to_dtos(service: ResultService, fake: _FakeEntityClient) -> None:
-    fake.seed(_agent_entity("job-1"))
+    fake.seed(_agent_entity("job-1").model_copy(update={"gym_version": "0.7.1"}))
 
     page = await service.list_agent_eval_results(workspace="default")
 
     assert all(isinstance(item, AgentEvalResult) for item in page.data)
     assert page.data[0].job_id == "job-1"
+    assert page.data[0].gym_version == "0.7.1"
     assert page.data[0].summary == AgentEvalResultSummary(task_count=3, trial_count=3, score_count=3, error_count=0)
 
 

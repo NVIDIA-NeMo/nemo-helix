@@ -10,10 +10,12 @@ runtime that collects rollouts, sandboxed when the compiler's plan says so, colo
 
 from __future__ import annotations
 
+import os
 from collections.abc import Sequence
 
 from filesets import FilesetPathError, parse_fileset_ref
 from nemo_evals.filesets import FilesetRef
+from nemo_evals.gym_versions import GymVersionError, require_approved_gym
 from nemo_evals.jobs.agent_spec import GymRunnerTarget, RegisteredAgentSource, ResolvedTask
 from nemo_evals.jobs.gym_environment_package import (
     ENVIRONMENT_MANIFEST_FILENAME,
@@ -27,7 +29,7 @@ from nemo_evals.jobs.gym_sandbox import (
     sandbox_plan_from_environment,
 )
 from nemo_evals.jobs.kinds.types import SubmitContext
-from nemo_evals.jobs.secret_env import JobEnvSecretSource
+from nemo_evals.jobs.secret_env import GYM_REVISION_ENVVAR, JobEnvSecretSource
 from nemo_evals.jobs.utils import require_platform_client
 from nemo_helix_plugin.client.adapter import AsyncHelixClient, client_from_platform
 from nemo_helix_plugin.client.errors import NotFoundError, PermissionDeniedError
@@ -35,6 +37,7 @@ from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.files.types import FilesetPurpose
 from nemo_helix_plugin.job_context import JobContext
 from nhx_evals_sdk.agent_eval.runtimes.gym import GymAgentTaskRunner, GymRuntimeConfig, validate_gym_task_row
+from nhx_evals_sdk.agent_eval.runtimes.gym.process import gym_executable, installed_gym_revision
 from nhx_evals_sdk.agent_eval.runtimes.gym.progress import RolloutProgress
 
 
@@ -146,6 +149,19 @@ async def prepare_gym_submission(
     return await resolve_gym_environment(target, workspace=ctx.workspace, async_client=ctx.async_client)
 
 
+def _approved_gym_revision(target: GymRunnerTarget) -> str | None:
+    """The commit the operator approved for the target's Gym version, or ``None`` when it names no version."""
+    if target.gym_version is None:
+        return None
+    revision = os.environ.get(GYM_REVISION_ENVVAR)
+    if not revision:
+        raise GymVersionError(
+            "`gym_version` needs a submitted platform job, which picks the image for it. This run uses the `gym` on "
+            "PATH: install the Gym you want there, and omit `gym_version`."
+        )
+    return revision
+
+
 def gym_runtime_target(
     target: GymRunnerTarget, ctx: JobContext, *, progress: RolloutProgress | None = None
 ) -> SessionBackedGymRunner | GymAgentTaskRunner:
@@ -159,6 +175,7 @@ def gym_runtime_target(
     # only place the operator's configuration exists. This container reads the result; it
     # cannot re-derive it, because none of those variables are set here.
     plan = sandbox_plan_from_environment()
+    approved_gym_revision = _approved_gym_revision(target)
     if plan is not None:
         return SessionBackedGymRunner(
             target=target,
@@ -167,6 +184,7 @@ def gym_runtime_target(
             job_uid=ctx.job_uid,
             workspace=ctx.workspace,
             persistent_storage_path=ctx.storage.persistent,
+            gym_revision=approved_gym_revision,
             progress=progress,
         )
     if target.environment is not None:
@@ -193,6 +211,9 @@ def gym_runtime_target(
             "The agent_config field is required for colocated Gym execution; package-supplied agents "
             "are supported only by the sandboxed Gym host"
         )
+    if approved_gym_revision is not None:
+        installed = installed_gym_revision(gym_executable())
+        require_approved_gym(target.gym_version, approved=approved_gym_revision, running=installed)
     gym_runtime = GymAgentTaskRunner(
         config=GymRuntimeConfig(
             agent=target.agent,

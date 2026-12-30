@@ -225,8 +225,9 @@ class GymRuntimeConfig(BaseModel):
     :func:`discover_gym_tasks`), mirroring the Harbor runner.
 
     Scoped to what a Gym run *is*, not where it runs. Settings that only a deployment can honor —
-    which FileSet supplies the environment, which agent instance a sandboxed host routes to — are
-    supplied at submission instead, so this config means the same thing locally and job-side.
+    which Gym version runs, which FileSet supplies the environment, which agent instance a sandboxed
+    host routes to — are supplied at submission instead, so this config means the same thing locally
+    and job-side.
     """
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)

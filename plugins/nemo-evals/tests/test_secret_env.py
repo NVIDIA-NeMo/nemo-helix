@@ -26,9 +26,10 @@ def test_one_secret_under_several_consumers_is_emitted_once() -> None:
     assert [variable.name for variable in environment].count("OPENAI_API_KEY") == 1
 
 
-def test_sandbox_plan_cannot_be_sourced_from_a_secret() -> None:
-    with pytest.raises(ValueError, match="NEMO_EVALS_GYM_SANDBOX_PLAN.*reserved"):
-        build_task_environment([("NEMO_EVALS_GYM_SANDBOX_PLAN", "ws/plan")])
+@pytest.mark.parametrize("env_name", ["NEMO_EVALS_GYM_SANDBOX_PLAN", "NEMO_EVALS_GYM_REVISION"])
+def test_what_the_compiler_decided_about_gym_cannot_be_sourced_from_a_secret(env_name: str) -> None:
+    with pytest.raises(ValueError, match=f"{env_name}.*reserved"):
+        build_task_environment([(env_name, "ws/chosen-by-the-submitter")])
 
 
 def test_job_resolver_reads_only_injected_keys(monkeypatch: pytest.MonkeyPatch) -> None:

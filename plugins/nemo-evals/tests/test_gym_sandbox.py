@@ -11,6 +11,7 @@ cannot ride into user-supplied environment code.
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import threading
 from collections.abc import Callable
@@ -1539,6 +1540,8 @@ def test_the_generated_instance_and_config_drive_the_host_composition() -> None:
 # --- Docker profile: `docker: true` jobs --------------------------------------------------------------------
 
 PODMAN_IMAGE = "registry.example.com/nhx-gym-host-podman:1.0"
+#: The commit of the patched Gym these tests approve.
+GYM_REVISION = "a" * 40
 
 
 def docker_profile(**overrides: Any) -> dict[str, Any]:
@@ -1601,6 +1604,87 @@ def test_a_job_that_does_not_ask_for_docker_keeps_the_plain_gym_host() -> None:
     )
 
     assert resolve_sandbox_plan(config, target()) == resolve_sandbox_plan(capable_config(), target())
+
+
+def gym_versions(**images: str) -> dict[str, Any]:
+    """An operator's list with one patched Gym, `0.7.1+fix.1`, in the given images."""
+    return {"0.7.1+fix.1": {"gym_revision": GYM_REVISION, **images}}
+
+
+def test_a_gym_version_changes_only_the_image_of_the_jobs_sandbox() -> None:
+    images = {"host_image": "registry.example.com/host:fix", "docker_host_image": "registry.example.com/podman:fix"}
+    config = capable_config(sandbox_docker_profile=docker_profile(), gym_versions=gym_versions(**images))
+
+    for docker, image in ((False, images["host_image"]), (True, images["docker_host_image"])):
+        default = resolve_sandbox_plan(config, target(docker=docker))
+        assert default is not None
+        chosen = resolve_sandbox_plan(config, target(docker=docker, gym_version="0.7.1+fix.1"))
+        assert chosen == default.model_copy(update={"runtime_image": image})
+
+
+def test_a_job_that_names_no_gym_version_keeps_the_same_plan() -> None:
+    config = capable_config(gym_versions=gym_versions(host_image="registry.example.com/host:fix"))
+
+    assert resolve_sandbox_plan(config, target()) == resolve_sandbox_plan(capable_config(), target())
+
+
+@pytest.mark.parametrize(
+    ("docker", "listed", "missing"),
+    [(False, "docker_host_image", "host_image"), (True, "host_image", "docker_host_image")],
+    ids=["plain-sandbox", "docker-sandbox"],
+)
+def test_a_gym_version_without_an_image_for_the_jobs_sandbox_is_refused(
+    docker: bool, listed: str, missing: str
+) -> None:
+    """One host image can't start containers and the other needs a privileged profile, so neither stands in."""
+    config = capable_config(
+        sandbox_docker_profile=docker_profile(), gym_versions=gym_versions(**{listed: "registry.example.com/host:fix"})
+    )
+
+    with pytest.raises(HelixJobCompilationError, match=f"has no `{missing}`"):
+        resolve_sandbox_plan(config, target(docker=docker, gym_version="0.7.1+fix.1"))
+
+
+def test_a_gym_version_does_not_open_docker_on_a_deployment_without_a_docker_profile() -> None:
+    config = capable_config(gym_versions=gym_versions(docker_host_image=PODMAN_IMAGE))
+
+    with pytest.raises(HelixJobCompilationError, match="sandbox_docker_profile"):
+        resolve_sandbox_plan(config, target(docker=True, gym_version="0.7.1+fix.1"))
+
+
+def test_an_opensandbox_host_is_held_to_the_commit_of_the_jobs_gym_version() -> None:
+    payload = serve_config(
+        target(gym_version="0.7.1+fix.1"),
+        capable_plan(),
+        job_id="job-1",
+        sandbox_id="job-1",
+        gym_revision=GYM_REVISION,
+    )
+
+    assert payload["sandbox"]["host_provider_options"]["required_gym_revision"] == GYM_REVISION
+
+
+@pytest.mark.parametrize("revision", [PINNED_GYM_REVISION, GYM_REVISION], ids=["default-commit", "another-commit"])
+def test_a_registered_agent_runs_only_on_the_gym_it_is_packaged_for(
+    monkeypatch: pytest.MonkeyPatch, revision: str
+) -> None:
+    """Its wheels are resolved for the default Gym, so on another build they could replace what Gym depends on."""
+    versions = {"0.7.1": {"gym_revision": revision, "host_image": "registry.example.com/host:0.7.1"}}
+    monkeypatch.setattr("nemo_evals.jobs.agent_compiler.config", capable_config(gym_versions=versions))
+    spec = AgentEvalSpec.model_validate(
+        {
+            "tasks": [{"id": "t", "spec": {"kind": "evaluator", "intent": "x", "inputs": {}, "metrics": []}}],
+            "target": _registered_target(
+                resolved_config={"harness": {"adapter_id": "nvidia.fabric.langchain.deepagents"}}, gym_version="0.7.1"
+            ).model_dump(mode="json"),
+        }
+    )
+
+    if revision == PINNED_GYM_REVISION:
+        assert _staged_fileset(spec, sandbox_plan=capable_plan()) is not None
+        return
+    with pytest.raises(HelixJobCompilationError, match=f"can't run a registered agent.*{PINNED_GYM_REVISION}"):
+        _staged_fileset(spec, sandbox_plan=capable_plan())
 
 
 def test_a_docker_job_is_refused_on_a_deployment_without_a_docker_profile() -> None:
@@ -1835,6 +1919,109 @@ def test_a_platform_job_reaches_the_runner_with_its_unique_id(
     runner = gym_submission.gym_runtime_target(target(), ctx)
     assert isinstance(runner, SessionBackedGymRunner)
     assert runner._sandbox_id == job_uid
+
+
+def _start_gym_host(monkeypatch: pytest.MonkeyPatch, health: dict[str, Any] | OSError) -> list[str]:
+    """Stand in for a started Gym host that answers `/health` with ``health``; returns what the run did with it."""
+    import sandboxed_gym
+    from nhx_evals_sdk.agent_eval.runtimes.gym.sandboxed import SandboxedGymAgentTaskRunner
+
+    events: list[str] = []
+
+    def open_host(host: Any, url: str, *, timeout: float) -> io.BytesIO:
+        assert url == "http://host/health"
+        if isinstance(health, OSError):
+            raise health
+        return io.BytesIO(json.dumps({"status": "ready", **health}).encode())
+
+    class Session:
+        host = SimpleNamespace(health_url="http://host/health")
+
+        def descriptor(self):
+            return SimpleNamespace(rollout_url="http://host/rollouts/run", rollout_auth_token=None, headers={})
+
+        def shutdown(self):
+            events.append("shutdown")
+
+        async def arun_rollouts(self, examples):
+            return []
+
+    class Orchestrator:
+        def start(self, config):
+            return Session()
+
+    async def collect(self, tasks, config):
+        events.append("rollouts")
+        return []
+
+    monkeypatch.setattr("sandboxed_gym.host.models.open_host", open_host)
+    monkeypatch.setattr(sandboxed_gym, "SandboxedGymOrchestrator", Orchestrator)
+    monkeypatch.setattr(SandboxedGymAgentTaskRunner, "run_tasks", collect)
+    return events
+
+
+@pytest.mark.usefixtures("armed", "reaps")
+@pytest.mark.parametrize(
+    ("health", "refusal"),
+    [
+        ({"gym_revision": "b" * 40}, "No rollouts were run"),
+        ({}, "does not report a commit"),
+        (OSError("connection reset"), r"Could not check .* '0\.7\.1': connection reset"),
+    ],
+    ids=["another-commit", "no-commit", "unreachable"],
+)
+async def test_a_sandbox_that_cannot_show_the_approved_gym_runs_no_rollouts(
+    monkeypatch: pytest.MonkeyPatch, health: dict[str, Any] | OSError, refusal: str
+) -> None:
+    """The Docker provider doesn't compare commits itself, so the job has to."""
+    events = _start_gym_host(monkeypatch, health)
+    runner = SessionBackedGymRunner(
+        target=target(gym_version="0.7.1"),
+        plan=capable_plan(sandbox_host_provider="docker"),
+        job_id="job-1",
+        job_uid="job-1-uid",
+        gym_revision=GYM_REVISION,
+    )
+
+    with pytest.raises(HelixJobCompilationError, match=refusal):
+        await runner.run_tasks([])
+
+    assert events == ["shutdown"]
+
+
+@pytest.mark.usefixtures("armed", "reaps")
+@pytest.mark.parametrize("gym_version", [None, "0.7.1"])
+async def test_a_sandboxed_run_records_the_gym_commit_it_ran_on(
+    monkeypatch: pytest.MonkeyPatch, gym_version: str | None
+) -> None:
+    """A default run records it too, so its scores can be told apart from another build's."""
+    events = _start_gym_host(monkeypatch, {"gym_revision": GYM_REVISION})
+    runner = SessionBackedGymRunner(
+        target=target(gym_version=gym_version),
+        plan=capable_plan(),
+        job_id="job-1",
+        job_uid="job-1-uid",
+        gym_revision=GYM_REVISION if gym_version else None,
+    )
+
+    await runner.run_tasks([])
+
+    assert events == ["rollouts", "shutdown"]
+    assert runner.runner_info().config["gym_revision"] == GYM_REVISION
+
+
+@pytest.mark.usefixtures("armed", "reaps")
+@pytest.mark.parametrize("health", [{}, OSError("connection reset")], ids=["no-commit", "unreachable"])
+async def test_a_job_that_names_no_gym_version_runs_without_knowing_the_commit(
+    monkeypatch: pytest.MonkeyPatch, health: dict[str, Any] | OSError
+) -> None:
+    events = _start_gym_host(monkeypatch, health)
+    runner = SessionBackedGymRunner(target=target(), plan=capable_plan(), job_id="job-1", job_uid="job-1-uid")
+
+    await runner.run_tasks([])
+
+    assert events == ["rollouts", "shutdown"]
+    assert "gym_revision" not in runner.runner_info().config
 
 
 @pytest.mark.asyncio

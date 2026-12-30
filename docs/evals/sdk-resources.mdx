@@ -47,7 +47,7 @@ The `dataset` argument accepts inline rows, local dataset paths, local glob path
 | `trials` | `list[AgentEvalTrial]` | Offline task shortcut | Saved trials to rescore against a stored taskset. Omit `target`. |
 | `config` | `RunConfig \\| RunConfigOnline \\| RunConfigOnlineModel \\| None` | No | Runtime settings applied when the submitted job executes. Row evaluation only. |
 | `target` | `Model \\| ModelRef \\| Agent \\| AgentTaskRunner \\| None` | No | Model, model reference, or agent target for a row evaluation; the live agent runner for a taskset evaluation. |
-| `placement` | `GymPlacement \\| None` | No | Where the platform runs a `GymAgentTaskRunner` — a staged environment FileSet and the agent instance a sandboxed host routes to. Taskset evaluation only. |
+| `placement` | `GymPlacement \\| None` | No | Where the platform runs a `GymAgentTaskRunner` — the Gym version, a staged environment FileSet and the agent instance a sandboxed host routes to. Taskset evaluation only. |
 | `prompt_template` | `str \\| dict[str, Any] \\| None` | No | Prompt template used with `target` for online model or agent evaluation. Row evaluation only. |
 
 ### Submit a dataset evaluation

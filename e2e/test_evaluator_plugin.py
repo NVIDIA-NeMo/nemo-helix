@@ -69,6 +69,7 @@ from nhx_evals_sdk.values import SecretRef
 from nhx_evals_sdk.values.results import EvaluationResult
 from nhx_evals_sdk.values.scores import JSONScoreParser, RangeScore
 from pydantic import SecretStr
+from sandboxed_gym.host.models import PINNED_GYM_REVISION
 
 from e2e.sandbox_cluster import GYM_HOST_POLL_INTERVAL_SECONDS, PLATFORM_API_POD_SELECTOR, GymHostWatch, SandboxCluster
 from e2e.utils import kube_target_from_env
@@ -830,6 +831,12 @@ def _bundle_trials(bundle: Path) -> list[dict[str, Any]]:
 GYM_HEAD_LOOKUP_LOG_TEXT = "from its process's sockets"
 
 
+def _recorded_gym_revision(bundle: Path) -> str | None:
+    """The commit the Gym that ran reported. A job that names a `gym_version` is checked against the same reading."""
+    metadata = json.loads((bundle / "metadata.json").read_text(encoding="utf-8"))
+    return metadata["target"]["config"].get("gym_revision")
+
+
 @pytest.mark.gym_e2e
 @pytest.mark.timeout(1800)
 def test_gym_agent_evaluate_job_completes(
@@ -880,7 +887,8 @@ def test_gym_agent_evaluate_job_completes(
         )
         assert job.status.lower() == "completed", f"job {job_name!r} ended {job.status!r}"
 
-        trials = _bundle_trials(_download_agent_eval_bundle(evaluator_client, evaluator_workspace, job_name, tmp_path))
+        bundle = _download_agent_eval_bundle(evaluator_client, evaluator_workspace, job_name, tmp_path)
+        trials = _bundle_trials(bundle)
         assert trials, "Gym job produced no trials"
         assert len(trials) == 2
         assert [trial.get("status") for trial in trials] == ["completed", "completed"]
@@ -888,6 +896,7 @@ def test_gym_agent_evaluate_job_completes(
         assert sorted(rewards) == [0.0, 1.0]
         # The run also completes if Helix cannot inspect Gym's process and falls back to the startup log.
         _assert_job_logged(evaluator_client, evaluator_workspace, job_name, GYM_HEAD_LOOKUP_LOG_TEXT)
+        assert _recorded_gym_revision(bundle) == PINNED_GYM_REVISION
     finally:
         _cleanup_evaluator_job(evaluator_client, job_name)
 
@@ -1371,6 +1380,7 @@ def test_gym_wheels_v1_environment_runs_with_only_its_extras_vendored(
         # run, whatever the model replied. `greeting` below 1.0 means the agent's reply lacked the greeting.
         rewards = {labels[trial["task_id"]]: trial["metadata"]["reward"] for trial in trials}
         assert rewards == dict.fromkeys(labels.values(), 1.0)
+        assert _recorded_gym_revision(bundle) == PINNED_GYM_REVISION
 
         summary_path = bundle / "summary.json"
         assert summary_path.is_file(), f"summary.json missing from {bundle}"

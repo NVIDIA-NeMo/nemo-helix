@@ -31,6 +31,7 @@ from typing import Any
 
 import pytest
 from nemo_evals.config import EvaluatorConfig
+from nemo_evals.gym_versions import GymVersionError
 from nemo_evals.jobs.agent_spec import (
     GymAgentSource,
     GymRunnerTarget,
@@ -103,6 +104,7 @@ class _StubGymHostHandler(BaseHTTPRequestHandler):
     #: Set by the fixture; the spec the provider was asked to create a host for.
     received_specs: list[Any] = []
     received_payloads: list[dict[str, Any]] = []
+    health: dict[str, Any] = {"status": "ready"}
     reply: tuple[int, dict[str, Any]] | None = None
     #: Held per POST, so concurrent POSTs overlap long enough to be counted.
     delay_s = 0.0
@@ -119,7 +121,7 @@ class _StubGymHostHandler(BaseHTTPRequestHandler):
         return
 
     def do_GET(self) -> None:
-        body = json.dumps({"status": "ready"}).encode()
+        body = json.dumps(type(self).health).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -227,6 +229,7 @@ class _StubHostProvider:
 @pytest.fixture
 def stub_provider(monkeypatch: pytest.MonkeyPatch) -> Iterator[_StubHostProvider]:
     _StubGymHostHandler.received_payloads = []
+    _StubGymHostHandler.health = {"status": "ready"}
     _StubGymHostHandler.reply = None
     _StubGymHostHandler.delay_s = 0.0
     _StubGymHostHandler.gate = None
@@ -379,6 +382,40 @@ async def test_the_host_is_created_from_the_deployment_config_and_the_targets_se
     from sandboxed_gym.runtime.gym_host_runtime import REUSE_IMAGE_GYM_INSTALL_ENV_KEY
 
     assert spec.bootstrap_env[REUSE_IMAGE_GYM_INSTALL_ENV_KEY] == "true"
+
+
+@pytest.mark.parametrize("running", ["a" * 40, "b" * 40], ids=["approved-commit", "another-commit"])
+async def test_a_chosen_gym_version_collects_only_from_its_approved_commit(
+    stub_provider: _StubHostProvider, tmp_path: Path, running: str
+) -> None:
+    """The version's own image is started, and its host has to report the commit before any rollout is sent."""
+    image = "registry.example.com/nhx-gym-host:0.7.1"
+    target = _target(gym_version="0.7.1")
+    plan = resolve_sandbox_plan(
+        _config(gym_versions={"0.7.1": {"gym_revision": "a" * 40, "host_image": image}}), target
+    )
+    assert plan is not None
+    runner = SessionBackedGymRunner(
+        target=target,
+        plan=plan,
+        job_id="eval-job-version",
+        job_uid="00000000-0000-4000-8000-000000000001",
+        gym_revision="a" * 40,
+    )
+    _StubGymHostHandler.health = {"status": "ready", "gym_revision": running}
+
+    if running == "a" * 40:
+        trials = await runner.run_tasks(_tasks(tmp_path), AgentEvalRunConfig(work_dir=tmp_path))
+        assert len(trials) == 2
+        assert runner.runner_info().config["gym_revision"] == running
+    else:
+        with pytest.raises(GymVersionError, match="No rollouts were run"):
+            await runner.run_tasks(_tasks(tmp_path), AgentEvalRunConfig(work_dir=tmp_path))
+        assert _StubGymHostHandler.received_payloads == []
+
+    (spec,) = stub_provider.created
+    assert spec.runtime_image == image
+    assert stub_provider.destroyed == ["stub-host"]
 
 
 async def test_a_wheels_v1_run_under_strict_egress_records_that_the_host_ran_offline(

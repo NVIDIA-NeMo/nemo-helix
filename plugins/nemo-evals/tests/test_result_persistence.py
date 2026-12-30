@@ -271,6 +271,28 @@ def test_persist_agent_eval_result_sends_the_record_to_the_result_route(tmp_path
     assert isinstance(entity, AgentEvalResultEntity) and entity.job_id == "job-1"
 
 
+@pytest.mark.parametrize("gym_version", [None, "0.7.1"])
+def test_a_gym_runs_record_carries_the_version_it_chose(tmp_path: Path, evals, gym_version: str | None) -> None:
+    routes, client = evals()
+    persist_agent_eval_result(
+        _agent_result(),
+        target=GymRunnerTarget(
+            source=GymAgentSource(component="simple_agent", config="conf/agent.yaml"),
+            resources_server="mcqa",
+            gym_version=gym_version,
+        ),
+        ctx=_ctx(tmp_path, "job-1"),
+        bundle_ref=_AGENT_REF,
+        async_client=client,
+    )
+
+    (body,) = routes.bodies
+    # An Evals service from before the field refuses unknown ones, so a run that chose no version must not send it.
+    assert body.get("gym_version") == gym_version
+    assert ("gym_version" in body) is (gym_version is not None)
+    assert AgentEvalResultReport.model_validate(body).entity(name="job-1", workspace="dev").gym_version == gym_version
+
+
 def test_persist_evaluate_result_sends_dataset_and_metric_types(tmp_path: Path, evals) -> None:
     routes, client = evals()
     persist_evaluate_result(
@@ -308,6 +330,7 @@ _RECORD |= {
             summary=AgentEvalResultSummary(
                 task_count=1, trial_count=2, score_count=2, error_count=0, metric_coverage={}
             ),
+            gym_version="0.7.1",
         ),
         EvaluateResultEntity(**_RECORD, dataset_ref="dev/ds", metric_types=["f1"], row_count=3, error_row_count=1),
     ],

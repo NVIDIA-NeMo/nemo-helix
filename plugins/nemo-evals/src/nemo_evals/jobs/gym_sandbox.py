@@ -7,7 +7,8 @@ Whether a Gym evaluation is sandboxed is a property of the deployment, not of th
 target runs colocated on a trusted dev box and sandboxed on a shared cluster, so nothing here is
 authorable by a submitter: the rollout URL and token do not exist until a session is provisioned,
 and the PVC claims, images and egress policy are cluster facts. Customizer settled this the same
-way for GRPO, which keeps one submit contract across both.
+way for GRPO, which keeps one submit contract across both. A job can name a Gym version, but the
+deployment decides which image that name runs.
 
 What the job *does* supply is the environment selection, and that maps onto Gym's own configuration
 mechanism without needing to understand its schema. Gym resolves ``config_paths`` itself, after
@@ -20,6 +21,8 @@ from __future__ import annotations
 import asyncio
 import functools
 import importlib.util
+import json
+import logging
 import math
 import os
 import posixpath
@@ -29,6 +32,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from nemo_evals.config import DEFAULT_SANDBOX_JOB_MOUNT_ROOT, EvaluatorConfig, SandboxDockerProfile
+from nemo_evals.gym_versions import gym_version_image, require_approved_gym
 from nemo_evals.jobs.agent_spec import GymRunnerTarget, RegisteredAgentSource
 from nemo_evals.jobs.environment_stage import ENVIRONMENT_STORAGE_DIR, WORKSPACE_STORAGE_DIR
 from nemo_evals.jobs.gym_environment_package import (
@@ -54,6 +58,8 @@ from nhx_sandbox.harbor_opensandbox_services import SandboxAgentBundle
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sandboxed_gym.host import models as gym_host_models
 from sandboxed_gym.runtime.gym_host_runtime import UV_OFFLINE_ENV_KEY
+
+logger = logging.getLogger(__name__)
 
 #: The host's ``ROUTE_FAILURES_TO_SIDECAR_ENV_KEY``, spelled out rather than imported: the nemo-helix wheel
 #: depends on the published nemo-sandboxed-gym 0.2.0, which predates it. A test keeps the two equal.
@@ -335,6 +341,10 @@ def resolve_sandbox_plan(
         container_storage_bytes = (
             quantity_bytes(docker.container_storage_size) if docker.container_storage_size is not None else None
         )
+    if target.gym_version is not None:
+        runtime_image = gym_version_image(
+            config.gym_versions, target.gym_version, "host_image" if docker is None else "docker_host_image"
+        )
     # In-cluster OpenSandbox speaks http. If we leave this unset, the host probes the
     # sandbox over https and the readiness wait times out.
     if config.sandbox_host_provider == OPENSANDBOX_PROVIDER and sandbox_server_protocol:
@@ -544,6 +554,7 @@ def serve_config(
     sandbox_id: str,
     workspace: str = "default",
     persistent_storage_path: Path | None = None,
+    gym_revision: str | None = None,
 ) -> dict[str, Any]:
     """Assemble the ``SandboxedGymServeConfig`` payload for one evaluation.
 
@@ -554,6 +565,9 @@ def serve_config(
     ``job_id`` is the job's name, which names its storage. ``sandbox_id`` is what its sandboxes are
     labelled, owned and swept by, so it must be unique across workspaces: the job's entity UUID on the
     platform. A name would let a job in one workspace sweep another workspace's job of the same name.
+
+    ``gym_revision`` is the commit the operator approved for the job's Gym version. An OpenSandbox host must
+    report it, or this release's own commit when the job names no version.
     """
     environment_pvc_claim = plan.job_storage_pvc_claim
     if plan.host_provider in _PROVIDERS_WITHOUT_PVC and not environment_pvc_claim:
@@ -571,7 +585,7 @@ def serve_config(
                 "OpenSandbox requires Gym revision checks. Upgrade the Gym task image or install "
                 "a nemo-sandboxed-gym release that supports required_gym_revision."
             )
-        host_provider_options["required_gym_revision"] = revision
+        host_provider_options["required_gym_revision"] = gym_revision or revision
     fileset_environment = has_staged_environment(target)
 
     if fileset_environment:
@@ -670,6 +684,13 @@ def serve_config(
     }
 
 
+def _reported_gym_revision(host: gym_host_models.GymHostHandle) -> str | None:
+    """The Gym commit the host reports on ``/health``, or ``None`` when its image records none."""
+    with gym_host_models.open_host(host, host.health_url, timeout=30) as response:
+        revision = json.load(response).get("gym_revision")
+    return revision if isinstance(revision, str) else None
+
+
 class SessionBackedGymRunner:
     """Provisions a sandboxed Gym host for the duration of one ``run_tasks`` and collects from it.
 
@@ -692,6 +713,7 @@ class SessionBackedGymRunner:
         job_uid: str | None = None,
         workspace: str = "default",
         persistent_storage_path: Path | None = None,
+        gym_revision: str | None = None,
         progress: RolloutProgress | None = None,
     ) -> None:
         """Keep the resolved plan and the job's storage identity for ``run_tasks``.
@@ -701,6 +723,9 @@ class SessionBackedGymRunner:
 
         A platform job's sandboxes are labelled with ``job_uid``, its entity UUID, not ``job_id``, its
         name: names are unique only within a workspace, and the job's sandbox sweeps match the label.
+
+        ``gym_revision`` is the commit the operator approved for the target's ``gym_version``, which the host
+        must run. ``None`` when the target names no version.
 
         ``progress`` receives each chunk of rollouts as the host returns it.
         """
@@ -719,6 +744,7 @@ class SessionBackedGymRunner:
         self._should_sweep_before_start = self._sandbox_id != self.LOCAL_JOB_ID
         self._workspace = workspace
         self._persistent_storage_path = persistent_storage_path
+        self._approved_gym_revision = gym_revision
         self._progress = progress
         self._delegate: Any | None = None
         self._rollout_settings: dict[str, Any] = {}
@@ -781,6 +807,7 @@ class SessionBackedGymRunner:
             sandbox_id=self._sandbox_id,
             workspace=self._workspace,
             persistent_storage_path=self._persistent_storage_path,
+            gym_revision=self._approved_gym_revision,
         )
         serve = SandboxedGymServeConfig.model_validate(payload)
         self._rollout_settings = {
@@ -817,6 +844,7 @@ class SessionBackedGymRunner:
         # `start` provisions a host and blocks on its readiness probe, so it runs off the event loop.
         session = await asyncio.to_thread(orchestrator.start, serve)
         try:
+            await self._check_gym(session)
             descriptor = session.descriptor()
             self._delegate = SandboxedGymAgentTaskRunner(
                 config=SandboxedGymRuntimeConfig(
@@ -839,6 +867,25 @@ class SessionBackedGymRunner:
             return await self._delegate.run_tasks(tasks, config)
         finally:
             await asyncio.to_thread(session.shutdown)
+
+    async def _check_gym(self, session: Any) -> None:
+        """Record which Gym the host runs, and stop a job that chose a version if it is another build.
+
+        Checked here for every host provider: only OpenSandbox's compares the commit itself.
+        """
+        try:
+            revision = await asyncio.to_thread(_reported_gym_revision, session.host)
+        except Exception as exc:
+            if self._approved_gym_revision is not None:
+                raise SandboxUnavailableError(
+                    f"Could not check that the sandbox runs `gym_version` {self._target.gym_version!r}: {exc}"
+                ) from exc
+            # A job on the default Gym doesn't depend on the answer. Its results just won't show the commit.
+            logger.warning("Could not read which Gym commit the sandbox runs", exc_info=True)
+            return
+        require_approved_gym(self._target.gym_version, approved=self._approved_gym_revision, running=revision)
+        if revision is not None:
+            self._rollout_settings["gym_revision"] = revision
 
 
 async def collect_reporting(

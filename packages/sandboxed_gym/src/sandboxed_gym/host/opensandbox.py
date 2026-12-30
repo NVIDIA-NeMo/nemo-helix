@@ -321,8 +321,9 @@ class OpenSandboxGymHostProvider:
                         and body.get("gym_revision") != self._required_gym_revision
                     ):
                         raise GymHostBootstrapFailed(
-                            f"job host {handle.host_id} does not report the required Gym revision "
-                            f"{self._required_gym_revision}. Upgrade the tasks and Gym host images together."
+                            f"job host {handle.host_id} reports Gym revision {body.get('gym_revision')}, not the "
+                            f"required {self._required_gym_revision}. Upgrade the tasks and Gym host images together, "
+                            "or, if the job chose a Gym version, correct the image or commit listed for it."
                         )
                     self._check_agent_bundle_support(handle, body)
                     return

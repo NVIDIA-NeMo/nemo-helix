@@ -42,6 +42,8 @@ class AgentEvalResultReport(_ResultReport):
     """An agent-eval Job's record content: a standalone ``agent-evaluate`` Job's or a taskset task's."""
 
     summary: AgentEvalResultSummary | None
+    #: Left out when unset, so an Evals service from before this field still accepts the record.
+    gym_version: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @classmethod
     def of(cls, entity: AgentEvalResultEntity) -> Self:
@@ -53,6 +55,7 @@ class AgentEvalResultReport(_ResultReport):
             scores=entity.scores,
             bundle_ref=entity.bundle_ref,
             summary=entity.summary,
+            gym_version=entity.gym_version,
         )
 
     def entity(self, *, name: str, workspace: str) -> AgentEvalResultEntity:
@@ -67,6 +70,7 @@ class AgentEvalResultReport(_ResultReport):
             scores=self.scores,
             bundle_ref=self.bundle_ref,
             summary=self.summary,
+            gym_version=self.gym_version,
         )
 
 

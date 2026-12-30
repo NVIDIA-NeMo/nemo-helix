@@ -8,6 +8,7 @@ from __future__ import annotations
 import posixpath
 from typing import Any, ClassVar, Literal, Self
 
+from nemo_evals.gym_versions import ApprovedGymVersion, GymVersionName
 from nemo_evals.harbor.remote.profile import PINNED_IMAGE_REF_PATTERN, OpenSandboxClientSettings
 from nemo_evals.sandbox_quantity import quantity_bytes
 from nemo_helix_plugin.config import NemoConfig, get_platform_config
@@ -502,6 +503,12 @@ class EvaluatorConfig(NemoConfig):
         ),
     )
 
+    gym_versions: dict[GymVersionName, ApprovedGymVersion] = Field(
+        default_factory=dict,
+        description="Approved NeMo Gym versions, by the name a job gives in `gym_version`. Each entry has the "
+        "build's commit and an image for each way this deployment runs Gym. A job that names no version uses "
+        "the default images: `gym_tasks_image`, `sandbox_runtime_image` and `sandbox_docker_profile`.",
+    )
     gym_tasks_image: str | None = Field(
         default=None,
         description=(

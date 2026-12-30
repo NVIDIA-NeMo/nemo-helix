@@ -169,6 +169,18 @@ def test_a_live_gym_runner_submits_and_round_trips_through_the_service(subproces
     assert target["env_vars"] == {"WMT_TRANSLATION_COMET_PY_CACHE": "/shared/cache"}
 
 
+def test_a_gym_version_is_refused_on_a_subprocess_deployment(subprocess_platform: str) -> None:
+    """The version travels from the placement to the service, whose jobs here would run the host's own `gym`."""
+    client = _evaluator(subprocess_platform)
+    tasks = TasksetRef(f"{WORKSPACE}/{_stored_taskset(client)}")
+    runner = GymAgentTaskRunner(
+        config=GymRuntimeConfig(agent="simple_agent", agent_config="simple_agent.yaml", resources_server="mcqa")
+    )
+
+    with pytest.raises(UnprocessableEntityError, match="`gym_version` can't be chosen on this execution profile"):
+        client.submit(tasks=tasks, target=runner, placement=GymPlacement(gym_version="0.7.1"))
+
+
 def test_a_secret_reference_and_agent_ref_name_survive_submission(subprocess_platform: str) -> None:
     """A secret reference and an agent instance, from the runner and the placement, on one target.
 

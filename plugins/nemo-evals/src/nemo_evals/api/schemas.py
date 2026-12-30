@@ -351,6 +351,11 @@ class AgentEvalResult(_ResultBase):
     summary: AgentEvalResultSummary | None = Field(
         default=None, description="Run rollup from the bundle summary; None for records stored before it existed."
     )
+    gym_version: str | None = Field(
+        default=None,
+        description="NeMo Gym version the run chose, by the name the deployment offers it under; None when it "
+        "chose none or ran no Gym. Scores from different Gym versions aren't always comparable.",
+    )
 
 
 class EvaluateResult(_ResultBase):
