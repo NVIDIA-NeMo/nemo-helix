@@ -85,30 +85,18 @@ nemo-helix:
   networkPolicies:
     enabled: true
     tlsEndpoint:
-      peers:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: nemo-authentik
-          podSelector:
-            matchLabels:
-              app.kubernetes.io/component: nhx-envoy
-              app.kubernetes.io/name: nemo-helix
+      # Populated by setup_taskset_runs.sh from NHX_AUTHENTIK_K8S_NAMESPACE.
+      peers: []
       ports:
         - protocol: TCP
           port: 8080
     envoyProxy:
       extraIngress:
-        # Managed jobs in nemo-authentik and builder step jobs in nemo-authentik-builds
-        # reach Envoy :8080 over HTTPS; direct workload -> API access remains blocked.
+        # Managed jobs in the release namespace (plus builder step jobs from the configured
+        # build namespace, appended by setup_taskset_runs.sh) reach Envoy :8080 over HTTPS;
+        # direct workload -> API access remains blocked.
         - from:
             - podSelector:
-                matchLabels:
-                  app: nemo-job
-                  nhx.nvidia.com/managed_by: jobs-controller
-            - namespaceSelector:
-                matchLabels:
-                  kubernetes.io/metadata.name: nemo-authentik-builds
-              podSelector:
                 matchLabels:
                   app: nemo-job
                   nhx.nvidia.com/managed_by: jobs-controller

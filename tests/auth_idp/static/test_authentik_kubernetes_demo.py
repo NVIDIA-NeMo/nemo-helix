@@ -2177,14 +2177,14 @@ def test_e2e_workflows_wire_calico_network_policies_for_authentik_kubernetes_flo
 
     overlay = yaml.safe_load(Path("e2e/k8s/values/authentik-taskset-runs.yaml").read_text())["nemo-helix"]
     assert overlay["networkPolicies"]["enabled"] is True
+    assert overlay["networkPolicies"]["tlsEndpoint"]["peers"] == []
     envoy_from = [
         peer for rule in overlay["networkPolicies"]["envoyProxy"]["extraIngress"] for peer in rule.get("from", [])
     ]
-    assert any(
-        peer.get("namespaceSelector", {}).get("matchLabels", {}).get("kubernetes.io/metadata.name")
-        == "nemo-authentik-builds"
-        for peer in envoy_from
-    )
+    assert not any("namespaceSelector" in peer for peer in envoy_from)
+    setup_script = Path("e2e/k8s/scripts/authentik/setup_taskset_runs.sh").read_text()
+    assert "nemo-helix.networkPolicies.tlsEndpoint.peers=${tls_peers_json}" in setup_script
+    assert "nemo-helix.networkPolicies.envoyProxy.extraIngress[0].from[1]=${builder_ingress_peer_json}" in setup_script
     job_extra_egress = overlay["networkPolicies"]["jobs"]["extraEgress"]
     assert any(
         peer.get("namespaceSelector", {}).get("matchLabels", {}).get("kubernetes.io/metadata.name")
