@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import json
 import math
+from datetime import datetime, timedelta, timezone
+from itertools import groupby
+from pathlib import Path
 from typing import Annotated, Literal, cast
 
 import typer
@@ -54,6 +57,7 @@ from nemo_helix_plugin.intake.types import (
     AtifCreateRequest,
     ChatCompletionsIngestRequest,
     CompareEvaluationsQueryParams,
+    DirectSpanInput,
     DirectSpansIngestRequest,
     EvaluatorResultCreateRequest,
     ListAnnotationsQueryParams,
@@ -65,6 +69,7 @@ from nemo_helix_plugin.intake.types import (
     TraceMetricsQueryParams,
 )
 from nhx.intake.cli_commands.common import list_query_params, without_keys
+from nhx.intake.cli_commands.local_history import LocalHistorySource, read_session
 from nhx.intake.cli_commands.transcript import (
     DEFAULT_MAX_CHARS,
     DEFAULT_TRANSCRIPT_KINDS,
@@ -72,6 +77,7 @@ from nhx.intake.cli_commands.transcript import (
     build_transcript,
     render_transcript,
 )
+from nhx.intake.config import DEFAULT_SPAN_RETENTION_DAYS
 
 app = create_typer_app(name="intake", help="Intake operations")
 annotations_app = create_typer_app(name="annotations", help="Manage annotations")
@@ -79,6 +85,8 @@ evaluations_app = create_typer_app(name="evaluations", help="Manage evaluations"
 evaluator_results_app = create_typer_app(name="evaluator_results", help="Manage evaluator_results")
 ingest_app = create_typer_app(name="ingest", help="Ingest operations")
 ingest_atif_app = create_typer_app(name="atif", help="Manage atif")
+ingest_claude_app = create_typer_app(name="claude", help="Import Claude Code history")
+ingest_codex_app = create_typer_app(name="codex", help="Import Codex history")
 ingest_chat_completions_app = create_typer_app(name="chat_completions", help="Manage chat_completions")
 ingest_spans_app = create_typer_app(name="spans", help="Manage spans")
 sessions_app = create_typer_app(name="sessions", help="Manage sessions")
@@ -95,6 +103,8 @@ app.add_typer(sessions_app, name="sessions")
 app.add_typer(spans_app, name="spans")
 app.add_typer(traces_app, name="traces")
 ingest_app.add_typer(ingest_atif_app, name="atif")
+ingest_app.add_typer(ingest_claude_app, name="claude")
+ingest_app.add_typer(ingest_codex_app, name="codex")
 ingest_app.add_typer(ingest_chat_completions_app, name="chat-completions")
 ingest_app.add_typer(ingest_spans_app, name="spans")
 spans_app.add_typer(spans_evaluator_results_app, name="evaluator-results")
@@ -1579,6 +1589,133 @@ def create_chat_completions(
 
     result = state.typed_client(IntakeClient).create_chat_completion(**kwargs)
     _format_entity(state, result, resolved_output_format)
+
+
+def _history_batches(spans: list[DirectSpanInput]) -> list[list[DirectSpanInput]]:
+    """Keep each turn in one request so Intake accepts it as a unit."""
+    batches: list[list[DirectSpanInput]] = []
+    for trace_id, group in groupby(spans, key=lambda span: span.trace_id):
+        turn = list(group)
+        if len(turn) > 1000:
+            raise typer.BadParameter(f"Trace {trace_id!r} exceeds Intake's 1,000-span batch limit.")
+        if not batches or len(batches[-1]) + len(turn) > 1000:
+            batches.append(turn)
+        else:
+            batches[-1].extend(turn)
+    return batches
+
+
+def _import_local_history(
+    ctx: typer.Context,
+    source: LocalHistorySource,
+    workspace: str,
+    directory: Path,
+    project_path: Path | None = None,
+) -> None:
+    state = cli_state(ctx)
+    if state.get_output_format() == "code":
+        raise typer.BadParameter("Local history imports do not support code output.", param_hint="--output-format")
+    if not workspace.strip() or workspace.strip().casefold() == "default":
+        raise typer.BadParameter("Choose a workspace other than 'default'.", param_hint="--workspace")
+    directory = directory.expanduser().resolve()
+    if not directory.is_dir():
+        raise typer.BadParameter(f"History directory does not exist: {directory}", param_hint="--directory")
+    files = directory.rglob("rollout-*.jsonl") if source == "codex" else directory.glob("*.jsonl")
+    cutoff = datetime.now(timezone.utc).date() - timedelta(days=DEFAULT_SPAN_RETENTION_DAYS)
+    sessions: list[str] = []
+    span_count = expired_turns = 0
+    for path in sorted(files):
+        sent = 0
+        try:
+            resolved_path = path.resolve()
+            if not resolved_path.is_relative_to(directory):
+                typer.echo(f"Skipped transcript outside the selected directory: {path.name}", err=True)
+                continue
+            if not resolved_path.is_file():
+                continue
+            try:
+                spans = read_session(resolved_path, source, project_path=project_path)
+            except ValueError as exc:
+                raise typer.BadParameter(str(exc), param_hint="--directory") from exc
+            expired = {span.trace_id for span in spans if span.started_at.astimezone(timezone.utc).date() <= cutoff}
+            expired_turns += len(expired)
+            batches = _history_batches([span for span in spans if span.trace_id not in expired])
+            if not batches:
+                continue
+            client = state.typed_client(IntakeClient)
+            for batch in batches:
+                client.create_spans(workspace=workspace, body=DirectSpansIngestRequest(source=source, spans=batch))
+                sent += len(batch)
+            session_id = batches[0][0].session_id
+            if session_id is not None:
+                sessions.append(session_id)
+            span_count += sent
+        except (Exception, KeyboardInterrupt):
+            typer.echo(
+                f"Import stopped at {path.name}. Intake accepted {span_count} spans for completed sessions "
+                f"({', '.join(sessions) or 'none'}) and {sent} spans from this file before the error.",
+                err=True,
+            )
+            raise
+    if expired_turns:
+        typer.echo(
+            f"Skipped {expired_turns} turns outside Intake's {DEFAULT_SPAN_RETENTION_DAYS}-day window.", err=True
+        )
+    typer.echo(f"Imported {len(sessions)} sessions ({span_count} spans).")
+
+
+LocalHistoryWorkspace = Annotated[
+    str, typer.Option("--workspace", help="Destination workspace. The default workspace is disallowed.")
+]
+
+
+@ingest_codex_app.command("create")
+@collect_warnings
+@handle_errors
+def create_codex(
+    ctx: typer.Context,
+    workspace: LocalHistoryWorkspace,
+    directory: Annotated[
+        Path, typer.Option("--directory", help="Directory containing Codex rollout files (searched recursively).")
+    ] = Path("~/.codex/sessions"),
+    project: Annotated[
+        Path | None, typer.Option("--project", help="Filter by the working directory recorded in the transcript.")
+    ] = None,
+) -> None:
+    """Import turn traces and recorded tools from Codex sessions.
+
+    Turns outside Intake's retention window are skipped. Import only trusted logs.
+
+    Example: nemo intake ingest codex create --workspace my-workspace --project ~/code/my-project
+    """
+    project_path = project.expanduser().resolve() if project is not None else None
+    _import_local_history(ctx, "codex", workspace, directory, project_path)
+
+
+@ingest_claude_app.command("create")
+@collect_warnings
+@handle_errors
+def create_claude(
+    ctx: typer.Context,
+    workspace: LocalHistoryWorkspace,
+    project: Annotated[str, typer.Option("--project", help="Encoded directory name of the Claude Code project.")],
+    directory: Annotated[
+        Path, typer.Option("--directory", help="Directory containing the Claude Code project directories.")
+    ] = Path("~/.claude/projects"),
+) -> None:
+    """Import turn traces, model replies, and tools from a Claude Code project.
+
+    Use --project=NAME when the encoded directory name starts with a hyphen.
+    Turns outside Intake's retention window are skipped.
+
+    Example: nemo intake ingest claude create --workspace my-workspace --project=-code-my-project
+    """
+    if not project.strip() or project in {".", ".."} or Path(project).name != project:
+        raise typer.BadParameter("Pass a single encoded project directory name.", param_hint="--project")
+    project_directory = directory.expanduser() / project
+    if project_directory.is_symlink():
+        raise typer.BadParameter("Select a project directory that is not a symbolic link.", param_hint="--project")
+    _import_local_history(ctx, "claude", workspace, project_directory)
 
 
 @ingest_spans_app.command("create")
