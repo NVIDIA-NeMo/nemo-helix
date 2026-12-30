@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import * as DataView from '@nemo/common/src/components/DataView/internal';
+import * as DataView from '@nemo/common/src/components/DataView';
 import { DEFAULT_PAGE, DEFAULT_PAGE_SIZE } from '@nemo/common/src/constants/pagination';
 import {
   DATA_VIEW_SEARCH_PARAMS as PARAMS,

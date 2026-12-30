@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import type * as DataView from '@nemo/common/src/components/DataView/internal';
-import { StudioDataView } from '@nemo/common/src/components/DataView/StudioDataView';
+import type * as DataView from '@nemo/common/src/components/DataView';
+import { StudioDataView } from '@nemo/common/src/components/StudioDataView';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState/index';
 import {
   keepPreviousData,

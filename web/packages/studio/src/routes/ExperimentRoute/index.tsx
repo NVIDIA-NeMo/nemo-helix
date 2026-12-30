@@ -4,14 +4,14 @@
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import type { WithFilterOperators } from '@nemo/common/src/api/filterOperators';
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
+import * as DataView from '@nemo/common/src/components/DataView';
+import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
+import { ErrorPanel } from '@nemo/common/src/components/ErrorPanel';
+import { StudioDataView } from '@nemo/common/src/components/StudioDataView';
 import {
   dateTimeFilter,
   type DatetimeFilterValue,
-} from '@nemo/common/src/components/DataView/dateTimeFilter';
-import * as DataView from '@nemo/common/src/components/DataView/internal';
-import { StudioDataView } from '@nemo/common/src/components/DataView/StudioDataView';
-import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
-import { ErrorPanel } from '@nemo/common/src/components/ErrorPanel';
+} from '@nemo/common/src/components/StudioDataView/utils/dateTimeFilter';
 import { DEFAULT_PAGE_SIZE_OPTIONS } from '@nemo/common/src/constants/pagination';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import { useListExperiments } from '@nemo/sdk/generated/platform/experiments';

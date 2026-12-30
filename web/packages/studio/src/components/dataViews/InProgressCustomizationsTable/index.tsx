@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import * as DataView from '@nemo/common/src/components/DataView/internal';
-import { useRowClick } from '@nemo/common/src/components/DataView/useRowClick';
+import * as DataView from '@nemo/common/src/components/DataView';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
+import { useRowClick } from '@nemo/common/src/components/StudioDataView/hooks/useRowClick';
 import { Stack, Tag, Text } from '@nvidia/foundations-react-core';
 import {
   useInProgressCustomizations,

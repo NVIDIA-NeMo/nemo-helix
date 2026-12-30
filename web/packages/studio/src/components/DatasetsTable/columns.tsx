@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import type * as DataView from '@nemo/common/src/components/DataView/internal';
+import type * as DataView from '@nemo/common/src/components/DataView';
+import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import {
   ROW_ACTIONS_COLUMN_SIZE,
   ROW_SELECTION_COLUMN_SIZE,
-} from '@nemo/common/src/components/DataView/StudioDataView';
-import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
+} from '@nemo/common/src/components/StudioDataView';
 import {
   formatStorageBackendLabel,
   getStorageBackendIcon,

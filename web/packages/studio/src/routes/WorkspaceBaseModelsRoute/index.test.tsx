@@ -94,7 +94,7 @@ vi.mock('@nemo/common/src/hooks/useStudioDataViewState', () => ({
   }),
 }));
 
-vi.mock('@nemo/common/src/components/DataView/StudioDataView', () => ({
+vi.mock('@nemo/common/src/components/StudioDataView', () => ({
   StudioDataView: ({
     children,
     toolbarSlotEnd,
@@ -120,7 +120,7 @@ vi.mock('@nemo/common/src/components/DataView/StudioDataView', () => ({
 // `mockRows` is a module-level mutable so individual tests can inject multiple
 // rows to exercise per-row prop discrimination.
 let mockRows: Array<{ original: ModelEntity }> = [{ original: mockModel }];
-vi.mock('@nemo/common/src/components/DataView/internal', () => ({
+vi.mock('@nemo/common/src/components/DataView', () => ({
   CustomContent: ({
     children,
   }: {

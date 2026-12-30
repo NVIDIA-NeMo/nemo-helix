@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import type { StudioDataView } from '@nemo/common/src/components/DataView/StudioDataView';
 import { QuickActionsMenuRoot } from '@nemo/common/src/components/QuickActionsMenu/QuickActionsMenuRoot';
+import type { StudioDataView } from '@nemo/common/src/components/StudioDataView';
 import { Tag, Text } from '@nvidia/foundations-react-core';
 import { formatCellValue } from '@studio/components/FileRowEditor/schema';
 import type { DataFileColumn, DataFileRow } from '@studio/components/FileRowEditor/types';

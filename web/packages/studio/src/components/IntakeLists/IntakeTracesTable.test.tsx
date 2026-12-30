@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { TanstackTable } from '@nemo/common/src/components/DataView/internal';
+import { TanstackTable } from '@nemo/common/src/components/DataView';
 import { ENTITY_EMPTY_STATES } from '@nemo/common/src/components/EntityEmptyState/registry';
 import { JOB_POLLING_INTERVAL_LONG } from '@nemo/common/src/constants';
 import { DEFAULT_WORKSPACE } from '@nemo/common/src/models/constants';

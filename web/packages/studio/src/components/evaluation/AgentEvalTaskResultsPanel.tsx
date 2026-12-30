@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { AccordionPanel } from '@nemo/common/src/components/AccordionPanel';
-import { StudioDataView } from '@nemo/common/src/components/DataView/StudioDataView';
+import { StatusBadge } from '@nemo/common/src/components/StatusBadge';
+import { StudioDataView } from '@nemo/common/src/components/StudioDataView';
 import {
   TableExpandableCell,
   type TableExpandableCellState,
-} from '@nemo/common/src/components/DataView/TableExpandableCell';
-import { StatusBadge } from '@nemo/common/src/components/StatusBadge';
+} from '@nemo/common/src/components/StudioDataView/components/cells/TableExpandableCell';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import { ListCheckmark } from '@nemo/icons/icons';
 import { Badge, Block, Button, Flex, Modal, Stack, Text } from '@nvidia/foundations-react-core';
