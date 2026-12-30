@@ -52,7 +52,7 @@ One run flows through five pieces:
 - **Result** (`AgentEvaluator` → `AgentEvalResult`) — the evaluator orchestrates the run and returns
   the trials, per-trial scores, and an aggregated `summary`. Call `result.persist()` and it also
   writes a run **bundle**: `run.json`, `tasks.jsonl`, `trials.jsonl`, `scores.jsonl`, `summary.json`,
-  `metadata.json`, and a browsable `report.html`.
+  `metadata.json`, `usage.json`, and a browsable `report.html`.
 
 ## A minimal example
 

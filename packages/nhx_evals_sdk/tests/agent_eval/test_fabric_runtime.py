@@ -22,6 +22,7 @@ from nhx_evals_sdk.agent_eval.runtimes.fabric import _common
 from nhx_evals_sdk.agent_eval.runtimes.fabric import runtime as fabric_runtime
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig, AgentEvalTask
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial
+from nhx_evals_sdk.agent_eval.usage import EVIDENCE_USAGE_BY_MODEL, UsageByModel
 from nhx_evals_sdk.values.evidence import EVIDENCE_FORMAT_ATIF, EVIDENCE_TRACE
 
 
@@ -297,6 +298,13 @@ def _install_fake_fabric(monkeypatch: pytest.MonkeyPatch, handler: Any) -> Any:
     return _FakeClient
 
 
+def _kept_usage(trial: AgentEvalTrial) -> dict[str, int | None]:
+    """The total tokens of each model that the trial keeps for ``usage.json``."""
+    evidence = trial.get_evidence(EVIDENCE_USAGE_BY_MODEL)
+    assert evidence is not None
+    return {name: model.total_tokens for name, model in UsageByModel.model_validate(evidence.data).models.items()}
+
+
 _TASK = AgentEvalTask(id="task/1", intent="Answer.", inputs={"instruction": "Ping?"})
 _CONFIG = {"metadata": {"name": "a"}, "harness": {"adapter_id": "nvidia.fabric.codex"}}
 
@@ -405,14 +413,16 @@ async def test_fabric_runtime_maps_atif_artifact_to_trace_evidence(
     trace = evidence.descriptors[EVIDENCE_TRACE]
     assert trace.format == EVIDENCE_FORMAT_ATIF
     assert trace.ref == str(tmp_path / "trajectory.atif.json")
-    assert trials[0].measurements.model_dump(exclude_none=True) == {
+    measurements = trials[0].measurements.model_dump(exclude_none=True)
+    assert measurements.pop("runtime_sec") >= 0
+    assert measurements == {
         "prompt_tokens": 8,
         "completion_tokens": 2,
         "total_tokens": 10,
         "cost_usd": 0.25,
     }
-    assert trials[0].measurements.runtime_sec is None
     assert "prompt_tokens" not in trials[0].metadata
+    assert _kept_usage(trials[0]) == {"unknown": 10}
 
 
 @pytest.mark.asyncio
@@ -585,6 +595,7 @@ async def test_fabric_runtime_bad_seed_fails_only_that_task(tmp_path: Path, monk
 
     assert trials[0].status == "failed"
     assert trials[0].metadata["error_type"] == "WorkspaceSeedError"
+    assert trials[0].measurements.runtime_sec is None  # the agent never started
 
 
 @pytest.mark.asyncio
@@ -677,6 +688,8 @@ async def test_fabric_runtime_maps_timeout_to_failed_trial(tmp_path: Path, monke
     assert trials[0].status == "failed"
     assert trials[0].metadata["error_type"] == "TimeoutError"
     assert trials[0].measurements.total_tokens == 6
+    assert trials[0].measurements.runtime_sec is not None
+    assert _kept_usage(trials[0]) == {"unknown": 6}
 
 
 @pytest.mark.asyncio
@@ -1239,11 +1252,57 @@ def test_an_unreadable_trajectory_records_nothing_rather_than_failing(tmp_path: 
     path = tmp_path / "trajectory-abc.atif.json"
     path.write_text(payload, encoding="utf-8")
     assert _measurement_values(path) == {}
+    assert _usage_by_model(path) == {}
 
 
 def test_a_missing_trajectory_records_nothing(tmp_path: Path) -> None:
-    assert _measurement_values(None) == {}
-    assert _measurement_values(tmp_path / "absent.atif.json") == {}
+    for path in (None, tmp_path / "absent.atif.json"):
+        assert _measurement_values(path) == {}
+        assert _usage_by_model(path) == {}
+
+
+def _usage_by_model(path: Path | None) -> dict[str, dict[str, int]]:
+    usage = fabric_runtime._atif_usage_by_model(path)
+    return {name: model.model_dump(exclude_none=True) for name, model in usage.models.items()}
+
+
+def test_model_calls_are_added_up_by_model_including_those_of_subagents(tmp_path: Path) -> None:
+    lead_call = {**_step(prompt_tokens=100, completion_tokens=10, cached_tokens=60), "llm_call_count": 1}
+    path = _atif(
+        tmp_path,
+        {
+            "schema_version": "ATIF-v1.7",
+            "agent": {"name": "lead", "model_name": "big"},
+            "steps": [
+                {"source": "user", "message": "Ping?"},
+                lead_call,
+                {**lead_call, "is_copied_context": True},  # repeats a call that is counted already
+                {**_step(prompt_tokens=7, completion_tokens=1), "model_name": "small"},  # another model answered
+                {"source": "agent", "message": "", "llm_call_count": 0},  # ran a tool
+                {"source": "agent", "message": "", "llm_call_count": 1},  # the call failed
+            ],
+            # The trajectory's own totals leave the subagent out.
+            "final_metrics": {"total_prompt_tokens": 107, "total_completion_tokens": 11},
+            "subagent_trajectories": [
+                {
+                    "agent": {"name": "helper", "model_name": "small"},
+                    "steps": [_step(prompt_tokens=40, completion_tokens=4)],
+                }
+            ],
+        },
+    )
+
+    assert _usage_by_model(path) == {
+        "big": {
+            "calls": 2,
+            "calls_missing_usage": 1,
+            "input_tokens": 100,
+            "cached_input_tokens": 60,
+            "output_tokens": 10,
+            "total_tokens": 110,
+        },
+        "small": {"calls": 2, "calls_missing_usage": 0, "input_tokens": 47, "output_tokens": 5, "total_tokens": 52},
+    }
 
 
 @pytest.mark.parametrize(

@@ -36,6 +36,7 @@ from nhx_evals_sdk.agent_eval.trials import (
     TrialMeasurements,
     standard_evidence_descriptors,
 )
+from nhx_evals_sdk.agent_eval.usage import EVIDENCE_USAGE_BY_MODEL, ModelUsage, UsageByModel
 from nhx_evals_sdk.values.evidence import (
     EVIDENCE_FORMAT_ATIF,
     EVIDENCE_FORMAT_JSON,
@@ -199,6 +200,9 @@ def _trial_from_harbor_result(
     primary_trace = otlp_trace if otlp_spans is not None else atif_trace
     if primary_trace is not None:
         descriptors[EVIDENCE_TRACE] = primary_trace
+    usage = _usage_by_model(data, trial_id=trial_id)
+    if usage.models:
+        descriptors[EVIDENCE_USAGE_BY_MODEL] = usage.as_evidence()
 
     return AgentEvalTrial(
         id=trial_id,
@@ -805,6 +809,49 @@ def _trial_measurements(data: Mapping[str, Any]) -> TrialMeasurements:
     if runtime is not None:
         values["runtime_sec"] = runtime
     return TrialMeasurements.model_validate(values)
+
+
+def _usage_by_model(data: Mapping[str, Any], *, trial_id: str) -> UsageByModel:
+    """Add up the trial's tokens by model, as its agent reported them.
+
+    Args:
+        data: Parsed Harbor ``result.json`` payload.
+        trial_id: Identifier of the trial, for log messages.
+
+    Returns:
+        The usage of each model, or no models when Harbor has no split.
+    """
+    usage = UsageByModel(source="agent")
+    for report in _agent_reports(data):
+        by_model = report.get("model_usage")
+        for model, counts in by_model.items() if isinstance(by_model, Mapping) else ():
+            values, _ = _token_measurements(counts, trial_id=trial_id)
+            # Harbor writes 0 for a count that it doesn't know.
+            known = {name: value for name, value in values.items() if value}
+            tokens = ModelUsage.from_measurements(TrialMeasurements.model_validate(known))
+            if tokens.total_tokens is None:
+                continue
+            usage.models.setdefault(model, ModelUsage()).add(tokens)
+            if tokens.input_tokens is None or tokens.output_tokens is None:
+                usage.complete = False
+    return usage
+
+
+def _agent_reports(data: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """What the agent reported for the whole trial or, when there is no such report, for each of its steps.
+
+    The steps are left out when the agent continued one session through all of them. Its report of a later step
+    can then repeat the calls of the earlier ones, and adding them up would count those calls twice.
+    """
+    whole_trial = data.get("agent_result")
+    if isinstance(whole_trial, Mapping):
+        return [whole_trial]
+    config, steps = data.get("config"), data.get("step_results")
+    agent = config.get("agent") if isinstance(config, Mapping) else None
+    if not isinstance(steps, list) or (isinstance(agent, Mapping) and agent.get("resume_trajectory")):
+        return []
+    reports = [step.get("agent_result") for step in steps if isinstance(step, Mapping)]
+    return [report for report in reports if isinstance(report, Mapping)]
 
 
 def _aggregate_step_measurements(step_results: Any, *, trial_id: str) -> dict[str, int | float]:

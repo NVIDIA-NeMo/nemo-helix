@@ -16,7 +16,9 @@ producing a block Fabric ignores.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping
+import time
+from collections.abc import Callable, Generator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
@@ -244,6 +246,17 @@ class TaskRun:
     result: ResultView | None = None
     error: Exception | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    #: Seconds the harness ran, or None when the task failed before it started.
+    runtime_sec: float | None = None
+
+    @contextmanager
+    def timed(self) -> Generator[None, None, None]:
+        """Time the harness run inside the block, also when it fails or runs out of time."""
+        started = time.monotonic()
+        try:
+            yield
+        finally:
+            self.runtime_sec = time.monotonic() - started
 
 
 def _optional_str(value: object) -> str | None:

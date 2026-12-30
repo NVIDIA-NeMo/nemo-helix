@@ -9,7 +9,7 @@ import logging
 import os
 import shutil
 import sys
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -24,7 +24,7 @@ pytest.importorskip("harbor", reason="Harbor tests require the optional harbor e
 from harbor_fixtures import ErrorAwareQualityMetric, write_harbor_trial_result
 from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
 from nhx_evals_sdk.agent_eval.metrics import AgentPhaseSuccessMetric
-from nhx_evals_sdk.agent_eval.results import AgentEvalSummary
+from nhx_evals_sdk.agent_eval.results import AgentEvalResult, AgentEvalSummary, RunMetadata
 from nhx_evals_sdk.agent_eval.runtimes.harbor.mcp_servers import HarborMcpServer
 from nhx_evals_sdk.agent_eval.runtimes.harbor.runtime import (
     HOST_ALIAS_JOB,
@@ -53,7 +53,8 @@ from nhx_evals_sdk.agent_eval.tasks import (
     ViewSignal,
     as_base_task,
 )
-from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, AgentEvalTrialStatus, TrialError
+from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, AgentEvalTrialStatus, RunnerInfo, TrialError
+from nhx_evals_sdk.agent_eval.usage import EVIDENCE_USAGE_BY_MODEL, RunUsage, UsageByModel, run_usage
 from nhx_evals_sdk.metrics.protocol import CandidateOutput, DatasetRow, MetricInput
 from nhx_evals_sdk.metrics.utils import metric_type_name
 from nhx_evals_sdk.values.common import SecretRef
@@ -3088,6 +3089,93 @@ def test_invalid_step_runtime_poisons_the_runtime_aggregate(tmp_path: Path, wind
         )
         == {}
     )
+
+
+def _harbor_usage(job_dir: Path, agent_results: Sequence[Mapping[str, Any]], *, attempts: int) -> RunUsage:
+    """Token usage of a one-task run whose agent reported these results, one for each trial."""
+    for index, agent_result in enumerate(agent_results):
+        write_harbor_trial_result(
+            job_dir / f"task__{index}", task_name="task", rewards={"reward": 1.0}, agent_result=agent_result
+        )
+    tasks = [AgentEvalTask(id="task", intent="x", inputs={"instruction": "p"})]
+    trials = build_trials_from_job_dir(job_dir, tasks)
+    usage = run_usage(
+        AgentEvalResult(
+            run_id="run",
+            tasks=tasks,
+            trials=trials,
+            scores=[],
+            summary=AgentEvalSummary.from_scores([], tasks=tasks, trials=trials),
+            metadata=RunMetadata(target=RunnerInfo(name="harbor", config={"n_attempts": attempts})),
+        )
+    )
+    assert usage is not None
+    return usage
+
+
+def test_a_harbor_run_counts_the_tokens_its_agents_reported(tmp_path: Path) -> None:
+    by_model = {
+        "model-a": {"n_input_tokens": 90, "n_cache_tokens": 60, "n_output_tokens": 9},
+        "model-b": {"n_input_tokens": 10, "n_output_tokens": 1},
+    }
+    split = {"n_input_tokens": 100, "n_cache_tokens": 60, "n_output_tokens": 10, "model_usage": by_model}
+
+    usage = _harbor_usage(tmp_path, [split, {"n_input_tokens": 50, "n_output_tokens": 5}], attempts=3)
+
+    # Harbor doesn't say how many calls there were.
+    assert {name: model.model_dump(exclude_none=True) for name, model in usage.models.items()} == {
+        "model-a": {"input_tokens": 90, "cached_input_tokens": 60, "output_tokens": 9, "total_tokens": 99},
+        "model-b": {"input_tokens": 10, "output_tokens": 1, "total_tokens": 11},
+    }
+    # The second trial has no split, so its tokens have no model.
+    assert usage.unattributed is not None
+    assert (usage.tokens.total_tokens, usage.unattributed.total_tokens) == (165, 55)
+    assert {(trial.source, trial.complete) for trial in usage.trials} == {("agent", True)}
+    # A third attempt was planned and left no trial.
+    assert (usage.missing_trials, usage.complete) == (1, False)
+
+
+@pytest.mark.parametrize(
+    ("totals", "total", "complete"),
+    [
+        pytest.param({}, 100, False, id="unknown"),
+        pytest.param({"n_input_tokens": 100, "n_output_tokens": 10}, 110, True, id="known-from-the-total"),
+    ],
+)
+def test_a_zero_in_the_tokens_by_model_is_a_count_harbor_does_not_know(
+    tmp_path: Path, totals: dict[str, int], total: int, complete: bool
+) -> None:
+    by_model = {"model-a": {"n_input_tokens": 100}, "never-counted": {}}
+
+    (trial,) = _harbor_usage(tmp_path, [{**totals, "model_usage": by_model}], attempts=1).trials
+
+    assert {name: model.model_dump(exclude_none=True) for name, model in trial.models.items()} == {
+        "model-a": {"input_tokens": 100, "total_tokens": 100}
+    }
+    assert (trial.tokens.total_tokens, trial.complete) == (total, complete)
+
+
+@pytest.mark.parametrize(
+    ("one_session", "expected"), [pytest.param(False, 22, id="separate"), pytest.param(True, None, id="one-session")]
+)
+def test_the_steps_of_a_trial_are_added_up_by_model_unless_they_share_a_session(
+    tmp_path: Path, one_session: bool, expected: int | None
+) -> None:
+    # An agent that continues its session can report the calls of the first step again after the second.
+    counts = {"n_input_tokens": 10, "n_output_tokens": 1}
+    step = {"agent_result": {**counts, "model_usage": {"model-a": counts}}}
+    data = {
+        "task_name": "task",
+        "trial_name": "task__1",
+        "config": {"agent": {"resume_trajectory": one_session}},
+        "agent_result": None,
+        "step_results": [step, step, {"agent_result": None}],
+    }
+
+    evidence = _trial_from_harbor_result(tmp_path, data, reward_key="reward").get_evidence(EVIDENCE_USAGE_BY_MODEL)
+
+    by_model = {} if evidence is None else UsageByModel.model_validate(evidence.data).models
+    assert {name: model.total_tokens for name, model in by_model.items()} == ({"model-a": expected} if expected else {})
 
 
 def _write_evidence_trial(job_dir: Path, trial_name: str = "task__A1b2") -> Path:

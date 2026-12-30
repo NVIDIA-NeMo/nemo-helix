@@ -374,6 +374,7 @@ below, install the trajectory-capture dependencies and set `capture_trajectory=T
 | `stdout` | `log` | harness stdout |
 | `relay_atif` / `relay_atof` | `atif` / `atof` | the raw Relay artifacts the trajectory is promoted from |
 | `relay_config` | `telemetry_config` | the Relay configuration used for the run |
+| `usage_by_model` | `usage` | the tokens of each model, added up from the model calls in the ATIF trajectory |
 
 ```python
 assert trial.evidence is not None
@@ -384,6 +385,9 @@ atif = trial.evidence.descriptors.get("trace:atif")
 workspace = trial.evidence.descriptors["workspace"]
 # workspace.ref is a directory — what the agent left behind, including any seeded files
 ```
+
+`result.persist()` adds up the tokens of all trials in
+[`usage.json`](/documentation/evaluate-models/agent-eval/reading-results#token-usage).
 
 The `workspace` tree is what lets a metric grade artifacts the agent produced on disk, and `trace`
 is what lets it grade the process. See

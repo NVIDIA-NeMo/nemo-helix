@@ -719,6 +719,7 @@ The bundle:
 agent-eval-results/
   report.html       # summary and every score; open in a browser
   summary.json      # the scores `runs results` shows
+  usage.json        # tokens the agents reported, by trial and model
   model_usage.json  # gateway usage and routing by task index at merge time
   frozen_tasks.json  # all planned tasks in submission order, even for partial results
   tasks.jsonl  trials.jsonl  scores.jsonl  metadata.json  run.json
@@ -787,6 +788,8 @@ The trial credential identifies both the Intake session and the platform Job att
 Only gateway model calls contribute tokens. A callback router's parent span can report a choice through the `x-model-router-selected-model` response header; its descendant calls carry the usage. Each decision's `models` uses the same served-model keys as the task totals and includes usage on the native call or linked callback descendants. `provider_model` is set when exactly one served model is observed. A callback with both judge and generation models keeps both in `models` and leaves `provider_model` absent. Missing trace links leave the decision's usage unknown. Parent decisions and nested decisions never add tokens to the task totals. Native Switchyard's provider-direct judge requests bypass gateway recording, so their tokens are unavailable.
 
 The merged bundle's `model_usage.json` maps each accepted task's zero-based index (as a string) to the report at merge time. Task endpoints read this saved snapshot once per request, using your permissions on the result record and bundle. They do not query Intake or rebuild usage, and later telemetry arrivals do not change the snapshot. The bundle Job needs access to the task files and permission to list Intake spans in the run's workspace. Delegation to a workspace Viewer provides the span permission; the JobRunner role alone doesn't.
+
+The bundle also has a [`usage.json`](/documentation/evaluate-models/agent-eval/reading-results#token-usage), which doesn't need trial recording. It holds what the agents reported, so it can differ from the calls that the gateway recorded. It also leaves out the attempts that Harbor retried.
 
 Recording is best effort, so even an observed snapshot can miss calls. Collection allows 10 seconds per task, with eight tasks at a time and a 60-second overall budget. Completed counts survive a timeout, and unfinished tasks carry `collection_error: "timeout"`. Each trial read checks up to 50 pages of 100 spans for each of calls and router outcomes. Snapshot API reads allow 10 seconds and at most 16 MiB. Missing or incomplete usage leaves the Harbor scores unchanged.
 
