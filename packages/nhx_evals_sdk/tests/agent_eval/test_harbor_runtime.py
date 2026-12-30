@@ -54,7 +54,7 @@ from nhx_evals_sdk.agent_eval.tasks import (
     as_base_task,
 )
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, AgentEvalTrialStatus, RunnerInfo, TrialError
-from nhx_evals_sdk.agent_eval.usage import EVIDENCE_USAGE_BY_MODEL, RunUsage, UsageByModel, run_usage
+from nhx_evals_sdk.agent_eval.usage import RunUsage, TrialUsage, run_usage
 from nhx_evals_sdk.metrics.protocol import CandidateOutput, DatasetRow, MetricInput
 from nhx_evals_sdk.metrics.utils import metric_type_name
 from nhx_evals_sdk.values.common import SecretRef
@@ -3097,8 +3097,12 @@ def _harbor_usage(job_dir: Path, agent_results: Sequence[Mapping[str, Any]], *, 
         write_harbor_trial_result(
             job_dir / f"task__{index}", task_name="task", rewards={"reward": 1.0}, agent_result=agent_result
         )
+    task = AgentEvalTask(id="task", intent="x", inputs={"instruction": "p"})
+    return _usage_of_trials(build_trials_from_job_dir(job_dir, [task]), attempts=attempts)
+
+
+def _usage_of_trials(trials: list[AgentEvalTrial], *, attempts: int = 1) -> RunUsage:
     tasks = [AgentEvalTask(id="task", intent="x", inputs={"instruction": "p"})]
-    trials = build_trials_from_job_dir(job_dir, tasks)
     usage = run_usage(
         AgentEvalResult(
             run_id="run",
@@ -3139,6 +3143,7 @@ def test_a_harbor_run_counts_the_tokens_its_agents_reported(tmp_path: Path) -> N
     ("totals", "total", "complete"),
     [
         pytest.param({}, 100, False, id="unknown"),
+        pytest.param({"n_input_tokens": 100, "n_output_tokens": 0}, 100, False, id="zero-in-the-total-too"),
         pytest.param({"n_input_tokens": 100, "n_output_tokens": 10}, 110, True, id="known-from-the-total"),
     ],
 )
@@ -3155,27 +3160,57 @@ def test_a_zero_in_the_tokens_by_model_is_a_count_harbor_does_not_know(
     assert (trial.tokens.total_tokens, trial.complete) == (total, complete)
 
 
-@pytest.mark.parametrize(
-    ("one_session", "expected"), [pytest.param(False, 22, id="separate"), pytest.param(True, None, id="one-session")]
-)
-def test_the_steps_of_a_trial_are_added_up_by_model_unless_they_share_a_session(
-    tmp_path: Path, one_session: bool, expected: int | None
-) -> None:
-    # An agent that continues its session can report the calls of the first step again after the second.
-    counts = {"n_input_tokens": 10, "n_output_tokens": 1}
-    step = {"agent_result": {**counts, "model_usage": {"model-a": counts}}}
+def _step_report(input_tokens: int, output_tokens: int) -> dict[str, Any]:
+    counts = {"n_input_tokens": input_tokens, "n_output_tokens": output_tokens}
+    return {**counts, "model_usage": {"model-a": counts}}
+
+
+def _usage_of_steps(tmp_path: Path, reports: Sequence[Mapping[str, Any] | None], *, one_session: bool) -> TrialUsage:
+    """Token usage of a trial whose agent reported these results, one for each step. None means that it didn't run."""
     data = {
         "task_name": "task",
         "trial_name": "task__1",
         "config": {"agent": {"resume_trajectory": one_session}},
         "agent_result": None,
-        "step_results": [step, step, {"agent_result": None}],
+        "step_results": [{"agent_result": report} for report in reports],
     }
+    (usage,) = _usage_of_trials([_trial_from_harbor_result(tmp_path, data, reward_key="reward")]).trials
+    return usage
 
-    evidence = _trial_from_harbor_result(tmp_path, data, reward_key="reward").get_evidence(EVIDENCE_USAGE_BY_MODEL)
 
-    by_model = {} if evidence is None else UsageByModel.model_validate(evidence.data).models
-    assert {name: model.total_tokens for name, model in by_model.items()} == ({"model-a": expected} if expected else {})
+@pytest.mark.parametrize(
+    ("one_session", "total", "complete"),
+    [pytest.param(False, 39, True, id="separate"), pytest.param(True, 28, False, id="one-session")],
+)
+def test_the_steps_of_a_trial_are_added_up_unless_they_share_a_session(
+    tmp_path: Path, one_session: bool, total: int, complete: bool
+) -> None:
+    # An agent that continues its session can report the calls of the first step again after the second.
+    reports = [_step_report(10, 1), _step_report(25, 3), None]
+
+    usage = _usage_of_steps(tmp_path, reports, one_session=one_session)
+
+    assert {name: model.total_tokens for name, model in usage.models.items()} == {"model-a": total}
+    assert (usage.tokens.total_tokens, usage.unattributed, usage.complete) == (total, None, complete)
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "total", "complete"),
+    [
+        pytest.param(_step_report(10, 1), {}, 11, False, id="no-counts"),
+        pytest.param({"n_input_tokens": 10, "n_output_tokens": 1}, {}, 11, False, id="no-counts-and-no-models"),
+        pytest.param(_step_report(10, 1), {"n_input_tokens": 25}, 36, False, id="no-output-count"),
+        pytest.param(
+            _step_report(10, 1), {"model_usage": _step_report(25, 3)["model_usage"]}, 39, True, id="only-by-model"
+        ),
+    ],
+)
+def test_a_step_without_a_count_leaves_the_trial_incomplete(
+    tmp_path: Path, first: dict[str, Any], second: dict[str, Any], total: int, complete: bool
+) -> None:
+    usage = _usage_of_steps(tmp_path, [first, second], one_session=False)
+
+    assert (usage.tokens.total_tokens, usage.complete) == (total, complete)
 
 
 def _write_evidence_trial(job_dir: Path, trial_name: str = "task__A1b2") -> Path:

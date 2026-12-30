@@ -1099,8 +1099,8 @@ def _atif_model_calls(trajectory: Any) -> Iterator[tuple[str, int, Mapping[str, 
         calls, metrics = step.get("llm_call_count"), step.get("metrics")
         if calls is None and isinstance(metrics, Mapping):
             calls = 1
-        # Relay sets the count to 0 on a step that ran a tool. A copied step repeats a call that is counted already.
-        if isinstance(calls, int) and calls > 0 and not step.get("is_copied_context"):
+        # Relay sets the count to 0 on a step that ran a tool.
+        if isinstance(calls, int) and calls > 0:
             model = step.get("model_name") or agent_model
             yield (
                 model if isinstance(model, str) and model else "unknown",

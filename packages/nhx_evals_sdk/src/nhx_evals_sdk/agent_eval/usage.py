@@ -15,6 +15,7 @@ from typing import Literal, Self
 
 from nhx_evals_sdk.agent_eval.results import AgentEvalResult
 from nhx_evals_sdk.agent_eval.trials import (
+    RESPONSE_MODEL_KEY,
     AgentEvalTrial,
     AgentEvalTrialStatus,
     FiniteNonNegativeFloat,
@@ -103,7 +104,11 @@ class UsageByModel(BaseModel):
 
     source: UsageSource = "model_calls"
     models: dict[str, ModelUsage] = Field(default_factory=dict, description="Usage by model name.")
-    complete: bool = Field(default=True, description="False when the runner knows that a call or a count is missing.")
+    complete: bool = Field(
+        default=True,
+        description="False when the runner knows that a call or a count is missing. With source 'agent', the total "
+        "in the agent's report doesn't have it either.",
+    )
     runtime_sec: FiniteNonNegativeFloat | None = Field(
         default=None, description="Seconds from the start of the first call to the end of the last."
     )
@@ -222,7 +227,9 @@ def _trial_usage(trial: AgentEvalTrial, target: RunnerInfo) -> TrialUsage:
     elif reported.total_tokens is not None:
         source = "agent"
         has_both_counts = reported.input_tokens is not None and reported.output_tokens is not None
-        complete = has_both_counts and not has_unknown_calls
+        # The agent's total makes up for a call that the runner missed, but not for a gap in its own report.
+        has_gap = by_model.source == "agent" and not by_model.complete
+        complete = has_both_counts and not has_unknown_calls and not has_gap
         tokens.add(more)
         unattributed = more
 
@@ -251,7 +258,8 @@ def _usage_by_model(trial: AgentEvalTrial, target: RunnerInfo) -> UsageByModel:
     usage.calls = 1
     usage.calls_missing_usage = int(usage.input_tokens is None or usage.output_tokens is None)
     response = trial.output.response if trial.output is not None else None
-    answered_by = response.get("model") if isinstance(response, Mapping) else None
+    # A failed trial keeps no reply, only the name of the model that sent it.
+    answered_by = response.get("model") if isinstance(response, Mapping) else trial.metadata.get(RESPONSE_MODEL_KEY)
     return UsageByModel(models={answered_by if isinstance(answered_by, str) and answered_by else target.name: usage})
 
 

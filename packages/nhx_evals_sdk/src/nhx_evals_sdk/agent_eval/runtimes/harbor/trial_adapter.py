@@ -201,7 +201,8 @@ def _trial_from_harbor_result(
     if primary_trace is not None:
         descriptors[EVIDENCE_TRACE] = primary_trace
     usage = _usage_by_model(data, trial_id=trial_id)
-    if usage.models:
+    # Without a split it's only needed to say that a total that looks whole isn't.
+    if usage.models or (measurements.total_tokens is not None and not usage.complete):
         descriptors[EVIDENCE_USAGE_BY_MODEL] = usage.as_evidence()
 
     return AgentEvalTrial(
@@ -791,6 +792,7 @@ def _trial_measurements(data: Mapping[str, Any]) -> TrialMeasurements:
 
     A top-level ``agent_result`` takes precedence. When it is absent, valid
     measurements from step-level agent results are aggregated exactly once.
+    :func:`_agent_reports` picks the results, and treats a shared session differently.
 
     Args:
         data: Parsed Harbor ``result.json`` payload.
@@ -799,11 +801,8 @@ def _trial_measurements(data: Mapping[str, Any]) -> TrialMeasurements:
         Validated measurements; malformed optional source values are omitted.
     """
     trial_id = str(data.get("trial_name") or data.get("task_name") or "unknown")
-    top_level = data.get("agent_result")
-    if isinstance(top_level, Mapping):
-        values, _ = _token_measurements(top_level, trial_id=trial_id)
-    else:
-        values = _aggregate_step_measurements(data.get("step_results"), trial_id=trial_id)
+    reports, _ = _agent_reports(data, trial_id=trial_id)
+    values = _aggregate_reports(reports, trial_id=trial_id)
 
     runtime = _harbor_runtime_sec(data, trial_id=trial_id)
     if runtime is not None:
@@ -819,51 +818,62 @@ def _usage_by_model(data: Mapping[str, Any], *, trial_id: str) -> UsageByModel:
         trial_id: Identifier of the trial, for log messages.
 
     Returns:
-        The usage of each model, or no models when Harbor has no split.
+        The usage of each model, or no models when Harbor has no split. It's complete when the agent's reports
+        cover the trial and each of them has an input and an output count, in its total or for all its models.
     """
+    reports, cover_trial = _agent_reports(data, trial_id=trial_id)
     usage = UsageByModel(source="agent")
-    for report in _agent_reports(data):
+    full_totals = full_splits = True
+    for report in reports:
         by_model = report.get("model_usage")
-        for model, counts in by_model.items() if isinstance(by_model, Mapping) else ():
-            values, _ = _token_measurements(counts, trial_id=trial_id)
-            # Harbor writes 0 for a count that it doesn't know.
-            known = {name: value for name, value in values.items() if value}
-            tokens = ModelUsage.from_measurements(TrialMeasurements.model_validate(known))
-            if tokens.total_tokens is None:
-                continue
+        counts = by_model.items() if isinstance(by_model, Mapping) else ()
+        split = {model: _known_tokens(tokens, trial_id=trial_id) for model, tokens in counts}
+        split = {model: tokens for model, tokens in split.items() if tokens.total_tokens is not None}
+        for model, tokens in split.items():
             usage.models.setdefault(model, ModelUsage()).add(tokens)
-            if tokens.input_tokens is None or tokens.output_tokens is None:
-                usage.complete = False
+        full_totals &= _has_both_counts(_known_tokens(report, trial_id=trial_id))
+        full_splits &= bool(split) and all(_has_both_counts(tokens) for tokens in split.values())
+    usage.complete = cover_trial and (full_totals or full_splits)
     return usage
 
 
-def _agent_reports(data: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-    """What the agent reported for the whole trial or, when there is no such report, for each of its steps.
+def _known_tokens(counts: Any, *, trial_id: str) -> ModelUsage:
+    """Read token counts, leaving out each 0. Harbor and its agents write 0 for a count that they don't know."""
+    values, _ = _token_measurements(counts, trial_id=trial_id)
+    known = {name: value for name, value in values.items() if value}
+    return ModelUsage.from_measurements(TrialMeasurements.model_validate(known))
 
-    The steps are left out when the agent continued one session through all of them. Its report of a later step
-    can then repeat the calls of the earlier ones, and adding them up would count those calls twice.
+
+def _has_both_counts(tokens: ModelUsage) -> bool:
+    return tokens.input_tokens is not None and tokens.output_tokens is not None
+
+
+def _agent_reports(data: Mapping[str, Any], *, trial_id: str) -> tuple[list[Mapping[str, Any]], bool]:
+    """The agent's reports that can be added up, and whether they cover the whole trial.
+
+    That is its report for the whole trial or, when there is none, its report of each step. When it continued one
+    session through the steps, a later report can repeat the calls of the earlier ones. Some agents do that and
+    some don't, so only the highest report is used then. It counts no call twice, but it may be too low.
     """
     whole_trial = data.get("agent_result")
     if isinstance(whole_trial, Mapping):
-        return [whole_trial]
+        return [whole_trial], True
     config, steps = data.get("config"), data.get("step_results")
+    results = (
+        [step.get("agent_result") for step in steps if isinstance(step, Mapping)] if isinstance(steps, list) else []
+    )
+    reports = [result for result in results if isinstance(result, Mapping)]
     agent = config.get("agent") if isinstance(config, Mapping) else None
-    if not isinstance(steps, list) or (isinstance(agent, Mapping) and agent.get("resume_trajectory")):
-        return []
-    reports = [step.get("agent_result") for step in steps if isinstance(step, Mapping)]
-    return [report for report in reports if isinstance(report, Mapping)]
+    if len(reports) < 2 or not isinstance(agent, Mapping) or not agent.get("resume_trajectory"):
+        return reports, True
+    return [max(reports, key=lambda report: _known_tokens(report, trial_id=trial_id).total_tokens or 0)], False
 
 
-def _aggregate_step_measurements(step_results: Any, *, trial_id: str) -> dict[str, int | float]:
-    if not isinstance(step_results, list):
-        return {}
-
+def _aggregate_reports(reports: Sequence[Mapping[str, Any]], *, trial_id: str) -> dict[str, int | float]:
     contributors: dict[str, list[int | float]] = {}
     invalid: set[str] = set()
-    for step in step_results:
-        if not isinstance(step, Mapping):
-            continue
-        captured, rejected = _token_measurements(step.get("agent_result"), trial_id=trial_id)
+    for report in reports:
+        captured, rejected = _token_measurements(report, trial_id=trial_id)
         invalid.update(rejected)
         for key, value in captured.items():
             contributors.setdefault(key, []).append(value)

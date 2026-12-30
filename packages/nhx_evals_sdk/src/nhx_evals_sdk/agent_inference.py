@@ -126,6 +126,8 @@ class _StreamCapture(BaseModel):
     # response keeps the original type instead of an unconditional ``str()`` cast.
     final_value: Any | None = None
     final_trajectory: Any | None = None
+    # The last usage in the stream. It usually comes in a frame of its own, after the answer.
+    final_usage: dict[str, Any] | None = None
     output_text: str | None = None
     status_code: int | None = None
     response_headers: dict[str, str] = Field(default_factory=dict)
@@ -447,6 +449,9 @@ async def _invoke_http_agent(
                         )
                         if trajectory is not None:
                             capture.final_trajectory = trajectory
+                    usage = frame.payload.get("usage") if isinstance(frame.payload, Mapping) else None
+                    if isinstance(usage, Mapping):
+                        capture.final_usage = dict(usage)
                     capture.error = capture.error or _stream_error(frame.payload)
         except Exception as exc:
             if capture.event_count == 0:
@@ -485,6 +490,8 @@ async def _invoke_http_agent(
     has_output = capture.final_value is not None and capture.final_value != ""
     status = AgentInvocationStatus.COMPLETED if has_output and capture.error is None else AgentInvocationStatus.PARTIAL
     response = _openai_response(capture.final_value)
+    if capture.final_usage is not None:
+        response["usage"] = capture.final_usage
     if capture.final_trajectory is not None:
         response["trajectory"] = capture.final_trajectory
     evidence = (

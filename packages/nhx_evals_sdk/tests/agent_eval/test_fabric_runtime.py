@@ -1267,7 +1267,6 @@ def _usage_by_model(path: Path | None) -> dict[str, dict[str, int]]:
 
 
 def test_model_calls_are_added_up_by_model_including_those_of_subagents(tmp_path: Path) -> None:
-    lead_call = {**_step(prompt_tokens=100, completion_tokens=10, cached_tokens=60), "llm_call_count": 1}
     path = _atif(
         tmp_path,
         {
@@ -1275,8 +1274,7 @@ def test_model_calls_are_added_up_by_model_including_those_of_subagents(tmp_path
             "agent": {"name": "lead", "model_name": "big"},
             "steps": [
                 {"source": "user", "message": "Ping?"},
-                lead_call,
-                {**lead_call, "is_copied_context": True},  # repeats a call that is counted already
+                {**_step(prompt_tokens=100, completion_tokens=10, cached_tokens=60), "llm_call_count": 1},
                 {**_step(prompt_tokens=7, completion_tokens=1), "model_name": "small"},  # another model answered
                 {"source": "agent", "message": "", "llm_call_count": 0},  # ran a tool
                 {"source": "agent", "message": "", "llm_call_count": 1},  # the call failed

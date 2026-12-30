@@ -270,11 +270,16 @@ Where the counts come from depends on what you evaluate:
 | Harbor | the split in the agent's result, when Harbor has one | the totals in the agent's result |
 | NeMo Fabric | the model calls in the ATIF trace, including those of subagents | the totals in the ATIF trace, which leave subagents out |
 | A model | one call for each task | none |
-| A deployed agent | none | the `usage` field of the agent's reply |
+| A deployed agent | none | the `usage` field of the agent's reply, or the last one in a streamed reply |
 | A Python function or your own runner | none | the counts it puts in each trial's `measurements` |
 
 A run without any of these, such as a deployed agent that sends no usage or a Fabric run without
 `capture_trajectory`, still writes the file, with `null` counts and `complete` set to `false`.
+
+Harbor and its agents write 0 for a count they don't know, so a Harbor trial whose input or output is 0 is
+marked incomplete. When a Harbor task has several steps, the file adds them up. If the agent continued one
+session through the steps, its later reports can repeat the earlier ones. Only the highest report counts
+then, and the trial is marked incomplete.
 
 Some tokens can't be counted, and the file can't show that they are missing:
 

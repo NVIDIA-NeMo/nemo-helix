@@ -69,6 +69,8 @@ class AgentOutput(BaseModel):
 # Type recorded when a producer reported a failure but named no usable type. This
 # fires only for hand-built or malformed payloads.
 UNKNOWN_ERROR_TYPE = "UnknownException"
+#: Metadata key of a failed trial for the model that its reply named. The reply itself isn't kept.
+RESPONSE_MODEL_KEY = "response_model"
 
 
 class TrialError(BaseModel):

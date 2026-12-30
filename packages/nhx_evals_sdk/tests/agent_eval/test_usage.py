@@ -431,7 +431,7 @@ async def _live_usage(
             for index in range(len(replies))
         ],
         target=target,
-        config=AgentEvalRunConfig(params=params(ignore_request_failure=True)),
+        config=AgentEvalRunConfig(params=params(ignore_request_failure=True, allow_reasoning_fallback=False)),
     )
     result.persist(work_dir, write_dashboard=False)
     text = (work_dir / "usage.json").read_text(encoding="utf-8")
@@ -442,20 +442,25 @@ async def _live_usage(
 @pytest.mark.asyncio
 async def test_a_plain_model_is_counted_as_one_call_for_each_task(tmp_path: Path) -> None:
     answered = {"usage": {"prompt_tokens": 10, "prompt_tokens_details": {"cached_tokens": 4}, "completion_tokens": 2}}
+    named = {**answered, "model": "served"}
+    # This reply has no answer, so its trial fails. The call still used tokens.
+    rejected = {**named, "choices": [{"message": {"content": None, "reasoning_content": ANSWER}}]}
     model = Model(name="asked", url="https://model.test/v1/chat/completions")
 
-    saved = await _live_usage(tmp_path, model, [{**answered, "model": "served"}, answered, None])
+    saved = await _live_usage(tmp_path, model, [named, answered, rejected, None])
 
     # A call is listed under the model that answered, or the one that was asked when the reply names none.
     counts = {"input_tokens": 10, "cached_input_tokens": 4, "cache_write_input_tokens": None, "output_tokens": 2}
+    twice = {"input_tokens": 20, "cached_input_tokens": 8, "cache_write_input_tokens": None, "output_tokens": 4}
     assert saved["models"] == {
-        "served": {**counts, "total_tokens": 12, "calls": 1, "calls_missing_usage": 0},
+        "served": {**twice, "total_tokens": 24, "calls": 2, "calls_missing_usage": 0},
         "asked": {**counts, "total_tokens": 12, "calls": 2, "calls_missing_usage": 1},
     }
-    assert (saved["tokens"]["total_tokens"], saved["unattributed"]) == (24, None)
+    assert (saved["tokens"]["total_tokens"], saved["unattributed"]) == (36, None)
     assert [(trial["status"], trial["source"], trial["complete"]) for trial in saved["trials"]] == [
         ("completed", "model_calls", True),
         ("completed", "model_calls", True),
+        ("failed", "model_calls", True),
         ("failed", "model_calls", False),
     ]
     assert (saved["complete"], saved["incomplete_trials"], saved["missing_trials"]) == (False, 1, 0)
