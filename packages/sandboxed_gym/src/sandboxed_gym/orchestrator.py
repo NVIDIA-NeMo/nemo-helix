@@ -710,7 +710,10 @@ class SandboxedGymSession:
             if not deadline.expired():
                 raise
             raise RolloutTransportError(
-                f"no reply within {limit_s:g}s: the host stopped answering", retryable=False, origin="proxy"
+                f"no reply within {limit_s:g}s: the host stopped answering",
+                # Safe to resend only under an async request id. It also makes the caller release the batch.
+                retryable=self._rollout_protocol == "async",
+                origin="proxy",
             ) from exc
 
     async def _attempt_chunk(self, label: str, chunk: list[dict[str, Any]], request_id: str) -> list[Any]:

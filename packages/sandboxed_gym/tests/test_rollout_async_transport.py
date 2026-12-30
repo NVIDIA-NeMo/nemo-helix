@@ -428,6 +428,49 @@ def test_a_release_the_host_never_finishes_answering_is_given_up(
     assert blocked and all(thread.daemon for thread in blocked)
 
 
+@pytest.mark.parametrize("route", ["/submit", "/results"])
+def test_a_rollout_given_up_at_the_deadline_releases_its_batch(
+    rollout_url: str, helper: _Helper, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    """The host never drops a batch by itself, and a reply that keeps trickling never fails on its own."""
+    monkeypatch.setattr(orchestrator, "_LOST_REPLY_GRACE_S", 0.2)
+    stop = threading.Event()
+    handle = runtime.Handler.do_POST
+
+    def do_post(handler: Any) -> None:
+        body = handler.rfile.read(int(handler.headers["Content-Length"]))
+        handler.rfile = io.BytesIO(body)
+        if not handler.path.endswith(route) or json.loads(body).get("ack"):
+            handle(handler)
+            return
+        # The host handles the request; only its answer never finishes.
+        wire, handler.wfile = handler.wfile, io.BytesIO()
+        handle(handler)
+        handler.wfile, handler.close_connection = wire, True
+        handler.send_response(200)
+        handler.send_header("Content-Length", "1000")
+        handler.end_headers()
+        while not stop.wait(0.05):
+            handler.wfile.write(b" ")
+
+    monkeypatch.setattr(runtime.Handler, "do_POST", do_post)
+    session = _session(
+        rollout_url,
+        rollout_chunk_size=1,
+        rollout_max_attempts=1,
+        rollout_admission_window_s=60,
+        rollout_timeout_s=0.5,
+    )
+    try:
+        rows = run_coro_sync(session.arun_rollouts([{"_ng_task_index": 0}]))
+        held = dict(runtime._ASYNC_ROLLOUTS._entries)
+    finally:
+        stop.set()
+    assert [row["_ng_failure_class"] for row in rows] == ["unconfirmed_collection"]
+    assert len(helper.batches) == 1
+    assert held == {}
+
+
 def test_more_chunks_in_flight_than_the_host_keeps_is_refused_up_front() -> None:
     with pytest.raises(ValueError, match="rollout_max_in_flight"):
         _session("http://host/rollouts/run", rollout_max_in_flight=runtime.DEFAULT_MAX_PENDING_ROLLOUTS + 1)
