@@ -68,21 +68,29 @@ def gym_executable() -> str:
     return resolved
 
 
-def installed_gym_revision(gym: str) -> str | None:
-    """The Git commit of the NeMo Gym behind the ``gym`` executable, or ``None`` when it can't be found.
+def installed_gym_revision(gym: str, env: Mapping[str, str]) -> str | None:
+    """The Git commit of the NeMo Gym that ``gym`` runs under ``env``, or ``None`` when it can't be told.
 
     Read from the package metadata beside the executable, because Gym lives in its own environment that this
     process can't import from. Only an install from Git records a commit: a PyPI release and an editable checkout
-    don't, and a wrapper script outside Gym's environment hides it. Never raises, so a run can report the
-    commit without depending on it.
+    don't, and a wrapper script outside Gym's environment hides it. ``None`` too when ``PYTHONPATH`` supplies
+    another ``nemo_gym``, which Python imports first, or when more than one install is found. Never raises, so a
+    run can report the commit without depending on it.
     """
     # Resolved because a tool installer puts a symlink to the environment's `gym` on PATH.
     environment = Path(gym).resolve().parent.parent
     site_packages = [str(path) for path in environment.glob("lib/python*/site-packages")]
+    # Python ignores an empty PYTHONPATH, but reads an empty entry in a longer one as the working directory.
+    pythonpath = env.get("PYTHONPATH")
+    import_path = pythonpath.split(os.pathsep) if pythonpath else []
     try:
-        for package in distributions(name="nemo-gym", path=site_packages):
-            vcs = json.loads(package.read_text("direct_url.json") or "{}").get("vcs_info", {})
-            return vcs.get("commit_id") if vcs.get("vcs") == "git" else None
+        if any(Path(entry, "nemo_gym").exists() for entry in import_path):
+            return None
+        packages = list(distributions(name="nemo-gym", path=site_packages))
+        if len(packages) != 1:
+            return None
+        vcs = json.loads(packages[0].read_text("direct_url.json") or "{}").get("vcs_info", {})
+        return vcs.get("commit_id") if vcs.get("vcs") == "git" else None
     except (OSError, ValueError, AttributeError):
         logger.warning("Could not read which NeMo Gym commit %s runs", gym, exc_info=True)
     return None
