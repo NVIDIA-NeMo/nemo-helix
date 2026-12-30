@@ -10,6 +10,7 @@ leave the frozen target untouched (Studio draws the same line: "Save as default"
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import typer
 from nemo_agent_hardener_plugin.cli._shared import (
@@ -21,6 +22,7 @@ from nemo_agent_hardener_plugin.cli._shared import (
     models_from_flags,
     parse_env_pairs,
     preflight_models,
+    read_toolchain_config,
     validated_defenders,
     validated_intensity,
 )
@@ -61,6 +63,17 @@ def build_app() -> typer.Typer:
             None,
             "--attack-intensity",
             help=f"Default attacker effort preset: {', '.join(ATTACK_INTENSITIES)}.",
+        ),
+        toolchain_config: Path | None = typer.Option(
+            None,
+            "--toolchain-config",
+            exists=True,
+            dir_okay=False,
+            help="Recon YAML (agent_purpose and tools) garak's ToolChain attacker plans its attack chains from. "
+            "Runs ToolChain beside AgentBreaker.",
+        ),
+        clear_toolchain_config: bool = typer.Option(
+            False, "--clear-toolchain-config", help="Drop the stored recon YAML, so only AgentBreaker runs."
         ),
         port: int | None = typer.Option(None, "--port", help="Default victim port."),
         egress: list[str] = typer.Option(
@@ -123,6 +136,13 @@ def build_app() -> typer.Typer:
             body["defenders"] = validated_defenders(list(defender))
         if attack_intensity is not None:
             body["attack_intensity"] = validated_intensity(attack_intensity)
+        if toolchain_config is not None and clear_toolchain_config:
+            typer.secho("Pass either --toolchain-config or --clear-toolchain-config, not both.", fg="red")
+            raise typer.Exit(code=1)
+        if toolchain_config is not None:
+            body["toolchain_config"] = read_toolchain_config(toolchain_config)
+        if clear_toolchain_config:
+            body["toolchain_config"] = ""
         if port is not None:
             body["port"] = port
         if egress:

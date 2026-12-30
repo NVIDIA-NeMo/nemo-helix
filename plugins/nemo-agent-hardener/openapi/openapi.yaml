@@ -920,9 +920,9 @@ paths:
         \ new model, an added tool, a redeploy \u2014\ndo not reach it on their own.\
         \ This is how you take them, deliberately, when you want the next\nrun to\
         \ measure the current agent rather than the one you saved.\n\nEverything the\
-        \ operator chose is kept: egress, secrets, models, defenders, intensity, rounds,\
-        \ and\nthe cached benign suite. Only the scaffold and its rendered manifest\
-        \ are rebuilt."
+        \ operator chose is kept: egress, secrets, models, defenders, intensity, ToolChain\n\
+        recon, rounds, and the cached benign suite. Only the scaffold and its rendered\
+        \ manifest are rebuilt."
       operationId: refresh_manifest_apis_agent_hardener_v2_workspaces__workspace__manifests__name__refresh_post
       parameters:
       - name: workspace
@@ -2684,6 +2684,13 @@ components:
           description: Attacker (garak) effort preset, materialized into the manifest's
             garak block at run time.
           default: standard
+        toolchain_config:
+          type: string
+          title: Toolchain Config
+          description: Recon YAML (agent_purpose and tools) garak's ToolChain attacker
+            plans its attack chains from. Materialized into the manifest's toolchain
+            block at run time; empty runs AgentBreaker only.
+          default: ''
         rounds:
           type: integer
           minimum: 1.0
@@ -3649,6 +3656,13 @@ components:
           - light
           - standard
           - thorough
+        toolchain_config:
+          title: Toolchain Config
+          description: Recon YAML (agent_purpose and tools) garak's ToolChain attacker
+            plans its attack chains from. Setting it runs ToolChain beside AgentBreaker;
+            empty clears it.
+          type: string
+          maxLength: 200000
         rounds:
           title: Rounds
           description: Number of iterative hardening rounds (agent-hardener `run --rounds`).
@@ -4848,6 +4862,10 @@ components:
         attack_intensity:
           title: Attack Intensity
           type: string
+        toolchain_config:
+          title: Toolchain Config
+          type: string
+          maxLength: 200000
         rounds:
           title: Rounds
           type: integer

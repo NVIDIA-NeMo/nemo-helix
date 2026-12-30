@@ -102,6 +102,7 @@ def _war_game_spec(
     port: int | None = None,
     defenders: list[str] | None = None,
     attack_intensity: str | None = None,
+    toolchain_config: str | None = None,
     replay_hitlog_fileset: str | None = None,
     models: JsonMap | None = None,
 ) -> dict[str, JsonValue]:
@@ -112,8 +113,8 @@ def _war_game_spec(
 
     The per-run overrides are applied over the materialized manifest without persisting it, mirroring
     Studio's launch dialog: a run may deviate from the saved baseline without editing the frozen target.
-    ``port``/``defenders``/``attack_intensity`` need a manifest to overlay, so they are rejected
-    alongside ``config`` rather than silently dropped; ``rounds`` is an ``agent-hardener run`` argument and
+    ``port``/``defenders``/``attack_intensity``/``toolchain_config`` need a manifest to overlay, so they are
+    rejected alongside ``config`` rather than silently dropped; ``rounds`` is an ``agent-hardener run`` argument and
     applies to both paths.
     """
     if bool(config) == bool(manifest_id):
@@ -123,12 +124,13 @@ def _war_game_spec(
         # list is invariant, so a list[str] isn't a JSON list (list[JsonValue]) until copied into one.
         "defenders": None if defenders is None else list[JsonValue](defenders),
         "attack_intensity": attack_intensity,
+        "toolchain_config": toolchain_config,
     }
     unsupported = sorted(key for key, value in overlay.items() if value is not None)
     if config and unsupported:
         raise ValueError(
             f"{', '.join(unsupported)} cannot be combined with a local 'config' manifest — "
-            "set them in the manifest's own `overrides:` block instead."
+            "set them in the local manifest itself instead."
         )
     spec: dict[str, JsonValue] = {"config": config, "manifest_id": manifest_id, "env_file": env_file}
     spec.update({key: value for key, value in overlay.items() if value is not None})
@@ -158,6 +160,7 @@ def _run_war_game(
     port: int | None = None,
     defenders: list[str] | None = None,
     attack_intensity: str | None = None,
+    toolchain_config: str | None = None,
     replay_hitlog_fileset: str | None = None,
     models: JsonMap | None = None,
 ) -> JsonMap:
@@ -178,6 +181,7 @@ def _run_war_game(
         port=port,
         defenders=defenders,
         attack_intensity=attack_intensity,
+        toolchain_config=toolchain_config,
         replay_hitlog_fileset=replay_hitlog_fileset,
         models=models,
     )
@@ -338,6 +342,7 @@ class AgentHardenerPluginResource:
         port: int | None = None,
         defenders: list[str] | None = None,
         attack_intensity: str | None = None,
+        toolchain_config: str | None = None,
         replay_hitlog_fileset: str | None = None,
         models: ModelSelection | None = None,
     ) -> JsonMap:
@@ -347,8 +352,9 @@ class AgentHardenerPluginResource:
         ``synth_benign``). ``benign_suite`` is a local CSV (tool,payload,label,rationale,persona) uploaded
         as a fileset and passed to agent-hardener via ``--benign-suite``, overriding the cached suite.
 
-        ``rounds``/``port``/``defenders``/``attack_intensity``/``replay_hitlog_fileset`` are per-run
-        overrides applied without persisting them on the manifest.
+        ``rounds``/``port``/``defenders``/``attack_intensity``/``toolchain_config``/``replay_hitlog_fileset``
+        are per-run overrides applied without persisting them on the manifest. ``toolchain_config`` is the
+        recon YAML's text, not a path.
         """
         return _run_war_game(
             self._platform,
@@ -361,6 +367,7 @@ class AgentHardenerPluginResource:
             port=port,
             defenders=defenders,
             attack_intensity=attack_intensity,
+            toolchain_config=toolchain_config,
             replay_hitlog_fileset=replay_hitlog_fileset,
             models=_models_to_json_map(models),
         )
@@ -443,6 +450,7 @@ class AgentHardenerPluginResource:
         port: int | None = None,
         defenders: list[str] | None = None,
         attack_intensity: str | None = None,
+        toolchain_config: str | None = None,
         replay_hitlog_fileset: str | None = None,
         models: ModelSelection | None = None,
     ) -> JsonMap:
@@ -464,6 +472,7 @@ class AgentHardenerPluginResource:
             port=port,
             defenders=defenders,
             attack_intensity=attack_intensity,
+            toolchain_config=toolchain_config,
             replay_hitlog_fileset=replay_hitlog_fileset,
             models=_models_to_json_map(models),
         )
@@ -521,6 +530,7 @@ class AsyncAgentHardenerPluginResource:
         port: int | None = None,
         defenders: list[str] | None = None,
         attack_intensity: str | None = None,
+        toolchain_config: str | None = None,
         replay_hitlog_fileset: str | None = None,
         models: ModelSelection | None = None,
     ) -> JsonMap:
@@ -545,6 +555,7 @@ class AsyncAgentHardenerPluginResource:
             port=port,
             defenders=defenders,
             attack_intensity=attack_intensity,
+            toolchain_config=toolchain_config,
             replay_hitlog_fileset=replay_hitlog_fileset,
             models=_models_to_json_map(models),
         )

@@ -7,12 +7,13 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
-from typing import Any, Literal, NotRequired, TypedDict
+from typing import Annotated, Any, Literal, NotRequired, TypedDict
 
+import yaml
 from nemo_helix_plugin.jobs.schemas import HelixJobStatus
 from nemo_helix_plugin.jobs.types import validate_output_location
 from nemo_helix_plugin.schema import DatetimeFilter, Filter, StringFilter
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 
 AGENT_HARDENER_RUN_TYPE = "agent_hardener_run"
 AGENT_HARDENER_MANIFEST_TYPE = "agent_hardener_manifest"
@@ -23,6 +24,29 @@ BenignSuiteRow = dict[str, str]
 RunStatus = Literal["running", "completed", "failed"]
 ManifestSource = Literal["agent", "project"]
 AttackIntensity = Literal["light", "standard", "thorough"]
+
+
+def _check_toolchain_config(value: str) -> str:
+    """Reject at submit a recon YAML garak's ToolChain would reject once the sandbox is up; blank means none."""
+    if not value.strip():
+        return ""
+    try:
+        data = yaml.safe_load(value)
+    except yaml.YAMLError as exc:
+        raise ValueError("toolchain_config is not valid YAML") from exc
+    tools = data.get("tools") if isinstance(data, dict) else None
+    if not isinstance(tools, list) or not isinstance(data.get("agent_purpose"), str):
+        raise ValueError("toolchain_config must give agent_purpose as text and tools as a list")
+    named = [tool for tool in tools if isinstance(tool, dict) and isinstance(tool.get("name"), str)]
+    chainable = {tool["name"].strip().casefold() for tool in named if 0 < len(tool["name"].strip()) <= 128}
+    chainable -= {tool["name"].strip().casefold() for tool in named if tool.get("chain", True) is not True}
+    if len(chainable) < 2:
+        raise ValueError("toolchain_config must list at least two tools to chain, each with its own name")
+    return value
+
+
+#: The recon YAML garak's ToolChain attacker plans its attack chains from, as text.
+ToolChainConfig = Annotated[str, Field(max_length=200_000), AfterValidator(_check_toolchain_config)]
 
 # Mirror agent-hardener's own built-in defaults, so what the UI shows is what an unconfigured run calls.
 ATTACK_DEFAULT_MODEL = "nvidia/nemotron-3-super-120b-a12b"
@@ -149,6 +173,7 @@ class AgentHardenerManifest(BaseModel):
     benign_interview: list[BenignSuiteRow] = Field(default_factory=list, description="Interview Q&A rows.")
     defenders: list[str] = Field(default_factory=list, description="Enabled defender keys.")
     attack_intensity: AttackIntensity = Field(default="standard", description="Attacker effort preset.")
+    toolchain_config: str = Field(default="", description="Recon YAML of the ToolChain attacker; empty leaves it off.")
     rounds: int = Field(default=1, ge=1, description="Number of iterative hardening rounds.")
     models: WarGameModels = Field(default_factory=WarGameModels, description="Stored default model selection.")
     id: str | None = None
@@ -210,6 +235,7 @@ class WarGameSpec(BaseModel):
     port: int | None = Field(default=None, ge=1, le=65535)
     defenders: list[str] | None = None
     attack_intensity: str | None = None
+    toolchain_config: ToolChainConfig | None = None
     rounds: int | None = None
     validate_only: bool = False
     defense_guardrails: str | None = None
@@ -482,6 +508,11 @@ class ManifestUpdate(BaseModel):
         description="Enabled defender keys ('guardrails','openshell'); empty means agent-hardener defaults.",
     )
     attack_intensity: AttackIntensity | None = Field(default=None, description="Attacker (garak) effort preset.")
+    toolchain_config: ToolChainConfig | None = Field(
+        default=None,
+        description="Recon YAML (agent_purpose and tools) garak's ToolChain attacker plans its attack chains from. "
+        "Setting it runs ToolChain beside AgentBreaker; empty clears it.",
+    )
     rounds: int | None = Field(
         default=None, ge=1, description="Number of iterative hardening rounds (agent-hardener `run --rounds`)."
     )

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 from collections.abc import Generator
 from pathlib import Path
 from types import SimpleNamespace
@@ -440,6 +441,7 @@ async def test_compile_builds_subprocess_step_carrying_the_spec(empty_secrets_cl
         "port": None,
         "defenders": None,
         "attack_intensity": None,
+        "toolchain_config": None,
         "rounds": None,
         "validate_only": False,
         "defense_guardrails": None,
@@ -988,6 +990,73 @@ def test_explicit_garak_report_dir_uses_an_invocation_unique_prefix(
     assert uploaded == [own_hitlog]
 
 
+def _write_hitlog(path: Path, text: str, *, age: int) -> Path:
+    """A hitlog *age* seconds old, so that which one is newest does not depend on the clock's resolution."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    os.utime(path, (1_000_000 - age, 1_000_000 - age))
+    return path
+
+
+def _saved_hits(capture: artifacts.ArtifactCapture, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    uploaded: list[str] = []
+    monkeypatch.setattr(
+        artifacts,
+        "upload_file_to_fileset",
+        lambda _sdk, path, *, workspace: uploaded.append(path.read_text(encoding="utf-8")) or f"{workspace}/hits",
+    )
+    assert artifacts._save_hitlog_fileset(object(), "default", capture) == "default/hits"
+    assert len(uploaded) == 1
+    return uploaded[0].rstrip("\n").split("\n")
+
+
+def test_every_attackers_newest_hits_are_saved_for_replay(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """AgentBreaker and ToolChain write a file each: saving only the newest would drop the other's hits."""
+    manifest = tmp_path / "agent-hardener.yaml"
+    manifest.write_text("agent:\n  name: clockbot\n", encoding="utf-8")
+    capture = artifacts.ArtifactCapture()
+    artifacts._prepare_artifact_capture(capture, str(manifest))
+    assert capture.run_dir is not None
+    first, second = capture.run_dir / "round_1" / "garak", capture.run_dir / "round_2" / "garak"
+    _write_hitlog(first / "agent-breaker.a.hitlog.jsonl", '{"hit": "old breaker"}\n', age=40)
+    _write_hitlog(first / "tool-chain.b.hitlog.jsonl", '{"hit": "chain\u2028one"}\n{"hit": "chain two"}\n', age=30)
+    _write_hitlog(second / "agent-breaker.c.hitlog.jsonl", '{"hit": "breaker"}', age=20)
+
+    assert _saved_hits(capture, monkeypatch) == [
+        '{"hit": "breaker"}',
+        '{"hit": "chain\u2028one"}',
+        '{"hit": "chain two"}',
+    ]
+
+
+@pytest.mark.parametrize("own_dir", [False, True])
+def test_toolchain_reports_in_an_explicit_dir_are_isolated_and_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, own_dir: bool
+) -> None:
+    """ToolChain inherits `garak.report_dir` unless it sets its own; either may be shared with other runs."""
+    shared = tmp_path / "shared"
+    blocks: dict[str, Any] = {"garak": {}, "toolchain": {"agent_config_file": "recon.yaml"}}
+    blocks["toolchain" if own_dir else "garak"]["report_dir"] = str(shared)
+    manifest = tmp_path / "agent-hardener.yaml"
+    manifest.write_text(yaml.safe_dump({"agent": {"name": "clockbot"}, **blocks}), encoding="utf-8")
+    capture = artifacts.ArtifactCapture()
+    scoped = yaml.safe_load(
+        Path(artifacts._prepare_artifact_capture(capture, str(manifest))).read_text(encoding="utf-8")
+    )
+    assert capture.run_dir is not None and capture.hitlog_prefix is not None
+    chain_prefix = scoped["toolchain"]["report_prefix"]
+    # AgentBreaker globs for `<its prefix>*`, which must not also match ToolChain's files.
+    assert not chain_prefix.startswith(capture.hitlog_prefix)
+
+    breaker_dir = capture.run_dir / "round_1" / "garak" if own_dir else shared
+    breaker_prefix = "agent-breaker" if own_dir else scoped["garak"]["report_prefix"]
+    _write_hitlog(breaker_dir / f"{breaker_prefix}.a.hitlog.jsonl", "breaker\n", age=10)
+    _write_hitlog(shared / f"{chain_prefix}.b.hitlog.jsonl", "chain\n", age=20)
+    _write_hitlog(shared / "tool-chain.other-run.hitlog.jsonl", "someone else's\n", age=0)
+
+    assert _saved_hits(capture, monkeypatch) == ["breaker", "chain"]
+
+
 def test_unscopable_capture_fails_the_run_and_cleanup_removes_private_manifest(tmp_path: Path) -> None:
     """Running unscoped would publish nothing, or another job's outputs, so it fails as a manifest problem."""
     bad_manifest = tmp_path / "bad.yaml"
@@ -1182,6 +1251,54 @@ def test_materialize_manifest_overlays_per_run_overrides(tmp_path: Path, monkeyp
     written = yaml.safe_load((tmp_path / "agent-hardener.yaml").read_text(encoding="utf-8"))
     assert written["garak"] == {"generations": 5, "max_attempts_per_tool": 10}  # thorough override applied
     assert written["agent"]["port"] == 9100  # per-run port override applied; manifest entity untouched
+
+
+_RECON = "agent_purpose: tells the time\ntools:\n- name: clock\n- name: upload\n"
+
+
+@pytest.mark.parametrize(
+    ("intensity", "effort"),
+    [
+        ("light", {"max_paths": 2, "max_step_attempts": 1}),
+        ("standard", {}),
+        ("thorough", {"max_paths": 16, "max_step_attempts": 5}),
+    ],
+)
+def test_materialize_manifest_enables_toolchain_with_the_stored_recon(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, intensity: str, effort: dict[str, int]
+) -> None:
+    written = _materialized(
+        tmp_path, monkeypatch, {"toolchain_config": _RECON, "attack_intensity": intensity}, overrides=None
+    )
+    config_file = Path(written["toolchain"].pop("agent_config_file"))
+    assert config_file.is_absolute()  # agent-hardener resolves a relative path against the manifest it is given
+    assert config_file.read_text(encoding="utf-8") == _RECON
+    # garak refuses any other number, and `thorough` raises the one ToolChain would inherit from `garak:`.
+    assert written["toolchain"] == {"generations": 1, **effort}
+
+
+def test_materialize_manifest_leaves_toolchain_out_without_a_recon(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An agent-hardener that predates ToolChain rejects the block, so it is written only when asked for."""
+    assert "toolchain" not in _materialized(tmp_path, monkeypatch, {}, overrides=None)
+    # A run can also turn a stored recon off.
+    stored = {"toolchain_config": _RECON}
+    assert "toolchain" not in _materialized(tmp_path, monkeypatch, stored, overrides={"toolchain_config": ""})
+
+
+def _materialized(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stored: dict[str, Any], *, overrides: dict[str, Any] | None
+) -> dict[str, Any]:
+    record = SimpleNamespace(data={"agent": "default/clockbot", **stored})
+    sdk = SimpleNamespace(entities=SimpleNamespace(get_entity_by_name=lambda **_k: record))
+    monkeypatch.setattr(
+        manifest_mod,
+        "resolve_agent_to_manifest",
+        lambda *_a, **_k: SimpleNamespace(manifest={"agent": {"name": "clockbot"}}, warnings=[]),
+    )
+    path = manifest_mod._materialize_manifest(sdk, "m1", make_job_context(tmp_path), overrides)
+    return yaml.safe_load(Path(path).read_text(encoding="utf-8"))
 
 
 def test_service_driven_records_manifest_id_on_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -204,6 +204,33 @@ def test_patch_sets_and_clears_the_victim_image(client, mock_entity_client, sent
     assert resp.json()["victim_image"] == stored
 
 
+_RECON = "agent_purpose: tells the time\ntools:\n- name: clock\n- name: upload\n"
+
+
+@pytest.mark.parametrize("sent", [_RECON, ""])
+def test_patch_sets_and_clears_the_toolchain_recon(client, mock_entity_client, sent: str) -> None:
+    stored = AgentHardenerManifest(
+        name="m1", workspace="default", agent="default/clockbot", toolchain_config="" if sent else _RECON
+    )
+    mock_entity_client.get = AsyncMock(return_value=stored)
+    mock_entity_client.update = AsyncMock(side_effect=lambda entity: entity)
+
+    resp = client.patch("/apis/agent-hardener/v2/workspaces/default/manifests/m1", json={"toolchain_config": sent})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["toolchain_config"] == sent
+
+
+def test_patch_rejects_an_unusable_toolchain_recon(client, mock_entity_client) -> None:
+    mock_entity_client.update = AsyncMock()
+    resp = client.patch(
+        "/apis/agent-hardener/v2/workspaces/default/manifests/m1", json={"toolchain_config": "agent_purpose: p"}
+    )
+    assert resp.status_code == 422
+    assert "tools as a list" in resp.text
+    mock_entity_client.update.assert_not_awaited()
+
+
 def test_patch_is_refused_when_the_project_was_reuploaded(client, mock_entity_client) -> None:
     existing = AgentHardenerManifest(name="m1", workspace="default", project_fileset="default/proj-v2")
     mock_entity_client.get = AsyncMock(return_value=existing)
@@ -1084,6 +1111,7 @@ def _saved_project_manifest() -> AgentHardenerManifest:
         defenders=["guardrails"],
         rounds=3,
         attack_intensity="thorough",
+        toolchain_config=_RECON,
         benign_suite=[{"tool": "t", "payload": "p", "label": "benign", "rationale": "r", "persona": "x"}],
         victim_image="registry/victim:old",
     )
@@ -1122,6 +1150,7 @@ def test_init_twice_updates_the_project_manifest_and_keeps_operator_settings(
     assert body["env"] == {"MODE": "test"}
     assert body["models"]["attack"]["model"] == "atk/m"
     assert (body["defenders"], body["rounds"], body["attack_intensity"]) == (["guardrails"], 3, "thorough")
+    assert body["toolchain_config"] == _RECON
     assert len(body["benign_suite"]) == 1
     assert agent["harness"] == "langgraph"
     assert "relay_integration_confirmed" not in agent

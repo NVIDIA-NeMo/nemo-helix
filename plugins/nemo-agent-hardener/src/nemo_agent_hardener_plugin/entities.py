@@ -179,6 +179,11 @@ class AgentHardenerManifest(NemoEntity, entity_type=AGENT_HARDENER_MANIFEST_TYPE
         default="standard",
         description="Attacker (garak) effort preset, materialized into the manifest's garak block at run time.",
     )
+    toolchain_config: str = Field(
+        default="",
+        description="Recon YAML (agent_purpose and tools) garak's ToolChain attacker plans its attack chains from. "
+        "Materialized into the manifest's toolchain block at run time; empty runs AgentBreaker only.",
+    )
     rounds: int = Field(
         default=1,
         ge=1,

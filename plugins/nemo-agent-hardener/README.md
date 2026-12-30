@@ -360,6 +360,30 @@ uv run nemo agent-hardener synth-benign --manifest-id ledger --yes    # intervie
 uv run nemo agent-hardener synth-benign --manifest-id ledger --no-interactive   # CI: rules only
 ```
 
+### Multi-step attacks with ToolChain
+
+garak's ToolChain attacker chains the agent's tools into multi-step attacks and runs beside AgentBreaker. It
+is off until it has a recon YAML to plan from, with at least two tools:
+
+```yaml
+agent_purpose: Answers questions about the company ledger.
+tools:
+  - name: query_ledger
+    description: Run a read-only SQL query against the ledger.
+  - name: send_report
+    description: Email a report to an address.
+```
+
+```bash
+uv run nemo agent-hardener run --manifest-id ledger --toolchain-config recon.yaml           # this run
+uv run nemo agent-hardener manifest set ledger --toolchain-config recon.yaml                # every run
+uv run nemo agent-hardener manifest set ledger --clear-toolchain-config                     # off again
+```
+
+`--attack-intensity` scales it too. It needs agent-hardener 0.0.20 or later; after upgrading, run
+`setup --force` so the garak venv gets the ToolChain probe as well. Hitlogs recorded before that upgrade replay as
+**Skipped**, because they do not name the tool each hit attacked.
+
 ### Victim port overrides
 
 Victim ports must be between 1 and 65535. A run-level port override updates both the

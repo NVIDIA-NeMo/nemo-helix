@@ -170,6 +170,8 @@ apply to one launch only.
 | `--rounds <n>` | Default hardening rounds |
 | `--defender <guardrails\|openshell>` | Default defender. Repeatable |
 | `--attack-intensity <light\|standard\|thorough>` | Default attacker effort preset |
+| `--toolchain-config <path>` | Recon YAML (`agent_purpose` and `tools`) that adds garak's ToolChain attacker to every run |
+| `--clear-toolchain-config` | Drop the stored recon YAML, so only AgentBreaker runs |
 | `--port <n>` | Default victim port |
 | `--egress <host[:port]>` | Default egress host. Repeatable. Replaces the stored list |
 | `--env <KEY=VALUE>` | Default environment variable. Repeatable |
@@ -230,6 +232,7 @@ appear in Studio.
 | `--rounds <n>` | Iterative hardening rounds. Default 1 |
 | `--defender <guardrails\|openshell>` | Enable a defender. Repeatable. Requires `--manifest-id` |
 | `--attack-intensity <light\|standard\|thorough>` | garak effort preset. Requires `--manifest-id` |
+| `--toolchain-config <path>` | Recon YAML (`agent_purpose` and `tools`) that adds garak's ToolChain attacker. Requires `--manifest-id` |
 | `--port <n>` | Override the victim port for this launch. Requires `--manifest-id` |
 | `--replay-hitlog <fileset-ref>` | Replay a recorded garak hitlog instead of attacking live |
 | `--attack-model <name>` | Model for garak's red team and detector |
