@@ -22,7 +22,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
-from urllib.parse import quote, quote_plus
+from urllib.parse import quote_plus
 
 from nhx_evals_sdk.agent_eval.runtimes.fabric.otlp_writer import otlp_endpoint_fields
 from nhx_evals_sdk.agent_eval.runtimes.fabric.skills import SkillProvenance
@@ -293,16 +293,20 @@ def _redact(text: str, secrets: Iterable[str]) -> str:
 
 
 def _any_form(char: str) -> str:
-    """A pattern for a character as it is, as a URL has it, or escaped as in JSON."""
+    """A pattern for a character as it is, as a URL has it, or escaped as in JSON or a Python repr."""
     # An environment variable can hold a byte that is not UTF-8, which Python reads as a surrogate escape.
+    raw = char.encode(errors="surrogateescape")
     forms = {
         char,
-        quote(char, safe="", errors="surrogateescape"),
         quote_plus(char, safe="", errors="surrogateescape"),  # a space as ``+``
-        "".join(f"%{byte:02x}" for byte in char.encode(errors="surrogateescape")),  # some clients write ``%2b``
-        json.dumps(char)[1:-1],  # a repr escapes a line break and a backslash the same way
+        json.dumps(char)[1:-1],
+        # A repr escapes an apostrophe only when the text also has a double quote, so add one and cut it off again.
+        repr(char + '"')[1:-2],
+        repr(raw + b'"')[2:-2],
     }
-    return f"(?:{'|'.join(map(re.escape, forms))})"
+    # A client may percent-encode any character, and write ``%2b`` or ``%2B``.
+    percent_encoded = "".join(f"%(?i:{byte:02x})" for byte in raw)
+    return f"(?:{'|'.join([*map(re.escape, forms), percent_encoded])})"
 
 
 def _shorten(text: str) -> str:
