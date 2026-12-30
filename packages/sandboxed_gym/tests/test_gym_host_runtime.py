@@ -2932,6 +2932,27 @@ def test_read_only_uv_dirs_move_under_work_for_every_package_format(tmp_path, mo
     assert unset == {}
 
 
+def test_a_host_ignores_venvs_another_gym_commit_left_in_the_work_mount(tmp_path, monkeypatch):
+    """The work mount outlives a host, and Gym runs a server from any finished venv it finds there."""
+    image_root = tmp_path / "opt-gym_venvs"
+    image_root.mkdir()
+    real_access = runtime.os.access
+    monkeypatch.setattr(
+        runtime, "access", lambda path, mode: False if str(path) == str(image_root) else real_access(path, mode)
+    )
+
+    def venv_root(commit: str) -> Path:
+        monkeypatch.setattr(runtime, "_IMAGE_GYM_REVISION", commit)
+        return runtime._writable_component_venv_root(str(image_root), str(tmp_path / "work"), {})
+
+    server_venv = Path("resources_servers", "custom", runtime.COMPONENT_VENV_DIRNAME)
+    (venv_root("a" * 40) / server_venv).mkdir(parents=True)
+
+    assert not (venv_root("b" * 40) / server_venv).exists()
+    # The same commit, as on a rerun, still finds its own.
+    assert (venv_root("a" * 40) / server_venv).is_dir()
+
+
 def _extras_only_wheels_package(tmp_path, monkeypatch):
     """A wheels-v1 package that adds wheels for the image's built-in servers and declares no component."""
     import yaml

@@ -18,6 +18,7 @@ import logging
 import math
 import os
 import re
+import shutil
 import signal
 import socket
 import sys
@@ -59,6 +60,7 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.process import (
     drain_pumps,
     gym_executable,
     gym_invocation_env,
+    installed_gym_revision,
     pending_servers,
     pump_stream,
 )
@@ -1837,6 +1839,69 @@ def test_gym_executable_reports_how_to_install_when_absent(monkeypatch: pytest.M
         gym_executable()
 
 
+def _gym_environment(root: Path, direct_url: str | None) -> Path:
+    """An environment with NeMo Gym installed, and ``direct_url`` as the installer's record of where it came from."""
+    gym = root / "bin" / "gym"
+    gym.parent.mkdir(parents=True)
+    gym.touch()
+    package = root / "lib" / "python3.13" / "site-packages" / "nemo_gym-0.7.1.dist-info"
+    package.mkdir(parents=True)
+    (package / "METADATA").write_text("Metadata-Version: 2.1\nName: nemo-gym\nVersion: 0.7.1\n")
+    if direct_url is not None:
+        (package / "direct_url.json").write_text(direct_url)
+    return gym
+
+
+def _git_install(revision: str) -> str:
+    url = "https://github.com/NVIDIA-NeMo/Gym.git"
+    return json.dumps({"url": url, "vcs_info": {"vcs": "git", "requested_revision": "v0.7.1", "commit_id": revision}})
+
+
+@pytest.mark.parametrize(
+    ("direct_url", "revision"),
+    [
+        (_git_install("a" * 40), "a" * 40),
+        (None, None),
+        (json.dumps({"url": "file:///src/Gym", "dir_info": {"editable": True}}), None),
+        ("not json", None),
+    ],
+    ids=["git", "pypi", "editable", "unreadable"],
+)
+def test_the_installed_gym_commit_is_read_from_the_executables_own_environment(
+    tmp_path: Path, direct_url: str | None, revision: str | None
+) -> None:
+    gym = _gym_environment(tmp_path / "tools" / "nemo-gym", direct_url)
+    # A tool installer puts a symlink on PATH, not the environment itself.
+    on_path = tmp_path / "bin" / "gym"
+    on_path.parent.mkdir()
+    on_path.symlink_to(gym)
+
+    assert installed_gym_revision(str(on_path), {}) == revision
+
+
+def test_a_gym_outside_any_environment_reports_no_commit(tmp_path: Path) -> None:
+    assert installed_gym_revision(str(tmp_path / "bin" / "gym"), {}) is None
+
+
+def test_no_commit_is_reported_when_pythonpath_supplies_another_gym(tmp_path: Path) -> None:
+    gym = str(_gym_environment(tmp_path / "env", _git_install("a" * 40)))
+    checkout, unrelated = tmp_path / "Gym", tmp_path / "unrelated"
+    (checkout / "nemo_gym").mkdir(parents=True)
+    unrelated.mkdir()
+
+    assert installed_gym_revision(gym, {"PYTHONPATH": os.pathsep.join([str(unrelated), str(checkout)])}) is None
+    # The Gym tasks image sets an empty PYTHONPATH.
+    for harmless in ("", str(unrelated)):
+        assert installed_gym_revision(gym, {"PYTHONPATH": harmless}) == "a" * 40
+
+
+def test_no_commit_is_reported_when_two_pythons_in_the_environment_have_gym(tmp_path: Path) -> None:
+    gym = _gym_environment(tmp_path, _git_install("a" * 40))
+    shutil.copytree(tmp_path / "lib" / "python3.13", tmp_path / "lib" / "python3.14")
+
+    assert installed_gym_revision(str(gym), {}) is None
+
+
 #: Verbatim from a real `legal_agent_bench` startup timeout. Gym polls
 #: repeatedly, so the *last* line is the live one — earlier lines name servers that have since come
 #: up, and reporting those would send the reader after servers that are fine.
@@ -3276,6 +3341,26 @@ def test_value_only_resolver_is_refused_at_construction() -> None:
 def test_runner_info_records_secret_references_without_values() -> None:
     runner = GymAgentTaskRunner(config=_config(env_secrets={"GYM_MODEL_KEY": SecretRef("ws/key")}))
     assert runner.runner_info().config["env_secrets"] == {"GYM_MODEL_KEY": "ws/key"}
+
+
+def test_runner_info_names_the_gym_commit_of_the_latest_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from nhx_evals_sdk.agent_eval.runtimes.gym import runtime as gym_runtime
+
+    runner = GymAgentTaskRunner(config=_config())
+    assert "gym_revision" not in runner.runner_info().config
+
+    async def stop(gym, selection, subprocess_env, work_dir):
+        raise RuntimeError("stop before start")
+
+    monkeypatch.setattr(runner, "_validate_config", stop)
+    tasks = discover_gym_tasks(EXAMPLE)[:1]
+    # The second Gym comes from PyPI and has no commit, so the first one's must not stay on the runner.
+    for name, direct_url, expected in (("git", _git_install("a" * 40), "a" * 40), ("pypi", None, None)):
+        gym = _gym_environment(tmp_path / name, direct_url)
+        monkeypatch.setattr(gym_runtime, "gym_executable", lambda gym=gym: str(gym))
+        with pytest.raises(RuntimeError, match="stop before start"):
+            asyncio.run(runner.run_tasks(tasks))
+        assert runner.runner_info().config.get("gym_revision") == expected
 
 
 def test_a_secret_that_does_not_resolve_stops_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
