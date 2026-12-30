@@ -53,6 +53,7 @@ from sandboxed_gym.environment_package import (
     CUSTOM_ENVIRONMENT_SERVER_SUBDIR,
     CUSTOM_RESOURCES_SERVER_SUBDIR,
     ENVIRONMENT_MANIFEST_FILENAME,
+    OPERATOR_MODEL_SUBDIR,
     SERVER_INSTALL_MARKERS,
     SERVER_LOCKS_MARKER,
     SERVER_WHEELS_SUBDIR,
@@ -1220,7 +1221,12 @@ def _compose_gym_config_with_environment_package(
     if not isinstance(selection, dict):
         raise RuntimeError("A mounted environment package requires Gym component selection metadata")
 
-    required_string_fields = ["agent_instance", "model_config"]
+    required_string_fields = ["agent_instance"]
+    if gym_config.get("_nhx_model_free") is True:
+        if "model_config" in selection:
+            raise RuntimeError("A model-free Gym environment cannot select model_config")
+    else:
+        required_string_fields.append("model_config")
     # A self-scoring agent has neither field. If a server is selected, its instance and
     # fallback path must travel together, just as they did before selection became optional.
     if "resources_server_instance" in selection or "resources_server_config" in selection:
@@ -1256,8 +1262,9 @@ def _compose_gym_config_with_environment_package(
             )
         config_paths.append(agent_config)
 
-    # Custom models are not allowed. Always load the image's model YAML.
-    config_paths.append(str(selection["model_config"]))
+    # When selected, the model YAML always comes from the image.
+    if "model_config" in selection:
+        config_paths.append(str(selection["model_config"]))
     resources_server_instance = selection.get("resources_server_instance")
 
     # Resources servers use the same package-first fallback rule as agents.
@@ -1269,6 +1276,21 @@ def _compose_gym_config_with_environment_package(
     gym_config["config_paths"] = list(dict.fromkeys(config_paths))
 
     return gym_config
+
+
+def _require_no_model_server(resolved_config: collections.abc.Mapping[str, Any]) -> None:
+    """Refuse a model-free run whose resolved Gym config still defines a model server.
+
+    Gym follows ``config_paths`` inside the selected YAML, so an agent can pull in a built-in model
+    config that neither the submission nor the package inspection sees.
+    """
+    models = sorted(
+        str(name)
+        for name, server in resolved_config.items()
+        if isinstance(server, collections.abc.Mapping) and OPERATOR_MODEL_SUBDIR in server
+    )
+    if models:
+        raise RuntimeError(f"model_type='none' conflicts with the model servers this Gym config starts: {models}")
 
 
 def bootstrap_gym_host() -> tuple[Any, Any, Any]:
@@ -1318,7 +1340,9 @@ def bootstrap_gym_host() -> tuple[Any, Any, Any]:
         os.environ.get("NHX_WORK_PATH", "/job/work"),
     )
 
-    _preflight_policy_credential(global_config)
+    model_free = global_config.pop("_nhx_model_free", False) is True
+    if not model_free:
+        _preflight_policy_credential(global_config)
 
     # Before the first Gym import, so a nemo_gym that shadows the startup installation never runs.
     _require_gym_import_matches_startup(
@@ -1337,6 +1361,9 @@ def bootstrap_gym_host() -> tuple[Any, Any, Any]:
         skip_load_from_cli=True,
         skip_load_from_dotenv=True,
     )
+    if model_free:
+        # Gym caches the config it resolves here, and RunHelper starts from that same config.
+        _require_no_model_server(get_global_config_dict(parser_config))
     if overrides := os.environ.get(HOST_OVERRIDES_ENV_KEY):
         # Gym generates the Ray pin during parsing and caches the result for RunHelper.
         # Its explicit uv --overrides replaces UV_OVERRIDE, so include the image pins there too.

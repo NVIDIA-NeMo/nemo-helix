@@ -124,8 +124,10 @@ def gym_global_config(target: GymRunnerTarget) -> dict[str, Any]:
     command line accepts. Here the config *is* a dict, so the nested form is passed through as-is --
     fewer conversions, and no quoting grammar to get wrong.
     """
-    model_config = _asset_config_path("responses_api_models", target.model_type)
-    config_paths = [model_config]
+    model_config = (
+        None if target.model_type == "none" else _asset_config_path("responses_api_models", target.model_type)
+    )
+    config_paths = [model_config] if model_config else []
     resource_selection = {}
     if target.resources_server is not None:
         resources_server_config = _asset_config_path("resources_servers", target.resources_server)
@@ -156,6 +158,8 @@ def gym_global_config(target: GymRunnerTarget) -> dict[str, Any]:
 
     # Merged last so an explicit override wins over the derived binding, matching the CLI ordering.
     config = deep_merge(config, target.hydra_params)
+    if model_config is None:
+        config["_nhx_model_free"] = True
 
     if has_staged_environment(target):
         # Gym does not read this key. The host uses it to rebuild config_paths.
@@ -163,7 +167,7 @@ def gym_global_config(target: GymRunnerTarget) -> dict[str, Any]:
             "agent_instance": target.agent_ref_name or target.agent,
             "agent_config": target.agent_config,
             **resource_selection,
-            "model_config": model_config,
+            **({"model_config": model_config} if model_config is not None else {}),
         }
     return config
 
@@ -199,11 +203,15 @@ def require_sandbox_available(config: EvaluatorConfig, target: GymRunnerTarget |
             "`sandbox_host_provider: sandbox-backend` needs a nemo-sandboxed-gym release that includes that "
             "provider, and the installed one doesn't; upgrade nemo-sandboxed-gym"
         )
-    _require_model_route(config, _job_egress_allow(config, target))
+    _require_model_route(config, target, _job_egress_allow(config, target))
 
 
-def _require_model_route(config: EvaluatorConfig, egress_allow: tuple[str, ...]) -> None:
+def _require_model_route(
+    config: EvaluatorConfig, target: GymRunnerTarget | None, egress_allow: tuple[str, ...]
+) -> None:
     """Raise if a host limited to ``egress_allow`` and the policy URLs could not reach any model."""
+    if target is not None and target.model_type == "none":
+        return
     if _uses_platform_egress(config):
         # The sandbox service's own network rules decide what the host reaches, and the allowlist isn't applied,
         # so requiring one would only demand a setting with no effect.
@@ -382,7 +390,7 @@ def resolve_sandbox_plan(
             if not set(limits.egress_allow).issubset(egress_allow):
                 raise SandboxUnavailableError("Profile egress_allow cannot widen deployment egress")
             egress_allow = limits.egress_allow
-            _require_model_route(config, egress_allow)
+            _require_model_route(config, target, egress_allow)
         if (
             config.sandbox_episode_backend == OPENSANDBOX_PROVIDER
             and config.sandbox_host_provider != OPENSANDBOX_PROVIDER
@@ -421,8 +429,8 @@ def resolve_sandbox_plan(
         workspace_sub_path=config.sandbox_workspace_sub_path,
         resources=resources,
         host_provider_options=host_provider_options,
-        egress_allow=egress_allow,
-        policy_base_urls=tuple(config.sandbox_policy_base_urls),
+        egress_allow=() if target.model_type == "none" else egress_allow,
+        policy_base_urls=() if target.model_type == "none" else tuple(config.sandbox_policy_base_urls),
         episode_backend=config.sandbox_episode_backend,
         allow_insecure_memory_backend=config.sandbox_allow_insecure_memory_backend,
         approved_images=tuple(config.sandbox_approved_images),
@@ -717,6 +725,9 @@ def serve_config(
             broker_limits["backend_options"] = {
                 "connection": {"protocol": host_provider_options["connection"]["protocol"], "use_server_proxy": True}
             }
+    # By default a sandbox may reach the worker's resolvers, which in a cluster means cluster DNS. A model-free
+    # run has no name to look up, not even the broker's: Evals never sets a broker name, so it publishes an IP.
+    resolvers = {"resolver_addresses": ()} if target.model_type == "none" else {}
     return {
         "job_id": sandbox_id,
         "host_provider": plan.host_provider,
@@ -742,7 +753,7 @@ def serve_config(
             "bootstrap_timeout_s": target.startup_timeout_s,
             "rollout_timeout_s": chunk_deadline_s,
             "host_provider_options": host_provider_options,
-            "network_policy": {"egress_allow": _egress_rules(plan)},
+            "network_policy": {"egress_allow": _egress_rules(plan), **resolvers},
             "container_storage_bytes": plan.container_storage_bytes,
             "container_storage_discard": plan.container_storage_discard,
             "rollout_protocol": plan.rollout_protocol,
@@ -750,6 +761,7 @@ def serve_config(
         "episode_broker": {
             "job_id": sandbox_id,
             **broker_limits,
+            **resolvers,
             "backend": plan.episode_backend,
             "allow_insecure_memory_backend": plan.allow_insecure_memory_backend,
             "approved_images": plan.approved_images,

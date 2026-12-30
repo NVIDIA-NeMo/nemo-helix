@@ -14,6 +14,7 @@ import asyncio
 import json
 import threading
 from collections.abc import Callable
+from ipaddress import ip_address, ip_network
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -2169,6 +2170,9 @@ def test_bounded_profile_cannot_narrow_away_the_only_model_route():
     )
     with pytest.raises(SandboxUnavailableError, match="no route to a model"):
         resolve_sandbox_plan(capable_config(**options), target(), profile="long", sandbox_server_protocol="http")
+    # A model-free run needs no model route.
+    model_free = target(model_type="none")
+    assert resolve_sandbox_plan(capable_config(**options), model_free, profile="long", sandbox_server_protocol="http")
 
     platform_egress = capable_config(
         **options,
@@ -2296,6 +2300,85 @@ def test_a_collection_that_can_outlast_its_host_is_refused(bounded: bool) -> Non
         resolve(collection_timeout_s=9000, startup_timeout_s=601)
     with pytest.raises(SandboxUnavailableError, match="host_ttl_s=9600"):
         resolve(collection_timeout_s=9601, startup_timeout_s=1)
+
+
+@pytest.mark.parametrize(
+    "selection", [{}, {"model_type": "none"}, {"model_type": "openai_model"}, {"model_type": "inference_provider"}]
+)
+def test_model_type_survives_storage_and_public_response(selection):
+    job = target(**selection)
+    saved = job.model_dump(mode="json", exclude_none=True)
+    expected = selection.get("model_type", "inference_provider")
+    assert saved["model_type"] == expected
+    assert GymRunnerTarget.model_validate(saved).model_type == expected
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"model_type": None},
+        {"model_type": ""},
+        {"model_type": "   "},
+        {"model_type": "none", "hydra_params": {"policy_base_url": "https://example.test"}},
+        {"model_type": "none", "hydra_params": {"server": {"responses_api_models": {"openai_model": {}}}}},
+        {"model_type": "none", "env_secrets": {"OPENAI_API_KEY": "ws/key"}},
+    ],
+)
+def test_invalid_model_type_or_conflicting_model_settings(fields):
+    with pytest.raises(ValueError):
+        target(**fields)
+
+
+def test_model_free_fileset_has_no_model_or_deployment_egress():
+    job = target(model_type="none", environment=FilesetRef(root="ws/golden"), bind_resources_server=False)
+    for config in (
+        capable_config(sandbox_policy_base_urls=()),
+        capable_config(sandbox_egress_allow=("registry.example.org:443",)),
+    ):
+        plan = resolve_sandbox_plan(config, job)
+        assert plan is not None
+        assert plan.policy_base_urls == plan.egress_allow == ()
+        payload = serve_config(job, plan, job_id="golden", sandbox_id="golden")
+        gym = payload["gym_global_config"]
+        assert gym["_nhx_model_free"] is True
+        assert payload["episode_broker"]["resolver_addresses"] == ()
+        assert (
+            "resolver_addresses"
+            not in serve_config(target(), capable_plan(), job_id="live", sandbox_id="live")["episode_broker"]
+        )
+        assert all("responses_api_models" not in path for path in gym["config_paths"])
+        assert "model_config" not in gym["_nhx_environment_component_selection"]
+    with pytest.raises(SandboxUnavailableError, match="no route"):
+        resolve_sandbox_plan(capable_config(sandbox_policy_base_urls=()), target())
+    with pytest.raises(SandboxUnavailableError, match="sandbox-capable"):
+        resolve_sandbox_plan(capable_config(sandbox_cluster_capable=False), job)
+
+
+def test_model_free_host_reaches_its_broker_but_not_cluster_dns(monkeypatch):
+    from sandboxed_gym import SandboxedGymServeConfig
+    from sandboxed_gym.config import BrokerEndpoint
+    from sandboxed_gym.egress import build_egress_policy
+    from sandboxed_gym.orchestrator import build_gym_host_spec
+
+    monkeypatch.setattr("sandboxed_gym.egress.local_resolver_addresses", lambda: ("10.96.0.10",))
+    # Evals never sets an advertised name, so the broker publishes an address that needs no lookup.
+    broker = BrokerEndpoint(url="http://10.244.1.7:20001", host="10.244.1.7", port=20001, token="t")
+
+    def host_reaches(job, address):
+        plan = resolve_sandbox_plan(capable_config(), job)
+        assert plan is not None
+        payload = serve_config(job, plan, job_id="job-7", sandbox_id="job-7")
+        spec = build_gym_host_spec(SandboxedGymServeConfig.model_validate(payload), broker)
+        rules = build_egress_policy(spec.egress_allowlist).rules
+        denied = [ip_network(rule.target) for rule in rules if rule.action == "deny"]
+        allowed = any(rule.target == address for rule in rules if rule.action == "allow")
+        assert allowed is not any(ip_address(address) in network for network in denied)
+        return allowed
+
+    assert host_reaches(target(model_type="none"), "10.244.1.7")
+    assert not host_reaches(target(model_type="none"), "10.96.0.10")
+    # A run with a model still resolves the model's name.
+    assert host_reaches(target(), "10.96.0.10")
 
 
 def test_named_codex_keeps_policy_and_literal_metadata_keys():

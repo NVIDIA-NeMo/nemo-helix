@@ -25,6 +25,7 @@ from nhx_evals_sdk.agent_eval.progress import tell
 from nhx_evals_sdk.agent_eval.runtimes.gym.config import (
     GymRuntimeConfig,
     model_call_capture_dir,
+    resolve_args,
     selection_args,
 )
 from nhx_evals_sdk.agent_eval.runtimes.gym.dataset import materialize_dataset, source_datasets
@@ -71,6 +72,8 @@ logger = logging.getLogger(__name__)
 OUTPUT_DIR_ENV = "NHX_GYM_OUTPUT_DIR"
 """Names the directory, under the run's work dir, where Gym servers write outputs to keep with the run."""
 OUTPUT_SUBDIR = "outputs"
+_MODEL_SERVER = re.compile(r"^  responses_api_models:", re.MULTILINE)
+"""A model server in resolved Gym YAML. A server's type sits directly under its top-level instance name."""
 
 
 class GymAgentTaskRunner:
@@ -252,14 +255,50 @@ class GymAgentTaskRunner:
         timeout up to ``startup_timeout_s`` (600s by default) whose message says nothing about the
         actual problem.
         """
+        returncode, report = await self._run_preflight(
+            [gym, "env", "validate", *selection], subprocess_env, stderr=asyncio.subprocess.STDOUT
+        )
+        (work_dir / "gym_validate.log").write_text(report, encoding="utf-8")
+        if returncode != 0:
+            raise RuntimeError(
+                f"Gym rejected the composed config for {self._config.selection_label} "
+                f"before any server started. `gym env validate` said:\n\n{report}"
+            )
+        logger.debug("gym env validate: %s", report)
+
+    async def _require_no_model_server(self, gym: str, subprocess_env: Mapping[str, str], work_dir: Path) -> None:
+        """Refuse a model-free run whose resolved config still defines a model server.
+
+        Gym follows ``config_paths`` inside the selected YAML, so an agent can pull in a built-in model
+        config. ``gym env validate`` accepts that even when the model's settings are missing, because it
+        fills in stand-ins for them. ``gym env resolve`` prints what ``gym env start`` would run.
+        """
+        # Gym's warnings go to stderr and would mix with the YAML. Its config errors go to stdout.
+        returncode, resolved = await self._run_preflight(
+            [gym, "env", "resolve", *resolve_args(self._config, work_dir)],
+            subprocess_env,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        if returncode != 0:
+            raise RuntimeError(
+                f"Gym could not resolve {self._config.selection_label} without a model (model_type='none'). "
+                f"`gym env resolve` said:\n\n{resolved}"
+            )
+        if _MODEL_SERVER.search(resolved):
+            raise RuntimeError(
+                f"model_type='none' conflicts with {self._config.selection_label}, which starts a model server. "
+                "Remove the model config its YAML includes, or select a model_type."
+            )
+
+    async def _run_preflight(
+        self, command: Sequence[str], subprocess_env: Mapping[str, str], *, stderr: int
+    ) -> tuple[int | None, str]:
+        """Run a ``gym env`` command that starts nothing, and return its exit code and stdout."""
         proc = await asyncio.create_subprocess_exec(
-            gym,
-            "env",
-            "validate",
-            *selection,
+            *command,
             env=dict(subprocess_env),
             stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
+            stderr=stderr,
             # Its own process group, like the other two Gym invocations. `terminate` signals the
             # group via `killpg`, so without this a validate timeout would signal *our* group — the
             # SDK process included.
@@ -270,17 +309,10 @@ class GymAgentTaskRunner:
         except TimeoutError:
             await terminate(proc, grace_s=self._config.shutdown_grace_s)
             raise RuntimeError(
-                f"`gym env validate` did not finish within {VALIDATE_TIMEOUT_S}s for {self._config.selection_label}"
+                f"`{' '.join(['gym', *command[1:3]])}` did not finish within {VALIDATE_TIMEOUT_S}s "
+                f"for {self._config.selection_label}"
             ) from None
-
-        report = stdout.decode("utf-8", errors="replace").strip()
-        (work_dir / "gym_validate.log").write_text(report, encoding="utf-8")
-        if proc.returncode != 0:
-            raise RuntimeError(
-                f"Gym rejected the composed config for {self._config.selection_label} "
-                f"before any server started. `gym env validate` said:\n\n{report}"
-            )
-        logger.debug("gym env validate: %s", report)
+        return proc.returncode, stdout.decode("utf-8", errors="replace").strip()
 
     async def _run_two_step(
         self, input_path: Path, output_path: Path, work_dir: Path, resolved_env: Mapping[str, str]
@@ -310,6 +342,8 @@ class GymAgentTaskRunner:
         selection = selection_args(cfg, work_dir)
 
         await self._validate_config(gym, selection, subprocess_env, work_dir)
+        if cfg.model_type == "none":
+            await self._require_no_model_server(gym, subprocess_env, work_dir)
 
         # Remove the previous run's log so readiness cannot cache a stale head port.
         env_log.unlink(missing_ok=True)
