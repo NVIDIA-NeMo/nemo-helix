@@ -3,18 +3,13 @@
 
 import {
   filesDeleteFile,
-  getFilesDownloadFileQueryKey,
   getFilesListFilesetFilesQueryKey,
 } from '@nemo/sdk/generated/platform/files';
-import type { ListFilesetFilesResponse } from '@nemo/sdk/generated/platform/schema';
-import { getDatasetFileContentQueryKey } from '@studio/api/datasets/invalidateDatasetCaches';
+import type { FilesetFileOutput } from '@nemo/sdk/generated/platform/schema';
+import { getDatasetFileCacheFilters } from '@studio/api/datasets/invalidateDatasetCaches';
 import { getPendingFilesetUploadPaths } from '@studio/api/datasets/useDatasetFilesUpload';
-import {
-  type QueryClient,
-  useMutation,
-  useMutationState,
-  useQueryClient,
-} from '@tanstack/react-query';
+import { dropFromCachedPages, usePendingVariables } from '@studio/api/optimisticRows';
+import { type QueryClient, useMutation, useQueryClient } from '@tanstack/react-query';
 
 export interface DeleteDatasetFileParams {
   workspace: string;
@@ -45,10 +40,7 @@ export function getPendingDatasetFileDeletePaths(
 }
 
 export const usePendingDatasetFileDeletes = () =>
-  useMutationState({
-    filters: pendingFileDeletes,
-    select: (mutation) => mutation.state.variables as DeleteDatasetFileParams,
-  });
+  usePendingVariables<DeleteDatasetFileParams>(DELETE_FILE_MUTATION_KEY);
 
 export const useDatasetFileDelete = () => {
   const queryClient = useQueryClient();
@@ -62,24 +54,13 @@ export const useDatasetFileDelete = () => {
       return filesDeleteFile(workspace, datasetName, path);
     },
     onSuccess: (_data, { workspace, datasetName, path }) => {
-      const listings = { queryKey: getFilesListFilesetFilesQueryKey(workspace, datasetName) };
-      queryClient.setQueriesData<ListFilesetFilesResponse>(listings, (page) => {
-        const index = page?.data.findIndex((file) => file.path === path) ?? -1;
-        return page && index !== -1 ? { ...page, data: page.data.toSpliced(index, 1) } : page;
-      });
-      queryClient.removeQueries({
-        queryKey: getDatasetFileContentQueryKey(workspace, datasetName, path),
-      });
-      const downloadKey = getFilesDownloadFileQueryKey(workspace, datasetName, path);
-      const encodedDownloadKey = getFilesDownloadFileQueryKey(
-        encodeURIComponent(workspace),
-        encodeURIComponent(datasetName),
-        encodeURIComponent(path)
-      );
-      queryClient.removeQueries({ queryKey: downloadKey, exact: true });
-      queryClient.removeQueries({ queryKey: [...encodedDownloadKey, 'range'] });
+      const queryKey = getFilesListFilesetFilesQueryKey(workspace, datasetName);
+      dropFromCachedPages<FilesetFileOutput>(queryClient, queryKey, (file) => file.path === path);
+      for (const filters of getDatasetFileCacheFilters(workspace, datasetName, path)) {
+        queryClient.removeQueries(filters);
+      }
       // Closing the preview and notifying the user depend on the write, not the follow-up GET.
-      void queryClient.invalidateQueries(listings);
+      void queryClient.invalidateQueries({ queryKey });
     },
   });
 };

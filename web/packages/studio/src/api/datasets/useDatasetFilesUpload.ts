@@ -4,12 +4,8 @@
 import { filesUploadFile } from '@nemo/sdk/generated/platform/files';
 import type { FilesetFileOutput } from '@nemo/sdk/generated/platform/schema';
 import { invalidateDatasetCaches } from '@studio/api/datasets/invalidateDatasetCaches';
-import {
-  type QueryClient,
-  type UseMutationOptions,
-  useMutation,
-  useMutationState,
-} from '@tanstack/react-query';
+import { usePendingVariables } from '@studio/api/optimisticRows';
+import { type QueryClient, type UseMutationOptions, useMutation } from '@tanstack/react-query';
 
 export interface UploadDatasetFilesParams {
   workspace: string;
@@ -38,10 +34,7 @@ export function getPendingFilesetUploadPaths(
 }
 
 export const usePendingFilesetUploads = () =>
-  useMutationState({
-    filters: pendingUploads,
-    select: (mutation) => mutation.state.variables as UploadDatasetFilesParams,
-  });
+  usePendingVariables<UploadDatasetFilesParams>(FILESET_UPLOAD_KEY);
 
 export type UseDatasetFilesUploadOptions = Omit<
   UseMutationOptions<FilesetFileOutput[], Error, UploadDatasetFilesParams>,

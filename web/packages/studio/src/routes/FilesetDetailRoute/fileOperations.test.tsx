@@ -15,6 +15,7 @@ import { queryClient } from '@studio/api/queryClient';
 import { ROUTE_PARAMS, ROUTES } from '@studio/constants/routes';
 import { dataset } from '@studio/mocks/datasets';
 import { customizationFiles } from '@studio/mocks/datasets/files';
+import { holdResponse } from '@studio/mocks/holdResponse';
 import { mockApiUrl } from '@studio/mocks/mockApiUrl';
 import { server } from '@studio/mocks/node';
 import { FilesetDetailRoute } from '@studio/routes/FilesetDetailRoute';
@@ -37,15 +38,6 @@ const fileUrl = (path: string) =>
     encodeURIComponent(path)
   );
 const conflict = 'File is protected by a retention policy';
-
-function holdResponse() {
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const started = vi.fn();
-  return { started, release, gate };
-}
 
 function mockDelete(succeeds: boolean, target = selected, other = unrelated) {
   const deletion = holdResponse();
@@ -303,11 +295,19 @@ describe('FilesetDetailRoute file deletion', () => {
     }
   });
 
-  it('keeps the cached download for a literal percent-encoded filename when deleting a nested file', async () => {
+  it('evicts all ranges for a deleted file without evicting a literal percent-encoded sibling', async () => {
     const nested = { ...selected, path: 'dir/a.png' };
     const literal = { ...unrelated, path: 'dir%2Fa.png' };
     const deletion = mockDelete(true, nested, literal);
     const cached = new Blob(['cached image'], { type: 'image/png' });
+    const rangeKey = (path: string, bytes: number) => [
+      ...getFilesDownloadFileQueryKey(DEFAULT_WORKSPACE, dataset.name, encodeURIComponent(path)),
+      'range',
+      bytes,
+    ];
+    queryClient.setQueryData(rangeKey(nested.path, 128), cached);
+    queryClient.setQueryData(rangeKey(nested.path, 256), cached);
+    queryClient.setQueryData(rangeKey(literal.path, 128), cached);
     queryClient.setQueryData(
       getFilesDownloadFileQueryKey(DEFAULT_WORKSPACE, dataset.name, literal.path),
       cached
@@ -333,6 +333,9 @@ describe('FilesetDetailRoute file deletion', () => {
         }
       );
       expect(result.current.data).toBe(cached);
+      expect(queryClient.getQueryData(rangeKey(nested.path, 128))).toBeUndefined();
+      expect(queryClient.getQueryData(rangeKey(nested.path, 256))).toBeUndefined();
+      expect(queryClient.getQueryData(rangeKey(literal.path, 128))).toBe(cached);
     } finally {
       unmount();
       deletion.release();

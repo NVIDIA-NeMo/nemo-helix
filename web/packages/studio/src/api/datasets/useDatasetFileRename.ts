@@ -5,12 +5,11 @@ import {
   filesDeleteFile,
   filesDownloadFile,
   filesUploadFile,
-  getFilesDownloadFileQueryKey,
   getFilesListFilesetFilesQueryKey,
 } from '@nemo/sdk/generated/platform/files';
 import type { FilesetFileOutput } from '@nemo/sdk/generated/platform/schema';
 import type { EntityIdentifier } from '@studio/api/common/types';
-import { getDatasetFileContentQueryKey } from '@studio/api/datasets/invalidateDatasetCaches';
+import { getDatasetFileCacheFilters } from '@studio/api/datasets/invalidateDatasetCaches';
 import { getPendingDatasetFileDeletePaths } from '@studio/api/datasets/useDatasetFileDelete';
 import { getPendingFilesetUploadPaths } from '@studio/api/datasets/useDatasetFilesUpload';
 import {
@@ -71,25 +70,9 @@ export function reconcileFileRelocation(
     queryClient.invalidateQueries({ queryKey: getFilesListFilesetFilesQueryKey(workspace, name) }),
   ];
   for (const path of paths) {
-    updates.push(
-      queryClient.invalidateQueries({
-        queryKey: getDatasetFileContentQueryKey(workspace, name, path),
-      }),
-      queryClient.invalidateQueries({
-        queryKey: getFilesDownloadFileQueryKey(workspace, name, path),
-        exact: true,
-      }),
-      queryClient.invalidateQueries({
-        queryKey: [
-          ...getFilesDownloadFileQueryKey(
-            encodeURIComponent(workspace),
-            encodeURIComponent(name),
-            encodeURIComponent(path)
-          ),
-          'range',
-        ],
-      })
-    );
+    for (const filters of getDatasetFileCacheFilters(workspace, name, path)) {
+      updates.push(queryClient.invalidateQueries(filters));
+    }
   }
   return Promise.all(updates);
 }
