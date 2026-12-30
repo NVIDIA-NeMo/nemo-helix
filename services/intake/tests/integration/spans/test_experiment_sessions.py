@@ -12,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 ATIF_INGEST = "/apis/intake/v2/workspaces/default/ingest/atif"
+OTLP_INGEST = "/apis/intake/v2/workspaces/default/ingest/otlp/v1/traces"
 EVALUATIONS = "/apis/intake/v2/workspaces/default/evaluations"
 EXPERIMENTS = "/apis/intake/v2/workspaces/default/experiments"
 
@@ -272,6 +273,81 @@ def test_list_evaluation_sessions_filter_by_status(client: TestClient) -> None:
     )
     assert mismatched.status_code == 200, mismatched.text
     assert mismatched.json()["pagination"]["total_results"] == 0
+
+
+@pytest.mark.parametrize(
+    ("mark_ids", "shown"),
+    [
+        pytest.param({"trace_id": "b" * 32}, ("b" * 16, None, None, 0, "success"), id="mark-is-a-root"),
+        pytest.param(
+            {"parent_span_id": "a" * 16}, ("a" * 16, "question", "answer", 60_000, "error"), id="mark-under-the-run"
+        ),
+    ],
+)
+def test_evaluation_row_is_the_earliest_root_of_its_session(
+    client: TestClient, make_otlp_request, mark_ids: dict[str, str], shown: tuple[Any, ...]
+) -> None:
+    """An event mark recorded before the run takes the row from it, unless the mark is the run's child."""
+    evaluation_name = "sessions-mark-exp"
+    created = client.post(
+        EVALUATIONS,
+        json={
+            "name": evaluation_name,
+            "experiment_group_id": _ensure_group(client),
+            "dataset_name": "sessions-dataset",
+            "dataset_version": "v1",
+        },
+    )
+    assert created.status_code == 201, created.text
+
+    identity = {
+        "gen_ai.conversation.id": "marked-session",
+        "nemo.evaluation.name": evaluation_name,
+        "nemo.test_case.name": "case-1",
+    }
+    mark_at = int(SESSION_STARTED_AT.timestamp()) * 1_000_000_000
+    run_at = mark_at + 1_000_000_000
+    mark = {
+        "name": "mark:session.start",
+        "span_id": "b" * 16,
+        "start_time_unix_nano": mark_at,
+        "end_time_unix_nano": mark_at,
+        "attributes": {**identity, "nemo_relay.mark.uuid": "mark-1"},
+        **mark_ids,
+    }
+    run = {
+        "name": "run",
+        "span_id": "a" * 16,
+        "start_time_unix_nano": run_at,
+        "end_time_unix_nano": run_at + 60_000_000_000,
+        "error": True,
+        "attributes": {
+            **identity,
+            "input.value": "question",
+            "output.value": "answer",
+            "gen_ai.usage.input_tokens": 120,
+        },
+    }
+    call = {
+        "name": "model call",
+        "span_id": "c" * 16,
+        "parent_span_id": "a" * 16,
+        "start_time_unix_nano": run_at,
+        "attributes": {**identity, "openinference.span.kind": "LLM", "gen_ai.usage.input_tokens": 120},
+    }
+    response = client.post(
+        OTLP_INGEST,
+        content=make_otlp_request([mark, run, call], trace_id="a" * 32),
+        headers={"Content-Type": "application/x-protobuf"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json() == {"errors": []}
+
+    listed = client.get(f"{EVALUATIONS}/{evaluation_name}/sessions")
+    assert listed.status_code == 200, listed.text
+    (row,) = listed.json()["data"]
+    assert (row["root_span_id"], row["input"], row["output"], row["latency_ms"], row["status"]) == shown
+    assert row["input_tokens"] == 120
 
 
 def test_list_evaluation_sessions_returns_404_for_unknown_evaluation(client: TestClient) -> None:
