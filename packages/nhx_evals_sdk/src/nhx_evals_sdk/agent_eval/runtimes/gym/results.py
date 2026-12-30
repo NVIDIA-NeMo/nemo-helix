@@ -537,7 +537,7 @@ def add_unrecorded_attempts(rollouts_path: Path) -> None:
     The current Gym records it. Without a row, one such attempt could leave its task with no trial and fail the run.
     """
     planned_path = rollouts_path.with_name(rollouts_path.stem + "_materialized_inputs.jsonl")
-    if not planned_path.exists():
+    if not planned_path.exists() or not rollouts_path.exists():
         return
     failures_path = failures_path_for(rollouts_path)
     records = read_jsonl(rollouts_path)
