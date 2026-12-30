@@ -523,6 +523,12 @@ async def get_entity_by_name(
         detail=f"Not allowed to read entities in workspace '{workspace}'",
     )
 
+    if "\x00" in name:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Invalid entity name: NUL characters are not allowed.",
+        )
+
     entity = await repository.get_entity_by_name(
         workspace=workspace,
         entity_type=entity_type,

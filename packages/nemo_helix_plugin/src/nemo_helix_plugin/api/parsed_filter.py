@@ -90,6 +90,12 @@ def _validate_fields(
     """
     if isinstance(operation, ComparisonOperation):
         f = operation.field
+        values = operation.value if isinstance(operation.value, list) else [operation.value]
+        if f == "name" and any(isinstance(value, str) and "\x00" in value for value in values):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Invalid name filter value: NUL characters are not allowed.",
+            )
         if f.startswith("data."):
             return
         if "." in f:
@@ -307,6 +313,8 @@ def make_filter_dep(
 
             return ParsedFilter(operation=operation, _field_map=entity_field_map)
 
+        except HTTPException:
+            raise
         except ValueError as exc:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
