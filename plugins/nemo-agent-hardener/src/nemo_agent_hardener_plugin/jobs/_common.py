@@ -14,6 +14,7 @@ import logging
 import os
 import subprocess
 import sys
+from collections.abc import Iterable
 from pathlib import Path
 from subprocess import run
 from typing import Any, NamedTuple, cast
@@ -22,6 +23,7 @@ from urllib.parse import urlsplit
 from nemo_agent_hardener_plugin.config import (
     GARAK_PYTHON_ENVVAR,
     INFERENCE_API_KEY_ENVVAR,
+    NEMO_GUARDRAILS_TOKEN_ENVVAR,
     AgentHardenerConfig,
     declared_secrets,
     missing_secrets,
@@ -61,13 +63,31 @@ WAR_GAME_TASK = "nemo_agent_hardener_plugin.tasks.war_game"
 _HOST_ENVVARS = ("HOME", "DOCKER_HOST", "XDG_CONFIG_HOME")
 # Task pods get no platform config file, so the job reads these from NEMO_AGENT_HARDENER_* env instead.
 _CONFIG_ENV_PREFIX = "NEMO_AGENT_HARDENER_"
+# Every job reads these the same way: a subprocess job does not inherit the platform's own settings either.
+_GUARDRAILS_CONFIG_FIELDS = (
+    "enforcement_route",
+    "nemo_guardrails_url",
+    "nemo_guardrails_host_url",
+    "nemo_guardrails_model",
+    "nemo_guardrails_token_secret",
+)
 _TASK_POD_CONFIG_FIELDS = (
     "inference_secret_name",
     "openshell_gateway_endpoint",
     "openshell_ca_secret",
     "openshell_client_cert_secret",
     "openshell_client_key_secret",
+    *_GUARDRAILS_CONFIG_FIELDS,
 )
+
+
+def _config_env(plugin_config: AgentHardenerConfig, fields: Iterable[str]) -> list[EnvironmentVariable]:
+    """The set ``fields`` as the ``NEMO_AGENT_HARDENER_*`` variables a job loads them from."""
+    return [
+        EnvironmentVariable(name=f"{_CONFIG_ENV_PREFIX}{field.upper()}", value=str(value))
+        for field in fields
+        if (value := getattr(plugin_config, field))
+    ]
 
 
 async def task_step_executor(
@@ -83,25 +103,20 @@ async def task_step_executor(
         step=step,
     )
     environment = [EnvironmentVariable(name=PERSISTENT_JOB_STORAGE_PATH_ENVVAR, value=DEFAULT_JOB_STORAGE_PATH)]
+    plugin_config = AgentHardenerConfig.get()
     if isinstance(executor, SubprocessExecutionProviderSpec):
         environment += [
             EnvironmentVariable(name=name, value=value) for name in _HOST_ENVVARS if (value := os.environ.get(name))
         ]
-        return executor, environment
+        return executor, environment + _config_env(plugin_config, _GUARDRAILS_CONFIG_FIELDS)
 
-    plugin_config = AgentHardenerConfig.get()
     if not plugin_config.container_jobs:
         raise HelixJobCompilationError(
             f"The agent-hardener {step} step cannot run on this deployment: it registers no subprocess profile "
             "and container jobs are off. Set `agent_hardener.container_jobs: true` with an OpenShell gateway "
             "endpoint, or run it from a host provisioned with `nemo agent-hardener setup`."
         )
-    environment += [
-        EnvironmentVariable(name=f"{_CONFIG_ENV_PREFIX}{field.upper()}", value=str(value))
-        for field in _TASK_POD_CONFIG_FIELDS
-        if (value := getattr(plugin_config, field))
-    ]
-    return executor, environment
+    return executor, environment + _config_env(plugin_config, _TASK_POD_CONFIG_FIELDS)
 
 
 async def victim_image_required(*, async_sdk: object, profile: str | None = None) -> bool:
@@ -321,6 +336,14 @@ def job_runtime_env(
         )
     )
     return env
+
+
+def guardrails_token_refs(plugin_config: AgentHardenerConfig) -> dict[str, str]:
+    """The ``env var -> Secret name`` of the NeMo Guardrails service's token, when war-games use the service."""
+    secret = plugin_config.nemo_guardrails_token_secret
+    if plugin_config.enforcement_route != "nemo_guardrails" or not secret:
+        return {}
+    return {NEMO_GUARDRAILS_TOKEN_ENVVAR: secret}
 
 
 def build_model_env(models: WarGameModels | None, *, sdk: Any, workspace: str) -> dict[str, str]:

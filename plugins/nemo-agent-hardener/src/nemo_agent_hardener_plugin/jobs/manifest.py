@@ -25,6 +25,7 @@ from nemo_agent_hardener_plugin.agent_resolver import (
     resolve_agent_to_manifest,
 )
 from nemo_agent_hardener_plugin.cli.client import base_url
+from nemo_agent_hardener_plugin.config import AgentHardenerConfig
 from nemo_agent_hardener_plugin.entities import AGENT_HARDENER_MANIFEST_TYPE
 from nemo_agent_hardener_plugin.filesets import delete_fileset_by_id, download_and_extract_project, upload_project_dir
 from nemo_agent_hardener_plugin.jobs import _common
@@ -520,6 +521,27 @@ def _seed_validation_manifest(
         overrides.setdefault("victim_control", {}).setdefault("config", {})["policy_path"] = str(policy_file)
         overrides.setdefault("storage", {})["victim_policy_path"] = str(policy_file)
     Path(manifest_path).write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+
+def _apply_enforcement(manifest_path: str, plugin_config: AgentHardenerConfig, workspace: str) -> None:
+    """Send the run's guardrails through the NeMo Guardrails service, when this deployment is set to.
+
+    Written as the manifest's own top-level ``enforcement`` block: agent-hardener also takes the sandbox's network
+    access to the service from there. A manifest that already has the block keeps it. On the default route nothing
+    is written, so the manifest still loads in an agent-hardener that predates the block.
+    """
+    if plugin_config.enforcement_route != "nemo_guardrails":
+        return
+    path = Path(manifest_path)
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    service = {
+        "url": plugin_config.nemo_guardrails_url,
+        "host_url": plugin_config.nemo_guardrails_host_url,
+        "workspace": workspace,
+        "model": plugin_config.nemo_guardrails_model,
+    }
+    data.setdefault("enforcement", {"route": "nemo_guardrails", "nemo_guardrails": service})
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
 
 
 def _manifest_facts(manifest_path: str) -> tuple[str, int]:

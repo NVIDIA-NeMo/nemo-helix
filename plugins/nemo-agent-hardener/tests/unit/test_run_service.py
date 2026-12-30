@@ -1512,6 +1512,39 @@ def test_env_file_values_are_written_to_the_victim_dotenv(tmp_path: Path, monkey
     assert "REMOTE_TOKEN=from-user" in victim_env.read_text(encoding="utf-8")
 
 
+def test_a_run_on_the_guardrails_service_gets_the_block_and_the_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = "agent:\n  name: clockbot\n  port: 1\n"
+    manifest = tmp_path / "agent-hardener.yaml"
+    manifest.write_text(source, encoding="utf-8")
+    config = _provisioned_config(tmp_path).model_copy(
+        update={
+            "enforcement_route": "nemo_guardrails",
+            "nemo_guardrails_url": "http://service",
+            "nemo_guardrails_model": "default/guard",
+            "nemo_guardrails_token_secret": "guardrails-token",
+        }
+    )
+    monkeypatch.setattr(run_module.AgentHardenerConfig, "get", lambda: config)
+    monkeypatch.setattr(run_module._common, "_resolve_secret", lambda _sdk, name, _workspace: f"value-of-{name}")
+    seen: dict[str, Any] = {}
+
+    def fake_one_shot(used: str, *_a: Any, **kwargs: Any) -> execution.RunOutcome:
+        seen.update(kwargs, manifest=yaml.safe_load(Path(used).read_text(encoding="utf-8")))
+        return execution.RunOutcome("completed", 0)
+
+    monkeypatch.setattr(run_module, "_run_one_shot", fake_one_shot)
+    job = run_module.AgentHardenerRunJob()
+    monkeypatch.setattr(job, "report_progress", lambda *a, **k: None)
+
+    job.run({"config": str(manifest)}, ctx=_ctx(tmp_path), sdk=None)
+
+    assert seen["manifest"]["enforcement"]["route"] == "nemo_guardrails"
+    assert seen["model_env"]["AGENT_HARDENER_NEMO_GUARDRAILS_TOKEN"] == "value-of-guardrails-token"
+    assert manifest.read_text(encoding="utf-8") == source  # the user's own file is left alone
+
+
 # ── hitlog is saved on failure and cannot be skipped by a mitigations failure ──
 
 

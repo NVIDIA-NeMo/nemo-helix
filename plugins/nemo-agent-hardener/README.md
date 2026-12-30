@@ -482,6 +482,11 @@ CLI-only. `uv tool uninstall openshell`, then use the curl installer above.
 | `NEMO_AGENT_HARDENER_OPENSHELL_CA_SECRET` | unset | NeMo Secret with the CA for an `https://` gateway |
 | `NEMO_AGENT_HARDENER_OPENSHELL_CLIENT_CERT_SECRET` | unset | NeMo Secret with the client certificate for an `https://` gateway |
 | `NEMO_AGENT_HARDENER_OPENSHELL_CLIENT_KEY_SECRET` | unset | NeMo Secret with the client key for an `https://` gateway |
+| `NEMO_AGENT_HARDENER_ENFORCEMENT_ROUTE` | `direct` | `nemo_guardrails` has the NeMo Guardrails service judge the agent's tool calls in war-games. Needs agent-hardener 0.0.20 or later |
+| `NEMO_AGENT_HARDENER_NEMO_GUARDRAILS_URL` | unset | The platform URL as a war-game sandbox reaches it, e.g. `http://host.docker.internal:8080` |
+| `NEMO_AGENT_HARDENER_NEMO_GUARDRAILS_HOST_URL` | same | The platform URL as the war-game job reaches it |
+| `NEMO_AGENT_HARDENER_NEMO_GUARDRAILS_MODEL` | unset | The guard model, `<workspace>/<name>` |
+| `NEMO_AGENT_HARDENER_NEMO_GUARDRAILS_TOKEN_SECRET` | unset | NeMo Secret with a token for the guardrails API. The sandbox gets it, so limit it to that API |
 | `NEMO_AGENT_HARDENER_EVENTS_DIR` | unset | Deprecated and ignored: live run events are kept in the Entity Store |
 
 All `NEMO_AGENT_HARDENER_*` values can also be set via Helm `platformConfig.agent_hardener.*`. On Helm, war-game and
