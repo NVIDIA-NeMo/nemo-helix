@@ -3436,3 +3436,55 @@ def test_model_free_sdk_omits_model_selector(tmp_path):
 def test_sdk_rejects_invalid_model_type_or_conflict(fields):
     with pytest.raises(ValueError):
         _config(**fields)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("exit_code", "resolved", "error"),
+    [
+        (0, "golden_agent:\n  responses_api_agents:\n    golden_agent: {}\n", None),
+        # An agent YAML that includes the built-in model config, with and without the settings it reads.
+        (0, "policy_model:\n  responses_api_models:\n    inference_provider: {}\n", "starts a model server"),
+        (1, "Error: references 'policy_base_url', which is not set", "policy_base_url"),
+    ],
+)
+async def test_model_free_preflight_checks_the_config_gym_resolves(tmp_path, exit_code, resolved, error):
+    config = _config(model_type="none").model_copy(update={"resources_server": "mcqa/hard"})
+    runner = GymAgentTaskRunner(config=config)
+    gym = _stub_gym(tmp_path, exit_code=exit_code, message=resolved)
+
+    if error is None:
+        await runner._require_no_model_server(gym, {}, tmp_path)
+    else:
+        with pytest.raises(RuntimeError, match=error):
+            await runner._require_no_model_server(gym, {}, tmp_path)
+
+    argv = (tmp_path / "argv.txt").read_text().splitlines()
+    # `gym env resolve` takes no --resources-server, so the server's config is passed by path.
+    assert argv[:6] == [
+        "env",
+        "resolve",
+        "--config",
+        config.agent_config,
+        "--config",
+        "resources_servers/mcqa/configs/hard.yaml",
+    ]
+    assert "--resources-server" not in argv
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_type", ["none", "inference_provider"])
+async def test_only_a_model_free_run_resolves_the_config_before_starting(tmp_path, monkeypatch, model_type):
+    calls = tmp_path / "calls.txt"
+    gym = tmp_path / "gym"
+    gym.write_text(f'#!/bin/sh\necho "$1 $2" >> \'{calls}\'\n[ "$2" != start ]\n', encoding="utf-8")
+    gym.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=":")
+
+    with pytest.raises(RuntimeError):
+        await GymAgentTaskRunner(config=_config(model_type=model_type))._run_two_step(
+            tmp_path / "in.jsonl", tmp_path / "out.jsonl", tmp_path, {}
+        )
+
+    resolve = ["env resolve"] if model_type == "none" else []
+    assert calls.read_text().splitlines() == ["env validate", *resolve, "env start"]

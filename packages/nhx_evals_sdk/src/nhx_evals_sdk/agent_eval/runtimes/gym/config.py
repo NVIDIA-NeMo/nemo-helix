@@ -247,6 +247,16 @@ def selection_args(config: GymRuntimeConfig, work_dir: Path) -> list[str]:
     return selection
 
 
+def resolve_args(config: GymRuntimeConfig, work_dir: Path) -> list[str]:
+    """:func:`selection_args` for ``gym env resolve``, which takes configs by path but has no ``--resources-server``."""
+    args = selection_args(config, work_dir)
+    if config.resources_server is not None:
+        name, _, flavor = config.resources_server.partition("/")
+        index = args.index("--resources-server")
+        args[index : index + 2] = ["--config", f"resources_servers/{name}/configs/{flavor or name}.yaml"]
+    return args
+
+
 def model_call_capture_dir(work_dir: Path) -> Path:
     """Where Gym writes one ``<rollout_id>.capture.jsonl`` per rollout. Gym requires an absolute path."""
     return (work_dir / _CAPTURE_SUBDIR).resolve()

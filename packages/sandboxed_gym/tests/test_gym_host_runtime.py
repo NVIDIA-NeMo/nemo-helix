@@ -3368,3 +3368,48 @@ def test_model_free_environment_uses_only_package_servers(tmp_path):
     del config[runtime.ENVIRONMENT_COMPONENT_SELECTION_CONFIG_KEY]["model_config"]
     composed = runtime._compose_gym_config_with_environment_package(config, package)
     assert composed["config_paths"] == [str(path) for path in package.config_paths]
+
+
+@pytest.mark.parametrize("model_free", [True, False])
+def test_bootstrap_rejects_a_model_server_a_model_free_config_pulls_in(monkeypatch, tmp_path, model_free):
+    """Gym follows ``config_paths`` inside the selected YAML, so only its resolved config shows every server."""
+    # What Gym resolves when an agent YAML includes the built-in inference_provider config.
+    resolved = {
+        "head_server": {"port": 5000},
+        "golden_agent": {"responses_api_agents": {"golden_agent": {}}},
+        "policy_model": {"responses_api_models": {"inference_provider": {}}},
+    }
+    started = []
+
+    class FakeRunHelper:
+        def start(self, config):
+            started.append(config)
+
+    global_config = ModuleType("nemo_gym.global_config")
+    setattr(global_config, "GlobalConfigDictParserConfig", lambda **kwargs: kwargs)
+    setattr(global_config, "get_global_config_dict", lambda config=None: resolved)
+    env = ModuleType("nemo_gym.cli.env")
+    setattr(env, "RunHelper", FakeRunHelper)
+    server_utils = ModuleType("nemo_gym.server_utils")
+    setattr(server_utils, "HEAD_SERVER_KEY_NAME", "head_server")
+    setattr(server_utils, "BaseServerConfig", lambda **kwargs: kwargs)
+    omegaconf = ModuleType("omegaconf")
+    setattr(omegaconf, "DictConfig", lambda value: value)
+    for module in (ModuleType("nemo_gym"), ModuleType("nemo_gym.cli"), global_config, env, server_utils, omegaconf):
+        monkeypatch.setitem(runtime.sys.modules, module.__name__, module)
+
+    monkeypatch.setattr(runtime, "_load_global_config_dict", lambda: {"_nhx_model_free": True} if model_free else {})
+    monkeypatch.setattr(runtime, "_load_runtime_environment_package", lambda environment_path, required: None)
+    monkeypatch.setattr(runtime, "_require_gym_import_matches_startup", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runtime, "_free_port_in_range", lambda low, high: 5000)
+    monkeypatch.setattr(runtime, "_create_rollout_helper", lambda: "rollout-helper")
+    monkeypatch.setenv("NHX_WORK_PATH", str(tmp_path / "work"))
+    monkeypatch.delenv(runtime.HOST_OVERRIDES_ENV_KEY, raising=False)
+
+    if model_free:
+        with pytest.raises(RuntimeError, match="model_type='none'.*policy_model"):
+            runtime.bootstrap_gym_host()
+        assert started == []
+    else:
+        runtime.bootstrap_gym_host()
+        assert len(started) == 1

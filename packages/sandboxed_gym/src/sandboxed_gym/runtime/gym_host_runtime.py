@@ -53,6 +53,7 @@ from sandboxed_gym.environment_package import (
     CUSTOM_ENVIRONMENT_SERVER_SUBDIR,
     CUSTOM_RESOURCES_SERVER_SUBDIR,
     ENVIRONMENT_MANIFEST_FILENAME,
+    OPERATOR_MODEL_SUBDIR,
     SERVER_INSTALL_MARKERS,
     SERVER_LOCKS_MARKER,
     SERVER_WHEELS_SUBDIR,
@@ -1277,6 +1278,21 @@ def _compose_gym_config_with_environment_package(
     return gym_config
 
 
+def _require_no_model_server(resolved_config: collections.abc.Mapping[str, Any]) -> None:
+    """Refuse a model-free run whose resolved Gym config still defines a model server.
+
+    Gym follows ``config_paths`` inside the selected YAML, so an agent can pull in a built-in model
+    config that neither the submission nor the package inspection sees.
+    """
+    models = sorted(
+        str(name)
+        for name, server in resolved_config.items()
+        if isinstance(server, collections.abc.Mapping) and OPERATOR_MODEL_SUBDIR in server
+    )
+    if models:
+        raise RuntimeError(f"model_type='none' conflicts with the model servers this Gym config starts: {models}")
+
+
 def bootstrap_gym_host() -> tuple[Any, Any, Any]:
     """Start Gym's servers and return the helpers used to run rollouts.
 
@@ -1324,7 +1340,8 @@ def bootstrap_gym_host() -> tuple[Any, Any, Any]:
         os.environ.get("NHX_WORK_PATH", "/job/work"),
     )
 
-    if global_config.pop("_nhx_model_free", False) is not True:
+    model_free = global_config.pop("_nhx_model_free", False) is True
+    if not model_free:
         _preflight_policy_credential(global_config)
 
     # Before the first Gym import, so a nemo_gym that shadows the startup installation never runs.
@@ -1344,6 +1361,9 @@ def bootstrap_gym_host() -> tuple[Any, Any, Any]:
         skip_load_from_cli=True,
         skip_load_from_dotenv=True,
     )
+    if model_free:
+        # Gym caches the config it resolves here, and RunHelper starts from that same config.
+        _require_no_model_server(get_global_config_dict(parser_config))
     if overrides := os.environ.get(HOST_OVERRIDES_ENV_KEY):
         # Gym generates the Ray pin during parsing and caches the result for RunHelper.
         # Its explicit uv --overrides replaces UV_OVERRIDE, so include the image pins there too.
