@@ -716,3 +716,55 @@ def test_fused_adam_options_are_typed_and_need_the_fused_adam_optimizer() -> Non
     AutomodelJobInput.model_validate({**job, "training": {"finetuning_type": "all_weights", "precision": "bf16"}})
     with pytest.raises(ValidationError, match="requires bf16 weights"):
         AutomodelJobInput.model_validate({**job, "training": {"finetuning_type": "all_weights", "precision": "fp16"}})
+
+
+_FUSED_JOB = {"model": "llama", "dataset": {"training": "default/train"}}
+
+
+def test_the_fused_loss_is_off_by_default_and_accepted_for_text_sft() -> None:
+    assert AutomodelJobInput.model_validate({**_FUSED_JOB, "training": {}}).training.fused_linear_cross_entropy is False
+    for precision in (None, "bf16", "fp16"):
+        training = {"fused_linear_cross_entropy": True, **({"precision": precision} if precision else {})}
+        job = AutomodelJobInput.model_validate({**_FUSED_JOB, "training": training})
+        assert job.training.fused_linear_cross_entropy is True
+
+
+@pytest.mark.parametrize(
+    ("job", "match"),
+    [
+        (
+            {
+                "training": {
+                    "training_type": "distillation",
+                    "teacher_model": "default/teacher",
+                    "fused_linear_cross_entropy": True,
+                }
+            },
+            "distillation",
+        ),
+        ({"training": {"recipe": "bi_encoder", "fused_linear_cross_entropy": True}}, "bi_encoder"),
+        ({"training": {"recipe": "cross_encoder", "fused_linear_cross_entropy": True}}, "cross_encoder"),
+        ({"training": {"precision": "fp32", "fused_linear_cross_entropy": True}}, "bf16 or fp16"),
+        ({"training": {"precision": "fp8", "fused_linear_cross_entropy": True}}, "bf16 or fp16"),
+        (
+            {
+                "training": {"fused_linear_cross_entropy": True},
+                "parallelism": {"num_gpus_per_node": 2, "tensor_parallel_size": 2},
+            },
+            "tensor parallelism",
+        ),
+    ],
+    ids=["distillation", "bi-encoder", "cross-encoder", "fp32", "fp8", "tensor-parallel"],
+)
+def test_the_fused_loss_is_rejected_where_it_cannot_run(job: dict[str, Any], match: str) -> None:
+    with pytest.raises(ValidationError, match=match):
+        AutomodelJobInput.model_validate({**_FUSED_JOB, **job})
+
+
+@pytest.mark.parametrize("head_type", ["embedding", "cross_encoder"])
+def test_the_fused_loss_is_rejected_for_an_encoder_resolved_from_the_checkpoint(head_type: str) -> None:
+    job = AutomodelJobInput.model_validate({**_FUSED_JOB, "training": {"fused_linear_cross_entropy": True}})
+
+    with pytest.raises(ValueError, match="fused_linear_cross_entropy"):
+        job.with_resolved_recipe(head_type)
+    assert job.with_resolved_recipe("causal_lm").training.fused_linear_cross_entropy is True

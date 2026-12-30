@@ -622,6 +622,72 @@ def test_compile_training_step_auto_defaults_keep_explicit_lr() -> None:
     assert cfg["batch"]["global_batch_size"] == 256
 
 
+def test_compile_training_step_carries_the_fused_loss_flag() -> None:
+    from nhx.automodel.app.jobs.training.compiler import compile_training_step
+
+    def compiled_flag(training: SFTTraining) -> bool:
+        job_output = CustomizationJobOutput(
+            model="default/test-target",
+            dataset="default/my-dataset",
+            training=training,
+            output=_output(),
+        )
+        step = compile_training_step(job_output, base_env=[], me=_make_mock_model_entity())
+        cfg = step.config if hasattr(step, "config") else step["config"]
+        return cfg["training"]["fused_linear_cross_entropy"]
+
+    assert compiled_flag(SFTTraining()) is False
+    assert compiled_flag(SFTTraining(fused_linear_cross_entropy=True, precision="bf16")) is True
+
+
+def test_compile_training_step_rejects_the_fused_loss_for_an_encoder_resolved_from_the_checkpoint() -> None:
+    """`recipe: auto` becomes bi_encoder only once the checkpoint head is read, so the schema cannot see it."""
+    from nhx.automodel.app.jobs.training.compiler import compile_training_step
+
+    me = _make_mock_model_entity()
+    me.spec = Mock()
+    me.spec.model_fields_set = {"head_type"}
+    me.spec.head_type = "embedding"
+    me.spec.chat_template = None
+    me.spec.checkpoint_model_name = None
+    me.spec.moe_config = None
+    me.spec.family = None
+    me.spec.is_chat = False
+    job_output = CustomizationJobOutput(
+        model="default/test-target",
+        dataset="default/my-dataset",
+        training=SFTTraining(recipe="auto", fused_linear_cross_entropy=True),
+        output=_output(output_type=OutputNameType.MODEL),
+    )
+
+    with pytest.raises(HelixJobCompilationError, match="fused_linear_cross_entropy.*bi_encoder"):
+        compile_training_step(job_output, base_env=[], me=me)
+
+
+@pytest.mark.parametrize(
+    ("training", "match"),
+    [
+        (
+            {"type": "distillation", "teacher_model": "default/teacher", "recipe": "sft"},
+            "distillation",
+        ),
+        ({"recipe": "cross_encoder"}, "cross_encoder"),
+        ({"precision": "fp32"}, "bf16 or fp16"),
+        ({"precision": "fp8"}, "bf16 or fp16"),
+        ({"parallelism": {"num_gpus_per_node": 2, "tensor_parallel_size": 2}}, "tensor parallelism"),
+    ],
+    ids=["distillation", "cross-encoder", "fp32", "fp8", "tensor-parallel"],
+)
+def test_the_fused_loss_is_rejected_where_it_cannot_run(training: dict, match: str) -> None:
+    """The schema refuses these at submit, so the job never reaches the compiler."""
+    from pydantic import ValidationError as PydanticValidationError
+
+    model = DistillationTraining if training.get("type") == "distillation" else SFTTraining
+
+    with pytest.raises(PydanticValidationError, match=match):
+        model.model_validate({**training, "fused_linear_cross_entropy": True})
+
+
 @pytest.mark.asyncio
 async def test_platform_job_config_compiler_rejects_unmerged_lora_for_encoders(
     platform_clients: AsyncCustomizationHelixClients,

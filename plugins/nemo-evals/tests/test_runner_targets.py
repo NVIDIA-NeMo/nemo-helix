@@ -18,6 +18,7 @@ from nemo_evals.jobs.agent_spec import (
     GymPlacement,
     GymRunnerTarget,
     HarborBuiltinAgentSource,
+    HarborImportedAgentSource,
     HarborModelName,
     HarborRunnerTarget,
 )
@@ -71,10 +72,8 @@ HARBOR_REJECTED_VALUES = {
     # Local directories: a submitted run names a skills FileSet on its source instead.
     "skills": [Path("local-skills")],
 }
-#: Travels on a built-in agent's source, so an import-path agent can't carry it.
-HARBOR_BUILTIN_AGENT_VALUES = {
-    "mcp_servers": [{"name": "docs", "transport": "sse", "url": "https://mcp.example.com/sse"}]
-}
+#: Travels on the agent's source, whether the agent is built in or imported.
+HARBOR_SOURCE_VALUES = {"mcp_servers": [{"name": "docs", "transport": "sse", "url": "https://mcp.example.com/sse"}]}
 
 
 @pytest.mark.parametrize(
@@ -196,24 +195,23 @@ def test_every_harbor_runtime_field_has_a_submission_policy():
         set(HARBOR_AGENT_VALUES)
         | set(HARBOR_CARRIED_VALUES)
         | set(HARBOR_REJECTED_VALUES)
-        | set(HARBOR_BUILTIN_AGENT_VALUES)
+        | set(HARBOR_SOURCE_VALUES)
         | {"jobs_dir"}
     )
 
 
-def test_a_built_in_agents_mcp_servers_travel_on_its_source(tmp_path):
+def test_an_agents_mcp_servers_travel_on_its_source(tmp_path):
     def runner(**agent: object) -> HarborAgentTaskRunner:
         return HarborAgentTaskRunner(
-            config=HarborRuntimeConfig.model_validate({"jobs_dir": tmp_path, **agent, **HARBOR_BUILTIN_AGENT_VALUES})
+            config=HarborRuntimeConfig.model_validate({"jobs_dir": tmp_path, **agent, **HARBOR_SOURCE_VALUES})
         )
 
-    target = runner_to_target(runner(agent_name="codex"))
-    assert isinstance(target, HarborRunnerTarget)
-    assert target.model_dump(mode="json")["source"]["mcp_servers"] == [
-        {**HARBOR_BUILTIN_AGENT_VALUES["mcp_servers"][0], "command": None, "args": []}
-    ]
-    with pytest.raises(UnsubmittableRunnerError, match="mcp_servers travel with a built-in agent"):
-        runner_to_target(runner(agent_import_path="custom_agent:Agent"))
+    for agent in ({"agent_name": "codex"}, {"agent_import_path": "custom_agent:Agent"}):
+        target = runner_to_target(runner(**agent))
+        assert isinstance(target, HarborRunnerTarget)
+        assert target.model_dump(mode="json")["source"]["mcp_servers"] == [
+            {**HARBOR_SOURCE_VALUES["mcp_servers"][0], "command": None, "args": []}
+        ]
     # The submit-time refusal, here: every trial of an agent that takes no MCP servers would fail.
     with pytest.raises(UnsubmittableRunnerError, match="doesn't support MCP servers"):
         runner_to_target(runner(agent_name="oracle"))
@@ -239,15 +237,39 @@ def test_an_agent_whose_module_cannot_be_imported_is_refused(monkeypatch):
     monkeypatch.setattr("nemo_evals.jobs.agent_spec.harbor_agent_capabilities", lookup)
 
     with pytest.raises(ValidationError, match="'terminus-2' can't be loaded.*No module named 'litellm'"):
-        HarborBuiltinAgentSource.model_validate({"name": "terminus-2", **HARBOR_BUILTIN_AGENT_VALUES})
+        HarborBuiltinAgentSource.model_validate({"name": "terminus-2", **HARBOR_SOURCE_VALUES})
 
 
-def test_a_source_without_mcp_servers_serializes_as_it_did_before_the_field():
+@pytest.mark.parametrize(
+    ("source", "serialized"),
+    [
+        (HarborBuiltinAgentSource(name="codex", mcp_servers=[]), {"name": "codex", "model": None}),
+        (HarborImportedAgentSource(import_path="x:Y", mcp_servers=[]), {"import_path": "x:Y", "model_name": None}),
+    ],
+)
+def test_a_source_without_mcp_servers_serializes_as_it_did_before_the_field(source, serialized):
     """A task Job rebuilt from an older plan runs on that plan's dispatcher image, which refuses the field."""
-    source = HarborBuiltinAgentSource(name="codex", mcp_servers=[])
+    assert source.model_dump(mode="json") == serialized
+    assert type(source).model_validate(serialized) == source
 
-    assert source.model_dump(mode="json") == {"name": "codex", "model": None}
-    assert HarborBuiltinAgentSource.model_validate(source.model_dump(mode="json")) == source
+
+@pytest.mark.parametrize("source", [{"name": "codex"}, {"import_path": "x:Y"}])
+@pytest.mark.parametrize(
+    ("servers", "message"),
+    [
+        (
+            [{"name": "docs", "url": "https://a.example"}, {"name": "docs", "url": "https://b.example"}],
+            "repeated: docs",
+        ),
+        # Assembled, so the secrets scan doesn't read the source line as a URL holding a credential.
+        ([{"name": "docs", "url": "https://user:" + _FAKE_KEY + "@mcp.example.com/sse"}], "can't hold a credential"),
+    ],
+)
+def test_every_agent_source_checks_its_mcp_servers_without_echoing_them(source, servers, message):
+    model = HarborBuiltinAgentSource if "name" in source else HarborImportedAgentSource
+    with pytest.raises(ValidationError, match=message) as excinfo:
+        model.model_validate({**source, "mcp_servers": servers})
+    assert "input_value" not in str(excinfo.value)
 
 
 @pytest.mark.parametrize(

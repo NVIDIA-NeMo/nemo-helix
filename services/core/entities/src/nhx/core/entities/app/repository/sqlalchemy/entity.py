@@ -18,7 +18,7 @@ from nhx.core.entities.app.repository.exceptions import (
 )
 from nhx.core.entities.app.repository.policy import NO_OP_ENTITY_FIELD_POLICY, EntityFieldPolicy
 from nhx.core.entities.app.repository.sqlalchemy.filter import SQLAlchemyFilterRepository
-from nhx.core.entities.app.repository.sqlalchemy.models import DBEntity
+from nhx.core.entities.app.repository.sqlalchemy.models import DBEntity, DBWorkspace
 from nhx.core.entities.app.repository.sqlalchemy.or_branches import split_or_branches
 from nhx.core.entities.app.repository.sqlalchemy.pagination import execute_page
 from nhx.core.entities.entities import Entity
@@ -264,6 +264,7 @@ class SQLAlchemyEntityRepository(EntityRepositoryInterface):
         relationship_child_workspaces: Optional[set[str]] = None,
         workspaces: Sequence[str] | None = None,
         distinct_on: Literal["name"] | None = None,
+        exclude_deleting_workspaces: bool = False,
         session: AsyncSession | None = None,
     ) -> tuple[List[Entity], int]:
         """List entities with filtering."""
@@ -284,11 +285,16 @@ class SQLAlchemyEntityRepository(EntityRepositoryInterface):
             if workspaces is not None:
                 query = query.where(DBEntity.workspace.in_(workspaces))
 
+            if exclude_deleting_workspaces:
+                query = query.where(
+                    DBEntity.workspace.in_(select(DBWorkspace.name).where(DBWorkspace.deletion_stage.is_(None)))
+                )
             scoped_query = query
             if filter_op is not None:
                 filter_repo = SQLAlchemyFilterRepository(
                     DBEntity,
                     relationship_child_workspaces=relationship_child_workspaces,
+                    exclude_deleting_workspaces=exclude_deleting_workspaces,
                     dialect_name=sess.get_bind().dialect.name,
                 )
                 query = query.where(filter_op.apply(filter_repo))
@@ -341,6 +347,7 @@ class SQLAlchemyEntityRepository(EntityRepositoryInterface):
         relationship_child_workspaces: set[str] | None = None,
         workspaces: Sequence[str] | None = None,
         distinct_on: Literal["name"] | None = None,
+        exclude_deleting_workspaces: bool = False,
         session: AsyncSession | None = None,
     ) -> dict[str, int]:
         """Count filtered entities grouped by a direct string data field."""
@@ -364,6 +371,7 @@ class SQLAlchemyEntityRepository(EntityRepositoryInterface):
             filter_repo = SQLAlchemyFilterRepository(
                 DBEntity,
                 relationship_child_workspaces=relationship_child_workspaces,
+                exclude_deleting_workspaces=exclude_deleting_workspaces,
                 dialect_name=sess.get_bind().dialect.name,
             )
             matching = select(DBEntity).where(DBEntity.entity_type == entity_type)
@@ -371,6 +379,10 @@ class SQLAlchemyEntityRepository(EntityRepositoryInterface):
                 matching = matching.where(DBEntity.workspace == workspace)
             if workspaces is not None:
                 matching = matching.where(DBEntity.workspace.in_(workspaces))
+            if exclude_deleting_workspaces:
+                matching = matching.where(
+                    DBEntity.workspace.in_(select(DBWorkspace.name).where(DBWorkspace.deletion_stage.is_(None)))
+                )
             if filter_op is not None:
                 matching = matching.where(filter_op.apply(filter_repo))
             if distinct_on is not None and workspaces is not None:

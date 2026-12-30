@@ -61,3 +61,39 @@ def require_bf16_for_param_remainders(precision: Optional[str], fused_adam: Opti
     """
     if fused_adam is not None and fused_adam.store_param_remainders and precision in ("fp16", "fp32"):
         raise ValueError(f"fused_adam.store_param_remainders requires bf16 weights, but precision is {precision!r}.")
+
+
+def require_fused_linear_cross_entropy_compatible(
+    *,
+    is_distillation: bool,
+    recipe: Optional[str],
+    precision: Optional[str],
+    tensor_parallel_size: Optional[int] = None,
+) -> None:
+    """Reject settings that cannot run with ``fused_linear_cross_entropy``.
+
+    The fused loss reads the final hidden states and the gathered LM-head weight instead of
+    logits. Each rejected case below either has no such path in Automodel or no benefit from it.
+    ``recipe`` may be ``auto``: an encoder recipe resolved from the checkpoint is rejected later,
+    once it is known. An unset ``precision`` follows the checkpoint, which is checked at compile time.
+    ``tensor_parallel_size`` of ``None`` skips the tensor-parallel check, for callers that hold the
+    parallelism elsewhere.
+    """
+    if is_distillation:
+        raise ValueError(
+            "fused_linear_cross_entropy is not supported for distillation: the KD loss needs the full student logits."
+        )
+    if recipe in ("bi_encoder", "cross_encoder"):
+        raise ValueError(
+            f"fused_linear_cross_entropy is not supported for the {recipe} recipe, which has its own loss."
+        )
+    precision_value = getattr(precision, "value", precision)
+    if precision_value is not None and precision_value not in ("bf16", "fp16"):
+        raise ValueError(
+            f"fused_linear_cross_entropy requires bf16 or fp16 weights, but precision is {precision_value!r}."
+        )
+    if tensor_parallel_size is not None and tensor_parallel_size > 1:
+        raise ValueError(
+            f"fused_linear_cross_entropy is not supported with tensor parallelism "
+            f"(tensor_parallel_size={tensor_parallel_size}); set tensor_parallel_size to 1."
+        )

@@ -6643,6 +6643,17 @@ components:
           title: Model Name
           description: Optional model slug passed to the agent.
           type: string
+        mcp_servers:
+          items:
+            $ref: '#/components/schemas/HarborMcpServer'
+          type: array
+          title: Mcp Servers
+          description: 'MCP servers the agent gets in every trial of this run, on
+            top of the ones a task declares; a server named like a task''s replaces
+            it. Harbor gives these servers no environment variables or headers, so
+            they carry no secrets: an MCP server that needs one belongs to a registered
+            agent. A task that restricts network access must itself allow a server''s
+            host. The agent must support MCP servers.'
       additionalProperties: false
       type: object
       required:
@@ -6717,12 +6728,13 @@ components:
           title: Source
           description: "The agent Harbor runs in each task container: a built-in agent\
             \ by `name` (with an optional `model`, by name or as a gateway model ref,\
-            \ and optional `mcp_servers` and `skills` for this run), your own by `import_path`,\
-            \ or a registered platform `agent` (with an optional `environment`). A\
-            \ registered agent is resolved at submit into the SDK's installed Fabric\
-            \ agent with the agent's translated config in `agent_kwargs.fabric_config`,\
-            \ so it runs as registered \u2014 identity, skills, MCP servers, and telemetry\
-            \ included \u2014 and stays, qualified, as the run's provenance."
+            \ and optional `mcp_servers` and `skills` for this run), your own by `import_path`\
+            \ (with an optional `model_name` and `mcp_servers`), or a registered platform\
+            \ `agent` (with an optional `environment`). A registered agent is resolved\
+            \ at submit into the SDK's installed Fabric agent with the agent's translated\
+            \ config in `agent_kwargs.fabric_config`, so it runs as registered \u2014\
+            \ identity, skills, MCP servers, and telemetry included \u2014 and stays,\
+            \ qualified, as the run's provenance."
         agent_kwargs:
           additionalProperties:
             $ref: '#/components/schemas/JsonValue'

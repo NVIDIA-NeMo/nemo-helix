@@ -46,6 +46,7 @@ import logging
 import re
 import sys
 import threading
+import traceback
 import warnings
 from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
@@ -1105,6 +1106,40 @@ async def _validate_task_mcp_servers(dataset_path: Path, task_names: Sequence[st
             )
 
 
+def _agent_constructor_rejected_mcp_servers(error: BaseException) -> bool:
+    """Whether ``error`` is Harbor's call to the agent's constructor failing on its ``mcp_servers`` argument.
+
+    Python raises that error in the caller, so its last frame is in Harbor's agent factory. The message alone
+    doesn't tell: Harbor creates the environment in the same task group, and its constructor, or a call inside
+    either one, can fail with the same words. Those errors end in another module.
+
+    A class can also stand in for the agent and create the real one in its ``__new__``, as the Evals plugin's
+    setup egress wrapper does. That call counts as Harbor's, so ``__new__`` frames are skipped.
+    """
+    if not isinstance(error, TypeError) or "unexpected keyword argument 'mcp_servers'" not in str(error):
+        return False
+    frames = [frame for frame, _ in traceback.walk_tb(error.__traceback__) if frame.f_code.co_name != "__new__"]
+    return bool(frames) and frames[-1].f_globals.get("__name__") == "harbor.agents.factory"
+
+
+def _refuse_agent_without_mcp_servers_argument(errors: ExceptionGroup) -> None:
+    """Say that an agent takes no MCP servers when its constructor has no ``mcp_servers`` argument.
+
+    Harbor checks an agent's capabilities after creating it, and reports that per trial. An agent it can't
+    create ends the whole job instead, as a task group error whose message names no cause. A group that also
+    holds any other error is left as it is, so this never hides one.
+    """
+    rejected, others = errors.split(_agent_constructor_rejected_mcp_servers)
+    if rejected is None or others is not None:
+        return
+    cause: Exception = rejected
+    while isinstance(cause, ExceptionGroup):
+        cause = cause.exceptions[0]
+    raise ValueError(
+        f"the Harbor agent does not support MCP servers, which the run or a task gives it: {cause}"
+    ) from errors
+
+
 def _build_native_job(
     config: HarborRuntimeConfig,
     dataset_path: Path,
@@ -1236,7 +1271,11 @@ def _build_native_job(
                 async with contextlib.AsyncExitStack() as scopes:
                     for scope in job_scopes:
                         await scopes.enter_async_context(scope(job))
-                    await job.run()
+                    try:
+                        await job.run()
+                    except ExceptionGroup as exc:
+                        _refuse_agent_without_mcp_servers_argument(exc)
+                        raise
 
             try:
                 await _attempt()

@@ -11114,6 +11114,7 @@ nemo customization automodel.jobs [OPTIONS] [COMMAND] [ARGS]...
 * `--training.retrieval.export.opset <INTEGER>`: Override `training.retrieval.export.opset` in the spec.
 * `--training.retrieval.export.dimensions`: Add a Matryoshka 'dimensions' input that truncates and renormalizes embeddings.
 * `--training.activation-checkpointing`: Recompute intermediate activations in the backward pass instead of storing them. Substantially lowers memory use for a modest slowdown, and is commonly enabled when training large MoE models.
+* `--training.fused-linear-cross-entropy`: Compute the loss from the final hidden states with a fused linear plus cross-entropy kernel, so the full [tokens, vocab] logits tensor is never materialized. Cuts memory for large vocabularies. Needs bf16 or fp16 weights and tensor_parallel_size 1. Not supported for distillation or the bi_encoder and cross_encoder recipes. Under pipeline parallelism, Automodel falls back to the standard loss for models that cannot return hidden states.
 * `--training.mtp.num-nextn-predict-layers <INTEGER>`: How many tokens ahead to predict. Omit to keep the checkpoint's own value.
 * `--training.mtp.use-repeated-layer`: Share one weight-tied layer across the prediction depths. Only some Automodel models accept it (Nemotron-H in r0.7.0); omit it for others.
 * `--training.mtp.loss-scaling-factor <FLOAT>`: Weight of the MTP loss term relative to the main loss. Omit to keep the model's default (0.1).
