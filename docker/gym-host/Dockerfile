@@ -50,6 +50,15 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv pip install --python /opt/gym-host-venv/bin/python --no-deps \
         "nemo-gym @ git+file:///opt/gym.git@$(git -C /opt/gym.git rev-parse HEAD)"
 
+# Gym forwards provider distributions to every component by their PEP 610
+# source. A reference to /app/packages would require private build hooks
+# in each component and point outside the final image. Supply a wheel.
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv build --wheel --out-dir /tmp/build-hooks /app/packages/nhx_build_tools && \
+    uv build --wheel --find-links /tmp/build-hooks --out-dir /opt/gym-wheels /app/packages/sandboxed_gym && \
+    uv pip install --python /opt/gym-host-venv/bin/python --no-deps --no-index --reinstall \
+        /opt/gym-wheels/nemo_sandboxed_gym-*.whl
+
 # The lock enforces the cryptography floor. Verify the installed version as
 # well so the old post-sync override cannot downgrade a newer locked build.
 RUN /opt/gym-host-venv/bin/python -I - <<'PY'
@@ -143,6 +152,7 @@ COPY --from=builder /opt/gym.git /opt/gym.git
 RUN git config --system --add safe.directory /opt/gym.git
 COPY --from=builder /usr/share/nemo-helix/source-distributions/rebuilt-wandb/ /usr/share/nemo-helix/source-distributions/rebuilt-wandb/
 COPY --from=builder /opt/gym-host-venv /opt/gym-host-venv
+COPY --from=builder /opt/gym-wheels /opt/gym-wheels
 COPY --from=builder /opt/gym-host-overrides.txt /opt/gym-host-overrides.txt
 # Copy Gym's prebuilt per-component environments to avoid runtime installation.
 COPY --from=builder /opt/gym_venvs /opt/gym_venvs
@@ -184,6 +194,13 @@ RUN --network=none set -eu; \
       "${venv}/bin/python" -I -c \
         'import sys; from importlib import import_module; import_module(sys.argv[1].replace("/", ".") + ".app")' \
         "${component}"; \
+    done
+
+# The packaged resource server uses the host installation. Codex reconnects
+# in its own venv, where Gym inherits the provider wheel during prefetch.
+RUN --network=none set -eu; \
+    for py in /opt/gym-host-venv/bin/python "${NEMO_GYM_VENV_DIR}/responses_api_agents/codex_agent/.venv/bin/python"; do \
+        "${py}" -I -c 'from nemo_gym.sandbox.providers.registry import get_provider_class; get_provider_class("helix_broker")'; \
     done
 
 # Create the mount points used by the OpenSandbox provider.

@@ -8,7 +8,11 @@ from __future__ import annotations
 from typing import ClassVar
 
 from fastapi import APIRouter
-from nemo_evals.api.sandbox_profile_access import RESTRICTED_SANDBOX_ROLE, RestrictedSandboxPerms
+from nemo_evals.api.sandbox_profile_access import (
+    RESTRICTED_SANDBOX_ROLE,
+    RestrictedSandboxPerms,
+    authorize_agent_job_profile,
+)
 from nemo_evals.api.v2 import image_builds as image_builds_routes
 from nemo_evals.api.v2 import job_runtime as job_runtime_routes
 from nemo_evals.api.v2 import live as live_routes
@@ -88,6 +92,7 @@ class EvaluatorPluginService(NemoService):
         agent_jobs_router = add_job_routes(
             AgentEvalJob,
             service_name=AGENT_EVAL_JOB_SOURCE,
+            authorize_profile=authorize_agent_job_profile,
             authz=scope,
             route_options=[JobRouteOption.CORE, JobRouteOption.DRY_RUN],
             acting_service=EVALS_SERVICE,

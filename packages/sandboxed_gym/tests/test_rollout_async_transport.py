@@ -14,6 +14,7 @@ import http.client
 import io
 import json
 import threading
+import time
 import urllib.error
 from collections.abc import Iterator
 from email.message import Message
@@ -24,6 +25,7 @@ from unittest.mock import MagicMock
 
 import pytest
 import sandboxed_gym.host.models as host_models
+from sandboxed_gym import orchestrator
 from sandboxed_gym.config import BrokerEndpoint
 from sandboxed_gym.host.models import GymHostHandle
 from sandboxed_gym.orchestrator import RolloutTransportError, SandboxedGymSession
@@ -371,6 +373,108 @@ def test_a_failed_release_does_not_replace_the_chunks_failure(monkeypatch: pytes
     _answers(monkeypatch, lost, lost, urllib.error.URLError("still down"))
     with pytest.raises(RolloutTransportError, match="failed after 2 attempt"):
         run_coro_sync(_session("http://host/rollouts/run", rollout_max_attempts=2).arun_rollouts([{"id": 1}]))
+
+
+def test_a_release_the_host_never_finishes_answering_is_given_up(
+    rollout_url: str, helper: _Helper, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every byte restarts the request's own timeout, so only a deadline on this side can end the release."""
+    monkeypatch.setattr(orchestrator, "_RELEASE_TIMEOUT_S", 0.3, raising=False)
+    stop = threading.Event()
+    lost: list[str] = []
+    handle = runtime.Handler.do_POST
+
+    def do_post(handler: Any) -> None:
+        body = handler.rfile.read(int(handler.headers["Content-Length"]))
+        request = json.loads(body)
+        handler.close_connection = True
+        if handler.path.endswith("/submit") and request["examples"][0]["_ng_task_index"] == 0:
+            lost.append(request["request_id"])
+        elif lost and request.get("ack") == lost:
+            handler.send_response(200)
+            handler.send_header("Content-Length", "1000")
+            handler.end_headers()
+            for _ in range(100):
+                if stop.wait(0.1):
+                    return
+                handler.wfile.write(b" ")
+        else:
+            handler.rfile = io.BytesIO(body)
+            handle(handler)
+
+    monkeypatch.setattr(runtime.Handler, "do_POST", do_post)
+    session = _session(
+        rollout_url,
+        rollout_chunk_size=1,
+        rollout_max_attempts=1,
+        rollout_max_in_flight=2,
+        rollout_admission_window_s=60,
+    )
+    before = set(threading.enumerate())
+    started = time.monotonic()
+    try:
+        rows = run_coro_sync(session.arun_rollouts([{"_ng_task_index": 0}, {"_ng_task_index": 1}]))
+        elapsed = time.monotonic() - started
+        blocked = [thread for thread in threading.enumerate() if thread not in before]
+    finally:
+        stop.set()
+    assert elapsed < 5
+    assert {row["_ng_task_index"]: row.get("_ng_failure_class", row.get("reward")) for row in rows} == {
+        0: "unconfirmed_collection",
+        1: 1.0,
+    }
+    assert len(helper.batches) == 1
+    # The process waits at exit for threads that are not daemons.
+    assert blocked and all(thread.daemon for thread in blocked)
+
+
+@pytest.mark.parametrize("route", ["/submit", "/results"])
+def test_a_rollout_given_up_at_the_deadline_releases_its_batch(
+    rollout_url: str, helper: _Helper, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    """The host never drops a batch by itself, and a reply that keeps trickling never fails on its own."""
+    monkeypatch.setattr(orchestrator, "_LOST_REPLY_GRACE_S", 0.2)
+    stop = threading.Event()
+    handle = runtime.Handler.do_POST
+
+    def do_post(handler: Any) -> None:
+        body = handler.rfile.read(int(handler.headers["Content-Length"]))
+        handler.rfile = io.BytesIO(body)
+        if stop.is_set() or not handler.path.endswith(route) or json.loads(body).get("ack"):
+            handle(handler)
+            return
+        # The host handles the request; only its answer never finishes.
+        wire, handler.wfile = handler.wfile, io.BytesIO()
+        handle(handler)
+        handler.wfile, handler.close_connection = wire, True
+        handler.send_response(200)
+        handler.send_header("Content-Length", "1000")
+        handler.end_headers()
+        while not stop.wait(0.05):
+            handler.wfile.write(b" ")
+
+    monkeypatch.setattr(runtime.Handler, "do_POST", do_post)
+    session = _session(
+        rollout_url,
+        rollout_chunk_size=1,
+        rollout_max_attempts=1,
+        rollout_admission_window_s=60,
+        rollout_timeout_s=0.5,
+    )
+    before = set(threading.enumerate())
+    try:
+        rows = run_coro_sync(session.arun_rollouts([{"_ng_task_index": 0}]))
+        held = dict(runtime._ASYNC_ROLLOUTS._entries)
+    finally:
+        stop.set()
+        # The abandoned request ends once the host answers it. Left running, it would reach the next test's host.
+        abandoned = [t for t in threading.enumerate() if t not in before and t.name == "gym-rollout"]
+        for thread in abandoned:
+            thread.join(5)
+    assert abandoned and not any(thread.is_alive() for thread in abandoned)
+    assert [row["_ng_failure_class"] for row in rows] == ["unconfirmed_collection"]
+    assert len(helper.batches) == 1
+    assert held == {}
 
 
 def test_more_chunks_in_flight_than_the_host_keeps_is_refused_up_front() -> None:
