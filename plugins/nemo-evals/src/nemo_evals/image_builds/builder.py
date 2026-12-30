@@ -6,10 +6,11 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from typing import Protocol
 
@@ -51,8 +52,12 @@ class ImageBuilder(Protocol):
         dockerfile: str | None,
         platform: str | None,
         mounts: Sequence[BuildMount] = (),
+        labels: Mapping[str, str] | None = None,
     ) -> SubmitBuildResponse:
-        """Submit (or rejoin) one build, or copy, of one image; for the deployment's platform when ``platform`` is None."""
+        """Submit (or rejoin) one build, or copy, of one image; for the deployment's platform when ``platform`` is None.
+
+        ``labels`` become the build spec's labels, which a remote build service may act on.
+        """
         ...
 
     async def image_platforms(self, image: str) -> list[str]:
@@ -70,25 +75,35 @@ async def published_platform(builder: ImageBuilder, image: str) -> str | None:
     return published[0] if len(published) == 1 else None
 
 
-def builder_name(*, context_digest: str, dockerfile: str, platform: str | None = None) -> str:
+def builder_name(
+    *, context_digest: str, dockerfile: str, platform: str | None = None, labels: Mapping[str, str] | None = None
+) -> str:
     """Builder build-set name for an image built from a context holding ``context_digest``'s files, for one platform.
 
     Keyed by content, not by which task archive holds it: tasks whose build contexts hold the same files share
     one build (see :func:`adopt_or_build`). A build for the deployment's default platform leaves ``platform``
-    out of the key.
+    out of the key. ``labels`` are part of the key, because Builder refuses one revision for two requests, and a
+    context built as one task's ``main`` and as another's compose service is two requests.
     """
     key = {"v": 3, "context": context_digest, "dockerfile": dockerfile}
-    return f"{_BUILDER_NAME_PREFIX}{_key_hash(key, platform)}"
+    return f"{_BUILDER_NAME_PREFIX}{_key_hash(key, platform, labels)}"
 
 
-def copy_builder_name(image: str, platform: str | None = None) -> str:
-    """Builder build-set name for a copy of ``image``, by its fully qualified reference, for one platform."""
-    return f"{_COPY_NAME_PREFIX}{_key_hash({'v': 1, 'image': image}, platform)}"
+def copy_builder_name(image: str, platform: str | None = None, labels: Mapping[str, str] | None = None) -> str:
+    """Builder build-set name for a copy of ``image``, by its fully qualified reference, for one platform.
+
+    ``labels`` are part of the key, as for :func:`builder_name`.
+    """
+    return f"{_COPY_NAME_PREFIX}{_key_hash({'v': 1, 'image': image}, platform, labels)}"
 
 
-def _key_hash(key: dict[str, object], platform: str | None) -> str:
+def _key_hash(key: dict[str, object], platform: str | None, labels: Mapping[str, str] | None = None) -> str:
+    """A short, stable hash of a build-set key, so the same request always gets the same Builder name."""
     if platform is not None:
         key = {**key, "platform": platform}
+    # Left out when empty, so an unlabelled image keeps the name, and the build, it had before labels existed.
+    if labels:
+        key = {**key, "labels": dict(labels)}
     return hashlib.sha256(json.dumps(key, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:12]
 
 
@@ -105,6 +120,7 @@ async def ensure_build(
     source: FileSetSource | ImageSource,
     dockerfile: str | None,
     platform: str | None = None,
+    labels: Mapping[str, str] | None = None,
 ) -> SubmitBuildResponse:
     """Submit the newest revision of ``name`` again, or the next one when the newest failed.
 
@@ -113,29 +129,26 @@ async def ensure_build(
     deployment's default changes. A submit that loses the race for a revision reads it again, as
     :func:`adopt_or_build` does, and waits a few seconds for the job of a revision that has none yet.
     """
+    submit = functools.partial(
+        builder.submit, name=name, source=source, dockerfile=dockerfile, platform=platform, labels=labels
+    )
     for attempt in range(_ADOPT_ATTEMPTS):
         newest, revision = await _newest(builder, name)
         if newest is not None and not await _abandoned(builder, newest):
             try:
-                return await builder.submit(
-                    name=name, revision=revision - 1, source=source, dockerfile=dockerfile, platform=platform
-                )
+                return await submit(revision=revision - 1)
             except ConflictError:
                 # Builder refuses another member's revision until its job exists. Pending with no job yet, it may be
                 # their submit creating the job: wait for it, then submit again, which joins their build or is
                 # refused as another request's. A job that never comes won't build it: move on.
                 if newest.status == "pending" and await _job_appears(builder, newest):
                     try:
-                        return await builder.submit(
-                            name=name, revision=revision - 1, source=source, dockerfile=dockerfile, platform=platform
-                        )
+                        return await submit(revision=revision - 1)
                     except ConflictError:
                         pass
                 logger.info("Builder holds %s-%d for another request; submitting the next revision", name, revision - 1)
         try:
-            return await builder.submit(
-                name=name, revision=revision, source=source, dockerfile=dockerfile, platform=platform
-            )
+            return await submit(revision=revision)
         except ConflictError:
             # Another request wrote this revision first, and Builder refuses this one until that request's job
             # exists: read it again. With no revision written, Builder refused the request itself.
@@ -176,6 +189,7 @@ async def adopt_or_build(
     mounts: Sequence[BuildMount] = (),
     platform: str | None = None,
     built_after: datetime | None = None,
+    labels: Mapping[str, str] | None = None,
 ) -> ContainerImage:
     """The newest usable build of ``name``, submitting one only when there is none.
 
@@ -190,7 +204,13 @@ async def adopt_or_build(
             return newest
         try:
             submitted = await builder.submit(
-                name=name, revision=revision, source=source, dockerfile=dockerfile, platform=platform, mounts=mounts
+                name=name,
+                revision=revision,
+                source=source,
+                dockerfile=dockerfile,
+                platform=platform,
+                mounts=mounts,
+                labels=labels,
             )
         except ConflictError as exc:
             # Builder also answers 409 when it refuses the request before writing anything (no registry, unusable
@@ -275,9 +295,12 @@ class HttpImageBuilder:
         dockerfile: str | None,
         platform: str | None,
         mounts: Sequence[BuildMount] = (),
+        labels: Mapping[str, str] | None = None,
     ) -> SubmitBuildResponse:
         # Only what is set: the client serializes with `exclude_unset`, and a copy takes no dockerfile or mounts.
         options: dict[str, object] = {}
+        if labels:
+            options["labels"] = dict(labels)
         if dockerfile is not None:
             options["dockerfile"] = dockerfile
         if platform is not None:

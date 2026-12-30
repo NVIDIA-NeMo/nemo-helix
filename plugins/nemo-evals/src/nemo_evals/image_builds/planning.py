@@ -156,6 +156,16 @@ def service_image_type(name: str) -> str:
     return f"{SERVICE_TYPE_PREFIX}{name}"
 
 
+def builder_labels(image_type: str) -> dict[str, str]:
+    """The Builder labels of the image of type ``image_type``: ``role: helper`` for a compose service's image.
+
+    ``role`` is Builder's own label: ``helper`` marks an image that isn't a workload's main container, so a remote
+    build service skips the checks it runs on an image it would start as one. ``main`` and a separate verifier get
+    no labels, so their builds keep the names, and the images, they had before.
+    """
+    return {"role": "helper"} if image_type.startswith(SERVICE_TYPE_PREFIX) else {}
+
+
 def plan_images(config: Mapping[str, Any], archive: TaskArchive, *, allowed_registries: list[str]) -> list[BuildImage]:
     """Every image the task needs, in the order ``main``, its compose services, then a separate verifier.
 
