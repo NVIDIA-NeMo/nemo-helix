@@ -1024,24 +1024,26 @@ spec:
         # curl --resolve. That tests the egress block directly (and preserves
         # TLS SNI/certificate verification on the HTTPS probe) rather than
         # failing on blocked DNS.
-        - patch:
-            resource:
-              apiVersion: v1
-              kind: Service
-              metadata:
-                name: nemo-helix-api
+        - script:
+            content: |
+              set -eu
+              ip="$(kubectl -n "$NAMESPACE" get service nemo-helix-api -o jsonpath='{.spec.clusterIP}')"
+              [ -n "$ip" ]
+              case "$ip" in *:*) ip="[$ip]" ;; esac
+              printf '%s' "$ip"
             outputs:
               - name: apiClusterIP
-                value: (spec.clusterIP)
-        - patch:
-            resource:
-              apiVersion: v1
-              kind: Service
-              metadata:
-                name: nhx-np-tls-gateway
+                value: (trim_space($stdout))
+        - script:
+            content: |
+              set -eu
+              ip="$(kubectl -n "$NAMESPACE" get service nhx-np-tls-gateway -o jsonpath='{.spec.clusterIP}')"
+              [ -n "$ip" ]
+              case "$ip" in *:*) ip="[$ip]" ;; esac
+              printf '%s' "$ip"
             outputs:
               - name: tlsGatewayClusterIP
-                value: (spec.clusterIP)
+                value: (trim_space($stdout))
         - apply:
             resource:
               apiVersion: v1
