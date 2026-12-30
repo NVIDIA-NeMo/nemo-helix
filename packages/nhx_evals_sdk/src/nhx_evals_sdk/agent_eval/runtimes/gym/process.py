@@ -105,10 +105,11 @@ print(not any(os.path.isdir(os.path.join(p, "rollouts")) for p in find_spec("nem
 """
 
 
-def is_gym_0_7(gym: str) -> bool:
-    """Whether the ``gym`` executable belongs to a Gym 0.7 release.
+def is_gym_0_7(gym: str, env: Mapping[str, str]) -> bool:
+    """Whether the NeMo Gym that ``gym`` runs under ``env`` is a 0.7 release.
 
-    Asks the interpreter beside it, because Gym lives in its own environment. The version isn't enough:
+    Asks the interpreter beside it, because Gym lives in its own environment and ``PYTHONPATH`` can supply another
+    ``nemo_gym``. The version isn't enough:
     development builds of the next Gym also call themselves 0.7.0. ``False``, with a warning, when it can't be told
     (``gym`` is a wrapper script, say), which keeps the current Gym's rules.
     """
@@ -116,7 +117,13 @@ def is_gym_0_7(gym: str) -> bool:
     python = Path(gym).resolve().parent / "python"
     try:
         answer = subprocess.run(
-            [python, "-I", "-c", _IS_GYM_0_7], capture_output=True, text=True, timeout=30, check=True
+            # -P keeps the working directory off the import path, as it is when `gym` runs.
+            [python, "-P", "-c", _IS_GYM_0_7],
+            env=dict(env),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
         )
     except (OSError, subprocess.SubprocessError) as error:
         logger.warning("Could not tell which Gym %s runs, so its results are read as the current Gym's: %s", gym, error)

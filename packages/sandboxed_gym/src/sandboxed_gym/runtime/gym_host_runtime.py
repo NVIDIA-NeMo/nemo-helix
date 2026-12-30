@@ -1522,6 +1522,13 @@ def _flat_result(row: dict, reply: Any) -> dict:
         }
 
 
+def _has_no_result(reply: Any) -> bool:
+    """Whether an agent's reply isn't an object, or asks not to be recorded without reporting a failure."""
+    if not isinstance(reply, dict):
+        return True
+    return bool(reply.get("_ng_no_persist")) and reply.get("_ng_failure_class") is None
+
+
 def _capture_filename(result: dict) -> str | None:
     """Gym's capture filename for this rollout, or None when it did not name one.
 
@@ -1607,8 +1614,9 @@ async def _collect_rollout_results(
     options = {"route_failures_to_sidecar": True} if route_failures_to_sidecar else {}
     for task in rollout_helper.run_examples(examples=examples, head_server_config=head_server_config, **options):
         row, nemo_gym_result = await task
-        # Gym 0.7 has neither these completion rules nor the types that check a failure, so its reply is the result.
-        flat = route_failures_to_sidecar and not _GYM_0_7 and not _native_task(row)
+        # Gym 0.7 has neither these completion rules nor the types that check a failure, so its reply is the result
+        # unless there is none to record.
+        flat = route_failures_to_sidecar and (_has_no_result(nemo_gym_result) if _GYM_0_7 else not _native_task(row))
         result = _flat_result(row, nemo_gym_result) if flat else nemo_gym_result
         if not isinstance(result, dict):
             results.append(result)

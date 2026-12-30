@@ -3117,27 +3117,37 @@ def test_a_routing_host_returns_a_failed_rollout_as_a_failure_row_beside_the_oth
 
 
 async def test_a_gym_0_7_host_returns_what_gym_answered_and_marks_it(monkeypatch):
-    # Rewards the current Gym refuses, a failure whose class only 0.7 knows, and a reply that isn't an object.
+    # Rewards the current Gym refuses, and a failure whose class only 0.7 knows.
     replies = [
         {"response": {}, "reward": True},
         {"response": {}, "reward": "0.8"},
-        {"_ng_failure_class": "anything", "_ng_failure_message": "500"},
-        None,
+        {"_ng_failure_class": "anything", "_ng_failure_message": "500", "_ng_no_persist": True},
     ]
     monkeypatch.setattr(runtime, "_GYM_0_7", True)
     rows = _rollout_examples(len(replies))
 
     results = await runtime._collect_rollout_results(rows, None, _RawReplies(replies), route_failures_to_sidecar=True)
 
-    for row, reply, result in zip(rows[:3], replies[:3], results[:3], strict=True):
-        assert reply is not None
+    for row, reply, result in zip(rows, replies, results, strict=True):
         assert reply.items() <= result.items()
         assert result[runtime.GYM_0_7_RESULT_KEY] is True
         assert result["_ng_task_index"] == row["_ng_task_index"]
-    assert results[3] is None
     # A training host doesn't route failures, and its results stay as they were.
     (plain,) = await runtime._collect_rollout_results(rows[:1], None, _RawReplies(replies[:1]))
     assert runtime.GYM_0_7_RESULT_KEY not in plain
+
+
+async def test_a_gym_0_7_host_reports_an_attempt_that_has_no_result(monkeypatch):
+    # Neither is a scored rollout: a reply that isn't an object, and one that asks not to be recorded.
+    replies = [None, {"_ng_no_persist": True, "response": {}, "reward": 0.0}]
+    monkeypatch.setattr(runtime, "_GYM_0_7", True)
+    rows = _rollout_examples(len(replies))
+
+    results = await runtime._collect_rollout_results(rows, None, _RawReplies(replies), route_failures_to_sidecar=True)
+
+    assert [result["_ng_failure_class"] for result in results] == ["environment_protocol_violation", "skipped"]
+    assert [result["_ng_task_index"] for result in results] == [row["_ng_task_index"] for row in rows]
+    assert not any("reward" in result for result in results)
 
 
 def test_a_host_leaves_gyms_default_alone_unless_routing_is_on():
