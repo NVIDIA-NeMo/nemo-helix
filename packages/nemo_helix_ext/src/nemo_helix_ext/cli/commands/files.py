@@ -253,7 +253,7 @@ def list_files(
     ] = "",
     output_format: ListOutputFormatOption = None,
     columns: OutputColumnsOption = None,
-    no_truncate: NoTruncateOption = False,
+    no_truncate: NoTruncateOption = None,
 ) -> None:
     """
     List files in a fileset.

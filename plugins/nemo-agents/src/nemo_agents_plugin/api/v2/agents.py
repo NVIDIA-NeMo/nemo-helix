@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Agent CRUD routes — POST/GET/LIST/DELETE for Agent entities.
+"""Agent CRUD routes — POST/GET/LIST/PATCH/DELETE for Agent entities.
 
 All routes are mounted at ``/apis/agents/v2/workspaces/{workspace}/agents``
 by the platform (``/apis/agents`` prefix from the platform + ``/v2/workspaces/{workspace}``
@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -43,12 +45,15 @@ from nemo_agents_plugin.schema import (
     AgentFilter,
     AgentPage,
     RegisterAgentRequest,
+    UpdateAgentRequest,
 )
-from nemo_helix_plugin.agents.types import ReferenceConfig
+from nemo_agents_plugin.utils import apply_merge_patch
+from nemo_helix_plugin.agents.types import DERIVED_FROM_TYPE_FIELDS, ReferenceConfig
 from nemo_helix_plugin.agents.validation import resolve_agent_fileset
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
 from nemo_helix_plugin.api.parsed_filter import ParsedFilter, make_filter_dep
 from nemo_helix_plugin.authz import CallerKind, path_rule
+from nemo_helix_plugin.dependencies import RequestAuthorizer, get_request_authorizer
 from nemo_helix_plugin.entities import CLIENT_ERRORS
 from nemo_helix_plugin.entity_client import (
     NemoEntitiesClient,
@@ -66,6 +71,8 @@ from nemo_helix_plugin.schema import PaginationData
 # "failed" and "deleting" are excluded — they are terminal/in-cleanup and
 # do not represent an actively running process the user needs to clean up first.
 _BLOCKING_STATUSES = frozenset({"pending", "starting", "running"})
+
+_FENCE_ATTEMPTS = 5
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +96,7 @@ async def acquire_redeploy_lock(
     lock = AgentRedeployLock(workspace=workspace, name=name, lock_id=lock_id, expires_at=expires_at)
     try:
         await entity_client.create(lock)
-        return
+        return await _fence_agent_updates(entity_client, workspace, name, lock_id)
     except NemoEntityConflictError:
         pass
     except NemoEntityValidationError as exc:
@@ -99,15 +106,36 @@ async def acquire_redeploy_lock(
         current = await entity_client.get(AgentRedeployLock, name=name, workspace=workspace)
         expired = current.expired(now)
         if current.lock_id == lock_id and not expired:
-            return
+            return await _fence_agent_updates(entity_client, workspace, name, lock_id)
         if current.lock_id != lock_id and expired:
             current.lock_id = lock_id
             current.expires_at = expires_at
             await entity_client.update(current)
-            return
+            return await _fence_agent_updates(entity_client, workspace, name, lock_id)
     except (NemoEntityNotFoundError, NemoEntityConflictError):
         pass
     raise HTTPException(status_code=409, detail=f"A redeploy is already in progress for '{workspace}/{name}'.")
+
+
+async def _fence_agent_updates(entity_client: NemoEntitiesClient, workspace: str, name: str, lock_id: UUID) -> None:
+    """Advance the agent's version, so an update that checked the lock before it was acquired conflicts on save.
+
+    Releases the lock on failure, so it does not block the next redeploy.
+    """
+    try:
+        for _ in range(_FENCE_ATTEMPTS):
+            try:
+                await entity_client.update(await entity_client.get(Agent, name=name, workspace=workspace))
+                return
+            except NemoEntityNotFoundError:
+                return
+            except NemoEntityConflictError:
+                continue
+        raise HTTPException(status_code=409, detail=f"Agent '{workspace}/{name}' is being updated. Try again.")
+    except Exception:
+        with suppress(Exception):
+            await release_redeploy_lock(workspace, name, lock_id, entity_client)
+        raise
 
 
 @router.patch("/agents/{name}/redeploy-locks/{lock_id}", status_code=204, tags=["Agents"])
@@ -347,6 +375,105 @@ async def _derive_agents(agents: list[Agent]) -> list[Agent]:
         return agents
     # Off the event loop: loading a type may scan installed adapter manifests.
     return await asyncio.to_thread(lambda: [derive_agent(agent) for agent in agents])
+
+
+@router.patch("/agents/{name}", response_model=Agent, tags=["Agents"])
+@scope.write
+@path_rule(
+    callers=[CallerKind.PRINCIPAL],
+    permissions=[AgentPerms.READ, AgentPerms.UPDATE],
+)
+async def update_agent(
+    workspace: str,
+    name: str,
+    body: UpdateAgentRequest,
+    entity_client: NemoEntitiesClient = Depends(get_entity_client),
+    files_client: AsyncFilesClient = Depends(get_files_client),
+    authorize: RequestAuthorizer = Depends(get_request_authorizer),
+) -> Agent:
+    """Update an agent, keeping every field the request omits.
+
+    ``config`` is a JSON merge patch: send only the keys to change, and null to
+    remove one, which resets a key that has a default. Other fields are
+    replaced. Existing deployments keep the config they were created with;
+    create a new deployment to apply a change. Execute and package jobs also
+    keep theirs, but optimize jobs read the agent when they start.
+
+    The response is the full agent, so the caller's token must also allow reading it.
+    """
+    await authorize("GET", f"/apis/agents/v2/workspaces/{quote(workspace, safe='')}/agents/{quote(name, safe='')}")
+    try:
+        agent = await entity_client.get(Agent, name=name, workspace=workspace)
+        updated = await asyncio.to_thread(_apply_update, agent, body)
+        if "reference" in body.model_fields_set:
+            updated.reference = await _resolve_agent_reference(
+                body.reference, workspace=workspace, files_client=files_client
+            )
+        await require_redeploy_lock(entity_client, workspace, name, None)
+        saved = await entity_client.update(updated)
+    except NemoEntityNotFoundError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Agent '{name}' not found in workspace '{workspace}'.",
+        ) from exc
+    except NemoEntityConflictError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Agent '{name}' was modified by another request in workspace '{workspace}'. "
+                "Refresh the agent and try again."
+            ),
+        ) from exc
+    except NemoEntityValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (HTTPException, *CLIENT_ERRORS):
+        raise
+    except Exception as exc:
+        logger.exception("Failed to update agent '%s'", sanitize_for_log(name))
+        raise HTTPException(status_code=500, detail="Failed to update agent.") from exc
+    return (await _derive_agents([saved]))[0]
+
+
+def _apply_update(agent: Agent, body: UpdateAgentRequest) -> Agent:
+    """Return a copy of *agent* with the validated fields *body* sets, except ``reference``."""
+    fields = body.model_fields_set
+    if agent.plugin_managed_agent is not None and (derived := sorted(fields & DERIVED_FROM_TYPE_FIELDS)):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Cannot update {', '.join(derived)}: agent '{agent.name}' is plugin-managed, "
+                f"and its type {agent.plugin_managed_agent.type!r} supplies these fields."
+            ),
+        )
+    updated = agent.model_copy()
+    if "description" in fields:
+        updated.description = body.description
+    if "labels" in fields:
+        updated.labels = body.labels
+    if "default_input" in fields:
+        updated.default_input = body.default_input
+    try:
+        if "config" in fields:
+            updated.config = _patch_config(agent, body.config)
+        if "post_run_actions" in fields:
+            validate_post_run_action_kinds(body.post_run_actions)
+            updated.post_run_actions = body.post_run_actions
+        if "context_schema" in fields:
+            if body.context_schema is not None:
+                check_context_schema(body.context_schema)
+            updated.context_schema = body.context_schema
+        if updated.context_schema is not None and fields & {"config", "context_schema"}:
+            _check_adapter_reads_context(updated.config_format, updated.config)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return updated
+
+
+def _patch_config(agent: Agent, patch: dict[str, Any]) -> dict[str, Any]:
+    config = apply_merge_patch(agent.config, patch)
+    if config.get("config_format", agent.config_format) != agent.config_format:
+        raise ValueError(f"config_format cannot be changed from {agent.config_format!r}; register a new agent instead.")
+    return validate_agent_config(agent.config_format, config)
 
 
 @router.delete("/agents/{name}", status_code=204, tags=["Agents"])

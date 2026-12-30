@@ -174,9 +174,9 @@ def resolve_output_format(typer_ctx: typer.Context, explicit: ListOutputFormat |
     Resolution order, the same for core and plugin commands:
 
     1. The command's ``--output-format`` flag.
-    2. The global ``nemo --output-format`` flag, then the context preference.
-    3. A ``table`` result becomes ``json`` when stdout is not a TTY, so piped
-       output is parseable.
+    2. The global ``nemo --output-format`` flag.
+    3. The context preference. A ``table`` preference becomes ``json`` when
+       stdout is not a TTY, so piped output is parseable by default.
 
     Steps 2-3 belong to the CLI state. Without one (a plugin app driven outside
     ``nemo``), the fallback is ``table`` on a TTY and ``json`` otherwise.
