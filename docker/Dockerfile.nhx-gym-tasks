@@ -27,6 +27,36 @@ RUN --mount=type=cache,target=/root/.cache/uv \
         --no-dev \
         --no-install-project
 
+# Gym 0.7 installs itself from its Git commit into every server's environment when a job starts, but the runtime
+# image has no Git. For those builds, collect Git and a local copy of the pinned commit, so that jobs don't have to
+# reach the repository.
+ARG GYM_SERVERS_FROM_GIT=0
+RUN python3 - <<'PY'
+import os
+import subprocess
+import tomllib
+from pathlib import Path
+
+root = Path("/opt/gym-git")
+root.mkdir()
+if os.environ["GYM_SERVERS_FROM_GIT"] == "1":
+    project = tomllib.loads(Path("/opt/nhx-gym-tasks-lock/pyproject.toml").read_text())
+    gym = project["tool"]["uv"]["sources"]["nemo-gym"]
+    tools = ["/usr/bin/git", "/usr/bin/git-upload-pack", "/usr/lib/git-core", "/usr/share/git-core"]
+    repo, config = f"{root}/opt/gym.git", f"{root}/etc/gitconfig"
+    for path in (repo, config):
+        Path(path).parent.mkdir()
+    for command in (
+        ["cp", "-a", "--parents", *tools, str(root)],
+        ["git", "init", "--bare", "--initial-branch=pinned", repo],
+        ["git", "-C", repo, "fetch", "--depth=1", "--no-tags", gym["git"], f"{gym['rev']}:refs/heads/pinned"],
+        # Git refuses a repository that another user owns unless it is listed here.
+        ["git", "config", "--file", config, "safe.directory", "/opt/gym.git"],
+        ["git", "config", "--file", config, "url.file:///opt/gym.git.insteadOf", gym["git"]],
+    ):
+        subprocess.run(command, check=True)
+PY
+
 # Ray's bundled Java jars carry httpcore5/jackson CVEs and are only needed for JVM workers.
 RUN find /opt/gym-venv -type d -path '*/site-packages/ray/jars' -prune -exec rm -rf {} + \
     && test -z "$(find /opt/gym-venv -path '*/site-packages/ray/jars/*' -print -quit)"
@@ -45,6 +75,7 @@ RUN --mount=from=golang:1.27.4,source=/usr/local/go,target=/usr/local/go,readonl
 FROM cpu-tasks AS runtime
 COPY --from=gym-builder /usr/share/nemo-helix/source-distributions/rebuilt-wandb/ /usr/share/nemo-helix/source-distributions/rebuilt-wandb/
 COPY --chown=1000:1000 --from=gym-builder /opt/gym-venv /opt/gym-venv
+COPY --from=gym-builder /opt/gym-git/ /
 COPY --from=gym-builder /usr/local/bin/python* /usr/local/bin/
 COPY --from=gym-builder /usr/local/include/python3.13 /usr/local/include/python3.13
 COPY --from=gym-builder /usr/local/lib/libpython3.13* /usr/local/lib/
@@ -67,5 +98,22 @@ RUN gym --help >/dev/null \
         'import importlib.metadata as m; import nemo_gym, ray, tiktoken; print({"nemo-gym": m.version("nemo-gym"), "ray": m.version("ray"), "tiktoken": m.version("tiktoken")})' \
     && /opt/gym-venv/bin/python -c \
         'import os; os.setgid(0); os.setuid(1001); os.makedirs("/app/environment_servers/smoke"); os.rmdir("/app/environment_servers/smoke"); os.rmdir("/app/environment_servers")'
+# Install Gym the way Gym 0.7 does for each server, as a job's user.
+ARG GYM_SERVERS_FROM_GIT=0
+RUN /opt/gym-venv/bin/python - <<'PY'
+import os
+import subprocess
+
+if os.environ["GYM_SERVERS_FROM_GIT"] == "1":
+    from nemo_gym.cli.setup_command import _get_nemo_gym_git_spec
+
+    os.setgid(0)
+    os.setuid(1001)
+    subprocess.run(
+        ["uv", "pip", "install", "--no-deps", "--target", "/tmp/smoke/gym", f"nemo-gym{_get_nemo_gym_git_spec()}"],
+        env={**os.environ, "HOME": "/tmp/smoke", "UV_CACHE_DIR": "/tmp/smoke/uv"},
+        check=True,
+    )
+PY
 
 FROM runtime

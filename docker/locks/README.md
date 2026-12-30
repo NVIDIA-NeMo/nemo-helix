@@ -63,7 +63,9 @@ The Gym task and sandbox-host images use separate lock projects:
 
 `nhx-gym-tasks-0.7.1` and `nhx-gym-host-0.7.1` are the same projects with Gym 0.7.1. The Dockerfiles
 take the folder to use as the `GYM_LOCK` build argument, and the `nhx-gym-tasks-0-7-1-docker` and
-`nhx-gym-host-0-7-1-docker` bake targets set it. Raise a security floor in both versions of a lock.
+`nhx-gym-host-0-7-1-docker` bake targets set it. The tasks target also sets `GYM_SERVERS_FROM_GIT`, which
+adds Git and a copy of the pinned Gym to the image, because Gym 0.7 installs itself from Git for each
+server. Raise a security floor in both versions of a lock.
 
 The locks are separate from the workspace because Gym and Ray are image-specific
 dependencies that are intentionally excluded from the shared CPU task

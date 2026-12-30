@@ -1047,7 +1047,8 @@ target "nhx-gym-host-smoke-test" {
 target "nhx-gym-tasks-0-7-1-docker" {
   inherits = ["nhx-gym-tasks-docker"]
   args = {
-    GYM_LOCK = "nhx-gym-tasks-0.7.1"
+    GYM_LOCK             = "nhx-gym-tasks-0.7.1"
+    GYM_SERVERS_FROM_GIT = "1"
   }
   cache-to = []
   tags     = [for tag in sha_and_maybe_latest_tags("nhx-gym-tasks") : "${tag}-gym-0.7.1" if tag != ""]
@@ -1056,7 +1057,8 @@ target "nhx-gym-tasks-0-7-1-docker" {
 target "nhx-gym-tasks-0-7-1-smoke-test" {
   inherits = ["nhx-gym-tasks-smoke-test"]
   args = {
-    GYM_LOCK = "nhx-gym-tasks-0.7.1"
+    GYM_LOCK             = "nhx-gym-tasks-0.7.1"
+    GYM_SERVERS_FROM_GIT = "1"
   }
 }
 

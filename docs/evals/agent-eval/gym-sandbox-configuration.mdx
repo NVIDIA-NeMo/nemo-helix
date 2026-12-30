@@ -490,8 +490,7 @@ These steps patch the default Gym. To patch Gym 0.7.1, change the `nhx-gym-tasks
 
 1. In `docker/locks/nhx-gym-tasks/pyproject.toml` and `docker/locks/nhx-gym-host/pyproject.toml`, set the
    `git` and `rev` of the `nemo-gym` source to your repository and the full commit. The image build must be
-   able to read the repository without credentials. So must jobs that run Gym in the job container, because
-   each Gym server installs Gym from there when it starts.
+   able to read the repository without credentials.
 2. Update both locks:
 
    ```bash
