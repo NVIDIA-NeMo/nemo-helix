@@ -97,6 +97,13 @@ def test_get_no_truncate_default():
     assert result is False
 
 
+def test_get_no_truncate_follows_the_global_flag():
+    """``nemo --no-truncate`` reaches commands whose own flag was omitted; an explicit value still wins."""
+    ctx = CLIContext(overrides={"truncate": False})
+    assert ctx.get_no_truncate() is True
+    assert ctx.get_no_truncate(override=False) is False
+
+
 def test_get_client_uses_config_bootstrap_for_persisted_oauth_context_and_is_cached():
     """A persisted OAuth context goes through the config/OIDC bootstrap and the client is cached."""
     ctx = CLIContext(overrides={"base_url": "http://test.example.com"})

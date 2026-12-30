@@ -276,11 +276,10 @@ class CLIContext:
         return self.get_sdk_context().preferences.timestamp_format
 
     def get_no_truncate(self, override: bool | None = None) -> bool:
-        """Get effective no_truncate setting."""
+        """Get effective no_truncate setting (command override > SDK context)."""
         if override is not None:
             return override
-        # no_truncate is not in SDK preferences, default to False
-        return False
+        return not self.get_sdk_context().preferences.truncate
 
     def get_base_url(self, default: str | None = None) -> str | None:
         """Get effective base URL."""
