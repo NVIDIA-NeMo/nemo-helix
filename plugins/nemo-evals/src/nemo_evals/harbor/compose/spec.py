@@ -95,7 +95,7 @@ def to_compose_services(task: ComposeTask, images: Mapping[str, str] | None = No
         return ComposeServices.model_validate(spec)
     except ValidationError as error:
         raise ComposeError(
-            "compose_unsupported", _validation_detail(error, list(task.services)), compose_path=task.compose_path
+            "compose_unsupported", validation_detail(error, list(task.services)), compose_path=task.compose_path
         ) from error
 
 
@@ -337,7 +337,7 @@ def _literal(text: str) -> str:
     return text.replace("$", "$$")
 
 
-def _validation_detail(error: ValidationError, service_names: list[str]) -> str:
+def validation_detail(error: ValidationError, service_names: list[str]) -> str:
     """Join the spec's validation errors, naming a service by its compose name instead of its list position.
 
     ``services.1.ports`` becomes ``services.db.ports`` when ``db`` is the second service.

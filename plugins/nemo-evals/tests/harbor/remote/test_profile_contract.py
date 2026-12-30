@@ -425,6 +425,27 @@ def test_platform_egress_refuses_hosts_nothing_would_apply(hosts):
         on_backend(platform_egress=True, **({"egress_allow": []} | hosts))
 
 
+@pytest.mark.parametrize("limit", [{"max_helper_services": 2}, {"max_helper_shm_mib": 512}])
+def test_helper_limits_need_a_backend(limit):
+    """An OpenSandbox profile bounds compose services with its own ceilings, so the backend's limits are refused."""
+    with pytest.raises(ValidationError, match="max_helper_services and max_helper_shm_mib need a backend"):
+        HarborTaskJobsConfig.model_validate({"sandbox_profiles": {"harbor-standard": limit}})
+
+
+def test_a_backend_profile_freezes_its_helper_limits(sandbox_platform):
+    """The limits reach the plan only when set, so a plan without them reads as before."""
+    policy = resolve_sandbox_policy(on_backend(max_helper_services=6, max_helper_shm_mib=1024), sandbox_platform)
+    assert (policy.max_helper_services, policy.max_helper_shm_mib) == (6, 1024)
+    unset = resolve_sandbox_policy(on_backend(), sandbox_platform).model_dump()
+    assert "max_helper_services" not in unset and "max_helper_shm_mib" not in unset
+
+
+def test_allowing_no_helpers_is_spelled_by_leaving_max_helper_services_unset():
+    """Unset already refuses every compose task, so 0 would be a second way to say it."""
+    with pytest.raises(ValidationError, match="max_helper_services"):
+        on_backend(max_helper_services=0)
+
+
 def test_platform_egress_needs_a_backend():
     """platform_egress on an OpenSandbox profile would be ignored, so it's refused."""
     with pytest.raises(ValidationError, match="platform_egress need a backend"):

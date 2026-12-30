@@ -44,7 +44,8 @@ class HarborSandboxProfile(BaseModel):
         default=None,
         description=(
             "Where the profile's sandboxes run: a registered sandbox backend, by name, or null for the platform's "
-            "OpenSandbox server. A backend runs single-container tasks only."
+            "OpenSandbox server. A backend runs a compose task's services only if its operator allowed helper "
+            "containers on the profile."
         ),
     )
     platform_egress: bool = Field(
