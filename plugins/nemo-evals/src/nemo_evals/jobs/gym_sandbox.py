@@ -725,6 +725,9 @@ def serve_config(
             broker_limits["backend_options"] = {
                 "connection": {"protocol": host_provider_options["connection"]["protocol"], "use_server_proxy": True}
             }
+    # By default a sandbox may reach the worker's resolvers, which in a cluster means cluster DNS. A model-free
+    # run has no name to look up, not even the broker's: Evals never sets a broker name, so it publishes an IP.
+    resolvers = {"resolver_addresses": ()} if target.model_type == "none" else {}
     return {
         "job_id": sandbox_id,
         "host_provider": plan.host_provider,
@@ -750,7 +753,7 @@ def serve_config(
             "bootstrap_timeout_s": target.startup_timeout_s,
             "rollout_timeout_s": chunk_deadline_s,
             "host_provider_options": host_provider_options,
-            "network_policy": {"egress_allow": _egress_rules(plan)},
+            "network_policy": {"egress_allow": _egress_rules(plan), **resolvers},
             "container_storage_bytes": plan.container_storage_bytes,
             "container_storage_discard": plan.container_storage_discard,
             "rollout_protocol": plan.rollout_protocol,
@@ -758,8 +761,7 @@ def serve_config(
         "episode_broker": {
             "job_id": sandbox_id,
             **broker_limits,
-            # Default resolver access would allow cluster DNS from a golden verifier.
-            **({"resolver_addresses": ()} if target.model_type == "none" else {}),
+            **resolvers,
             "backend": plan.episode_backend,
             "allow_insecure_memory_backend": plan.allow_insecure_memory_backend,
             "approved_images": plan.approved_images,

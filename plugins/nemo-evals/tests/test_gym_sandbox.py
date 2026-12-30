@@ -14,6 +14,7 @@ import asyncio
 import json
 import threading
 from collections.abc import Callable
+from ipaddress import ip_address, ip_network
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -2351,6 +2352,33 @@ def test_model_free_fileset_has_no_model_or_deployment_egress():
         resolve_sandbox_plan(capable_config(sandbox_policy_base_urls=()), target())
     with pytest.raises(SandboxUnavailableError, match="sandbox-capable"):
         resolve_sandbox_plan(capable_config(sandbox_cluster_capable=False), job)
+
+
+def test_model_free_host_reaches_its_broker_but_not_cluster_dns(monkeypatch):
+    from sandboxed_gym import SandboxedGymServeConfig
+    from sandboxed_gym.config import BrokerEndpoint
+    from sandboxed_gym.egress import build_egress_policy
+    from sandboxed_gym.orchestrator import build_gym_host_spec
+
+    monkeypatch.setattr("sandboxed_gym.egress.local_resolver_addresses", lambda: ("10.96.0.10",))
+    # Evals never sets an advertised name, so the broker publishes an address that needs no lookup.
+    broker = BrokerEndpoint(url="http://10.244.1.7:20001", host="10.244.1.7", port=20001, token="t")
+
+    def host_reaches(job, address):
+        plan = resolve_sandbox_plan(capable_config(), job)
+        assert plan is not None
+        payload = serve_config(job, plan, job_id="job-7", sandbox_id="job-7")
+        spec = build_gym_host_spec(SandboxedGymServeConfig.model_validate(payload), broker)
+        rules = build_egress_policy(spec.egress_allowlist).rules
+        denied = [ip_network(rule.target) for rule in rules if rule.action == "deny"]
+        allowed = any(rule.target == address for rule in rules if rule.action == "allow")
+        assert allowed is not any(ip_address(address) in network for network in denied)
+        return allowed
+
+    assert host_reaches(target(model_type="none"), "10.244.1.7")
+    assert not host_reaches(target(model_type="none"), "10.96.0.10")
+    # A run with a model still resolves the model's name.
+    assert host_reaches(target(), "10.96.0.10")
 
 
 def test_named_codex_keeps_policy_and_literal_metadata_keys():
