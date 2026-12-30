@@ -70,11 +70,12 @@ def gym_executable() -> str:
 
 
 def installed_gym_revision(gym: str) -> str | None:
-    """The Git commit of the NeMo Gym behind the ``gym`` executable, or ``None`` when its install records none.
+    """The Git commit of the NeMo Gym behind the ``gym`` executable, or ``None`` when it can't be found.
 
     Read from the package metadata beside the executable, because Gym lives in its own environment that this
     process can't import from. Only an install from Git records a commit: a PyPI release and an editable checkout
-    don't. Never raises, so a run can report the commit without depending on it.
+    don't, and a wrapper script outside Gym's environment hides it. Never raises, so a run can report the
+    commit without depending on it.
     """
     # Resolved because a tool installer puts a symlink to the environment's `gym` on PATH.
     environment = Path(gym).resolve().parent.parent
