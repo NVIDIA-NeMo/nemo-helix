@@ -456,20 +456,19 @@ GLOBAL_OPTIONS_PANEL = "Global Options"
 
 
 def _write_global_options_section(ctx: click.Context, formatter: click.HelpFormatter) -> None:
-    """Write the root command's Global Options section on a non-root help page."""
+    """Write a one-line pointer to the root command's global options on a non-root help page."""
     if ctx.parent is None:
         return
     root_ctx = ctx.find_root()
-    rows = [
-        record
-        for root_param in root_ctx.command.get_params(root_ctx)
-        if isinstance(root_param, click.Option)
+    has_global_options = any(
+        isinstance(root_param, click.Option)
         and getattr(root_param, "rich_help_panel", None) == GLOBAL_OPTIONS_PANEL
-        and (record := root_param.get_help_record(root_ctx)) is not None
-    ]
-    if rows:
-        with formatter.section(GLOBAL_OPTIONS_PANEL):
-            formatter.write_dl(rows)
+        and not root_param.hidden
+        for root_param in root_ctx.command.get_params(root_ctx)
+    )
+    if has_global_options:
+        formatter.write_paragraph()
+        formatter.write_text(f"Run '{root_ctx.info_name} --help' to see global options.")
 
 
 class NhxCommand(NhxErrorHandlingMixin, TyperCommand):
@@ -551,7 +550,7 @@ class NhxCommand(NhxErrorHandlingMixin, TyperCommand):
             with formatter.section(panel_name):
                 formatter.write_dl(groups[panel_name])
 
-        # Global options come right before the Help section on non-root pages
+        # One-line global options pointer right before the Help section on non-root pages
         _write_global_options_section(ctx, formatter)
 
         # Write Help section last
@@ -786,7 +785,7 @@ class NhxGroup(NhxErrorHandlingMixin, TyperGroup):
             with formatter.section(panel_name):
                 formatter.write_dl(groups[panel_name])
 
-        # Global options come right before the Help section on non-root pages
+        # One-line global options pointer right before the Help section on non-root pages
         _write_global_options_section(ctx, formatter)
 
         # Write Help section last

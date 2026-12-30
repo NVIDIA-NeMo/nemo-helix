@@ -401,7 +401,7 @@ def test_create_typer_app_does_not_add_completion_options():
 
 
 class TestGlobalOptionsSection:
-    """Non-root help pages list the root command's global options just before the Help section."""
+    """Non-root help pages point to the root command's global options just before the Help section."""
 
     @staticmethod
     def _app() -> typer.Typer:
@@ -426,12 +426,13 @@ class TestGlobalOptionsSection:
         return app
 
     @pytest.mark.parametrize("args", [["sub", "--help"], ["sub", "leaf", "-h"]])
-    def test_non_root_help_lists_global_options_before_help_section(self, args):
+    def test_non_root_help_points_to_global_options_before_help_section(self, args):
         result = CliRunner().invoke(self._app(), args)
         assert result.exit_code == 0
-        assert "--context, -c <CONTEXT_NAME>" in result.output
-        assert "Context to use." in result.output
-        assert result.output.index("Global Options:") < result.output.index("Help:")
+        assert "Run 'nemo --help' to see global options." in result.output
+        assert "Context to use." not in result.output
+        assert "Global Options:" not in result.output
+        assert result.output.index("to see global options.") < result.output.index("Help:")
 
     def test_root_help_lists_global_options_once(self):
         result = CliRunner().invoke(self._app(), ["--help"])
