@@ -1033,7 +1033,7 @@ spec:
               printf '%s' "$ip"
             outputs:
               - name: apiClusterIP
-                value: (trim_space($stdout))
+                value: ($stdout)
         - script:
             content: |
               set -eu
@@ -1043,7 +1043,7 @@ spec:
               printf '%s' "$ip"
             outputs:
               - name: tlsGatewayClusterIP
-                value: (trim_space($stdout))
+                value: ($stdout)
         - apply:
             resource:
               apiVersion: v1
