@@ -28,6 +28,7 @@ import os
 import posixpath
 import re
 from collections.abc import Awaitable, Callable, Mapping
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any, Literal
 
@@ -778,7 +779,8 @@ def serve_config(
 def _reported_gym_revision(host: gym_host_models.GymHostHandle) -> str | None:
     """The Gym commit the host reports on ``/health``, or ``None`` when its image records none."""
     with gym_host_models.open_host(host, host.health_url, timeout=30) as response:
-        revision = json.load(response).get("gym_revision")
+        health = json.load(response)
+    revision = health.get("gym_revision") if isinstance(health, dict) else None
     return revision if isinstance(revision, str) else None
 
 
@@ -994,13 +996,13 @@ class SessionBackedGymRunner:
         """
         try:
             revision = await asyncio.to_thread(_reported_gym_revision, session.host)
-        except Exception as exc:
+        except (OSError, ValueError, HTTPException) as exc:
             if self._approved_gym_revision is not None:
                 raise SandboxUnavailableError(
                     f"Could not check that the sandbox runs `gym_version` {self._target.gym_version!r}: {exc}"
                 ) from exc
             # A job on the default Gym doesn't depend on the answer. Its results just won't show the commit.
-            logger.warning("Could not read which Gym commit the sandbox runs", exc_info=True)
+            logger.warning("Could not read which Gym commit the sandbox runs: %s", exc)
             return
         require_approved_gym(self._target.gym_version, approved=self._approved_gym_revision, running=revision)
         if revision is not None:

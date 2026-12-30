@@ -19,6 +19,7 @@ import math
 import os
 import re
 import shlex
+import shutil
 import signal
 import socket
 import sys
@@ -1955,11 +1956,30 @@ def test_the_installed_gym_commit_is_read_from_the_executables_own_environment(
     on_path.parent.mkdir()
     on_path.symlink_to(gym)
 
-    assert installed_gym_revision(str(on_path)) == revision
+    assert installed_gym_revision(str(on_path), {}) == revision
 
 
 def test_a_gym_outside_any_environment_reports_no_commit(tmp_path: Path) -> None:
-    assert installed_gym_revision(str(tmp_path / "bin" / "gym")) is None
+    assert installed_gym_revision(str(tmp_path / "bin" / "gym"), {}) is None
+
+
+def test_no_commit_is_reported_when_pythonpath_supplies_another_gym(tmp_path: Path) -> None:
+    gym = str(_gym_environment(tmp_path / "env", _git_install("a" * 40)))
+    checkout, unrelated = tmp_path / "Gym", tmp_path / "unrelated"
+    (checkout / "nemo_gym").mkdir(parents=True)
+    unrelated.mkdir()
+
+    assert installed_gym_revision(gym, {"PYTHONPATH": os.pathsep.join([str(unrelated), str(checkout)])}) is None
+    # The Gym tasks image sets an empty PYTHONPATH.
+    for harmless in ("", str(unrelated)):
+        assert installed_gym_revision(gym, {"PYTHONPATH": harmless}) == "a" * 40
+
+
+def test_no_commit_is_reported_when_two_pythons_in_the_environment_have_gym(tmp_path: Path) -> None:
+    gym = _gym_environment(tmp_path, _git_install("a" * 40))
+    shutil.copytree(tmp_path / "lib" / "python3.13", tmp_path / "lib" / "python3.14")
+
+    assert installed_gym_revision(str(gym), {}) is None
 
 
 #: Verbatim from a real `legal_agent_bench` startup timeout. Gym polls

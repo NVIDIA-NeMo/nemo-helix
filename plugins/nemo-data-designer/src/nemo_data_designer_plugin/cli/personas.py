@@ -17,7 +17,7 @@ from data_designer_nemo.nemotron_personas import (
     get_resource_name_for_locale,
     sync_nemotron_personas_fileset,
 )
-from nemo_helix_plugin.client.client import NemoClient
+from nemo_helix_plugin.cli_state import cli_state
 from nemo_helix_plugin.client.errors import ConflictError
 from nemo_helix_plugin.files.client import FilesClient
 from nemo_helix_plugin.secrets.client import SecretsClient
@@ -51,6 +51,7 @@ def _get_api_key_from_env(api_key_env_var: str | None) -> str | None:
 
 
 def make_fileset_command(
+    typer_ctx: typer.Context,
     locale: Annotated[
         str,
         typer.Option(
@@ -85,7 +86,7 @@ def make_fileset_command(
     api_key = _get_api_key_from_env(api_key_env_var)
 
     print_header("Nemotron Personas Fileset")
-    client = NemoClient.from_config()
+    client = cli_state(typer_ctx).get_client()
     files = FilesClient.from_client(client)
 
     if api_key is not None:

@@ -1204,6 +1204,17 @@ def test_resolve_target_holds_a_sandboxed_gym_version_to_its_approved_commit(
     assert runner._approved_gym_revision == "a" * 40
 
 
+def _install_gym(environment: Path, commit: str | None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make ``environment``'s Gym the one the job runs, installed from Git at ``commit``, or not from Git."""
+    package = environment / "lib" / "python3.13" / "site-packages" / "nemo_gym-0.7.1.dist-info"
+    package.mkdir(parents=True)
+    (package / "METADATA").write_text("Metadata-Version: 2.1\nName: nemo-gym\nVersion: 0.7.1\n", encoding="utf-8")
+    if commit is not None:
+        source = {"url": "https://github.com/NVIDIA-NeMo/Gym.git", "vcs_info": {"vcs": "git", "commit_id": commit}}
+        (package / "direct_url.json").write_text(json.dumps(source), encoding="utf-8")
+    monkeypatch.setattr("nemo_evals.jobs.gym_submission.gym_executable", lambda: str(environment / "bin" / "gym"))
+
+
 @pytest.mark.parametrize("installed", ["a" * 40, "b" * 40, None], ids=["approved", "another-commit", "no-commit"])
 def test_a_job_container_runs_a_gym_version_only_at_its_approved_commit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, installed: str | None
@@ -1211,8 +1222,8 @@ def test_a_job_container_runs_a_gym_version_only_at_its_approved_commit(
     """An operator can list the wrong image or commit, and its scores would be reported as the version's."""
     monkeypatch.delenv(GYM_SANDBOX_PLAN_ENVVAR, raising=False)
     monkeypatch.setenv(GYM_REVISION_ENVVAR, "a" * 40)
-    monkeypatch.setattr("nemo_evals.jobs.gym_submission.gym_executable", lambda: "/opt/gym-venv/bin/gym")
-    monkeypatch.setattr("nemo_evals.jobs.gym_submission.installed_gym_revision", lambda gym: installed)
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    _install_gym(tmp_path / "gym-venv", installed, monkeypatch)
     gym_target = _colocated_gym_target(gym_version="0.7.1")
 
     if installed == "a" * 40:
@@ -1221,6 +1232,22 @@ def test_a_job_container_runs_a_gym_version_only_at_its_approved_commit(
         return
     with pytest.raises(GymVersionError, match="No rollouts were run"):
         AgentEvalJob._resolve_target(gym_target, _job_context(tmp_path))
+
+
+def test_a_job_container_refuses_a_gym_version_when_pythonpath_supplies_another_gym(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Gym would import that copy, so the approved commit of the installed one says nothing about the run."""
+    monkeypatch.delenv(GYM_SANDBOX_PLAN_ENVVAR, raising=False)
+    monkeypatch.setenv(GYM_REVISION_ENVVAR, "a" * 40)
+    _install_gym(tmp_path / "gym-venv", "a" * 40, monkeypatch)
+    checkout = tmp_path / "Gym"
+    (checkout / "nemo_gym").mkdir(parents=True)
+
+    with pytest.raises(GymVersionError, match="If the job sets `PYTHONPATH`, remove"):
+        AgentEvalJob._resolve_target(
+            _colocated_gym_target(gym_version="0.7.1", env_vars={"PYTHONPATH": str(checkout)}), _job_context(tmp_path)
+        )
 
 
 @pytest.mark.parametrize("sandboxed", [False, True])
@@ -3903,11 +3930,12 @@ async def test_profile_sandbox_opt_in_does_not_bypass_capability_gate(mocker: Mo
         )
 
 
-def _colocated_gym_target(*, gym_version: str | None = None) -> GymRunnerTarget:
+def _colocated_gym_target(*, gym_version: str | None = None, env_vars: dict[str, str] | None = None) -> GymRunnerTarget:
     return GymRunnerTarget(
         source=GymAgentSource(component="simple_agent", config="configs/simple_agent.yaml"),
         resources_server="mcqa",
         gym_version=gym_version,
+        env_vars=env_vars or {},
     )
 
 
