@@ -18,6 +18,7 @@ import type {
 } from '@nemo/sdk/generated/platform/schema';
 import { queryClient } from '@studio/api/queryClient';
 import { ExperimentEditModal } from '@studio/components/ExperimentEditModal';
+import { holdResponse } from '@studio/mocks/holdResponse';
 import { mockApiUrl } from '@studio/mocks/mockApiUrl';
 import { server } from '@studio/mocks/node';
 import { TestProviders } from '@studio/tests/util/TestProviders';
@@ -129,14 +130,6 @@ const experimentViews = (editorKey = 0) => (
     <ExperimentViews editorKey={editorKey} />
   </QueryClientProvider>
 );
-
-function holdResponse() {
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  return { gate, release, started: vi.fn() };
-}
 
 describe('ExperimentEditModal optimistic settings', () => {
   it.each([
