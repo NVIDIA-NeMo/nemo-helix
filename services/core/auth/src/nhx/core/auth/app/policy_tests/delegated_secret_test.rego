@@ -90,3 +90,28 @@ test_verified_fact_does_not_expand_other_operations if {
 		result.allowed == false
 	}
 }
+
+
+test_secret_delegation_uses_service_subject_identity if {
+	cases := [
+		{"subject": "service:auth", "groups": [], "allowed": true},
+		{"subject": "creator", "groups": ["service:auth"], "allowed": false},
+	]
+	every item in cases {
+		request := {
+			"principal_id": "service:integration-test",
+			"on_behalf_of_principal_id": item.subject,
+			"principal_groups": item.groups,
+			"method": "GET",
+			"path": secret_path,
+		}
+		route := authz.allow with input as request
+			with data.authz.principals as {}
+			with data.authz.endpoints as secret_contracts
+		route.allowed == item.allowed
+		query := object.union(request, {"workspace": "ws", "permissions": ["secrets.read"]})
+		permissions := authz.has_permissions with input as query
+			with data.authz.principals as {}
+		permissions.allowed == item.allowed
+	}
+}
