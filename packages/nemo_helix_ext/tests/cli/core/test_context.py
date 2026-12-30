@@ -7,6 +7,7 @@ from typing import cast
 from unittest.mock import MagicMock, patch
 
 import httpx
+import pytest
 import typer
 from nemo_helix_ext.cli.core.context import CLIContext
 from nemo_helix_ext.config.models import NoAuthUser, OAuthUser
@@ -74,6 +75,23 @@ def test_get_output_format_with_override():
     # Override should be returned directly without loading config
     result = ctx.get_output_format(override="yaml")
     assert result == "yaml"
+
+
+@pytest.mark.parametrize("tty", [True, False])
+def test_get_output_format_keeps_explicit_global_table(monkeypatch: pytest.MonkeyPatch, tty: bool):
+    """``nemo -f table`` is a request, not a default, so piping must not turn it into JSON."""
+    monkeypatch.setattr("nemo_helix_ext.cli.core.api.is_tty", lambda: tty)
+    assert CLIContext(overrides={"output_format": "table"}).get_output_format() == "table"
+
+
+def test_get_output_format_turns_table_preference_into_json_when_piped(monkeypatch: pytest.MonkeyPatch):
+    """A default or configured ``table`` still becomes JSON off a terminal, unless the command opts out."""
+    monkeypatch.setattr("nemo_helix_ext.cli.core.api.is_tty", lambda: False)
+    assert CLIContext().get_output_format() == "json"
+    assert CLIContext().get_output_format(apply_non_tty_default=False) == "table"
+
+    monkeypatch.setenv("NHX_OUTPUT_FORMAT", "table")
+    assert CLIContext().get_output_format() == "json"
 
 
 def test_get_timestamp_format_with_override():

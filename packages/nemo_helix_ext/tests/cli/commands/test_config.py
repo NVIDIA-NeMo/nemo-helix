@@ -158,6 +158,17 @@ def test_view_defaults_to_json_when_piped(config_file: Path, monkeypatch):
     assert json.loads(result.stdout)["current_context"] == "local"
 
 
+def test_view_global_table_format_is_kept_when_piped(config_file: Path, monkeypatch):
+    """Runs the root app: an explicit ``nemo -f table`` renders as YAML here even off a terminal."""
+    _stdout_is_tty(monkeypatch, False)
+
+    result = runner.invoke(app, "--output-format table config view")
+
+    assert_exit_code(result, 0)
+    assert not result.stdout.lstrip().startswith("{")
+    assert yaml.safe_load(result.stdout)["current_context"] == "local"
+
+
 @pytest.mark.parametrize("tty", [True, False])
 def test_view_honors_configured_output_format(config_file: Path, monkeypatch, tty: bool):
     _stdout_is_tty(monkeypatch, tty)
