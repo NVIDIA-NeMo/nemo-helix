@@ -275,12 +275,12 @@ def _one_per_attempt(trials: Sequence[TrialUsage]) -> list[TrialUsage]:
 
 def _missing_trials(result: AgentEvalResult, target: RunnerInfo) -> int:
     """Planned repeats that left no trial. The evaluator already refuses a run in which a whole task has none."""
-    # Imported here because the Gym runtime imports this module.
-    from nhx_evals_sdk.agent_eval.runtimes.gym.records import NG_ROLLOUT_INDEX
-
     repeats = target.config.get(_REPEATS_KEYS.get(target.name, ""))
     if not isinstance(repeats, int):
         return 0
+    # Imported here because the Gym runtime imports this module.
+    from nhx_evals_sdk.agent_eval.runtimes.gym.records import NG_ROLLOUT_INDEX
+
     done: defaultdict[str, set[int | str]] = defaultdict(set)
     for position, trial in enumerate(result.trials):
         # A Gym retry shares its rollout with the attempt it replaced. Every Harbor trial stands for itself.

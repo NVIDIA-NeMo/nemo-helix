@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
+from nhx_evals_sdk.agent_eval.metrics import AgentPhaseSuccessMetric
 from nhx_evals_sdk.agent_eval.results import AgentEvalResult, AgentEvalSummary, RunMetadata
 from nhx_evals_sdk.agent_eval.runtimes.gym import discover_gym_tasks
 from nhx_evals_sdk.agent_eval.runtimes.gym.config import model_call_capture_dir
@@ -421,7 +422,12 @@ async def _live_usage(
     params = RunConfigOnlineModel if isinstance(target, Model) else RunConfigOnline
     result = await AgentEvaluator(inference_fn=reply).run(
         tasks=[
-            AgentEvalTask(id=f"task-{index}", intent="Answer.", inputs={"instruction": f"Task {index}."})
+            AgentEvalTask(
+                id=f"task-{index}",
+                intent="Answer.",
+                inputs={"instruction": f"Task {index}."},
+                metrics=[AgentPhaseSuccessMetric()],
+            )
             for index in range(len(replies))
         ],
         target=target,
