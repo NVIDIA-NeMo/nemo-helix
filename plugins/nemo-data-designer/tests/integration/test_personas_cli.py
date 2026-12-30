@@ -8,11 +8,11 @@ import nemo_data_designer_plugin.testing.utils as u
 import pytest
 from data_designer_nemo.nemotron_personas import WORKSPACE, get_resource_name_for_locale
 from nemo_data_designer_plugin.cli import personas as personas_module
-from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.files.client import FilesClient
 from nemo_helix_plugin.files.storage_config import NGCStorageConfig
 from nemo_helix_plugin.secrets.client import SecretsClient
 from nemo_helix_plugin.secrets.types import HelixSecretCreateRequest
+from nhx.testing import ClientContext
 from pydantic import SecretStr
 
 pytestmark = pytest.mark.integration
@@ -45,14 +45,17 @@ def mock_ngc_client() -> Generator[dict[str, Mock]]:
 
 
 @pytest.fixture
-def cli_platform(monkeypatch: pytest.MonkeyPatch, mock_ngc_client: dict[str, Mock], client: NemoClient) -> None:
-    """Point the personas CLI at the in-process platform, with an NGC key in the environment."""
+def cli_platform(
+    monkeypatch: pytest.MonkeyPatch, mock_ngc_client: dict[str, Mock], client_context: ClientContext
+) -> ClientContext:
+    """The in-process platform to run the personas CLI against, with an NGC key in the environment."""
     monkeypatch.setenv("NGC_API_KEY", "nvapi-abc123")
-    monkeypatch.setattr(personas_module.NemoClient, "from_config", staticmethod(lambda: client))
+    return client_context
 
 
-@pytest.mark.usefixtures("cli_platform")
-def test_make_fileset_creates_requested_locale_with_existing_secret(files_client: FilesClient) -> None:
+def test_make_fileset_creates_requested_locale_with_existing_secret(
+    cli_platform: ClientContext, files_client: FilesClient
+) -> None:
     result = u.invoke_cli(
         [
             "personas",
@@ -61,7 +64,8 @@ def test_make_fileset_creates_requested_locale_with_existing_secret(files_client
             "en_US",
             "--api-key-secret",
             "system/ngc-api-key",
-        ]
+        ],
+        client_context=cli_platform,
     )
 
     u.assert_cli_exit_code(result, 0)
@@ -73,9 +77,11 @@ def test_make_fileset_creates_requested_locale_with_existing_secret(files_client
     assert fileset.storage.api_key_secret.root == "system/ngc-api-key"
 
 
-@pytest.mark.usefixtures("cli_platform")
 def test_make_fileset_creates_secret_from_env_then_fileset(
-    monkeypatch: pytest.MonkeyPatch, files_client: FilesClient, secrets_client: SecretsClient
+    cli_platform: ClientContext,
+    monkeypatch: pytest.MonkeyPatch,
+    files_client: FilesClient,
+    secrets_client: SecretsClient,
 ) -> None:
     monkeypatch.setenv("MY_NGC_API_KEY", "nvapi-from-env")
 
@@ -89,7 +95,8 @@ def test_make_fileset_creates_secret_from_env_then_fileset(
             "system/my-ngc-key",
             "--api-key-env-var",
             "MY_NGC_API_KEY",
-        ]
+        ],
+        client_context=cli_platform,
     )
 
     u.assert_cli_exit_code(result, 0)
@@ -153,9 +160,11 @@ def test_make_fileset_bare_secret_name() -> None:
     assert "WORKSPACE/NAME" in result.output
 
 
-@pytest.mark.usefixtures("cli_platform")
 def test_make_fileset_create_secret_conflict_does_not_create_fileset(
-    monkeypatch: pytest.MonkeyPatch, files_client: FilesClient, secrets_client: SecretsClient
+    cli_platform: ClientContext,
+    monkeypatch: pytest.MonkeyPatch,
+    files_client: FilesClient,
+    secrets_client: SecretsClient,
 ) -> None:
     secrets_client.create_secret(
         workspace="system",
@@ -173,7 +182,8 @@ def test_make_fileset_create_secret_conflict_does_not_create_fileset(
             "system/my-ngc-key",
             "--api-key-env-var",
             "MY_NGC_API_KEY",
-        ]
+        ],
+        client_context=cli_platform,
     )
 
     u.assert_cli_exit_code(result, 1)
@@ -181,9 +191,8 @@ def test_make_fileset_create_secret_conflict_does_not_create_fileset(
     assert list(files_client.list_filesets(workspace=WORKSPACE).items()) == []
 
 
-@pytest.mark.usefixtures("cli_platform")
 def test_make_fileset_create_secret_internal_error_surfaces_clearly(
-    monkeypatch: pytest.MonkeyPatch, files_client: FilesClient
+    cli_platform: ClientContext, monkeypatch: pytest.MonkeyPatch, files_client: FilesClient
 ) -> None:
     monkeypatch.setenv("MY_NGC_API_KEY", "nvapi-from-env")
 
@@ -205,7 +214,8 @@ def test_make_fileset_create_secret_internal_error_surfaces_clearly(
                 "system/my-ngc-key",
                 "--api-key-env-var",
                 "MY_NGC_API_KEY",
-            ]
+            ],
+            client_context=cli_platform,
         )
 
     u.assert_cli_exit_code(result, 1)
@@ -214,8 +224,9 @@ def test_make_fileset_create_secret_internal_error_surfaces_clearly(
     assert list(files_client.list_filesets(workspace=WORKSPACE).items()) == []
 
 
-@pytest.mark.usefixtures("cli_platform")
-def test_make_fileset_is_idempotent_when_fileset_already_exists(files_client: FilesClient) -> None:
+def test_make_fileset_is_idempotent_when_fileset_already_exists(
+    cli_platform: ClientContext, files_client: FilesClient
+) -> None:
     # First invocation creates the fileset.
     first = u.invoke_cli(
         [
@@ -225,7 +236,8 @@ def test_make_fileset_is_idempotent_when_fileset_already_exists(files_client: Fi
             "en_US",
             "--api-key-secret",
             "system/ngc-api-key",
-        ]
+        ],
+        client_context=cli_platform,
     )
     u.assert_cli_exit_code(first, 0)
     assert "Created fileset" in first.output
@@ -240,7 +252,8 @@ def test_make_fileset_is_idempotent_when_fileset_already_exists(files_client: Fi
             "en_US",
             "--api-key-secret",
             "system/ngc-api-key",
-        ]
+        ],
+        client_context=cli_platform,
     )
 
     u.assert_cli_exit_code(second, 0)
@@ -251,8 +264,9 @@ def test_make_fileset_is_idempotent_when_fileset_already_exists(files_client: Fi
     ]
 
 
-@pytest.mark.usefixtures("cli_platform")
-def test_make_fileset_create_fileset_internal_error_surfaces_clearly(files_client: FilesClient) -> None:
+def test_make_fileset_create_fileset_internal_error_surfaces_clearly(
+    cli_platform: ClientContext, files_client: FilesClient
+) -> None:
     error_message = "kaboom-fileset-error"
 
     mock_files = Mock()
@@ -267,7 +281,8 @@ def test_make_fileset_create_fileset_internal_error_surfaces_clearly(files_clien
                 "en_US",
                 "--api-key-secret",
                 "system/ngc-api-key",
-            ]
+            ],
+            client_context=cli_platform,
         )
 
     u.assert_cli_exit_code(result, 1)
