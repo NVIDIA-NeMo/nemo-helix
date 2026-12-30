@@ -8837,6 +8837,50 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /apis/jobs/v2/workspaces/{workspace}/jobs/{job}/cancel-if-current/{expected_attempt_id}:
+    post:
+      tags:
+      - Jobs
+      summary: Cancel Job If Current
+      description: Cancel a Job by immutable ID only while its current attempt matches
+        the supplied attempt ID.
+      operationId: cancel_job_if_current_apis_jobs_v2_workspaces__workspace__jobs__job__cancel_if_current__expected_attempt_id__post
+      parameters:
+      - name: job
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Job
+      - name: expected_attempt_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Expected Attempt Id
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HelixJobResponse'
+        '404':
+          description: Job ID not found in the workspace
+        '409':
+          description: The attempt is no longer current or the Job changed
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /apis/jobs/v2/workspaces/{workspace}/jobs/{job}/rerun:
     post:
       tags:
