@@ -28,6 +28,7 @@ from unittest.mock import MagicMock
 
 import pytest
 import sandboxed_gym.host.models as host_models
+import sandboxed_gym.orchestrator as orchestrator
 from sandboxed_gym.config import BrokerEndpoint
 from sandboxed_gym.host.models import GymHostHandle
 from sandboxed_gym.orchestrator import RolloutTransportError, SandboxedGymSession
@@ -895,13 +896,79 @@ def test_rollout_slots_refill_one_at_a_time_and_retire_after_lost_reply(monkeypa
         return [{"id": index, "reward": 1, "_nhx_collector_record": {"reward": 1}}]
 
     async def report(rows):
-        completed.extend(row["id"] for row in rows)
+        completed.extend(row["id"] for row in rows if "reward" in row)
 
     monkeypatch.setattr(session, "_post_chunk", post)
     rows = run_coro_sync(session.arun_rollouts([{"id": i} for i in range(5)], on_results=report))
     assert len(rows) == 5
     assert sum(r.get("_ng_failure_class") == "unconfirmed_collection" for r in rows) == 1
     assert sorted(completed) == [1, 2, 3, 4]
+
+
+def test_progress_gets_every_row_that_failed_but_none_that_was_skipped(monkeypatch):
+    session = _single_slot_session(rollout_max_in_flight=1, max_request_bytes=1000)
+    reported = []
+
+    def answer(request, timeout):
+        raise TimeoutError("reply lost")
+
+    async def report(rows):
+        reported.extend(rows)
+
+    _answer_with(monkeypatch, answer)
+    oversized, lost, skipped = _rows(3)
+    oversized["pad"] = "x" * 2000
+    rows = run_coro_sync(session.arun_rollouts([oversized, lost, skipped], on_results=report))
+    assert [row["_ng_failure_class"] for row in rows] == ["request_too_large", "unconfirmed_collection", "skipped"]
+    assert reported == rows[:2]
+
+
+def test_a_bounded_rollout_is_given_up_when_the_host_stops_answering(monkeypatch):
+    """Nothing the host does or fails to do can hold a slot past the deadline kept on this side."""
+    session = _single_slot_session(rollout_max_in_flight=2, rollout_timeout_s=0.1)
+    monkeypatch.setattr(orchestrator, "_LOST_REPLY_GRACE_S", 0.1)
+    release = threading.Event()
+    seen, reported, daemons = [], [], []
+
+    def post(chunk):
+        (row,) = chunk
+        seen.append(row["_ng_task_index"])
+        daemons.append(threading.current_thread().daemon)
+        if row["_ng_task_index"] == 0:
+            release.wait(30)
+        return [{**row, "reward": 1, "_nhx_collector_record": {**row, "reward": 1}}]
+
+    async def report(rows):
+        reported.extend(rows)
+
+    monkeypatch.setattr(session, "_post_chunk", post)
+    started = time.monotonic()
+    try:
+        rows = run_coro_sync(session.arun_rollouts(_rows(4), on_results=report))
+    finally:
+        release.set()
+    assert time.monotonic() - started < 10
+    assert {row["_ng_task_index"]: row.get("_ng_failure_class") for row in rows} == {
+        0: "unconfirmed_collection",
+        1: None,
+        2: None,
+        3: None,
+    }
+    assert sorted(seen) == [0, 1, 2, 3] and len(reported) == 4
+    # Python waits for any other thread at exit, so an abandoned request would keep the finished job alive.
+    assert all(daemons)
+
+
+def test_a_rollout_outside_an_admission_window_has_no_deadline_on_this_side(monkeypatch):
+    session = _session(rollout_timeout_s=0.01)
+    monkeypatch.setattr(orchestrator, "_LOST_REPLY_GRACE_S", 0.01)
+
+    def post(chunk):
+        time.sleep(0.2)
+        return chunk
+
+    monkeypatch.setattr(session, "_post_chunk", post)
+    assert session.run_rollouts([{"id": 1}]) == [{"id": 1}]
 
 
 def test_rollout_slots_recheck_time_before_each_admission(monkeypatch):

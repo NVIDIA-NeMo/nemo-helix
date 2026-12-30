@@ -60,6 +60,8 @@ class EpisodeBrokerConfig(BaseModel):
     # could otherwise pin trusted-side connections open indefinitely.
     default_exec_timeout_s: float = Field(default=180.0, gt=0)
     max_exec_timeout_s: float = Field(default=1800.0, gt=0)
+    derive_resource_limits: bool = False
+    reject_excess_timeouts: bool = False
     max_ready_timeout_s: float = Field(default=300.0, gt=0)
     max_concurrent_episodes: int = Field(default=32, ge=1)
     max_request_bytes: int = Field(default=DEFAULT_MAX_REQUEST_BYTES, gt=0)

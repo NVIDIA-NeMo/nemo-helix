@@ -73,6 +73,9 @@ dev = [
   "nemo-sandboxed-gym[server,opensandbox]",
 ]
 
+[project.entry-points."nemo_gym.sandbox_providers"]
+helix_broker = "sandboxed_gym.runtime.broker_provider:HelixBrokerProvider"
+
 [project.scripts]
 sandboxed-gym = "sandboxed_gym.cli:main"
 

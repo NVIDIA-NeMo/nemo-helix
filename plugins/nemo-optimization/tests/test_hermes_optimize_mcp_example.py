@@ -14,6 +14,7 @@ import json
 import sys
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 import yaml
@@ -21,6 +22,7 @@ from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from nemo_optimization.backends.optuna.fabric_trial import _build_metrics
 from nhx_evals_sdk.agent_eval.metrics import ToolCallCountMetric
+from nhx_evals_sdk.metrics.tunable_rag_evaluator import TunableRagEvaluatorMetric
 
 #: The Hermes adapter is an optional harness, not a platform dependency. It is pinned
 #: `python_version < '3.14'` in the pyprojects that ship it, so it is genuinely absent on 3.14 --
@@ -116,6 +118,17 @@ def test_the_trial_config_spawns_the_server_from_the_bundle(monkeypatch: pytest.
     monkeypatch.chdir(_EXAMPLE)
     (script,) = _runtime_agent_config(_CONFIG)["mcp"]["servers"]["email-phishing-analyzer"]["args"]
     assert Path(script).is_absolute() and Path(script) == _SERVER_PATH
+
+
+@pytest.mark.parametrize("config", [_CONFIG, _LIVE_CONFIG], ids=["mock", "live"])
+def test_the_judge_has_room_to_write_its_score(config: dict[str, Any]) -> None:
+    """A judge that thinks can use up a small limit first, so thinking is off and the limit leaves room."""
+    (judge,) = [m for m in _build_metrics(config, config["eval"]) if isinstance(m, TunableRagEvaluatorMetric)]
+    assert judge.inference is not None
+    assert judge.inference.model_dump(exclude_none=True) == {
+        "max_tokens": 2048,
+        "extra_body": {"chat_template_kwargs": {"enable_thinking": False}},
+    }
 
 
 @requires_hermes_adapter

@@ -42,10 +42,22 @@ def build_backend(config: EpisodeBrokerConfig) -> EpisodeSandboxBackend:
             OpenSandboxEpisodeBackend,
         )
 
+        options = dict(config.backend_options)
+        if config.derive_resource_limits:
+            options["resource_caps"] = {
+                name: f"{value}{unit}"
+                for name, value, unit in (
+                    ("cpu", config.max_cpu, ""),
+                    ("memory", config.max_memory_mib, "Mi"),
+                    ("ephemeral-storage", config.max_disk_gib, "Gi"),
+                    ("gpu", config.max_gpu, ""),
+                )
+                if value is not None
+            }
         return OpenSandboxEpisodeBackend(
             egress=egress,
             verification=config.egress_verification,
-            **config.backend_options,
+            **options,
         )
 
     raise ValueError(f"Unknown episode backend: {config.backend!r}")

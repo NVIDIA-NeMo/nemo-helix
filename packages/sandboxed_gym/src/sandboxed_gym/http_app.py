@@ -476,18 +476,14 @@ def build_broker_app(
 
     @app.delete(EPISODE_PATH, response_model=EpisodeCloseResponse, dependencies=[auth])
     async def close_episode(episode_id: str) -> EpisodeCloseResponse:
-        """Terminate one episode and free its concurrency slot."""
+        """Terminate one episode and free its concurrency slot. Safe to repeat."""
         # The slot is freed before the backend call so a backend that fails to tear an episode down
         # cannot permanently consume the job's episode budget. TTL and the reaper cover the leak.
-        backend_id = await episodes.release(episode_id)
-        if backend_id is None:
-            raise BrokerRequestError(
-                BrokerErrorCode.EPISODE_NOT_FOUND,
-                f"unknown episode: {episode_id}",
-                status_code=404,
-            )
-        async with _backend_errors("close"):
-            await backend.close(backend_id)
+        async with episodes.closing(episode_id) as backend_id:
+            if backend_id is None:
+                return EpisodeCloseResponse()
+            async with _backend_errors("close"):
+                await backend.close(backend_id)
         audit.record(
             "episode.close",
             job_id=config.job_id,
