@@ -744,6 +744,7 @@ nemo_agents_files_telemetry = "nemo_agents_plugin.telemetry.files_service_export
 [project.entry-points."nemo.agents.post_run_actions"]
 "agents.noop" = "nemo_agents_plugin.jobs.post_run_actions:NoopPostRunAction"
 "compass.save-insights" = "nemo_compass_plugin.post_run_actions:SaveInsightsAction"
+"agents.webhook" = "nemo_agents_plugin.jobs.webhook_action:WebhookPostRunAction"
 
 # Generated from [tool.bundle-package]; do not edit this table by hand.
 [project.entry-points."nemo.cli"]
@@ -777,6 +778,7 @@ compass-analysis = "nemo_compass_plugin.controller:CompassAnalysisController"
 deployments = "nemo_deployments_plugin.controller:DeploymentsController"
 evals-taskset-runs = "nemo_evals.taskset_runs.controller:EvaluatorRunController"
 builder-settle = "nemo_builder_plugin.controller:SettleController"
+agents-schedule = "nemo_agents_plugin.runner.schedule_controller:AgentScheduleController"
 
 # Generated from [tool.bundle-package]; do not edit this table by hand.
 [project.entry-points."nemo.customization.contributors"]

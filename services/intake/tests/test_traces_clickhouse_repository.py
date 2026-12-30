@@ -379,6 +379,7 @@ async def test_summary_mode_maps_no_aggregate_fields():
     assert trace.providers is None
     assert trace.span_count is None
     assert trace.error_count is None
+    assert (trace.run_source, trace.job_name, trace.schedule_name) == (None, None, None)
 
 
 @pytest.mark.asyncio
@@ -473,6 +474,9 @@ def _trace_row(
         "providers": ["openai"] if detailed else None,
         "span_count": 3 if detailed else None,
         "error_count": 1 if detailed else None,
+        "job_name": "daily-report-202601010900" if detailed else None,
+        "schedule_name": "daily-report" if detailed else None,
+        "schedule_trigger": "scheduled" if detailed else None,
         "ingested_at": ingested_at,
     }
     return tuple(values[column] for column in TRACE_COLUMNS)

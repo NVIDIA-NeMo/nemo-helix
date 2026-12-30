@@ -284,6 +284,17 @@ export const ENTITY_EMPTY_STATES: Record<EmptyStateEntityKey, EmptyStateDescript
     skillPrompt:
       'Help me find recurring failures in the recent runs of agent "<agent-name>" in the "<workspace>" workspace with the nemo-compass skill',
   },
+  agentSchedules: {
+    heading: 'No schedules yet',
+    subheading:
+      'Schedules run an agent on a recurring basis, such as a daily report or an hourly check.',
+    cliCommand:
+      'nemo agents schedules create <schedule-name> --agent <agent-name> --cron "0 9 * * *" --input "<prompt>" --workspace <workspace>',
+  },
+  agentScheduleRuns: {
+    heading: 'No scheduled runs yet',
+    subheading: 'Every run of a schedule appears here, whether it came due or was run now.',
+  },
   agentOptimizations: {
     heading: 'No optimizations yet',
     subheading:

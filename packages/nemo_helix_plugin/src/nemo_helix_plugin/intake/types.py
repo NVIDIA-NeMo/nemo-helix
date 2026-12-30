@@ -339,6 +339,9 @@ class EvaluationContext(BaseModel):
     test_case_id: str | None = None
 
 
+TraceRunSource = Literal["scheduled", "job", "evaluation", "live"]
+
+
 class Trace(BaseModel):
     """Trace summary returned by Intake trace listing."""
 
@@ -352,6 +355,9 @@ class Trace(BaseModel):
     evaluation_context: EvaluationContext | None = None
     agent_name: str | None = None
     agent_version: str | None = None
+    run_source: TraceRunSource | None = None
+    job_name: str | None = None
+    schedule_name: str | None = None
     started_at: datetime
     ended_at: datetime | None = None
     duration_ms: float | None = None
@@ -457,6 +463,7 @@ class TraceFilterParam(TypedDict, total=False):
     evaluation_id: str
     test_case_id: str
     agent_name: str
+    run_source: TraceRunSource
 
 
 class ListTracesQueryParams(TypedDict, total=False):

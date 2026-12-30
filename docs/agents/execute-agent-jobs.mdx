@@ -446,6 +446,21 @@ While technically reusable, in practice most post-run actions only apply to a sm
 because they make assumptions about both what the agent was doing (its response and side-effects), and what context fields are present.
 </Note>
 
+### Send the Output to a Webhook or Slack
+
+The built-in `agents.webhook` action POSTs the run's output to a URL. Its config
+takes exactly one of `url` and `url_env`, plus an optional `format`:
+
+| Field | Description |
+| --- | --- |
+| `url` | The webhook URL. It is stored in the job's spec, so use it only for a URL that is not a secret. |
+| `url_env` | The environment variable that holds the URL. Bind it to a secret in the run's [environment](#environments-secrets-and-compute). Use this for Slack, whose webhook URLs are credentials. |
+| `format` | `json` (default) sends `agent`, `workspace`, `job`, `status`, and `output`. `slack` sends the `text` payload a Slack incoming webhook accepts. |
+
+An Agent entity must list `agents.webhook` in its
+[`post_run_actions`](#declare-how-an-agent-runs) before its jobs can use it. If
+the webhook does not return a success status, the job fails.
+
 ### Write a Post-Run Action
 
 A plugin contributes an action by registering a class under the
@@ -589,6 +604,131 @@ any other action is rejected. Add the actions its jobs need under
   variable name the platform injects itself (the `NEMO_JOB_*` family,
   `NHX_BASE_URL`, `AGENT_CONFIG_PATH`, and similar). The collision is rejected
   at submission.
+
+<a id="schedules"></a>
+
+## Run an Agent on a Schedule
+
+A schedule submits an execute job for an agent on a recurring basis:
+
+```bash
+nemo agents schedules create daily-report \
+  --agent research-agent \
+  --cron "0 9 * * 1-5" \
+  --input "Summarize yesterday's open issues."
+```
+
+`--cron` takes a five-field cron expression, or `@hourly`, `@daily`, `@weekly`,
+`@monthly`, or `@yearly`. Times are in UTC. `--environment`, `--image`, and
+`--post-run-action.kind` set the matching [job spec fields](#job-spec-fields) on
+every run.
+
+To post each run to Slack, for an agent that declares `agents.webhook`:
+
+```bash
+nemo agents schedules create daily-report \
+  --agent research-agent \
+  --cron "0 9 * * 1-5" \
+  --environment default/slack \
+  --post-run-action.kind agents.webhook \
+  --post-run-action.config '{"url_env": "SLACK_WEBHOOK_URL", "format": "slack"}'
+```
+
+- **Runs.** Each run is an ordinary execute job named
+  `<schedule>-<YYYYMMDDHHMM>` for the UTC minute it was due. Fetch its results
+  [like any other job's](#track-a-job-and-fetch-its-results).
+- **Identity.** Runs are submitted as the user who created the schedule, and
+  that user's access is checked again on every run.
+- **Validation.** Creating a schedule fails if its run would be refused today,
+  for example because the agent does not exist.
+- **Missed runs.** If the platform was down for several due times, it submits
+  one run when it returns, then continues from the next due time.
+- **Refused runs.** If a run is refused, the schedule records why in
+  `last_error` and tries again at its next due time.
+
+The `agents-schedule` controller submits the runs. It is part of the default
+controller set; if you pass `--controllers` to `nemo services run`, include it
+and `jobs`.
+
+List schedules with their next run and latest job, or open **Schedules** in
+Studio:
+
+```bash
+nemo agents schedules list
+nemo agents schedules delete daily-report
+```
+
+Deleting a schedule leaves the jobs it already submitted as they are.
+
+To run a schedule's agent right away, use **Run now** in Studio or:
+
+```bash
+nemo agents schedules run daily-report
+```
+
+This submits one extra job, named `<schedule>-run-<id>`, and prints its name.
+The job runs as you, not as the schedule's creator. The next scheduled run and
+the schedule's record of its last scheduled run do not change.
+
+### Pause a Schedule
+
+To stop a schedule's runs without deleting it, select **Pause** from its row in
+Studio, and **Resume** to start them again. Or:
+
+```bash
+nemo agents schedules pause daily-report
+nemo agents schedules resume daily-report
+```
+
+Jobs already submitted keep running, including one submitted just as you
+paused. You can still run a paused schedule's agent right away. A resumed
+schedule continues from its next due time and skips the runs it missed. Its runs
+are still submitted as the user who created it, whoever resumed it.
+
+### Find a Schedule
+
+In Studio, search schedules by name, or filter by agent, status, next run, last
+scheduled run, or creation date. The schedule list API takes the same filters:
+
+| Filter | Matches |
+| --- | --- |
+| `filter[name][$like]=report` | Names that contain `report` |
+| `filter[agent]=default/reporter` | One agent's schedules. Use `$like` to match part of the name |
+| `filter[paused]=true` | Paused schedules, or active ones with `false` |
+| `filter[next_run_at][$lte]=2026-01-31T00:00:00Z` | Schedules due by then. Paused schedules keep their old time, so add `filter[paused]=false` |
+| `filter[last_run_at][$gte]=2026-01-01T00:00:00Z` | Schedules that last ran since then |
+| `filter[created_at][$gte]=2026-01-01T00:00:00Z` | Schedules created since then |
+
+Filters combine, and each date takes `$gte` and `$lte`.
+
+From the CLI, use `--agent`, `--filter.name` and `--filter.status`, or pass any
+of these fields to `--filter` as JSON:
+
+```bash
+nemo agents schedules list --agent reporter --filter.status active
+nemo agents schedules list --filter '{"name": {"$like": "report"}, "next_run_at": {"$lte": "2026-01-31T00:00:00Z"}}'
+```
+
+### See Past Runs
+
+In Studio, open **Schedules** and select **Runs** to see every run in the
+workspace, including runs of schedules you have since deleted. Filter by
+schedule, by status, or by trigger: **Scheduled** for a run that came due,
+**Run now** for one somebody started.
+
+On the **Traces** page, the **Source** column says what started each run:
+
+| Source | API value | Meaning |
+|---|---|---|
+| Scheduled | `scheduled` | A schedule came due |
+| Job | `job` | Any other execute job, including **Run now** |
+| Evaluation | `evaluation` | An evaluation outside an execute job |
+| Live | `live` | Everything else, such as calls to a deployed agent |
+
+A trace that came from a job links to it. To filter through the API, pass
+`run_source` to the trace list, for example `filter={"run_source":"scheduled"}`.
+Only runs exported to Intake as ATIF, the default, record their source. Other
+runs, and runs from before this was recorded, count as **Live**.
 
 ## Clean Up
 

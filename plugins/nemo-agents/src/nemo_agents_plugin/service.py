@@ -83,6 +83,7 @@ class AgentsService(NemoService):
             plugin_managed_agent_types,
             post_run_actions,
             sample_agent,
+            schedules,
             sessions,
             skills,
         )
@@ -116,6 +117,7 @@ class AgentsService(NemoService):
                 description="AgentEnvironment, EnvironmentSpec, and ComputeSpec CRUD",
                 prefix=_prefix,
             ),
+            RouterSpec(schedules.router, tag="Agent Schedules", description="Schedule CRUD", prefix=_prefix),
             RouterSpec(skills.router, tag="Agent Skills", description="Skill CRUD", prefix=_prefix),
             RouterSpec(
                 deployment_logs.router,

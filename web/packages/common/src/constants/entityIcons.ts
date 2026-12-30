@@ -30,6 +30,7 @@ import {
   ChatMulti,
   Paperclip,
   Book,
+  Clock,
 } from '@nemo/icons/icons';
 import type { FC } from 'react';
 
@@ -57,6 +58,8 @@ export const ENTITY_ICONS = {
   agents: Robot,
   // Monitor runs are agent telemetry, so they share the span glyph.
   agentMonitorRuns: ListBullet,
+  agentSchedules: Clock,
+  agentScheduleRuns: Clock,
   // Every run that tunes an agent — parameter sweeps, insight loops.
   agentOptimizations: Sliders,
   // A study's individual trials are read as part of the study, so they take its glyph.

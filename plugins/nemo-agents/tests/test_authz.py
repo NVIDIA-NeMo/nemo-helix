@@ -73,6 +73,22 @@ def test_crud_binding_agent_writes_stay_principal_only() -> None:
         assert binding.callers == ["principal"], (path, method)
 
 
+def test_schedule_bindings_are_principal_only() -> None:
+    contrib = _contribution()
+    for path, method, permission in (
+        (f"{_BASE}/schedules", "post", "agents.schedules.create"),
+        (f"{_BASE}/schedules", "get", "agents.schedules.list"),
+        (f"{_BASE}/schedules/{{name}}", "get", "agents.schedules.read"),
+        (f"{_BASE}/schedules/{{name}}", "delete", "agents.schedules.delete"),
+        (f"{_BASE}/schedules/{{name}}/run", "post", "agents.schedules.run"),
+        (f"{_BASE}/schedules/{{name}}/pause", "post", "agents.schedules.update"),
+        (f"{_BASE}/schedules/{{name}}/resume", "post", "agents.schedules.update"),
+    ):
+        binding = contrib.endpoints[path][method]
+        assert binding.permissions == [permission], (path, method)
+        assert binding.callers == ["principal"], (path, method)
+
+
 def test_skill_bindings() -> None:
     contrib = _contribution()
     expected_bindings = [

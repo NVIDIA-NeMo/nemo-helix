@@ -93,6 +93,7 @@ from nemo_helix_plugin.agents.types import (
     CreateDeploymentRequest,
     CreateEnvironmentRequest,
     CreateEnvironmentSpecRequest,
+    CreateScheduleRequest,
     CreateSkillRequest,
     FilesetSkillSource,
     InvokeAgentRequest,
@@ -181,6 +182,7 @@ class AgentsResource:
         self._environment_specs: _EnvironmentSpecResource | None = None
         self._compute_specs: _ComputeSpecResource | None = None
         self._skills: _SkillResource | None = None
+        self._schedules: _ScheduleResource | None = None
         self._jobs: _JobsResource | None = None
 
     # ------------------------------------------------------------------
@@ -289,6 +291,13 @@ class AgentsResource:
         if self._compute_specs is None:
             self._compute_specs = _ComputeSpecResource(self._client)
         return self._compute_specs
+
+    @property
+    def schedules(self) -> "_ScheduleResource":
+        """Sub-resource for AgentSchedule CRUD (``nemo.agents.schedules``)."""
+        if self._schedules is None:
+            self._schedules = _ScheduleResource(self._client)
+        return self._schedules
 
     @property
     def skills(self) -> "_SkillResource":
@@ -660,6 +669,46 @@ class _SkillResource:
     def delete(self, name: str, workspace: str | None = None) -> None:
         """Delete a Skill by name. The files its source names are left as they are."""
         self._client.delete_skill(workspace=workspace, name=name).data()
+
+
+class _ScheduleResource:
+    """AgentSchedule CRUD under ``nemo.agents.schedules``."""
+
+    def __init__(self, client: AgentsClient) -> None:
+        self._client = client
+
+    def create(self, *, name: str, agent: str, cron: str, workspace: str | None = None, **fields: object) -> JsonMap:
+        """Create a schedule that runs *agent* at each *cron* time (UTC).
+
+        *fields* are the other fields of :class:`CreateScheduleRequest`: ``input``, ``environment``, ``image`` and
+        ``post_run_action``.
+        """
+        body = CreateScheduleRequest.model_validate({"name": name, "agent": agent, "cron": cron, **fields})
+        return _json_map_from_response(self._client.create_schedule(workspace=workspace, body=body))
+
+    def list(self, workspace: str | None = None) -> JsonMap:
+        """List schedules in *workspace*."""
+        return _json_map_from_page(self._client.list_schedules(workspace=workspace))
+
+    def get(self, name: str, workspace: str | None = None) -> JsonMap:
+        """Get a schedule by name."""
+        return _json_map_from_response(self._client.get_schedule(workspace=workspace, name=name))
+
+    def delete(self, name: str, workspace: str | None = None) -> None:
+        """Delete a schedule by name. Jobs it already submitted are left as they are."""
+        self._client.delete_schedule(workspace=workspace, name=name).data()
+
+    def run(self, name: str, workspace: str | None = None) -> JsonMap:
+        """Run a schedule's agent now, as the caller. Returns the job's name as ``job``."""
+        return _json_map_from_response(self._client.run_schedule(workspace=workspace, name=name))
+
+    def pause(self, name: str, workspace: str | None = None) -> JsonMap:
+        """Stop a schedule's runs until it is resumed."""
+        return _json_map_from_response(self._client.pause_schedule(workspace=workspace, name=name))
+
+    def resume(self, name: str, workspace: str | None = None) -> JsonMap:
+        """Resume a paused schedule. Runs missed while it was paused are skipped."""
+        return _json_map_from_response(self._client.resume_schedule(workspace=workspace, name=name))
 
 
 def _environment_spec_body(value: str | Mapping[str, object] | EnvironmentSpecInline) -> str | EnvironmentSpecInline:

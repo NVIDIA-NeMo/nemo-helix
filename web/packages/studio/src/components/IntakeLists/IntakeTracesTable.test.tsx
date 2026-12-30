@@ -4,6 +4,7 @@
 import { TanstackTable } from '@nemo/common/src/components/DataView/internal';
 import { ENTITY_EMPTY_STATES } from '@nemo/common/src/components/EntityEmptyState/registry';
 import { JOB_POLLING_INTERVAL_LONG } from '@nemo/common/src/constants';
+import { encodeColumnFiltersParam } from '@nemo/common/src/hooks/useStudioDataViewState/columnFiltersParam';
 import { DEFAULT_WORKSPACE } from '@nemo/common/src/models/constants';
 import { getListTracesQueryKey } from '@nemo/sdk/generated/platform/traces';
 import { getIntakeTraceRowId } from '@studio/components/IntakeLists/intakeTraceRowId';
@@ -136,6 +137,54 @@ describe('IntakeTracesTable', () => {
     ).toHaveAttribute('href', getAgentDetailRoute('default', 'react-agent'));
     expect(screen.getByText('unregistered-agent')).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'unregistered-agent' })).not.toBeInTheDocument();
+  });
+
+  it('says what started each run and links the ones a job ran', async () => {
+    const [trace] = mockTracesPage.data;
+    const sources = [
+      { run_source: 'scheduled', job_name: 'daily-report-202612280900' },
+      { run_source: 'job', job_name: 'one-off' },
+      { run_source: 'live' },
+      {},
+    ];
+    server.use(
+      http.get(mockApiUrl(getListTracesQueryKey, ':workspace'), () =>
+        HttpResponse.json({
+          ...mockTracesPage,
+          data: sources.map((source, index) => ({ ...trace, id: `trace-${index}`, ...source })),
+        })
+      )
+    );
+
+    renderRoute(<IntakeTracesTable workspace="default" />, {
+      history: '/workspaces/default/intake/traces',
+    });
+
+    expect(
+      await screen.findByRole('link', { name: 'Scheduled: daily-report-202612280900' })
+    ).toHaveAttribute('href', '/workspaces/default/jobs/daily-report-202612280900');
+    expect(screen.getByRole('link', { name: 'Job: one-off' })).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: 'Live' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Live' })).not.toBeInTheDocument();
+  });
+
+  it.each([undefined, 'react-agent'])('filters by source (agent: %s)', async (agentName) => {
+    const requested: Array<string | null> = [];
+    server.use(
+      http.get(mockApiUrl(getListTracesQueryKey, ':workspace'), ({ request }) => {
+        requested.push(new URL(request.url).searchParams.get('filter[run_source]'));
+        return HttpResponse.json(mockTracesPage);
+      })
+    );
+    const filters = encodeColumnFiltersParam([{ id: 'run_source', value: 'live' }]);
+
+    renderRoute(<IntakeTracesTable workspace="default" agentName={agentName} />, {
+      history: `/workspaces/default/intake/traces?${new URLSearchParams({ filters })}`,
+    });
+
+    await screen.findByText('Answer customer policy question');
+    expect(requested).toContain('live');
+    expect(screen.getByRole('columnheader', { name: /source/i })).toBeInTheDocument();
   });
 
   it('opens the agent page from the agent link instead of the trace row', async () => {

@@ -7216,9 +7216,9 @@ paths:
         schema:
           $ref: '#/components/schemas/TraceFilter'
         description: 'Filter root-span-backed traces by id, session_id, root status,
-          root span started_at, evaluation_name, test_case_name, and agent_name. Use
-          attributes for stored span key/value pairs: all pairs must match on one
-          live span anywhere in the trace, e.g. {"attributes":{"label.source":"relay","label.task":"pick-place"}}.
+          root span started_at, evaluation_name, test_case_name, agent_name, and run_source.
+          Use attributes for stored span key/value pairs: all pairs must match on
+          one live span anywhere in the trace, e.g. {"attributes":{"label.source":"relay","label.task":"pick-place"}}.
           Returned rollups still cover the entire trace.'
       responses:
         '200':
@@ -27001,6 +27001,20 @@ components:
         agent_version:
           title: Agent Version
           type: string
+        run_source:
+          allOf:
+          - $ref: '#/components/schemas/TraceRunSource'
+          description: What started the agent run. Omitted in summary mode.
+        job_name:
+          title: Job Name
+          description: Agent job that ran the agent, if one did. Omitted in summary
+            mode.
+          type: string
+        schedule_name:
+          title: Schedule Name
+          description: Schedule the job ran for, whether it came due or was run now.
+            Omitted in summary mode.
+          type: string
         started_at:
           type: string
           format: date-time
@@ -27126,6 +27140,12 @@ components:
           description: Filter by root-span agent name.
           title: Agent Name
           type: string
+        run_source:
+          allOf:
+          - $ref: '#/components/schemas/TraceRunSource'
+          description: 'Filter by what started the run: `scheduled` for a schedule
+            that came due, `job` for any other agent job, `evaluation` for an evaluation
+            outside a job, or `live` for everything else.'
       title: TraceFilter
       type: object
     TraceMetricBucketParam:
@@ -27196,6 +27216,15 @@ components:
       - timezone
       - data
       title: TraceMetrics
+    TraceRunSource:
+      type: string
+      enum:
+      - scheduled
+      - job
+      - evaluation
+      - live
+      title: TraceRunSource
+      description: What started the agent run a trace records.
     TraceSortField:
       type: string
       enum:

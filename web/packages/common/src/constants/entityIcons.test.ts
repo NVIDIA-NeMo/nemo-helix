@@ -27,6 +27,8 @@ const INTENTIONAL_ALIASES: Record<string, string> = {
   dataDesignerJobOutput: 'dataDesignerJobs',
   // A study's trials are read as part of the study, not as a separate thing.
   optimizationTrials: 'agentOptimizations',
+  // A schedule's runs are read as part of the schedule.
+  agentScheduleRuns: 'agentSchedules',
 };
 
 describe('ENTITY_ICONS', () => {

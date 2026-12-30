@@ -55,7 +55,7 @@ from pathlib import Path
 from pkgutil import resolve_name
 from subprocess import run as run_command
 from time import monotonic, sleep
-from typing import Annotated, Any, ClassVar, Optional, TypeVar, cast
+from typing import Annotated, Any, ClassVar, Literal, Optional, TypeVar, cast
 from uuid import uuid4
 
 import click
@@ -82,7 +82,7 @@ from nemo_agents_plugin.entities import (
     ethos_fileset_name,
     supports_image_entrypoint,
 )
-from nemo_agents_plugin.sdk import agent_refs_filter
+from nemo_agents_plugin.sdk import agent_refs_filter, qualify_agent_refs
 from nemo_agents_plugin.session_lifecycle import session_expiration_is_due
 from nemo_agents_plugin.session_protocol import SESSION_ID_HEADER
 from nemo_helix_ext.cli.chat_tui import ExitAction, StreamingResponse, run_chat_tui
@@ -98,11 +98,13 @@ from nemo_helix_plugin.agents.types import (
     CreateDeploymentRequest,
     CreateEnvironmentRequest,
     CreateEnvironmentSpecRequest,
+    CreateScheduleRequest,
     CreateSessionRequest,
     CreateSkillRequest,
     DeploymentModeList,
     Labels,
     ListAgentsQueryParams,
+    ListSchedulesQueryParams,
     ListSessionsQueryParams,
     PluginManagedAgentSpec,
     PluginManagedAgentTypeInfo,
@@ -249,6 +251,16 @@ _COMPUTE_SPEC_LIST_COLUMNS = [
     Column("description"),
     Column("created_at"),
 ]
+_SCHEDULE_LIST_COLUMNS = [
+    Column("name"),
+    Column("agent"),
+    Column("cron"),
+    Column("paused"),
+    Column("next_run_at"),
+    Column("last_run_at"),
+    Column("last_job"),
+    Column("last_error"),
+]
 _SKILL_LIST_COLUMNS = [
     Column("name"),
     Column("workspace"),
@@ -370,6 +382,7 @@ class AgentsCLI(NemoCLI):
         _register_platform_commands(app)
         _register_environment_commands(app)
         _register_skill_commands(app)
+        _register_schedule_commands(app)
         _register_post_run_action_commands(app)
         _register_plugin_managed_agent_commands(app)
         _register_job_commands(app)
@@ -2704,6 +2717,197 @@ def _register_skill_commands(app: typer.Typer) -> None:
             lambda: client.delete_skill(workspace=workspace, name=name).data(),
         )
         typer.echo(f"Skill '{name}' deleted.")
+
+
+def _register_schedule_commands(app: typer.Typer) -> None:
+    """Register the ``schedules`` sub-group."""
+    schedule_app = typer.Typer(name="schedules", help="Run agents on a schedule.", no_args_is_help=True)
+    app.add_typer(schedule_app, rich_help_panel="Agent Resources")
+
+    @schedule_app.command(name="create")
+    def schedule_create(
+        typer_ctx: typer.Context,
+        name: str = typer.Argument(..., help="Unique schedule name. Each run's job is named after it."),
+        agent: str = typer.Option(..., "--agent", help="Agent to run, as 'workspace/name' or 'name'."),
+        cron: str = typer.Option(
+            ..., "--cron", help="Five-field cron expression in UTC, such as '0 9 * * 1-5', or an alias such as @daily."
+        ),
+        agent_input: Optional[str] = typer.Option(
+            None, "--input", help="Prompt for each run. Default: the agent's default_input."
+        ),
+        environment: Optional[str] = typer.Option(None, "--environment", help="AgentEnvironment each run uses."),
+        image: str = typer.Option("", "--image", help="Container image for each run. Default: the platform's."),
+        action_kind: Optional[str] = typer.Option(
+            None, "--post-run-action.kind", help="Action each run performs after the agent succeeds."
+        ),
+        action_config: Optional[str] = typer.Option(
+            None, "--post-run-action.config", help="JSON configuration for the post-run action."
+        ),
+        workspace: WorkspaceOption = None,
+    ) -> None:
+        """Create a schedule that runs an agent as you.
+
+        Each run is an `agents.execute` job. Example:
+
+            nemo agents schedules create daily-report --agent reporter --cron "0 9 * * *" --input "Summarize yesterday."
+        """
+        if action_config is not None and action_kind is None:
+            raise typer.BadParameter("--post-run-action.config needs --post-run-action.kind.")
+        body: dict[str, Any] = {
+            "name": name,
+            "agent": agent,
+            "cron": cron,
+            "input": agent_input,
+            "environment": environment,
+            "image": image,
+        }
+        try:
+            if action_kind is not None:
+                body["post_run_action"] = {"kind": action_kind, "config": json.loads(action_config or "{}")}
+            request = CreateScheduleRequest.model_validate(body)
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc)) from exc
+        workspace = resolve_cli_workspace(typer_ctx, workspace)
+        client = _agents_client(_resolve_base_url(), workspace)
+        resp = _run_sdk(
+            "POST agent API",
+            lambda: _json_from_response(client.create_schedule(workspace=workspace, body=request)),
+        )
+        typer.echo(json.dumps(resp, indent=2))
+
+    @schedule_app.command(name="list")
+    @collect_warnings
+    def schedule_list(
+        ctx: typer.Context,
+        agent: Annotated[
+            list[str] | None,
+            typer.Option(
+                "--agent",
+                "-a",
+                metavar="AGENT",
+                help="Only list schedules that run this agent: NAME in the listing workspace, or WORKSPACE/NAME. "
+                "Repeat for several. With --workspace -, use WORKSPACE/NAME.",
+            ),
+        ] = None,
+        workspace: WorkspaceOption = None,
+        filter_json: Annotated[
+            str | None,
+            typer.Option(
+                "--filter",
+                metavar="FILTER_JSON",
+                help="Filter by name, agent, paused, created_at, next_run_at or last_run_at, as a JSON object (e.g. "
+                '\'{"name": {"$like": "report"}}\') or a filter expression. '
+                "--agent and the field options below are merged into a JSON filter and take precedence.",
+                rich_help_panel="Filter Options",
+            ),
+        ] = None,
+        filter_name: JobFilterNameOption = None,
+        filter_status: Annotated[
+            Literal["active", "paused"] | None,
+            typer.Option(
+                "--filter.status", help="Only active or only paused schedules.", rich_help_panel="Filter Options"
+            ),
+        ] = None,
+        output_format: ListOutputFormatOption = None,
+        no_truncate: NoTruncateOption = None,
+        columns: OutputColumnsOption = None,
+        all_pages: AllPagesOption = False,
+    ) -> None:
+        """List schedules, with each one's next run and latest job.
+
+        Example:
+
+            nemo agents schedules list --agent reporter --filter.status active
+        """
+        workspace = resolve_cli_workspace(ctx, workspace)
+        extra: dict[str, object] = {}
+        if agent:
+            try:
+                extra["agent"] = {"$in": qualify_agent_refs(agent, workspace=workspace)}
+            except ValueError as exc:
+                raise click.BadParameter(str(exc), param_hint="'--agent'") from exc
+        if filter_status:
+            extra["paused"] = filter_status == "paused"
+        query_params: ListSchedulesQueryParams = {}
+        if query_filter := build_job_filter(filter_json, name=filter_name, extra=extra):
+            query_params["filter"] = query_filter
+        client = _agents_client(_resolve_base_url(), workspace)
+        _print_list(
+            ctx,
+            client,
+            "list_schedules",
+            {"workspace": workspace, "query_params": query_params},
+            default_columns=_SCHEDULE_LIST_COLUMNS,
+            output_format=output_format,
+            no_truncate=no_truncate,
+            columns=columns,
+            all_pages=all_pages,
+        )
+
+    @schedule_app.command(name="get")
+    def schedule_get(
+        typer_ctx: typer.Context,
+        name: str = typer.Argument(..., help="Schedule name."),
+        workspace: WorkspaceOption = None,
+        output_format: EntityOutputFormatOption = None,
+    ) -> None:
+        """Get a schedule by name."""
+        workspace = resolve_cli_workspace(typer_ctx, workspace)
+        client = _agents_client(_resolve_base_url(), workspace)
+        _print_entity(typer_ctx, client, "get_schedule", {"workspace": workspace, "name": name}, output_format)
+
+    @schedule_app.command(name="delete")
+    def schedule_delete(
+        typer_ctx: typer.Context,
+        name: str = typer.Argument(..., help="Schedule name."),
+        workspace: WorkspaceOption = None,
+        yes: YesOption = False,
+    ) -> None:
+        """Delete a schedule by name. Jobs it already submitted are left as they are."""
+        workspace = resolve_cli_workspace(typer_ctx, workspace)
+        confirm_destructive(f"Delete schedule '{name}'?", yes=yes)
+        client = _agents_client(_resolve_base_url(), workspace)
+        _run_sdk("DELETE agent API", lambda: client.delete_schedule(workspace=workspace, name=name).data())
+        typer.echo(f"Schedule '{name}' deleted.")
+
+    @schedule_app.command(name="run")
+    def schedule_run(
+        typer_ctx: typer.Context,
+        name: str = typer.Argument(..., help="Schedule name."),
+        workspace: WorkspaceOption = None,
+    ) -> None:
+        """Run a schedule's agent now, as you. Its next scheduled run stays as it is."""
+        workspace = resolve_cli_workspace(typer_ctx, workspace)
+        client = _agents_client(_resolve_base_url(), workspace)
+        resp = _run_sdk(
+            "POST agent API",
+            lambda: _json_from_response(client.run_schedule(workspace=workspace, name=name)),
+        )
+        typer.echo(json.dumps(resp, indent=2))
+
+    @schedule_app.command(name="pause")
+    def schedule_pause(
+        typer_ctx: typer.Context,
+        name: str = typer.Argument(..., help="Schedule name."),
+        workspace: WorkspaceOption = None,
+    ) -> None:
+        """Pause a schedule's runs until you resume it. Jobs it already submitted are left as they are."""
+        workspace = resolve_cli_workspace(typer_ctx, workspace)
+        client = _agents_client(_resolve_base_url(), workspace)
+        _run_sdk("POST agent API", lambda: client.pause_schedule(workspace=workspace, name=name).data())
+        typer.echo(f"Schedule '{name}' paused.")
+
+    @schedule_app.command(name="resume")
+    def schedule_resume(
+        typer_ctx: typer.Context,
+        name: str = typer.Argument(..., help="Schedule name."),
+        workspace: WorkspaceOption = None,
+    ) -> None:
+        """Resume a paused schedule from its next due time. Runs missed while it was paused are skipped."""
+        workspace = resolve_cli_workspace(typer_ctx, workspace)
+        client = _agents_client(_resolve_base_url(), workspace)
+        schedule = _run_sdk("POST agent API", lambda: client.resume_schedule(workspace=workspace, name=name).data())
+        typer.echo(f"Schedule '{name}' is active. Next run: {schedule.next_run_at:%Y-%m-%d %H:%M} UTC.")
 
 
 # ---------------------------------------------------------------------------

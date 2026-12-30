@@ -73,7 +73,7 @@ describe('WorkspaceSideNav', () => {
 
     const sections: [string | null, string[]][] = [
       [null, ['Dashboard', 'Playground']],
-      ['Agent Development', ['Agents', 'Monitor', 'Experiments', 'Tasksets', 'Tasks']],
+      ['Agent Development', ['Agents', 'Schedules', 'Monitor', 'Experiments', 'Tasksets', 'Tasks']],
       [
         'Models',
         ['Model Catalog', 'Model Evaluations', 'Fine-tuning', 'Deployments', 'Virtual Models'],
@@ -102,6 +102,7 @@ describe('WorkspaceSideNav', () => {
 
     const hrefs: Record<string, string> = {
       Agents: '/workspaces/test-workspace/agents',
+      Schedules: '/workspaces/test-workspace/agent-schedules',
       Monitor: '/workspaces/test-workspace/agents/monitor',
       'Model Evaluations': '/workspaces/test-workspace/evaluation/results',
       Datasets: '/workspaces/test-workspace/datasets',

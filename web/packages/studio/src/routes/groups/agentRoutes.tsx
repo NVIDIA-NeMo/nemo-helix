@@ -7,7 +7,11 @@ import { AGENT_OPTIMIZATIONS_ENABLED, MONITOR_ENABLED } from '@studio/constants/
 import { ROUTES } from '@studio/constants/routes';
 import { iconColorClass } from '@studio/routes/constants';
 import { lazyRoute } from '@studio/routes/lazyRoute';
-import { gateIntakeRoutes, getAgentMonitorRoute } from '@studio/routes/utils';
+import {
+  gateIntakeRoutes,
+  getAgentMonitorRoute,
+  getAgentSchedulesRoute,
+} from '@studio/routes/utils';
 import type { RouteObject } from 'react-router';
 
 const AgentsListRoute = lazyRoute(() =>
@@ -28,6 +32,11 @@ const AgentSessionDetailRoute = lazyRoute(() =>
 const AgentEvaluationNewRoute = lazyRoute(() =>
   import('@studio/routes/agents/AgentEvaluationNewRoute').then((m) => ({
     default: m.AgentEvaluationNewRoute,
+  }))
+);
+const AgentSchedulesRoute = lazyRoute(() =>
+  import('@studio/routes/agents/AgentSchedulesRoute').then((m) => ({
+    default: m.AgentSchedulesRoute,
   }))
 );
 const AgentMonitorRoute = lazyRoute(() =>
@@ -53,6 +62,11 @@ export const agentRoutes: RouteObject[] = [
     path: ROUTES.workspace.agentsList,
     element: <AgentsListRoute />,
     errorElement: <RouteErrorPanel title="Agents" />,
+  },
+  {
+    path: ROUTES.workspace.agentSchedules,
+    element: <AgentSchedulesRoute />,
+    errorElement: <RouteErrorPanel title="Schedules" />,
   },
   ...(MONITOR_ENABLED
     ? [
@@ -97,17 +111,26 @@ export const agentRoutes: RouteObject[] = [
 /** WorkspaceSideNav builds the Agents row itself, so it takes the page's preload from here. */
 export const preloadAgentsListPage = AgentsListRoute.preload;
 
-const NavIcon = ENTITY_ICONS.agentMonitorRuns;
+const MonitorIcon = ENTITY_ICONS.agentMonitorRuns;
+const SchedulesIcon = ENTITY_ICONS.agentSchedules;
 
-export const getAgentSideNavItems = (workspace: string) =>
-  MONITOR_ENABLED
+export const getAgentSideNavItems = (workspace: string) => [
+  {
+    id: 'agent-schedules',
+    slotIcon: <SchedulesIcon className={iconColorClass} />,
+    slotLabel: 'Schedules',
+    href: getAgentSchedulesRoute(workspace),
+    prefetch: AgentSchedulesRoute.preload,
+  },
+  ...(MONITOR_ENABLED
     ? [
         {
           id: 'agent-monitor',
-          slotIcon: <NavIcon className={iconColorClass} />,
+          slotIcon: <MonitorIcon className={iconColorClass} />,
           slotLabel: 'Monitor',
           href: getAgentMonitorRoute(workspace),
           prefetch: AgentMonitorRoute.preload,
         },
       ]
-    : [];
+    : []),
+];

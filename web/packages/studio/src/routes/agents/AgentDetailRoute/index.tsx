@@ -11,6 +11,7 @@ import type { AgentDeployment } from '@nemo/sdk/generated/agents/schema/AgentDep
 import { Badge, Block, Button, Flex, Stack, TabsContent } from '@nvidia/foundations-react-core';
 import { hasAgentConfig } from '@studio/api/agents/hasAgentConfig';
 import { agentSpecSource, useAgentSpecFileset } from '@studio/api/agents/useAgentSpecFileset';
+import { AgentSchedulesView } from '@studio/components/AgentSchedulesView';
 import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { ImportTracesModal } from '@studio/components/ImportTracesModal';
 import { DetailPageLayout } from '@studio/components/Layouts/DetailPageLayout';
@@ -472,6 +473,10 @@ export const AgentDetailRoute: FC = () => {
             <InsightsTab workspace={workspace} agentName={agentName} agent={agent} />
           </TabsContent>
         )}
+
+        <TabsContent className="min-h-0 flex-1 overflow-auto p-0 pt-6" value="schedules">
+          <AgentSchedulesView workspace={workspace} agentName={agentName} />
+        </TabsContent>
 
         <TabsContent className="min-h-0 flex-1 overflow-auto p-0 pt-6" value="deployments">
           <RequiresAgentSource

@@ -67,3 +67,12 @@ class SkillPerms(PermissionSet, namespace="agents.skills"):
     LIST = perm("List agent skills")
     READ = perm("Read an agent skill")
     DELETE = perm("Delete an agent skill")
+
+
+class SchedulePerms(PermissionSet, namespace="agents.schedules"):
+    CREATE = perm("Create agent schedules")
+    LIST = perm("List agent schedules")
+    READ = perm("Read an agent schedule")
+    UPDATE = perm("Pause or resume an agent schedule")
+    DELETE = perm("Delete an agent schedule")
+    RUN = perm("Run an agent schedule now")

@@ -69,9 +69,11 @@ agents = "nemo_agents_plugin.skills:skills_dir"
 
 [project.entry-points."nemo.agents.post_run_actions"]
 "agents.noop" = "nemo_agents_plugin.jobs.post_run_actions:NoopPostRunAction"
+"agents.webhook" = "nemo_agents_plugin.jobs.webhook_action:WebhookPostRunAction"
 
 [project.entry-points."nemo.controllers"]
 "agents-deployment" = "nemo_agents_plugin.runner.controller:AgentDeploymentController"
+"agents-schedule" = "nemo_agents_plugin.runner.schedule_controller:AgentScheduleController"
 
 # NeMo Agent Toolkit — register custom telemetry exporter (see nat.runtime.loader nat.plugins)
 [project.entry-points."nat.plugins"]

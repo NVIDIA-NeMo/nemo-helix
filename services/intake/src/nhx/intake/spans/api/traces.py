@@ -22,7 +22,7 @@ from nhx.intake.spans.api.query_filters import (
     require_string_value,
 )
 from nhx.intake.spans.api.traces_schemas import Trace, TraceFilter, TraceMode, TraceSortField
-from nhx.intake.spans.domain import RawSpanAttributeFilter, SpanStatus, TraceListFilter
+from nhx.intake.spans.domain import RawSpanAttributeFilter, SpanStatus, TraceListFilter, TraceRunSource
 from nhx.intake.spans.service import TraceNotFoundError
 
 router = APIRouter(dependencies=[Depends(require_workspace_access)])
@@ -54,7 +54,7 @@ TRACE_INDEX_FILTER_ALIASES = {
         filter_schema=TraceFilter,
         filter_description=(
             "Filter root-span-backed traces by id, session_id, root status, root span started_at, "
-            "evaluation_name, test_case_name, and agent_name. "
+            "evaluation_name, test_case_name, agent_name, and run_source. "
             "Use attributes for stored span key/value pairs: all pairs must match on one live span anywhere "
             'in the trace, e.g. {"attributes":{"label.source":"relay","label.task":"pick-place"}}. '
             "Returned rollups still cover the entire trace."
@@ -143,6 +143,8 @@ def _trace_filter(workspace: str, parsed: ParsedFilter) -> TraceListFilter:
             filters.session_id = require_string_value(comparison)
         elif comparison.field == "status":
             filters.status = require_enum_value(comparison, SpanStatus)
+        elif comparison.field == "run_source":
+            filters.run_source = require_enum_value(comparison, TraceRunSource)
         elif comparison.field == "started_at" and comparison.operator == FilterOperator.GTE:
             filters.started_at_gte = require_datetime_value(comparison)
         elif comparison.field == "started_at" and comparison.operator == FilterOperator.LTE:
