@@ -15,6 +15,7 @@ import { useOwnedFirstFilesets } from '@studio/components/FilesetsTable/useOwned
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { ROUTE_PARAMS } from '@studio/constants/routes';
 import { dataset as fixture } from '@studio/mocks/datasets';
+import { holdResponse } from '@studio/mocks/holdResponse';
 import { mockApiUrl } from '@studio/mocks/mockApiUrl';
 import { server } from '@studio/mocks/node';
 import { mockUseNavigate, mockUseParams } from '@studio/tests/util/mockUseParams';
@@ -69,14 +70,6 @@ function FilesetDescriptions() {
       <p>Detail: {detail.data?.description}</p>
     </>
   );
-}
-
-function holdResponse() {
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  return { started: vi.fn(), release, gate };
 }
 
 function mockDescriptionUpdate(succeeds: boolean) {
