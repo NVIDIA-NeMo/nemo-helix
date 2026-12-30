@@ -273,7 +273,8 @@ Both are post-trained checkpoints, so the output model includes a chat template,
 ```python
 from nemo_helix_plugin.files.storage_config import HuggingfaceStorageConfig
 
-SPEC_TIMEOUT_SECONDS = 120
+# The first ModelSpec job pulls the tasks image (about 6 minutes on a node that has not run it before), so allow for that.
+SPEC_TIMEOUT_SECONDS = 600
 
 
 def create_model(hf_repo: str, model_name: str, description: str):
