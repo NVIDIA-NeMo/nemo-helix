@@ -240,6 +240,7 @@ jobs:
           kind-cluster-name: ${{ env.KIND_CLUSTER_NAME }}
           kube-namespace: ${{ env.KUBE_NAMESPACE }}
           install-nemo-helix: "false"
+          kind-enable-network-policies: ${{ matrix.workload_token_exchange && 'true' || 'false' }}
           image-registry: ${{ env.NHX_E2E_IMAGE_REGISTRY }}
           image-tag: ${{ env.NHX_E2E_IMAGE_TAG }}
           kind-image-pull-token: ${{ github.token }}

@@ -1,0 +1,54 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Enables Helm NetworkPolicy enforcement on the Authentik Kubernetes umbrella release
+# (contrib/auth/authentik/helm). Envoy terminates TLS on port 8080 inside the cluster,
+# so managed workloads reach the platform through Envoy :8080 while direct workload -> API
+# access, plain model servers, OpenSandbox sandboxes, and unlabelled pods remain blocked.
+nemo-helix:
+  networkPolicies:
+    enabled: true
+    tlsEndpoint:
+      peers:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: nemo-authentik
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/component: nhx-envoy
+              app.kubernetes.io/name: nemo-helix
+      ports:
+        - protocol: TCP
+          port: 8080
+    envoyProxy:
+      extraIngress:
+        # Managed jobs (cpu/workload profile) reach Envoy :8080 over HTTPS.
+        - from:
+            - podSelector:
+                matchLabels:
+                  app: nemo-job
+                  nhx.nvidia.com/managed_by: jobs-controller
+          ports:
+            - protocol: TCP
+              port: 8080
+        # Managed deployments (deployed agents, model pullers, LoRA adapter servers)
+        # reach Envoy :8080 over HTTPS; plain model servers remain blocked.
+        - from:
+            - podSelector:
+                matchLabels:
+                  managed-by: nemo-deployments
+                matchExpressions:
+                  - key: nhx.nvidia.com/models-role
+                    operator: DoesNotExist
+            - podSelector:
+                matchLabels:
+                  managed-by: nemo-deployments
+                  nhx.nvidia.com/models-role: puller
+            - podSelector:
+                matchLabels:
+                  managed-by: nemo-deployments
+                  nhx.nvidia.com/models-role: server
+                  nhx.nvidia.com/lora-adapters: "true"
+          ports:
+            - protocol: TCP
+              port: 8080

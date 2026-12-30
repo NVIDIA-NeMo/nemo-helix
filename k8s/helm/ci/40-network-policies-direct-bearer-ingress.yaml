@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Direct bearer ingress on the API monolith with NetworkPolicies enabled.
+# Workloads route to the TLS-terminating ingress controller via tlsEndpoint;
+# the API ingress policy automatically admits tlsEndpoint.peers while keeping
+# direct workload-to-API pod traffic closed.
+envoyProxy:
+  enabled: false
+secrets:
+  tokenSigning:
+    existingSecret:
+      name: helix-signing
+ingress:
+  enabled: true
+platformConfig:
+  platform:
+    base_url: https://helix.example.com
+  auth:
+    enabled: true
+    direct_bearer_ingress: true
+    oidc:
+      enabled: true
+      audience: helix
+      workload:
+        client_id: helix-workload
+
+networkPolicies:
+  enabled: true
+  tlsEndpoint:
+    peers:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: ingress-nginx
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/component: controller
