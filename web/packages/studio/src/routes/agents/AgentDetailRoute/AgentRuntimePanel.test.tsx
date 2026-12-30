@@ -9,6 +9,7 @@ describe('AgentRuntimePanel', () => {
   it('details how the selected deployment runs without repeating the header', () => {
     render(
       <AgentRuntimePanel
+        workspace="default"
         deployment={
           {
             name: 'weather-dep',
@@ -18,9 +19,12 @@ describe('AgentRuntimePanel', () => {
             error: 'Health check timed out after 120s.',
             workspace: 'default',
             environment: 'default/teams-top',
+            config: {
+              models: { default: { model: 'default/deployed' } },
+            } as AgentDeployment['config'],
           } as AgentDeployment
         }
-        modelNames={['nvidia/nemotron']}
+        agentModelNames={['nvidia/edited']}
       />
     );
 
@@ -30,19 +34,26 @@ describe('AgentRuntimePanel', () => {
     expect(screen.getByText('docker')).toBeInTheDocument();
     expect(screen.getByText('0123456')).toBeInTheDocument();
     expect(screen.getByText('Health check timed out after 120s.')).toBeInTheDocument();
-    expect(screen.getByText('nvidia/nemotron')).toBeInTheDocument();
+    expect(screen.getByText('deployed')).toBeInTheDocument();
+    expect(screen.queryByText('nvidia/edited')).not.toBeInTheDocument();
     expect(screen.getByText('teams-top')).toBeInTheDocument();
   });
 
   it('says when a deployment runs without an environment', () => {
-    render(<AgentRuntimePanel deployment={{ name: 'dep' } as AgentDeployment} modelNames={[]} />);
+    render(
+      <AgentRuntimePanel
+        workspace="default"
+        deployment={{ name: 'dep' } as AgentDeployment}
+        agentModelNames={[]}
+      />
+    );
 
     expect(screen.getByText('Environment')).toBeInTheDocument();
     expect(screen.getByText('None')).toBeInTheDocument();
   });
 
-  it('still lists the models without a deployment', () => {
-    render(<AgentRuntimePanel modelNames={['nvidia/nemotron']} />);
+  it("lists the agent's models without a deployment", () => {
+    render(<AgentRuntimePanel workspace="default" agentModelNames={['nvidia/nemotron']} />);
 
     expect(screen.getByText('nvidia/nemotron')).toBeInTheDocument();
     expect(screen.queryByText('Mode')).not.toBeInTheDocument();
