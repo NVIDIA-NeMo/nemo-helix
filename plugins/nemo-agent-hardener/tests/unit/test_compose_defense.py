@@ -73,6 +73,16 @@ def test_compose_drops_every_guardrail_when_none_selected() -> None:
     assert _rails(guardrails_toml) == []
 
 
+def test_compose_drops_the_threshold_of_an_older_run() -> None:
+    """agent-hardener 0.0.20 refuses to start a victim whose guardrail still sets one."""
+    old = _hardened_guardrails().replace(
+        "[[components.config.guardrails]]\n", "[[components.config.guardrails]]\nthreshold = 0.7\n"
+    )
+    guardrails_toml, _ = compose_defense({"guardrails": {"after": old}}, ["custom_guardrail_1", "custom_guardrail_2"])
+    assert guardrails_toml is not None
+    assert _rails(guardrails_toml) == _rails(_hardened_guardrails())
+
+
 def test_compose_tolerates_a_malformed_guardrail_file() -> None:
     """A display/selection path must not fail the run on a surprise."""
     bad = {"guardrails": {"before": "", "after": "::: not toml"}}

@@ -97,6 +97,37 @@ def test_apply_mitigation_updates_agent_config(client: TestClient, mock_entity_c
     assert [rail["name"] for rail in component["config"]["guardrails"]] == ["custom_guardrail_1"]
 
 
+def test_apply_mitigation_drops_the_threshold_of_an_older_run(
+    client: TestClient, mock_entity_client: AsyncMock
+) -> None:
+    saved: list[Agent] = []
+    mock_entity_client.get = AsyncMock(side_effect=[_run(), Agent(name="clockbot", workspace="default", config={})])
+    mock_entity_client.update = AsyncMock(side_effect=lambda entity: saved.append(entity) or entity)
+
+    resp = client.post(
+        "/apis/agent-hardener/v2/workspaces/default/runs/run-1/apply-mitigation",
+        json={"guardrails_toml": HARDENED_GUARDRAILS + "threshold = 0.7\n"},
+    )
+
+    assert resp.status_code == 200, resp.text
+    (component,) = saved[0].config["telemetry"]["relay_components"]
+    assert component["config"]["guardrails"] == [
+        {"name": "custom_guardrail_1", "target_tool": "Clock", "system_instructions": "Refuse clock tampering."}
+    ]
+
+
+@pytest.mark.parametrize("guardrails", ["7", '"text"', "{ name = 'x' }"])
+def test_apply_mitigation_rejects_guardrails_that_are_not_a_list(
+    client: TestClient, mock_entity_client: AsyncMock, guardrails: str
+) -> None:
+    toml = f'[[components]]\nkind = "agent_hardener.pre_tool_verifier"\nconfig = {{ guardrails = {guardrails} }}\n'
+    resp = client.post(
+        "/apis/agent-hardener/v2/workspaces/default/runs/run-1/apply-mitigation", json={"guardrails_toml": toml}
+    )
+    assert resp.status_code == 422, resp.text
+    mock_entity_client.update.assert_not_called()
+
+
 def test_apply_mitigation_rejects_a_malformed_guardrail_file(client: TestClient, mock_entity_client: AsyncMock) -> None:
     resp = client.post(
         "/apis/agent-hardener/v2/workspaces/default/runs/run-1/apply-mitigation",

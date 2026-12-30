@@ -65,8 +65,16 @@ def compose_defense(mitigations: dict[str, Any], selected_ids: list[str]) -> tup
     return guardrails_toml, policy_yaml
 
 
+def without_threshold(rail: Any) -> Any:
+    """A guardrail without the ``threshold`` that releases before 0.0.20 wrote and later ones reject.
+
+    Nothing replaces it: the guard model now answers safe or unsafe, not a score.
+    """
+    return {key: value for key, value in rail.items() if key != "threshold"} if isinstance(rail, dict) else rail
+
+
 def _compose_guardrails(after_text: str, selected: set[str]) -> str:
-    """Return the hardened plugin config with unselected ``custom_guardrail_N`` entries removed.
+    """Return the hardened plugin config with unselected ``custom_guardrail_N`` entries and thresholds removed.
 
     Simpler than the NAT version it replaces: a guardrail is one self-contained table, so pruning is a
     list filter. There is no second place referencing it, which is what ``_drop_middleware_refs`` had
@@ -81,7 +89,7 @@ def _compose_guardrails(after_text: str, selected: set[str]) -> str:
         if not isinstance(config, dict):
             continue
         config["guardrails"] = [
-            rail
+            without_threshold(rail)
             for rail in config.get("guardrails", [])
             if not (isinstance(rail, dict) and _CUSTOM_GUARDRAIL_RE.match(str(rail.get("name", ""))))
             or str(rail.get("name")) in selected

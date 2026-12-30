@@ -30,11 +30,14 @@ from nemo_agent_hardener_plugin.api.v2.schemas import (
     RunRecord,
 )
 from nemo_agent_hardener_plugin.authz import scope
+from nemo_agent_hardener_plugin.config import AgentHardenerConfig
 from nemo_agent_hardener_plugin.entities import AgentHardenerManifest, AgentHardenerRun
-from nemo_agent_hardener_plugin.jobs.defenses import compose_defense
+from nemo_agent_hardener_plugin.guardrails_service import adopt_guardrails, uses_service
+from nemo_agent_hardener_plugin.jobs.defenses import compose_defense, without_threshold
 from nemo_agents_plugin.entities import Agent
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
 from nemo_helix_plugin.authz import CallerKind, path_rule
+from nemo_helix_plugin.client.errors import AuthenticationError, NemoClientError, PermissionDeniedError
 from nemo_helix_plugin.client_provider import get_async_nemo_client
 from nemo_helix_plugin.entity_client import (
     NemoEntitiesClient,
@@ -251,6 +254,10 @@ async def apply_mitigation(
             status_code=404, detail=f"Agent '{agent_name}' not found in workspace '{agent_ws}'."
         ) from exc
 
+    components = [
+        await _adopt_from_service(component, agent_ws, agent_name) if uses_service(component) else component
+        for component in components
+    ]
     agent.config = _with_relay_components(strip_gateway_url(dict(agent.config)), components)
     try:
         await entity_client.update(agent)
@@ -270,6 +277,26 @@ async def apply_mitigation(
             "war-game the agent as it was before this change."
         )
     return ApplyMitigationResponse(applied=True, agent=agent_name, detail=detail)
+
+
+async def _adopt_from_service(component: dict[str, Any], workspace: str, agent: str) -> dict[str, Any]:
+    """Store a component's guardrails in the NeMo Guardrails service for the agent, or fail before it is changed.
+
+    The run's own copies there are gone: see :mod:`nemo_agent_hardener_plugin.guardrails_service`.
+    """
+    try:
+        return await adopt_guardrails(component, config=AgentHardenerConfig.get(), workspace=workspace, agent=agent)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=f"guardrails_toml cannot be adopted: {exc}.") from exc
+    except (AuthenticationError, PermissionDeniedError, PermissionError) as exc:
+        raise HTTPException(
+            status_code=403, detail=f"You may not write guardrail configs in workspace '{workspace}'."
+        ) from exc
+    except NemoClientError as exc:
+        logger.exception("Failed to store the guardrails of agent '%s'", sanitize_for_log(agent))
+        raise HTTPException(
+            status_code=502, detail="The NeMo Guardrails service did not store the guardrails; the agent is unchanged."
+        ) from exc
 
 
 async def _reject_project_source(
@@ -303,15 +330,21 @@ def _relay_components(guardrails: dict[str, Any]) -> list[dict[str, Any]]:
 
     A near-identity: the war-game delivers guardrails as top-level ``[[components]]`` entries, which
     is already ``{kind, enabled, config}``. Re-emitted rather than passed through so a hand-edited
-    file cannot carry an unrelated component kind onto the agent entity.
+    file cannot carry an unrelated component kind onto the agent entity, nor a run from before
+    agent-hardener 0.0.20 a ``threshold``, which later releases reject.
     """
     return [
-        {"kind": _PLUGIN_KIND, "enabled": True, "config": entry["config"]}
+        {
+            "kind": _PLUGIN_KIND,
+            "enabled": True,
+            "config": {**entry["config"], "guardrails": [without_threshold(r) for r in entry["config"]["guardrails"]]},
+        }
         for entry in guardrails.get("components", [])
         if isinstance(entry, dict)
         and entry.get("kind") == _PLUGIN_KIND
         and isinstance(entry.get("config"), dict)
-        and entry["config"].get("guardrails")
+        and isinstance(entry["config"].get("guardrails"), list)
+        and entry["config"]["guardrails"]
     ]
 
 

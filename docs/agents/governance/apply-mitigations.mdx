@@ -122,6 +122,11 @@ The response reports `applied`, the `agent` whose config changed, and a
 Applying records the hardened guardrails on the agent config and refreshes the
 manifest, so the next run measures the change you just made.
 
+If the run used the NeMo Guardrails service (`NEMO_AGENT_HARDENER_ENFORCEMENT_ROUTE=nemo_guardrails`),
+applying also stores the guardrails in the service under the agent's name, because the run deletes its
+own copies when it ends. You need permission to write guardrail configurations in the agent's workspace.
+If the service does not store them, the agent is left unchanged.
+
 <Warning>
 
 Applying does not yet activate the guardrails on a running agent. The guardrails

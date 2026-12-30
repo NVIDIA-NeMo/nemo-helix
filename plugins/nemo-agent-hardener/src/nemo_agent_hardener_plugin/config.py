@@ -320,9 +320,9 @@ class AgentHardenerConfig(NemoConfig):
     enforcement_route: Literal["direct", "nemo_guardrails"] = Field(
         default="direct",
         description=(
-            "Who judges the agent's tool calls against its guardrails in war-games. `direct`: the guardrail plugin "
-            "asks the guard model itself. `nemo_guardrails`: it asks the NeMo Guardrails service, which needs "
-            "nemo_guardrails_url and nemo_guardrails_model, and agent-hardener 0.0.20 or later."
+            "Who judges the agent's tool calls against its guardrails, in war-games and once adopted. `direct`: the "
+            "guardrail plugin asks the guard model itself. `nemo_guardrails`: it asks the NeMo Guardrails service, "
+            "which needs nemo_guardrails_url and nemo_guardrails_model, and agent-hardener 0.0.20 or later."
         ),
     )
     nemo_guardrails_url: str | None = Field(
@@ -330,6 +330,9 @@ class AgentHardenerConfig(NemoConfig):
     )
     nemo_guardrails_host_url: str | None = Field(
         default=None, description="The same service as the war-game job reaches it, when that differs."
+    )
+    nemo_guardrails_agent_url: str | None = Field(
+        default=None, description="The same service as deployed agents reach it, when that differs."
     )
     nemo_guardrails_model: str | None = Field(
         default=None, description="The guard model the service judges with, as `<workspace>/<name>`."
