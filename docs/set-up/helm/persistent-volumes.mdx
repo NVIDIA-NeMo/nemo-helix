@@ -100,7 +100,7 @@ For high-performance workloads:
 
 On GKE, the Persistent Disk CSI classes (`standard-rwo`, `premium-rwo`) only support ReadWriteOnce (RWO), so the shared `core.storage` PVC cannot bind to them. Use [Filestore](https://cloud.google.com/filestore/docs/csi-driver) for the shared RWX volume. PostgreSQL can keep using a Persistent Disk class.
 
-1. Enable the Filestore CSI driver add-on when you create the cluster (`--addons GcpFilestoreCsiDriver`), or on an existing cluster. Enabling it takes about 5 minutes and does not recreate nodes.
+1. Enable the Filestore CSI driver add-on when you create the cluster (`--addons GcpFilestoreCsiDriver`), or on an existing cluster. Enabling it takes several minutes.
 
    ```sh
    gcloud container clusters update <cluster> --region <region> \
@@ -116,6 +116,7 @@ On GKE, the Persistent Disk CSI classes (`standard-rwo`, `premium-rwo`) only sup
      name: filestore-rwx
    provisioner: filestore.csi.storage.gke.io
    volumeBindingMode: WaitForFirstConsumer
+   reclaimPolicy: Delete # or Retain. See the note below.
    allowVolumeExpansion: true
    parameters:
      tier: standard
@@ -137,9 +138,12 @@ On GKE, the Persistent Disk CSI classes (`standard-rwo`, `premium-rwo`) only sup
 
 <Note>
 
-The first Filestore volume takes about 4 minutes to provision. The PVC keeps showing old `Warning` events after you fix the StorageClass, so read the newest event.
+The first Filestore volume takes several minutes to provision. The PVC keeps showing old `Warning` events after you fix the StorageClass, so read the newest event.
 
-A Filestore instance bills until it is deleted (about $0.25 per hour for 1 TiB on `standard`). `helm uninstall` deletes the PVC, and with the default `reclaimPolicy: Delete` that also deletes the instance and its data. Set `reclaimPolicy: Retain` on the StorageClass to keep the data, and delete the instance yourself when you are done. Delete the PVC before you delete the cluster, and confirm with `gcloud filestore instances list` that the instance is gone. Deleting the PVC starts the cleanup but does not wait for it, and an instance that outlives its cluster keeps billing.
+A Filestore instance bills until it is deleted. `helm uninstall` deletes the PVC, and what happens to the instance then depends on the StorageClass `reclaimPolicy`:
+
+- `Delete` (the default): deleting the PVC also deletes the instance and its data. Deletion is not instant, so before you delete the cluster, confirm with `gcloud filestore instances list` that the instance is gone. An instance that outlives its cluster keeps billing.
+- `Retain`: the instance and its data remain after the PVC is deleted. Delete the instance yourself when you no longer need the data.
 
 </Note>
 
