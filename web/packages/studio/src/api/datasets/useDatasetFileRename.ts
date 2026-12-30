@@ -16,6 +16,7 @@ import { getPendingFilesetUploadPaths } from '@studio/api/datasets/useDatasetFil
 import {
   type QueryClient,
   type UseMutationOptions,
+  type UseMutationResult,
   useMutation,
   useMutationState,
   useQueryClient,
@@ -30,9 +31,33 @@ export const FILESET_RELOCATION_KEY = ['fileset-relocation'] as const;
 
 type PendingRelocation = Required<EntityIdentifier> & ({ path: string } | { filePaths: string[] });
 
-export const usePendingFilesetRelocations = () =>
+const pendingRelocations = { mutationKey: FILESET_RELOCATION_KEY, status: 'pending' } as const;
+
+export function getPendingRelocationSources(
+  queryClient: QueryClient,
+  workspace: string,
+  name: string
+): Set<string> {
+  const sources = new Set<string>();
+  for (const mutation of queryClient.getMutationCache().findAll(pendingRelocations)) {
+    const relocation = mutation.state.variables as PendingRelocation;
+    if (relocation.workspace !== workspace || relocation.name !== name) {
+      continue;
+    }
+    if ('path' in relocation) {
+      sources.add(relocation.path);
+    } else {
+      for (const path of relocation.filePaths) {
+        sources.add(path);
+      }
+    }
+  }
+  return sources;
+}
+
+export const usePendingFilesetRelocations = (): PendingRelocation[] =>
   useMutationState({
-    filters: { mutationKey: FILESET_RELOCATION_KEY, status: 'pending' },
+    filters: pendingRelocations,
     select: (mutation) => mutation.state.variables as PendingRelocation,
   });
 
@@ -111,7 +136,9 @@ export async function renameDatasetFile(
   return uploadResult;
 }
 
-export const useDatasetFileRename = (options?: UseDatasetFileRenameOptions) => {
+export const useDatasetFileRename = (
+  options?: UseDatasetFileRenameOptions
+): UseMutationResult<FilesetFileOutput, Error, RenameDatasetFileParams> => {
   const queryClient = useQueryClient();
   return useMutation({
     ...options,

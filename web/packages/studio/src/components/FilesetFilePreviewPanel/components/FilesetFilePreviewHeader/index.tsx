@@ -42,6 +42,7 @@ export const FilesetFilePreviewHeader: FC<FilesetFilePreviewHeaderProps> = ({
     </Flex>
     {file && (
       <FileActions
+        key={JSON.stringify([workspace, filesetName, file.path])}
         file={file}
         workspace={workspace}
         filesetName={filesetName}

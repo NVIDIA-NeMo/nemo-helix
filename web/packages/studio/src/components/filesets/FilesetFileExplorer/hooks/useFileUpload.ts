@@ -6,6 +6,7 @@ import type { FileContentsWithPath } from '@nemo/common/src/data-store/types';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import type { FilesetFileOutput } from '@nemo/sdk/generated/platform/schema';
 import { getPendingDatasetFileDeletePaths } from '@studio/api/datasets/useDatasetFileDelete';
+import { getPendingRelocationSources } from '@studio/api/datasets/useDatasetFileRename';
 import {
   getPendingFilesetUploadPaths,
   useDatasetFilesUpload,
@@ -66,7 +67,14 @@ export function useFileUpload(options: UseFileUploadOptions): UseFileUploadResul
       if (allowed.length < available.length) {
         toast.warning('Some files are already uploading. Wait for them to finish before retrying.');
       }
-      return allowed;
+      const relocatingPaths = getPendingRelocationSources(queryClient, workspace, datasetName);
+      const ready = relocatingPaths.size
+        ? allowed.filter((file) => !relocatingPaths.has(file.name))
+        : allowed;
+      if (ready.length < allowed.length) {
+        toast.warning('Wait for files being renamed or moved before uploading replacements.');
+      }
+      return ready;
     },
     [datasetName, queryClient, toast, workspace]
   );

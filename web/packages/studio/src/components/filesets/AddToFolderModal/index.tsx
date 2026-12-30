@@ -8,6 +8,7 @@ import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { logger } from '@nemo/common/src/utils/logger';
 import { FolderOpen, InfoCircle } from '@nemo/icons/icons';
 import { useFilesListFilesetFiles } from '@nemo/sdk/generated/platform/files';
+import type { FilesetFileOutput } from '@nemo/sdk/generated/platform/schema';
 import {
   Button,
   Flex,
@@ -223,8 +224,9 @@ export const AddToFolderModal: FC<AddToFolderModalProps> = ({
       return;
     }
 
+    let moved: FilesetFileOutput[];
     try {
-      await moveFiles({
+      moved = await moveFiles({
         workspace,
         name: datasetName,
         filePaths: allFilePaths,
@@ -235,13 +237,15 @@ export const AddToFolderModal: FC<AddToFolderModalProps> = ({
       return;
     }
 
-    // Show success message
-    toast.success(
-      `Successfully moved ${allFilePaths.length} file${allFilePaths.length > 1 ? 's' : ''}`
-    );
+    const movedCount = moved.length;
+    if (movedCount === 0) {
+      toast.info('The selected files are already in this folder.');
+    } else {
+      toast.success(`Successfully moved ${movedCount} file${movedCount === 1 ? '' : 's'}`);
+    }
 
     // Navigate to parent folder if we moved all files out (folder will be deleted)
-    if (shouldNavigateToParent) {
+    if (movedCount > 0 && shouldNavigateToParent) {
       navigateToParentFolder();
     }
 

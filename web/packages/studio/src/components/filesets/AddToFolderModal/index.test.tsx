@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { DEFAULT_WORKSPACE } from '@nemo/common/src/models/constants';
+import type { FilesetFileOutput } from '@nemo/sdk/generated/platform/schema';
 import {
   AddToFolderModal,
   FOLDER_DELETION_WARNING,
 } from '@studio/components/filesets/AddToFolderModal';
 import type { FileSystemNode } from '@studio/components/FilesTable/utils';
 import { ROUTE_PARAMS } from '@studio/constants/routes';
+import { customizationFiles } from '@studio/mocks/datasets/files';
 import { FilesetDetailParentContext } from '@studio/routes/FilesetDetailRoute/FilesetDetailParent';
 import { getDatasetDetailRoute, getWorkspaceDatasetsRoute } from '@studio/routes/utils';
 import { mockUseParams, mockUseNavigate } from '@studio/tests/util/mockUseParams';
@@ -22,13 +24,27 @@ const mockShouldError = vi.fn().mockReturnValue(false);
 
 vi.mock('@studio/api/datasets/useDatasetFilesMove', () => ({
   useDatasetFilesMove: (options?: { onSuccess?: () => void; onError?: (err: Error) => void }) => ({
-    mutateAsync: mockMutateAsync.mockImplementation(async () => {
-      if (mockShouldError()) {
-        options?.onError?.(new Error('Move failed'));
-        throw new Error('Move failed');
+    mutateAsync: mockMutateAsync.mockImplementation(
+      async ({
+        filePaths,
+        targetFolder,
+      }: {
+        filePaths: string[];
+        targetFolder: string;
+      }): Promise<FilesetFileOutput[]> => {
+        if (mockShouldError()) {
+          options?.onError?.(new Error('Move failed'));
+          throw new Error('Move failed');
+        }
+        const folderPrefix = targetFolder ? `${targetFolder}/` : '';
+        const moved = filePaths.flatMap((source) => {
+          const path = `${folderPrefix}${source.slice(source.lastIndexOf('/') + 1)}`;
+          return path === source ? [] : [{ ...customizationFiles[0], path }];
+        });
+        options?.onSuccess?.();
+        return moved;
       }
-      options?.onSuccess?.();
-    }),
+    ),
     isPending: mockIsPending(),
   }),
 }));
@@ -101,7 +117,6 @@ describe('AddToFolderModal', () => {
       [ROUTE_PARAMS.workspace]: DEFAULT_WORKSPACE,
     });
     mockUseNavigate(mockNavigate);
-    mockMutateAsync.mockResolvedValue({});
     mockIsPending.mockReturnValue(false);
     mockShouldError.mockReturnValue(false);
   });

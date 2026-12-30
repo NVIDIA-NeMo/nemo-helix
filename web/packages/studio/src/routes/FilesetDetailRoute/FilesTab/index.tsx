@@ -157,7 +157,11 @@ export const FilesTab: FC<FilesTabProps> = ({
                   handleClosePreview();
                 }
               }}
-              onRenameSuccess={(newPath) => setQueryParam(QUERY_PARAMETERS.file, newPath)}
+              onRenameSuccess={(newPath) => {
+                if (currentPreview.current === previewKey) {
+                  setQueryParam(QUERY_PARAMETERS.file, newPath);
+                }
+              }}
               hideFileActions={hideFileActions}
             />
           </div>

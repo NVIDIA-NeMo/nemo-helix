@@ -8,7 +8,12 @@ import {
   reconcileFileRelocation,
   renameDatasetFile,
 } from '@studio/api/datasets/useDatasetFileRename';
-import { type UseMutationOptions, useMutation, useQueryClient } from '@tanstack/react-query';
+import {
+  type UseMutationOptions,
+  type UseMutationResult,
+  useMutation,
+  useQueryClient,
+} from '@tanstack/react-query';
 
 type MoveDatasetFilesParams = Required<EntityIdentifier> & {
   /** Array of file paths to move */
@@ -39,7 +44,9 @@ const getNewFilePath = (originalPath: string, targetFolder: string): string => {
   return `${normalizedFolder}/${fileName}`;
 };
 
-export const useDatasetFilesMove = (options?: UseDatasetFilesMoveOptions) => {
+export const useDatasetFilesMove = (
+  options?: UseDatasetFilesMoveOptions
+): UseMutationResult<FilesetFileOutput[], Error, MoveDatasetFilesParams> => {
   const queryClient = useQueryClient();
   const moveDatasetFiles = async ({
     workspace,
@@ -47,16 +54,21 @@ export const useDatasetFilesMove = (options?: UseDatasetFilesMoveOptions) => {
     filePaths,
     targetFolder,
   }: MoveDatasetFilesParams): Promise<FilesetFileOutput[]> => {
-    const results: FilesetFileOutput[] = [];
-
+    const destinations = new Set<string>();
+    const moves: { path: string; newFilePath: string }[] = [];
     for (const path of filePaths) {
       const newFilePath = getNewFilePath(path, targetFolder);
-
-      // Skip if file is already in target location
-      if (path === newFilePath) {
-        continue;
+      if (destinations.has(newFilePath)) {
+        throw new Error(`Multiple selected files would move to '${newFilePath}'.`);
       }
+      destinations.add(newFilePath);
+      if (path !== newFilePath) {
+        moves.push({ path, newFilePath });
+      }
+    }
 
+    const results: FilesetFileOutput[] = [];
+    for (const { path, newFilePath } of moves) {
       // Reuse the rename logic (download → upload → delete)
       const result = await renameDatasetFile(queryClient, { workspace, name, path, newFilePath });
       results.push(result);
