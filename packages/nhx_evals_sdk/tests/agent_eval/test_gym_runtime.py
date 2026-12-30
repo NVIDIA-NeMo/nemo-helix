@@ -25,12 +25,12 @@ import socket
 import sys
 import traceback
 from collections import Counter, deque
-from collections.abc import AsyncGenerator, Mapping, Sequence
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import psutil
@@ -86,7 +86,7 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.results import (
     trials_from_rollouts,
 )
 from nhx_evals_sdk.agent_eval.runtimes.gym.runtime import FIRST_ERROR_CONTEXT_LINES, FIRST_ERROR_LINE_MAX_CHARS
-from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig, AgentEvalTask
+from nhx_evals_sdk.agent_eval.tasks import AgentEvalTask
 from nhx_evals_sdk.agent_eval.trials import (
     UNKNOWN_ERROR_TYPE,
     AgentEvalTrial,
@@ -1922,32 +1922,33 @@ def test_trials_read_rewards_by_the_gym_that_wrote_them(tmp_path: Path, gym_0_7:
     [(True, {}, True), (True, {"dispatch_budget_s": 60}, False), (False, {}, False)],
 )
 async def test_an_attempt_that_gym_0_7_did_not_record_is_a_failed_trial(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gym_0_7: bool, hydra_params: dict[str, Any], added: bool
+    tmp_path: Path, gym_0_7: bool, hydra_params: dict[str, Any], added: bool
 ) -> None:
-    tasks, _ = _two_tasks_and_map(tmp_path)
-    runner = GymAgentTaskRunner(config=_config(num_repeats=2, hydra_params=hydra_params))
+    tasks, index_map = _two_tasks_and_map(tmp_path)
+    rollouts = tmp_path / "rollouts.jsonl"
+    attempts = [{NG_TASK_INDEX: task, NG_ROLLOUT_INDEX: rollout} for task in (0, 1) for rollout in (0, 1)]
+    written = {
+        "rollouts_materialized_inputs": attempts,
+        "rollouts": [{**attempts[0], "response": {}, "reward": 1.0}, {**attempts[2], "response": {}, "reward": 0.5}],
+        "rollouts_failures": [{**attempts[1], "_ng_failure_class": "agent_run_error"}],
+    }
+    for name, rows in written.items():
+        (tmp_path / f"{name}.jsonl").write_text("".join(f"{json.dumps(row)}\n" for row in rows))
+    gym = tmp_path / "gym"
+    gym.write_text("#!/bin/sh\n")
+    gym.chmod(0o755)
+    progress = AsyncMock()
+    runner = GymAgentTaskRunner(config=_config(hydra_params=hydra_params), progress=progress)
+    runner._gym_0_7 = gym_0_7
 
-    async def collect(input_path: Path, output_path: Path, work_dir: Path, resolved_env: Mapping[str, str]) -> None:
-        runner._gym_0_7 = gym_0_7
-        attempts = [{NG_TASK_INDEX: task, NG_ROLLOUT_INDEX: rollout} for task in (0, 1) for rollout in (0, 1)]
-        written = {
-            "rollouts_materialized_inputs": attempts,
-            "rollouts": [
-                {**attempts[0], "response": {}, "reward": 1.0},
-                {**attempts[2], "response": {}, "reward": 0.5},
-            ],
-            "rollouts_failures": [{**attempts[1], "_ng_failure_class": "agent_run_error"}],
-        }
-        for name, rows in written.items():
-            (work_dir / f"{name}.jsonl").write_text("".join(f"{json.dumps(row)}\n" for row in rows))
+    await runner._collect_rollouts(str(gym), [], tmp_path / "gym_input.jsonl", rollouts, tmp_path, {})
 
-    monkeypatch.setattr(runner, "_run_two_step", collect)
-
-    trials = await runner.run_tasks(tasks, AgentEvalRunConfig(work_dir=tmp_path / "work"))
-
+    trials = trials_from_rollouts(rollouts, tasks, index_map, run_id="run", gym_0_7=gym_0_7)
     assert [trial.metadata["reward"] for trial in trials] == [1.0, 0.5, None] + [None] * added
     types = [trial.error.type for trial in trials if trial.error is not None]
     assert types == ["agent_run_error"] + ["not_recorded"] * added
+    # The live counts see it too, so they agree with the results.
+    assert sum(len(call.args[0]) for call in progress.finished.await_args_list) == len(trials)
 
 
 def test_the_gym_0_7_mark_matches_the_sandboxed_hosts() -> None:
@@ -3392,6 +3393,7 @@ def test_workspace_secret_prefers_prefixed_variable_then_bare_fallback(monkeypat
 
 def test_gym_servers_get_an_output_dir_inside_the_run_work_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from nhx_evals_sdk.agent_eval.runtimes.gym import runtime as gym_runtime
+    from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig
 
     monkeypatch.setattr(gym_runtime, "gym_executable", lambda: "gym")
     runner = GymAgentTaskRunner(config=_config(env_vars={gym_runtime.OUTPUT_DIR_ENV: "/elsewhere"}))
@@ -3542,6 +3544,7 @@ def test_trace_identity_uses_one_run_id_per_runtime_invocation(
         SandboxedGymAgentTaskRunner,
         SandboxedGymRuntimeConfig,
     )
+    from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig
 
     tasks = discover_gym_tasks(EXAMPLE)[:2]
 

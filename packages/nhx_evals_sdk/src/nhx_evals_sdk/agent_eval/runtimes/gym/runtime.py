@@ -229,10 +229,6 @@ class GymAgentTaskRunner:
         finally:
             if self._progress is not None:
                 await tell(self._progress.stopped())
-        # Gym also leaves out attempts that its dispatch budget never started. Those didn't fail, so with a budget the
-        # two can't be told apart.
-        if self._gym_0_7 and rollouts_path.exists() and cfg.hydra_params.get("dispatch_budget_s") is None:
-            add_unrecorded_attempts(rollouts_path)
         self._run_aggregations = None if cfg.scoring == "external" else read_run_aggregations(rollouts_path)
         trials = trials_from_rollouts(
             rollouts_path,
@@ -446,6 +442,12 @@ class GymAgentTaskRunner:
                 f"see {env_log}, whose lines are prefixed with the server that emitted them.\n"
                 f"--- last {LOG_TAIL_LINES} line(s) ---\n{tail}"
             )
+        # Gym also leaves out attempts that its dispatch budget never started. Those didn't fail, so with a budget the
+        # two can't be told apart.
+        if self._gym_0_7 and cfg.hydra_params.get("dispatch_budget_s") is None:
+            add_unrecorded_attempts(output_path)
+            if follower is not None:
+                await follower.report_new()
 
     async def _wait_for_servers(
         self, env_log: Path, env_proc: asyncio.subprocess.Process, env_pump: asyncio.Task[None]
