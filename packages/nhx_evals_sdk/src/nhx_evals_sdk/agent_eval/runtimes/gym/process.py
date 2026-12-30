@@ -11,6 +11,7 @@ lives here so the runtime module can read as orchestration rather than process m
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -19,6 +20,7 @@ import subprocess
 from collections import deque
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
+from importlib.metadata import distributions
 from pathlib import Path
 from shutil import which
 
@@ -65,6 +67,34 @@ def gym_executable() -> str:
             "ships its own requirements.txt, installed from that server's directory."
         )
     return resolved
+
+
+def installed_gym_revision(gym: str, env: Mapping[str, str]) -> str | None:
+    """The Git commit of the NeMo Gym that ``gym`` runs under ``env``, or ``None`` when it can't be told.
+
+    Read from the package metadata beside the executable, because Gym lives in its own environment that this
+    process can't import from. Only an install from Git records a commit: a PyPI release and an editable checkout
+    don't, and a wrapper script outside Gym's environment hides it. ``None`` too when ``PYTHONPATH`` supplies
+    another ``nemo_gym``, which Python imports first, or when more than one install is found. Never raises, so a
+    run can report the commit without depending on it.
+    """
+    # Resolved because a tool installer puts a symlink to the environment's `gym` on PATH.
+    environment = Path(gym).resolve().parent.parent
+    site_packages = [str(path) for path in environment.glob("lib/python*/site-packages")]
+    # Python ignores an empty PYTHONPATH, but reads an empty entry in a longer one as the working directory.
+    pythonpath = env.get("PYTHONPATH")
+    import_path = pythonpath.split(os.pathsep) if pythonpath else []
+    try:
+        if any(Path(entry, "nemo_gym").exists() for entry in import_path):
+            return None
+        packages = list(distributions(name="nemo-gym", path=site_packages))
+        if len(packages) != 1:
+            return None
+        vcs = json.loads(packages[0].read_text("direct_url.json") or "{}").get("vcs_info", {})
+        return vcs.get("commit_id") if vcs.get("vcs") == "git" else None
+    except (OSError, ValueError, AttributeError) as exc:
+        logger.warning("Could not read which NeMo Gym commit %s runs: %s", gym, exc)
+    return None
 
 
 #: Finds Gym without importing it. Prints whether it lacks the ``rollouts`` package, which the Gym after 0.7 added.

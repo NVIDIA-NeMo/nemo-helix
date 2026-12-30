@@ -27,11 +27,7 @@ export NHX_HELM_CHART_VERSION=<chart-version>
 export NGC_API_KEY=<your-ngc-api-key>
 ```
 
-Create the namespace if you have not already created it:
-
-```sh
-kubectl create namespace "$NHX_NAMESPACE"
-```
+If the namespace is not already created, follow [Prerequisites](/documentation/kubernetes-deployment/setup/helm/prerequisites) to create it with the image pull and NGC API secrets. The install commands below do not create it.
 
 ## Fetch the chart
 
@@ -111,7 +107,8 @@ Review the [NeMo Helix Helm Chart reference](/documentation/kubernetes-deploymen
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `minikube` or `kind`      | Use for single-node smoke testing. Provide a StorageClass or static PersistentVolume that can satisfy the chart's shared PVC. Use port-forwarding or a local ingress addon to reach the API.                         |
 | EKS                       | Use an RWX storage backend such as Amazon EFS for `core.storage`, a PostgreSQL-ready StorageClass such as `gp3` for embedded PostgreSQL, and IRSA or Kubernetes secrets for S3 credentials if you store files in S3. |
-| AKS, GKE, OKE, or on-prem | Provide an RWX-capable StorageClass for shared jobs storage, configure an ingress or Gateway API route, and install the GPU and network operators required by your node pool.                                        |
+| GKE                       | Use a Filestore StorageClass with `core.storage.size` of at least `1Ti`. See [GKE example](#gke-example). |
+| AKS, OKE, or on-prem      | Provide an RWX-capable StorageClass for shared jobs storage, configure an ingress or Gateway API route, and install the GPU and network operators required by your node pool.                                        |
 | OpenShift                 | Add the OpenShift security context overrides from [OpenShift](/documentation/kubernetes-deployment/setup/helm/openshift).                                                                                            |
 
 ### ArgoCD and offline `helm template` workflows
@@ -223,6 +220,19 @@ platformConfig:
 
 For multi-node GPU jobs on EKS, also configure EFA networking as described in [Multinode Networking](/documentation/kubernetes-deployment/setup/helm/multinode-networking).
 
+### GKE example
+
+On GKE, the shared PVC needs Filestore. Create a StorageClass as described in [Google Cloud persistent volumes](/documentation/kubernetes-deployment/setup/helm/persistent-volumes#google-cloud-persistent-volumes). The `standard` tier has a 1 TiB minimum, so the chart's default `200Gi` fails:
+
+```yaml
+core:
+  storage:
+    storageClass: filestore-rwx
+    accessModes:
+      - ReadWriteMany
+    size: 1Ti
+```
+
 ## Cluster engines
 
 The chart does not install these. Install them before the workloads that need them:
@@ -239,7 +249,6 @@ Install from the NGC Helm repository:
 helm upgrade --install "$NHX_HELM_RELEASE" nemo-helix/nemo-helix \
   --version "$NHX_HELM_CHART_VERSION" \
   --namespace "$NHX_NAMESPACE" \
-  --create-namespace \
   -f values.yaml \
   --wait \
   --timeout 20m
@@ -251,7 +260,6 @@ To install an RC chart from GHCR, use the OCI reference:
 helm upgrade --install "$NHX_HELM_RELEASE" "$NHX_HELM_CHART_REF" \
   --version "$NHX_HELM_CHART_VERSION" \
   --namespace "$NHX_NAMESPACE" \
-  --create-namespace \
   -f values.yaml \
   --wait \
   --timeout 20m
@@ -262,7 +270,6 @@ If you pulled the chart archive directly, install from the archive:
 ```sh
 helm upgrade --install "$NHX_HELM_RELEASE" "./nemo-helix-${NHX_HELM_CHART_VERSION}.tgz" \
   --namespace "$NHX_NAMESPACE" \
-  --create-namespace \
   -f values.yaml \
   --wait \
   --timeout 20m
@@ -411,5 +418,23 @@ Deleting CRDs removes all custom resources of those types cluster-wide. Only do 
 </Warning>
 
 ## Troubleshooting
+
+### The install hangs until the timeout
+
+`helm --wait` does not report why a release is not ready. If a PVC cannot bind or an image cannot be pulled, it waits for the full `--timeout` and then fails. While it waits, run these in a second terminal:
+
+```sh
+kubectl get pods,pvc -n "$NHX_NAMESPACE"
+kubectl get events -n "$NHX_NAMESPACE" --sort-by=.lastTimestamp
+kubectl describe pvc -n "$NHX_NAMESPACE"
+```
+
+- A PVC stuck in `Pending` points at the StorageClass. Check that it supports `ReadWriteMany` and allows the requested `core.storage.size`. See [Persistent Volumes](/documentation/kubernetes-deployment/setup/helm/persistent-volumes).
+- `kubectl describe pvc` keeps showing old events after you fix the cause. Read the newest event and the PVC status.
+- A `Pending` pod on a cluster with a node autoscaler might be waiting for a node. Large images such as `nhx-api` can take several minutes to pull on a new node.
+
+### Image pull fails with `insufficient_scope`
+
+A pull of a recently published image can fail once with `insufficient_scope` and then succeed when the kubelet retries. If it persists, check that the key and `nvcrimagepullsecret` can read the org that hosts the images.
 
 See [Volcano](/documentation/kubernetes-deployment/setup/helm/volcano) if the Volcano admission webhook blocks pod creation cluster-wide after you apply the Volcano installer.

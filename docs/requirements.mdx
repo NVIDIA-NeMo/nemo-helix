@@ -32,6 +32,7 @@ clusters, use NeMo Helix Helm chart on Kubernetes.
 |-----------|-------------|-------|
 | Kubernetes | minikube, kind, EKS, AKS, GKE, OKE, OpenShift, or on-prem Kubernetes | Use a cluster with storage, networking, and image-pull access configured before installing the chart. |
 | Helm | Helm 3 | Required to install and upgrade NeMo Helix chart. |
+| CPU nodes | At least 4 vCPU and 16 GiB of memory per node (for example, GKE `e2-standard-4`) | Smaller nodes, such as 2 vCPU and 4 GiB (`e2-medium`), cannot fit the platform pods after system pods. |
 | Storage | ReadWriteMany-capable persistent storage | Required for shared files and job storage in multi-pod deployments. |
 | Image access | NGC credentials and Kubernetes image pull secrets | Required to pull NeMo Helix container images. |
 

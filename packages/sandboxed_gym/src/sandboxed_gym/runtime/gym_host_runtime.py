@@ -1006,6 +1006,15 @@ def _ensure_writable_uv_dirs(global_config: dict[str, Any], work_path: str) -> N
     global_config[UV_CACHE_DIR_KEY] = os.environ["UV_CACHE_DIR"] = cache_dir
 
 
+def _work_venv_root(work_path: str) -> Path:
+    """The venv root under the work mount, separate for each Gym commit.
+
+    The work mount can outlive this host, and Gym runs a component from any finished venv it finds. A venv
+    another Gym build left there must not run this one's servers. Images that record no commit share one root.
+    """
+    return Path(work_path, COMPONENT_VENV_ROOT_SUBDIR, _IMAGE_GYM_REVISION or "")
+
+
 def _writable_component_venv_root(configured_root: str, work_path: str, global_config: dict[str, Any]) -> Path:
     """Return a venv root this host may write under, mirroring the image's baked venvs if needed.
 
@@ -1017,7 +1026,7 @@ def _writable_component_venv_root(configured_root: str, work_path: str, global_c
     if _is_writable_dir(root):
         return root
 
-    mirrored_root = Path(work_path, COMPONENT_VENV_ROOT_SUBDIR)
+    mirrored_root = _work_venv_root(work_path)
     mirrored_root.mkdir(parents=True, exist_ok=True)
     if root.is_dir():
         for kind_dir in sorted(path for path in root.iterdir() if path.is_dir()):
@@ -1082,7 +1091,7 @@ def _link_wheels_v1_component_venvs(
     configured_root = global_config.get(UV_VENV_DIR_KEY) or os.environ.get("NEMO_GYM_VENV_DIR")
     if not configured_root:
         # Gym's default is `<server dir>/.venv`, which is inside the read-only environment mount.
-        configured_root = str(Path(work_path, COMPONENT_VENV_ROOT_SUBDIR))
+        configured_root = str(_work_venv_root(work_path))
         global_config[UV_VENV_DIR_KEY] = configured_root
     venv_root = _writable_component_venv_root(configured_root, work_path, global_config)
 

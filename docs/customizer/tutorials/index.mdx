@@ -15,6 +15,22 @@ Tutorials are organized by complexity and typically build on one another. The tu
 
 ---
 
+## Hardware requirements
+
+The tutorials differ widely in the GPUs they need. All use `num_nodes: 1`. To train across nodes, see the multi-node section of the [Full SFT tutorial](/documentation/customizer-reference/tutorials/sft-customization-job).
+
+| Tutorial | GPUs needed |
+| --- | --- |
+| Full SFT (Qwen3-0.6B) | 1 GPU with 24 GB or more. Runs on an L4. |
+| Direct Preference Optimization (Qwen3-0.6B) | 1 GPU. Needs a Kubernetes deployment. |
+| Optimize for Tokens/GPU Throughput | At least 1 GPU. |
+| Vision LoRA on CORD-v2 | `qwen3-vl-8b` profile: 1 GPU with 48 GB. `super-vl` profile: 8 Hopper or Blackwell GPUs with 80 GB or more. |
+| LoRA (Nemotron) | 4 Hopper or Blackwell GPUs with 80 GB or more each. |
+| Distillation | 2 GPUs with 80 GB each. |
+| Embedding | 4 GPUs with 80 GB each. |
+
+The first run on a node pulls large images, so expect several minutes before the first step leaves `pending`. A cluster that scales GPU nodes to zero pays this on every cold start.
+
 ## Getting Started
 
 <Cards>

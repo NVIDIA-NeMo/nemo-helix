@@ -27,6 +27,7 @@ from nhx.core.jobs.controllers.backends.kubernetes.common import (
     name_for_step,
 )
 from nhx.core.jobs.controllers.backends.kubernetes.kubernetes_job import (
+    MAX_AUTOSCALER_EVENTS,
     DistributedGPUKubernetesJobBackend,
     _leader_completed,
 )
@@ -588,6 +589,56 @@ def test_the_wait_for_capacity_is_cleared_once_pods_run(cluster, test_step_activ
 
     assert update.status == HelixJobStatus.ACTIVE
     assert (update.status_details["waiting_for_capacity"], update.status_details["scheduling_message"]) == (False, None)
+
+
+def test_the_wait_for_capacity_is_cleared_when_a_waiting_step_is_preempted_and_pauses(cluster, kube, test_step_active):
+    step = _preemptible_step(test_step_active, waiting_for_capacity=True, scheduling_message=GANG_MESSAGE)
+    _evict_events(kube, step)
+
+    update = cluster.sync(step, [_pod(0, "Running", deleting=True)])
+
+    assert update.status == HelixJobStatus.PAUSING
+    assert (update.status_details["waiting_for_capacity"], update.status_details["scheduling_message"]) == (False, None)
+
+
+def test_the_wait_for_capacity_is_cleared_when_a_waiting_step_finishes_pausing(cluster, test_step_pausing):
+    step = _preemptible_step(
+        test_step_pausing,
+        pause_requested_at=datetime.datetime.now(datetime.UTC).isoformat(),
+        waiting_for_capacity=True,
+        scheduling_message=GANG_MESSAGE,
+    )
+    step.status_details["pause_reason"] = "preempted"
+
+    update = cluster.sync(step, [_pod(1, "Failed", exit_code=137)], _failed_job(step))
+
+    assert update.status == HelixJobStatus.PAUSED
+    assert (update.status_details["waiting_for_capacity"], update.status_details["scheduling_message"]) == (False, None)
+
+
+def test_a_step_waiting_for_capacity_shows_the_latest_autoscaler_events_of_its_pods(cluster, kube, test_step_pending):
+    """The cluster autoscaler reports on the pod. Nothing on the Job or PodGroup says a scale-up failed."""
+
+    def event(pod, reason, message, second):
+        e = MagicMock(type="Warning", reason=reason, message=message, count=1)
+        e.first_timestamp = e.last_timestamp = f"2026-12-15 10:00:{second:02d}+00:00"
+        e.involved_object.name = pod
+        return e
+
+    events = [event("pod-0", "FailedScaleUp", f"stockout {i}", i) for i in range(MAX_AUTOSCALER_EVENTS + 2)]
+    events += [event("pod-1", "Scheduled", "assigned", 0), event("other-pod", "FailedScaleUp", "other job", 59)]
+    # The API filters by the field selector, so each query returns only the events of the pod it names.
+    kube["core_v1"].list_namespaced_event.side_effect = lambda namespace, field_selector="": MagicMock(
+        items=[e for e in events if f"involvedObject.name={e.involved_object.name}" in field_selector]
+        if "involvedObject.kind=Pod," in field_selector
+        else []
+    )
+    step = _preemptible_step(test_step_pending)
+
+    update = cluster.sync(step, [_pod(i, "Pending", unschedulable=GANG_MESSAGE) for i in range(NODES)])
+
+    shown = [e["message"] for e in update.status_details["events"] if e["reason"] in ("FailedScaleUp", "Scheduled")]
+    assert shown == [f"stockout {i}" for i in range(2, MAX_AUTOSCALER_EVENTS + 2)]
 
 
 def test_a_single_node_step_with_a_priority_class_gets_the_pause_grace_period(
