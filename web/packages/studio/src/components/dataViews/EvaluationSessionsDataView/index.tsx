@@ -14,7 +14,7 @@ import { formatDurationMs } from '@nemo/common/src/utils/date';
 import { formatEvaluatorScore, snakeCaseToTitleCase } from '@nemo/common/src/utils/formatters';
 import { LayoutColumns } from '@nemo/icons/icons';
 import { useGetEvaluation } from '@nemo/sdk/generated/platform/evaluations';
-import { useListEvaluatorResults } from '@nemo/sdk/generated/platform/evaluator-results';
+import { getListEvaluatorResultsQueryOptions } from '@nemo/sdk/generated/platform/evaluator-results';
 import { useListEvaluationSessions } from '@nemo/sdk/generated/platform/experiments';
 import type {
   EvaluationSessionFilter,
@@ -28,7 +28,7 @@ import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { getEvaluationSessionTraceDetailRoute } from '@studio/routes/utils';
 import { tooltipClassName } from '@studio/styles/common';
 import { formatCost, formatInteger } from '@studio/util/intakeTelemetry';
-import { keepPreviousData } from '@tanstack/react-query';
+import { keepPreviousData, useQueries } from '@tanstack/react-query';
 import { type ComponentProps, type FC, useMemo, useState } from 'react';
 
 type SessionRow = EvaluationSessionResponse & { _rowId: string };
@@ -68,7 +68,8 @@ const getSessionSortParam = (sortingState: { id: string; desc: boolean }[]): str
 
 interface FailedEvaluatorBadgeProps {
   workspace: string;
-  sessionId: string;
+  /** The sessions that hold the row's evaluator results, not always the session the row shows. */
+  sessionIds: string[];
   evaluator: string;
 }
 
@@ -80,16 +81,22 @@ interface FailedEvaluatorBadgeProps {
  */
 const FailedEvaluatorBadge: FC<FailedEvaluatorBadgeProps> = ({
   workspace,
-  sessionId,
+  sessionIds,
   evaluator,
 }) => {
   const [opened, setOpened] = useState(false);
-  const { data, isPending } = useListEvaluatorResults(
-    workspace,
-    { filter: { session_id: sessionId, name: evaluator, status: 'FAILED' }, page_size: 10 },
-    { query: { enabled: opened } }
-  );
-  const reasons = [...new Set((data?.data ?? []).map((result) => result.comment).filter(Boolean))];
+  const queries = useQueries({
+    queries: sessionIds.map((sessionId) =>
+      getListEvaluatorResultsQueryOptions(
+        workspace,
+        { filter: { session_id: sessionId, name: evaluator, status: 'FAILED' }, page_size: 10 },
+        { query: { enabled: opened } }
+      )
+    ),
+  });
+  const isPending = queries.some((query) => query.isPending);
+  const results = queries.flatMap((query) => query.data?.data ?? []);
+  const reasons = [...new Set(results.map((result) => result.comment).filter(Boolean))];
   return (
     <Tooltip
       side="bottom"
@@ -249,7 +256,7 @@ export const EvaluationSessionsDataView: FC<EvaluationSessionsDataViewProps> = (
             return (
               <FailedEvaluatorBadge
                 workspace={workspace}
-                sessionId={row.original.session_id}
+                sessionIds={row.original.evaluator_result_session_ids ?? [row.original.session_id]}
                 evaluator={name}
               />
             );

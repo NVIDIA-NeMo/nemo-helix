@@ -1148,6 +1148,61 @@ def test_a_tagged_session_stays_in_its_own_row_when_another_session_is_tagged_wi
     assert evaluation["aggregate_scores"]["reward"]["mean"] == pytest.approx((0.5 + 1.0) / 2)
 
 
+def test_a_row_names_the_sessions_that_hold_its_evaluator_results(client: TestClient) -> None:
+    """The reason an evaluator failed can be looked up from the row, whichever of the row's sessions it judged."""
+    evaluation_id = f"reason-join-{uuid4().hex[:8]}"
+    _create_named_evaluation(client, evaluation_id)
+    copy_of_case_1, copy_of_case_2 = f"{evaluation_id}-fallback-case-1", f"{evaluation_id}-fallback-case-2"
+    first_try_of_case_2, untagged = f"{evaluation_id}-first-case-2", f"{evaluation_id}-run-case-3"
+    _ingest_seeds(
+        client,
+        [
+            {"evaluation": evaluation_id, "run": "fallback", "case": "case-1"},
+            {"evaluation": evaluation_id, "run": "agent", "case": "case-1", "tag": copy_of_case_1},
+            {"evaluation": evaluation_id, "run": "fallback", "case": "case-2", "score": 1.0},
+            {"evaluation": evaluation_id, "run": "first", "case": "case-2", "tag": copy_of_case_2},
+            {"evaluation": evaluation_id, "run": "retry", "case": "case-2", "tag": copy_of_case_2},
+            {"evaluation": evaluation_id, "run": "run", "case": "case-3"},
+            {"evaluation": evaluation_id, "run": "run", "case": "case-4"},
+        ],
+    )
+    evaluator_results = "/apis/intake/v2/workspaces/default/evaluator-results"
+    for judged_session_id in (copy_of_case_1, first_try_of_case_2, untagged):
+        posted = client.post(
+            evaluator_results,
+            json={
+                "span_id": "root-span-unknown",
+                "session_id": judged_session_id,
+                "name": "judge",
+                "data_type": "NUMERIC",
+                "status": "FAILED",
+                "comment": f"no verdict on {judged_session_id}",
+            },
+        )
+        assert posted.status_code == 201, posted.text
+
+    def judge_failures(session_ids: list[str]) -> list[str]:
+        reasons: list[str] = []
+        for session_id in session_ids:
+            params = {"filter[session_id]": session_id, "filter[name]": "judge", "filter[status]": "FAILED"}
+            reasons += [result["comment"] for result in client.get(evaluator_results, params=params).json()["data"]]
+        return reasons
+
+    sessions = client.get(f"{EVALUATIONS}/{evaluation_id}/sessions").json()
+    assert {
+        row["session_id"]: (row["evaluator_result_session_ids"], judge_failures(row["evaluator_result_session_ids"]))
+        for row in sessions["data"]
+    } == {
+        f"{evaluation_id}-agent-case-1": ([copy_of_case_1], [f"no verdict on {copy_of_case_1}"]),
+        f"{evaluation_id}-retry-case-2": (
+            [copy_of_case_2, first_try_of_case_2],
+            [f"no verdict on {first_try_of_case_2}"],
+        ),
+        untagged: ([untagged], [f"no verdict on {untagged}"]),
+        f"{evaluation_id}-run-case-4": ([], []),
+    }
+
+
 def test_agent_and_model_names_cover_every_session_of_a_row(client: TestClient) -> None:
     """The names stored as an Evaluation's facets include a row's copy, which the views hide behind its agent trace."""
     evaluation_id = f"names-join-{uuid4().hex[:8]}"

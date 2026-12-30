@@ -19,6 +19,7 @@ def test_evaluation_session_from_row_preserves_detailed_payloads() -> None:
     assert response.output == output_text
     assert response.test_case_name == "case"
     assert response.model_dump()["test_case_id"] == "case"
+    assert response.evaluator_result_session_ids == ["eval-copy"]
 
 
 def test_evaluation_session_schema_deprecates_only_test_case_id() -> None:
@@ -67,4 +68,5 @@ def _session_row(input_text: str, output_text: str) -> EvaluationSessionRow:
         cached_tokens=3,
         cost_total_usd=0.01,
         evaluator_scores={"score": 1.0},
+        evaluator_result_session_ids=["eval-copy"],
     )
