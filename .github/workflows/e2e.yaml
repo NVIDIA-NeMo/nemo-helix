@@ -759,13 +759,14 @@ jobs:
           CHAINSAW_REPORT_NAME: report-network-policy-smoke
           CHAINSAW_REPORT_PATH: .
         run: |
-          if e2e/k8s/scripts/test_network_policies.sh; then
+          status=0
+          e2e/k8s/scripts/test_network_policies.sh || status="$?"
+          if [ "${status}" -eq 0 ]; then
             if [ ! -f report-network-policy-smoke.xml ]; then
               printf '<testsuite name="network-policy-smoke" tests="1" failures="0"/>%s' $'\n' > report-network-policy-smoke.xml
             fi
             exit 0
           fi
-          status="$?"
           if [ ! -f report-network-policy-smoke.xml ]; then
             cat > report-network-policy-smoke.xml <<'EOF'
           <testsuite name="network-policy-smoke" tests="1" failures="1">
