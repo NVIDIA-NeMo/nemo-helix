@@ -491,7 +491,7 @@ describe('AgentEvaluationWizard', () => {
           path: '/workspaces/:workspace',
           element: <AgentEvaluationWizard workspace={DEFAULT_WORKSPACE} agent={AGENT} />,
         },
-        { path: ROUTES.workspace.agentDetail, element: <LocationDisplay /> },
+        { path: `${ROUTES.workspace.agentDetail}/*`, element: <LocationDisplay /> },
       ],
     });
 

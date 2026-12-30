@@ -17,31 +17,33 @@ import { CREATE_SHORTCUT } from '@studio/components/CommandPalette/shortcuts';
 import { InferenceProvidersDataView } from '@studio/components/dataViews/InferenceProvidersDataView';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
+import { QUERY_PARAMETERS } from '@studio/routes/constants';
 import { CreateInferenceProviderSidePanel } from '@studio/routes/InferenceProvidersListRoute/CreateInferenceProviderSidePanel';
 import type { InferenceProviderPresetId } from '@studio/routes/InferenceProvidersListRoute/CreateInferenceProviderSidePanel/inferenceProviderPresets';
 import { getWorkspaceInferenceProvidersRoute } from '@studio/routes/utils';
-import { type FC, useEffect, useRef, useState } from 'react';
+import { type FC, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 
-export const InferenceProvidersListRoute: FC = () => {
+interface InferenceProvidersListRouteProps {
+  isNew?: boolean;
+}
+
+export const InferenceProvidersListRoute: FC<InferenceProvidersListRouteProps> = ({
+  isNew = false,
+}) => {
   const workspace = useWorkspaceFromPath();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
 
-  // Read deep-link params once on mount
-  const initialParams = useRef({
-    create: searchParams.get('create') === 'true',
-    preset: (searchParams.get('preset') as InferenceProviderPresetId | null) ?? undefined,
-  });
-
-  const [isCreatePanelOpen, setIsCreatePanelOpen] = useState(initialParams.current.create);
-
-  // Clean up URL params after consuming them
-  useEffect(() => {
-    if (initialParams.current.create) {
+  const presetFromUrl =
+    (searchParams.get(QUERY_PARAMETERS.preset) as InferenceProviderPresetId | null) ?? undefined;
+  const [isCreatePanelOpen, setIsCreatePanelOpen] = useState(false);
+  const closeCreatePanel = () => {
+    setIsCreatePanelOpen(false);
+    if (isNew) {
       navigate(getWorkspaceInferenceProvidersRoute(workspace), { replace: true });
     }
-  }, [navigate, workspace]);
+  };
 
   useBreadcrumbs({
     items: [
@@ -88,9 +90,9 @@ export const InferenceProvidersListRoute: FC = () => {
       </Stack>
       <CreateInferenceProviderSidePanel
         workspace={workspace}
-        open={isCreatePanelOpen}
-        onClose={() => setIsCreatePanelOpen(false)}
-        defaultPreset={initialParams.current.preset}
+        open={isNew || isCreatePanelOpen}
+        onClose={closeCreatePanel}
+        defaultPreset={presetFromUrl}
       />
     </AccessibleTitle>
   );

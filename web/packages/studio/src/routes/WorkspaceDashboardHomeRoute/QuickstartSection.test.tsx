@@ -3,7 +3,7 @@
 
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { server } from '@studio/mocks/node';
-import { getAgentsListRoute } from '@studio/routes/utils';
+import { getNewAgentRoute } from '@studio/routes/utils';
 import { getQuickstartDismissedKey } from '@studio/routes/WorkspaceDashboardHomeRoute/quickstartDismissedStorage';
 import { QuickstartSection } from '@studio/routes/WorkspaceDashboardHomeRoute/QuickstartSection';
 import { renderRoute } from '@studio/tests/util/render';
@@ -78,11 +78,11 @@ describe('QuickstartSection', () => {
 
     expect(screen.getByRole('link', { name: 'Upload an Agent' })).toHaveAttribute(
       'href',
-      getAgentsListRoute('my-workspace', { register: 'upload' })
+      getNewAgentRoute('my-workspace', 'upload')
     );
     expect(screen.getByRole('link', { name: 'Import from Git' })).toHaveAttribute(
       'href',
-      getAgentsListRoute('my-workspace', { register: 'git' })
+      getNewAgentRoute('my-workspace', 'git')
     );
   });
 

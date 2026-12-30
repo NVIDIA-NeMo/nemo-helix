@@ -6,21 +6,20 @@ vi.hoisted(() => {
   vi.stubEnv('VITE_FF_OPTIMIZER_ENABLED', 'true');
 });
 
-import { ROUTES } from '@studio/constants/routes';
 import { workspace1 } from '@studio/mocks/entity-store/projects';
-import { AgentDetailRoute } from '@studio/routes/agents/AgentDetailRoute';
 import { getAgentDetailRoute } from '@studio/routes/utils';
+import { agentDetailRoutes } from '@studio/tests/util/agentDetailRoutes';
 import { renderRoute, screen } from '@studio/tests/util/render';
 
-const renderDetail = (search = '') =>
+const renderDetail = (path = '') =>
   renderRoute(undefined, {
-    history: `${getAgentDetailRoute(workspace1.workspace, 'react-agent')}${search}`,
-    routes: [{ path: ROUTES.workspace.agentDetail, element: <AgentDetailRoute /> }],
+    history: `${getAgentDetailRoute(workspace1.workspace, 'react-agent')}${path}`,
+    routes: agentDetailRoutes,
   });
 
 describe('AgentDetailRoute traces tab', () => {
-  it('opens on the traces tab from a ?tab=traces link', async () => {
-    renderDetail('?tab=traces');
+  it('opens on the traces tab from a /traces link', async () => {
+    renderDetail('/traces');
 
     expect(await screen.findByRole('tab', { name: 'Traces' })).toHaveAttribute(
       'aria-selected',

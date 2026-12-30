@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { Badge, Button, TabsContent } from '@nvidia/foundations-react-core';
+import { CommandRegistry } from '@studio/components/CommandPalette/CommandRegistry';
 import {
   DetailPageLayout,
   type DetailPageLayoutProps,
 } from '@studio/components/Layouts/DetailPageLayout';
-import { render, screen } from '@studio/tests/util/render';
+import { render, renderRoute, screen, waitFor } from '@studio/tests/util/render';
+import { COMMAND_PALETTE_RECENTS_KEY_PREFIX } from '@studio/util/localStorage';
 import userEvent from '@testing-library/user-event';
 
 type Tab = 'details' | 'logs';
@@ -69,5 +71,36 @@ describe('DetailPageLayout', () => {
     renderLayout({ slotActions: <Button>Run Evaluation</Button> });
 
     expect(screen.getByRole('button', { name: 'Run Evaluation' })).toBeInTheDocument();
+  });
+
+  it('keeps one recent entry for a page whose tabs are paths', async () => {
+    const path = '/workspaces/ws/agents/calc';
+    renderRoute(undefined, {
+      history: `${path}/logs`,
+      routes: [
+        {
+          path: '/workspaces/:workspace/agents/:name/:tab',
+          element: (
+            <CommandRegistry>
+              <DetailPageLayout<Tab>
+                title="calc"
+                path={path}
+                tabs={TABS}
+                selectedTab="logs"
+                onTabChange={vi.fn()}
+              >
+                {null}
+              </DetailPageLayout>
+            </CommandRegistry>
+          ),
+        },
+      ],
+    });
+
+    await waitFor(() =>
+      expect(
+        JSON.parse(localStorage.getItem(`${COMMAND_PALETTE_RECENTS_KEY_PREFIX}:ws`) ?? '[]')
+      ).toEqual([{ id: `page:${path}`, title: 'calc', path }])
+    );
   });
 });

@@ -8,12 +8,11 @@ vi.hoisted(() => {
 
 import { getCompassListInsightsQueryKey } from '@nemo/sdk/generated/compass/compass-insights';
 import { getGetTraceMetricsQueryKey } from '@nemo/sdk/generated/platform/traces';
-import { ROUTES } from '@studio/constants/routes';
 import { workspace1 } from '@studio/mocks/entity-store/projects';
 import { mockApiUrl } from '@studio/mocks/mockApiUrl';
 import { server } from '@studio/mocks/node';
-import { AgentDetailRoute } from '@studio/routes/agents/AgentDetailRoute';
 import { getAgentDetailRoute } from '@studio/routes/utils';
+import { agentDetailRoutes } from '@studio/tests/util/agentDetailRoutes';
 import { renderRoute, screen, within } from '@studio/tests/util/render';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
@@ -37,7 +36,7 @@ const withoutTelemetry = () => {
 const renderDetail = () =>
   renderRoute(undefined, {
     history: getAgentDetailRoute(workspace, agentName),
-    routes: [{ path: ROUTES.workspace.agentDetail, element: <AgentDetailRoute /> }],
+    routes: agentDetailRoutes,
   });
 
 describe('Agent overview before the agent reports anything', () => {

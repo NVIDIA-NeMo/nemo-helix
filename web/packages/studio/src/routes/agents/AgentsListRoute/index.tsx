@@ -19,37 +19,39 @@ import { CreateDeploymentModal } from '@studio/routes/agents/AgentsListRoute/Cre
 import { NewAgentModal } from '@studio/routes/agents/AgentsListRoute/NewAgentModal';
 import { isNewAgentTab } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/const';
 import type { NewAgentTab } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/type';
-import { getAgentDetailRoute, REGISTER_AGENT_SEARCH_PARAM } from '@studio/routes/utils';
-import { type FC, useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router';
+import { QUERY_PARAMETERS } from '@studio/routes/constants';
+import { getAgentDetailRoute, getAgentsListRoute } from '@studio/routes/utils';
+import { type FC, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router';
 
-export const AgentsListRoute: FC = () => {
+interface AgentsListRouteProps {
+  isNew?: boolean;
+}
+
+export const AgentsListRoute: FC<AgentsListRouteProps> = ({ isNew = false }) => {
   const pluginsLoaded = usePluginsLoaded();
   const pluginsError = usePluginsError();
   const agentsInstalled = usePluginInstalled('agents');
   const workspace = useWorkspaceFromPath();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const [createDeploymentAgent, setCreateDeploymentAgent] = useState<string | null>(null);
   const [newAgentTab, setNewAgentTab] = useState<NewAgentTab | null>(null);
   const [cloneSource, setCloneSource] = useState<AgentTableRow | null>(null);
 
-  const requestedTab = searchParams.get(REGISTER_AGENT_SEARCH_PARAM);
-  useEffect(() => {
-    if (requestedTab === null) {
-      return;
+  const method = searchParams.get(QUERY_PARAMETERS.method);
+  const methodFromUrl = isNewAgentTab(method) ? method : 'upload';
+  const closeNewAgent = () => {
+    setNewAgentTab(null);
+    if (isNew) {
+      const rest = new URLSearchParams(searchParams);
+      rest.delete(QUERY_PARAMETERS.method);
+      navigate(
+        { pathname: getAgentsListRoute(workspace), search: rest.toString() },
+        { replace: true }
+      );
     }
-    if (isNewAgentTab(requestedTab)) {
-      setNewAgentTab(requestedTab);
-    }
-    setSearchParams(
-      (prev) => {
-        const next = new URLSearchParams(prev);
-        next.delete(REGISTER_AGENT_SEARCH_PARAM);
-        return next;
-      },
-      { replace: true }
-    );
-  }, [requestedTab, setSearchParams]);
+  };
 
   useBreadcrumbs({
     items: [{ slotLabel: 'Agents' }],
@@ -107,10 +109,10 @@ export const AgentsListRoute: FC = () => {
         />
       </Stack>
       <NewAgentModal
-        open={newAgentTab !== null}
-        onClose={() => setNewAgentTab(null)}
+        open={isNew || newAgentTab !== null}
+        onClose={closeNewAgent}
         workspace={workspace}
-        initialTab={newAgentTab ?? 'upload'}
+        initialTab={newAgentTab ?? methodFromUrl}
       />
       <CloneAgentModal
         open={cloneSource !== null}

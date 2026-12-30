@@ -116,7 +116,11 @@ describe('Routes', () => {
         ROUTES.workspace.virtualModels,
         ROUTES.workspace.index,
         `${ROUTES.workspace.index}/*`,
+        ROUTES.workspace.agentsNew,
         ROUTES.workspace.agentDetail,
+        ...['chat', 'evaluations', 'deployments', 'logs'].map(
+          (tab) => `${ROUTES.workspace.agentDetail}/${tab}`
+        ),
         ROUTES.workspace.agentEvaluationDetail,
         ROUTES.workspace.agentEvaluationNew,
         ROUTES.workspace.baseModels,
@@ -139,6 +143,7 @@ describe('Routes', () => {
         ROUTES.workspace.filesetDetail,
         ROUTES.workspace.filesetDetailTab,
         ROUTES.workspace.inferenceProviders,
+        ROUTES.workspace.inferenceProvidersNew,
         ROUTES.workspace.jobs,
         ROUTES.workspace.jobDetail,
         ROUTES.workspace.modelCompare,
@@ -147,6 +152,7 @@ describe('Routes', () => {
         ROUTES.workspace.safeSynthesizerNew,
         ROUTES.workspace.safeSynthesizerJob,
         ROUTES.workspace.safeSynthesizerJobReport,
+        ROUTES.workspace.safeSynthesizerJobReportTab,
         ROUTES.workspace.secrets,
         ROUTES.workspace.settings,
       ]);

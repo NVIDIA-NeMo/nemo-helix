@@ -35,11 +35,11 @@ import {
   visibleReportTabs,
 } from '@studio/routes/SafeSynthesizerJobReportRoute/reportTabs';
 import { useEvaluationReportData } from '@studio/routes/SafeSynthesizerJobReportRoute/useEvaluationReportData';
-import { getSafeSynthesizerRoute } from '@studio/routes/utils';
+import { getGenerateJobReportTabRoute, getSafeSynthesizerRoute } from '@studio/routes/utils';
 import { useRequiredPathParams } from '@studio/util/hooks/useRequiredPathParams';
 import { isJobSuccessful } from '@studio/util/safeSynthesizer';
 import type { FC } from 'react';
-import { useSearchParams } from 'react-router';
+import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router';
 
 const SyntheticQualityIcon = REPORT_TABS['synthetic-quality'].Icon;
 const DataPrivacyIcon = REPORT_TABS['data-privacy'].Icon;
@@ -47,7 +47,9 @@ const DataPrivacyIcon = REPORT_TABS['data-privacy'].Icon;
 export const GenerateJobReportRoute: FC = () => {
   const workspace = useWorkspaceFromPath();
   const { safeSynthesizerJobName } = useRequiredPathParams([ROUTE_PARAMS.safeSynthesizerJobName]);
-  const [searchParams, setSearchParams] = useSearchParams();
+  const { [ROUTE_PARAMS.safeSynthesizerReportTab]: tabFromPath } = useParams();
+  const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
 
   useBreadcrumbs({
     items: [
@@ -71,16 +73,9 @@ export const GenerateJobReportRoute: FC = () => {
   const reportData = reportDataResult ?? null;
 
   const tabs = visibleReportTabs(reportData);
-  const requestedTab = searchParams.get(QUERY_PARAMETERS.tab);
-  const activeTab = tabs.find((tab) => tab === requestedTab) ?? 'overview';
+  const activeTab = tabs.find((tab) => tab === tabFromPath) ?? 'overview';
   const selectTab = (tab: ReportTab) => {
-    setSearchParams(
-      (previous) => {
-        previous.set(QUERY_PARAMETERS.tab, tab);
-        return previous;
-      },
-      { replace: true }
-    );
+    navigate(getGenerateJobReportTabRoute(workspace, safeSynthesizerJobName, tab));
   };
 
   usePageCommands(
@@ -92,6 +87,16 @@ export const GenerateJobReportRoute: FC = () => {
       perform: () => selectTab(tab),
     }))
   );
+
+  const legacyTab = searchParams.get(QUERY_PARAMETERS.tab);
+  if (tabFromPath === undefined && legacyTab) {
+    return (
+      <Navigate
+        to={getGenerateJobReportTabRoute(workspace, safeSynthesizerJobName, legacyTab)}
+        replace
+      />
+    );
+  }
 
   const sqsScore =
     reportData?.scores.synthetic_quality?.score ?? reportSummary?.synthetic_data_quality_score;

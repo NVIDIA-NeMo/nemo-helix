@@ -38,7 +38,7 @@ describe('AgentSessionDetailRoute', () => {
 
     expect(await screen.findByRole('link', { name: 'Sessions' })).toHaveAttribute(
       'href',
-      `${getAgentDetailRoute('ws', 'calc')}?tab=traces&view=sessions`
+      `${getAgentDetailRoute('ws', 'calc')}/traces?view=sessions`
     );
     expect(screen.getByRole('link', { name: 'calc' })).toHaveAttribute(
       'href',

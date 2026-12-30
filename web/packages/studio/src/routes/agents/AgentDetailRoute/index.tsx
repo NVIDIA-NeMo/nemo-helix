@@ -39,20 +39,17 @@ import { EvaluationsTab } from '@studio/routes/agents/AgentDetailRoute/Evaluatio
 import { HeaderDeploymentSelect } from '@studio/routes/agents/AgentDetailRoute/HeaderDeploymentSelect';
 import { shortRevision } from '@studio/routes/agents/AgentDetailRoute/helpers';
 import { InsightsTab } from '@studio/routes/agents/AgentDetailRoute/InsightsTab';
+import { getLegacyAgentDetailRedirect } from '@studio/routes/agents/AgentDetailRoute/legacyRedirect';
 import { LaunchOptimizeModal } from '@studio/routes/agents/AgentDetailRoute/optimizations/LaunchOptimizeModal';
 import { OptimizationsTab } from '@studio/routes/agents/AgentDetailRoute/optimizations/OptimizationsTab';
 import { OverviewTab } from '@studio/routes/agents/AgentDetailRoute/OverviewTab';
 import {
-  ACTION_SEARCH_PARAM,
   AGENT_DETAIL_TABS,
+  type AgentDetailPage,
   type AgentDetailTab,
   DEFAULT_TAB,
   EVAL_TABS,
-  isAgentDetailTab,
-  isOptimizationView,
   OptimizationView,
-  TAB_SEARCH_PARAM,
-  VIEW_SEARCH_PARAM,
 } from '@studio/routes/agents/AgentDetailRoute/tabs';
 import { RequiresAgentSource } from '@studio/routes/agents/AgentDetailRoute/tracesOnly/RequiresAgentSource';
 import { TracesTab } from '@studio/routes/agents/AgentDetailRoute/TracesTab';
@@ -65,14 +62,55 @@ import {
 } from '@studio/routes/agents/AgentDetailRoute/walkthroughStorage';
 import { CreateDeploymentModal } from '@studio/routes/agents/AgentsListRoute/CreateDeploymentModal';
 import { NewAgentModal } from '@studio/routes/agents/AgentsListRoute/NewAgentModal';
-import { getAgentRunEvaluationRoute, getAgentsListRoute } from '@studio/routes/utils';
+import {
+  getAgentDetailRoute,
+  getAgentOptimizationsTabRoute,
+  getAgentOptimizationViewRoute,
+  getAgentRunEvaluationRoute,
+  getAgentsListRoute,
+  getAgentTabRoute,
+} from '@studio/routes/utils';
+import { useRequiredPathParams } from '@studio/util/hooks/useRequiredPathParams';
 import { type FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useParams, useSearchParams } from 'react-router';
+import { Navigate, useNavigate, useSearchParams } from 'react-router';
 
-export const AgentDetailRoute: FC = () => {
+export const AgentDetailRoute: FC<Partial<AgentDetailPage>> = ({ tab, optimizationView }) => {
   const workspace = useWorkspaceFromPath();
-  const { [ROUTE_PARAMS.agentName]: agentName } = useParams<{ agentName: string }>();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const { agentName } = useRequiredPathParams([ROUTE_PARAMS.agentName]);
+  const [searchParams] = useSearchParams();
+  const legacyRedirect =
+    tab === undefined
+      ? getLegacyAgentDetailRedirect(workspace, agentName, searchParams)
+      : undefined;
+
+  if (legacyRedirect) {
+    return <Navigate to={legacyRedirect} replace />;
+  }
+  return (
+    <AgentDetailContent
+      workspace={workspace}
+      agentName={agentName}
+      selectedTab={tab ?? DEFAULT_TAB}
+      requestedView={optimizationView ?? OptimizationView.Table}
+    />
+  );
+};
+
+interface AgentDetailContentProps {
+  workspace: string;
+  agentName: string;
+  selectedTab: AgentDetailTab;
+  requestedView: OptimizationView;
+}
+
+const AgentDetailContent: FC<AgentDetailContentProps> = ({
+  workspace,
+  agentName,
+  selectedTab,
+  requestedView,
+}) => {
+  const navigate = useNavigate();
+  const [, setSearchParams] = useSearchParams();
   const [selectedDeploymentName, setSelectedDeploymentName] = useState<string | undefined>();
   const [createDeploymentOpen, setCreateDeploymentOpen] = useState(false);
   const [uploadOpen, setUploadOpen] = useState(false);
@@ -90,14 +128,8 @@ export const AgentDetailRoute: FC = () => {
   const tabsRef = useRef<HTMLDivElement>(null);
   const [walkthroughActive, setWalkthroughActive] = useState(false);
   const [walkthroughDismissed, setWalkthroughDismissed] = useState(false);
-  const tabFromUrl = searchParams.get(TAB_SEARCH_PARAM);
-  const selectedTab: AgentDetailTab = isAgentDetailTab(tabFromUrl) ? tabFromUrl : DEFAULT_TAB;
-  const viewFromUrl = searchParams.get(VIEW_SEARCH_PARAM);
   // Without the form flag there is nothing to create in the tab, so it only ever shows the table.
-  const optimizationView: OptimizationView =
-    AGENT_OPTIMIZATION_FORM_ENABLED && isOptimizationView(viewFromUrl)
-      ? viewFromUrl
-      : OptimizationView.Table;
+  const optimizationView = AGENT_OPTIMIZATION_FORM_ENABLED ? requestedView : OptimizationView.Table;
   const isCreatingOptimization =
     selectedTab === 'optimizations' && optimizationView !== OptimizationView.Table;
 
@@ -158,15 +190,15 @@ export const AgentDetailRoute: FC = () => {
   };
 
   const setSelectedTab = (tab: AgentDetailTab) => {
-    setSearchParams({ [TAB_SEARCH_PARAM]: tab }, { replace: true });
+    navigate(
+      tab === DEFAULT_TAB
+        ? getAgentDetailRoute(workspace, agentName)
+        : getAgentTabRoute(workspace, agentName, tab)
+    );
   };
 
   const setOptimizationView = (view: OptimizationView) => {
-    const params = new URLSearchParams({ [TAB_SEARCH_PARAM]: 'optimizations' });
-    if (view !== OptimizationView.Table) {
-      params.set(VIEW_SEARCH_PARAM, view);
-    }
-    setSearchParams(params);
+    navigate(getAgentOptimizationViewRoute(workspace, agentName, view));
   };
 
   // The in-tab flow is still behind its own flag; until it ships, Optimize opens the launch modal.
@@ -217,53 +249,23 @@ export const AgentDetailRoute: FC = () => {
   );
 
   const canRunEvaluation = !!agentName && canDeploy;
-  const navigate = useNavigate();
   const runEvaluation = () => {
     if (agentName) {
       navigate(getAgentRunEvaluationRoute(workspace, agentName));
     }
   };
 
-  const actionFromUrl = searchParams.get(ACTION_SEARCH_PARAM);
-  // Waits for the agent query to settle so the modal is gated on a real agent, then strips the
-  // param either way: a link that cannot open its modal still lands on its tab. `isPending`, not
-  // `isLoading`: a paused retry (hidden tab, offline) is not loading, but has not settled either.
-  useEffect(() => {
-    if (!actionFromUrl || isAgentPending) {
-      return;
+  const launchFromUrl =
+    !AGENT_OPTIMIZATION_FORM_ENABLED &&
+    requestedView === OptimizationView.Strategy &&
+    !!agent &&
+    !isTracesOnly;
+  const closeLaunchOptimize = () => {
+    setLaunchOptimizeOpen(false);
+    if (launchFromUrl) {
+      navigate(getAgentOptimizationsTabRoute(workspace, agentName), { replace: true });
     }
-    if (actionFromUrl === 'run-evaluation' && canRunEvaluation && agentName) {
-      navigate(getAgentRunEvaluationRoute(workspace, agentName), { replace: true });
-      return;
-    }
-    const optimizeRequested =
-      actionFromUrl === 'optimize' && AGENT_OPTIMIZATIONS_ENABLED && !!agent && !isTracesOnly;
-    if (optimizeRequested && !AGENT_OPTIMIZATION_FORM_ENABLED) {
-      setLaunchOptimizeOpen(true);
-    }
-    setSearchParams(
-      (current) => {
-        const next = new URLSearchParams(current);
-        next.delete(ACTION_SEARCH_PARAM);
-        if (optimizeRequested && AGENT_OPTIMIZATION_FORM_ENABLED) {
-          next.set(TAB_SEARCH_PARAM, 'optimizations');
-          next.set(VIEW_SEARCH_PARAM, 'strategy');
-        }
-        return next;
-      },
-      { replace: true }
-    );
-  }, [
-    actionFromUrl,
-    isAgentPending,
-    agent,
-    setSearchParams,
-    canRunEvaluation,
-    agentName,
-    workspace,
-    navigate,
-    isTracesOnly,
-  ]);
+  };
 
   const displayName = agent?.name ?? agentName ?? 'Agent details';
 
@@ -329,6 +331,7 @@ export const AgentDetailRoute: FC = () => {
     <AccessibleTitle title={`${agentName ?? 'Agent'} details for ${workspace}`}>
       <DetailPageLayout
         title={displayName}
+        path={getAgentDetailRoute(workspace, agentName)}
         slotBadges={
           <>
             {isTracesOnly ? null : (
@@ -560,10 +563,10 @@ export const AgentDetailRoute: FC = () => {
           agent={agentName}
         />
       )}
-      {agentName && launchOptimizeOpen && (
+      {(launchOptimizeOpen || launchFromUrl) && (
         <LaunchOptimizeModal
           open
-          onClose={() => setLaunchOptimizeOpen(false)}
+          onClose={closeLaunchOptimize}
           workspace={workspace}
           agentName={agentName}
         />

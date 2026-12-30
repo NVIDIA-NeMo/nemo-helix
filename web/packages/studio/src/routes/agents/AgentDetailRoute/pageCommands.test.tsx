@@ -7,11 +7,10 @@ vi.hoisted(() => {
 });
 
 import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
-import { ROUTES } from '@studio/constants/routes';
 import { workspace1 } from '@studio/mocks/entity-store/projects';
 import { server } from '@studio/mocks/node';
-import { AgentDetailRoute } from '@studio/routes/agents/AgentDetailRoute';
 import { getAgentDetailRoute } from '@studio/routes/utils';
+import { agentDetailRoutes } from '@studio/tests/util/agentDetailRoutes';
 import { renderRoute, screen } from '@studio/tests/util/render';
 import { waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
@@ -35,7 +34,7 @@ const enabledIds = () =>
 const renderDetail = () =>
   renderRoute(undefined, {
     history: getAgentDetailRoute(workspace, agentName),
-    routes: [{ path: ROUTES.workspace.agentDetail, element: <AgentDetailRoute /> }],
+    routes: agentDetailRoutes,
   });
 
 describe('AgentDetailRoute palette commands', () => {

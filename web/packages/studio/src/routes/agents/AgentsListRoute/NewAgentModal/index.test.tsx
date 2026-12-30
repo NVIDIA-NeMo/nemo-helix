@@ -16,7 +16,7 @@ import {
 } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/const';
 import { sshHostOf } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/git';
 import { agentSpecFilesetName } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/utils';
-import { getAgentsListRoute } from '@studio/routes/utils';
+import { getAgentsListRoute, getNewAgentRoute } from '@studio/routes/utils';
 import { mockExecutionProfiles } from '@studio/tests/util/mockAgentDeploymentCapabilities';
 import { mockFeatureFlags } from '@studio/tests/util/mockFeatureFlags';
 import { renderRoute, screen, waitFor } from '@studio/tests/util/render';
@@ -24,7 +24,7 @@ import { fireEvent, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { useState } from 'react';
-import { useLocation } from 'react-router';
+import { useLocation, useNavigate } from 'react-router';
 
 beforeEach(() => {
   mockFeatureFlags({ gitAgentsEnabled: true });
@@ -220,7 +220,7 @@ const renderModal = () =>
         path: ROUTES.workspace.agentsList,
         element: <NewAgentModal open onClose={vi.fn()} workspace={workspace} />,
       },
-      { path: ROUTES.workspace.agentDetail, element: <AgentDetailStub /> },
+      { path: `${ROUTES.workspace.agentDetail}/*`, element: <AgentDetailStub /> },
     ],
   });
 
@@ -255,6 +255,40 @@ const submit = async (dialog: HTMLElement, user: ReturnType<typeof userEvent.set
     within(dialog).getByRole('button', { name: /^(Register|Replace and register)$/ })
   );
 };
+
+describe('NewAgentModal opened from its own URL', () => {
+  it('lands on the created agent, though closing the modal navigates to the list', async () => {
+    const user = userEvent.setup();
+    mockHelix();
+    const DeepLinkedModal = () => {
+      const navigate = useNavigate();
+      return (
+        <NewAgentModal
+          open
+          onClose={() => navigate(getAgentsListRoute(workspace), { replace: true })}
+          workspace={workspace}
+        />
+      );
+    };
+    renderRoute(undefined, {
+      history: getNewAgentRoute(workspace, 'upload'),
+      routes: [
+        { path: ROUTES.workspace.agentsNew, element: <DeepLinkedModal /> },
+        { path: ROUTES.workspace.agentsList, element: <div>Agents list page</div> },
+        { path: `${ROUTES.workspace.agentDetail}/*`, element: <AgentDetailStub /> },
+      ],
+    });
+
+    const dialog = await screen.findByRole('dialog');
+    await openUploadTab(dialog);
+    pickDirectory(dialog);
+    await waitFor(() => expect(within(dialog).getByDisplayValue('calc')).toBeInTheDocument());
+    await submit(dialog, user);
+
+    expect(await screen.findByText('Agent detail page')).toBeInTheDocument();
+    expect(screen.queryByText('Agents list page')).not.toBeInTheDocument();
+  });
+});
 
 describe('NewAgentModal coding agent prompt tab', () => {
   it('copies the integration prompt, left open for the name nothing has assigned yet', async () => {

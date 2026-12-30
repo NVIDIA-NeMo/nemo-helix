@@ -26,7 +26,7 @@ import { useOidcBearerToken } from '@studio/providers/auth/useOidcBearerToken';
 import {
   getDataDesignerJobDetailsRoute,
   getDataDesignerJobListRoute,
-  getWorkspaceInferenceProvidersRoute,
+  getWorkspaceNewInferenceProviderRoute,
 } from '@studio/routes/utils';
 import { type FC, useCallback, useEffect, useMemo } from 'react';
 import { useForm, useWatch } from 'react-hook-form';
@@ -203,7 +203,7 @@ export const NewDataDesignerJobForm: FC = () => {
             <>
               Add the{' '}
               <Link
-                to={getWorkspaceInferenceProvidersRoute(workspace, { preset: 'build' })}
+                to={getWorkspaceNewInferenceProviderRoute(workspace, { preset: 'build' })}
                 className="underline"
               >
                 NVIDIA Build Inference Provider
@@ -215,7 +215,7 @@ export const NewDataDesignerJobForm: FC = () => {
             <Button
               kind="secondary"
               onClick={() =>
-                navigate(getWorkspaceInferenceProvidersRoute(workspace, { preset: 'build' }))
+                navigate(getWorkspaceNewInferenceProviderRoute(workspace, { preset: 'build' }))
               }
             >
               Go to Inference Providers

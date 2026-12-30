@@ -259,7 +259,7 @@ test.describe('Agent Evaluation', () => {
     });
 
     await test.step('See the run listed against the agent', async () => {
-      await page.waitForURL(/tab=evaluations/);
+      await page.waitForURL(new RegExp(`/agents/${agentName}/evaluations$`));
       await expect(page.getByRole('row', { name: new RegExp(jobName) })).toBeVisible({
         timeout: VERY_LONG_OPERATION_TIMEOUT,
       });
@@ -302,7 +302,7 @@ test.describe('Agent Evaluation', () => {
     await test.step('Show the agent serving one request per row', async () => {
       // The agent's deployment log is the request-side evidence: the Fabric server records an
       // access line per chat-completion it served, so the run leaves one per dataset row.
-      await page.goto(`workspaces/${WORKSPACE}/agents/${agentName}?tab=logs`);
+      await page.goto(`workspaces/${WORKSPACE}/agents/${agentName}/logs`);
       const logs = page.getByRole('tabpanel', { name: 'Logs' });
       await expect(logs.getByText(/POST \/v1\/chat\/completions/).first()).toBeVisible({
         timeout: VERY_LONG_OPERATION_TIMEOUT,

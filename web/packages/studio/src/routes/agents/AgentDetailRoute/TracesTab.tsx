@@ -11,7 +11,7 @@ import { Button, Flex, SegmentedControl } from '@nvidia/foundations-react-core';
 import { IntakeSpansTable } from '@studio/components/IntakeLists/IntakeSpansTable';
 import { IntakeTracesTable } from '@studio/components/IntakeLists/IntakeTracesTable';
 import { AgentSessionsTable } from '@studio/routes/agents/AgentDetailRoute/sessions/AgentSessionsTable';
-import { TAB_SEARCH_PARAM, VIEW_SEARCH_PARAM } from '@studio/routes/agents/AgentDetailRoute/tabs';
+import { VIEW_SEARCH_PARAM } from '@studio/routes/agents/AgentDetailRoute/tabs';
 import type { FC, ReactNode } from 'react';
 import { useSearchParams } from 'react-router';
 
@@ -47,7 +47,6 @@ export const TracesTab: FC<TracesTabProps> = ({
     setSearchParams(
       (prev) => {
         const params = new URLSearchParams();
-        params.set(TAB_SEARCH_PARAM, 'traces');
         if (next !== 'traces') {
           params.set(VIEW_SEARCH_PARAM, next);
         }

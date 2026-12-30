@@ -3,12 +3,12 @@
 
 import type { DetailPageTab } from '@studio/components/Layouts/DetailPageLayout';
 import {
+  AGENT_OPTIMIZATION_FORM_ENABLED,
   AGENT_OPTIMIZATIONS_ENABLED,
   INTAKE_ENABLED,
   OPTIMIZER_ENABLED,
 } from '@studio/constants/environment';
-
-export const TAB_SEARCH_PARAM = 'tab';
+import { ROUTES } from '@studio/constants/routes';
 
 const DETAIL_TABS = [
   'overview',
@@ -52,17 +52,6 @@ export const EVAL_TABS: ReadonlySet<AgentDetailTab> = new Set([
 
 export const DEFAULT_TAB: AgentDetailTab = 'overview';
 
-/**
- * Opens a modal on arrival, for callers elsewhere in Studio that link to an action rather than
- * a tab. One-shot: the route strips it once handled, so reload and Back do not reopen the modal.
- */
-export const ACTION_SEARCH_PARAM = 'action';
-
-/**
- * Which view the selected tab is showing, for tabs that have more than one. `tab` already belongs
- * to the outer tabs, so the views get their own parameter. Each tab reads only the values it
- * knows, and absent means its default view.
- */
 export const VIEW_SEARCH_PARAM = 'view';
 
 /** Table, then how to set the study up, then — for a guided path — that strategy's form. */
@@ -73,8 +62,35 @@ export enum OptimizationView {
   Routing = 'routing',
 }
 
-export const isOptimizationView = (value: string | null): value is OptimizationView =>
-  Object.values(OptimizationView).some((view) => view === value);
+export const OPTIMIZATION_VIEW_PATHS: Record<OptimizationView, string> = {
+  [OptimizationView.Table]: 'optimizations',
+  [OptimizationView.Strategy]: 'optimizations/new',
+  [OptimizationView.Form]: 'optimizations/new/config-tuning',
+  [OptimizationView.Routing]: 'optimizations/new/switchyard',
+};
 
-export const isAgentDetailTab = (value: string | null): value is AgentDetailTab =>
-  AGENT_DETAIL_TABS.some((tab) => tab.value === value);
+export interface AgentDetailPage {
+  tab: AgentDetailTab;
+  optimizationView?: OptimizationView;
+}
+
+const getOptimizationPages = (): OptimizationView[] => {
+  if (!AGENT_OPTIMIZATIONS_ENABLED) {
+    return [];
+  }
+  return AGENT_OPTIMIZATION_FORM_ENABLED
+    ? [OptimizationView.Strategy, OptimizationView.Form, OptimizationView.Routing]
+    : [OptimizationView.Strategy];
+};
+
+export const AGENT_DETAIL_PAGES: (AgentDetailPage & { path: string })[] = [
+  ...AGENT_DETAIL_TABS.filter(({ value }) => value !== DEFAULT_TAB).map(({ value }) => ({
+    path: `${ROUTES.workspace.agentDetail}/${value}`,
+    tab: value,
+  })),
+  ...getOptimizationPages().map((optimizationView) => ({
+    path: `${ROUTES.workspace.agentDetail}/${OPTIMIZATION_VIEW_PATHS[optimizationView]}`,
+    tab: 'optimizations' as const,
+    optimizationView,
+  })),
+];

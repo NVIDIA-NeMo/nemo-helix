@@ -11,8 +11,8 @@ import { workspace1 } from '@studio/mocks/entity-store/projects';
 import { mockInsights } from '@studio/mocks/handlers/insights';
 import { mockApiUrl } from '@studio/mocks/mockApiUrl';
 import { server } from '@studio/mocks/node';
-import { AgentDetailRoute } from '@studio/routes/agents/AgentDetailRoute';
 import { getAgentDetailRoute } from '@studio/routes/utils';
+import { agentDetailRoutes } from '@studio/tests/util/agentDetailRoutes';
 import { renderRoute, screen, waitFor } from '@studio/tests/util/render';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
@@ -50,9 +50,9 @@ beforeEach(() => {
 
 const renderTab = () =>
   renderRoute(undefined, {
-    history: `${getAgentDetailRoute(workspace1.workspace, 'react-agent')}?tab=insights`,
+    history: `${getAgentDetailRoute(workspace1.workspace, 'react-agent')}/insights`,
     routes: [
-      { path: ROUTES.workspace.agentDetail, element: <AgentDetailRoute /> },
+      ...agentDetailRoutes,
       { path: ROUTES.workspace.optimizerInsight, element: <div>Insight detail page</div> },
     ],
   });

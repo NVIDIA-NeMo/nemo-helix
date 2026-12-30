@@ -46,7 +46,7 @@ const STUDIO_LINK_PATH_TEMPLATES: Record<string, string> = {
   dashboard: '/workspaces/{workspace}/dashboard',
   agents: '/workspaces/{workspace}/agents',
   agent: '/workspaces/{workspace}/agents/{name}',
-  agent_chat: '/workspaces/{workspace}/agents/{name}?tab=chat-playground',
+  agent_chat: '/workspaces/{workspace}/agents/{name}/chat',
   agent_deployments: '/workspaces/{workspace}/agents',
   agent_deployment: '/workspaces/{workspace}/agents/{name}',
   agent_evaluation: '/workspaces/{workspace}/agents/evaluations/{name}',

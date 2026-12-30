@@ -11,7 +11,7 @@ import {
   INTAKE_ENABLED,
 } from '@studio/constants/environment';
 import {
-  getAgentsListRoute,
+  getNewAgentRoute,
   getEvaluationResultsRoute,
   getExperimentRoute,
   getNewCustomizationJobRoute,
@@ -98,13 +98,13 @@ export const QuickstartSection: FC<QuickstartSectionProps> = ({
           enabled: true,
           icon: <Upload className="size-4" />,
           label: 'Upload an Agent',
-          href: getAgentsListRoute(workspace, { register: 'upload' }),
+          href: getNewAgentRoute(workspace, 'upload'),
         },
         {
           enabled: true,
           icon: <ScmBranch className="size-4" />,
           label: 'Import from Git',
-          href: getAgentsListRoute(workspace, { register: 'git' }),
+          href: getNewAgentRoute(workspace, 'git'),
         },
         {
           enabled: evalsEnabled,
