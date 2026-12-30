@@ -16,11 +16,13 @@ producing a block Fabric ignores.
 from __future__ import annotations
 
 import json
+import os
+import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
-from urllib.parse import quote
+from urllib.parse import quote, quote_plus
 
 from nhx_evals_sdk.agent_eval.runtimes.fabric.otlp_writer import otlp_endpoint_fields
 from nhx_evals_sdk.agent_eval.runtimes.fabric.skills import SkillProvenance
@@ -53,8 +55,8 @@ FABRIC_AGENT_VERSION = "fabric"
 #: How much of a failure's text ``TrialError.message`` keeps. A sandbox failure quotes the harness's whole
 #: stderr, and the message is printed in the run summary and sent to Intake. ``error.json`` has the full text.
 _MAX_ERROR_MESSAGE_CHARS = 8192
-#: A shorter value stays in a failure's text, as in the sandbox logs. It is a placeholder such as ``x``, and
-#: replacing it would cut up ordinary words.
+#: A shorter value stays in a failure's text. It is a placeholder such as ``x``, and replacing it would cut up
+#: ordinary words.
 _MIN_SECRET_CHARS = 4
 
 
@@ -249,7 +251,7 @@ class TaskRun:
 
     workspace_dir: Path
     relay_dir: Path
-    #: The secret values the harness was given, which a failure's text must not repeat.
+    #: The values of the credentials the run declares, which a failure's text must not repeat.
     secrets: tuple[str, ...] = field(default=(), repr=False)
     skill_provenances: list[SkillProvenance] = field(default_factory=list)
     #: Workspace-relative skill bundles copied in for a workspace-rooted harness; removed after the run.
@@ -269,20 +271,38 @@ def _mapping_list(value: object) -> list[Mapping[str, Any]]:
     return [cast(Mapping[str, Any], item) for item in value if isinstance(item, Mapping)]
 
 
+def model_key_values(config: Mapping[str, Any]) -> tuple[str, ...]:
+    """The values of the variables that the models' ``api_key_env`` names, from the config's own environment and ours."""
+    configured = (config.get("environment") or {}).get("env") or {}
+    names = [role.get("api_key_env") for role in config.get("models", {}).values()]
+    return tuple(str(env[name]) for name in names for env in (configured, os.environ) if name and name in env)
+
+
 def _redact(text: str, secrets: Iterable[str]) -> str:
-    """Replace the secrets in ``text``, also where an HTTP client changed how they look.
+    """Replace the secrets in ``text``, also where a URL, JSON or a Python repr changed how they look.
 
     A client refuses a key that ends in a line break and prints the break escaped, so each value is looked for
-    without the whitespace around it. In a URL the key is percent-encoded.
+    without the whitespace around it. Which characters are percent-encoded in a URL depends on the client, so each
+    character is looked for every way.
     """
     values = {stripped for secret in secrets if len(stripped := secret.strip()) >= _MIN_SECRET_CHARS}
-    # Clients differ on the slash: httpx and requests encode it, aiohttp doesn't. An environment variable can hold a
-    # byte that is not UTF-8, which Python reads as a surrogate escape.
-    values |= {quote(value, safe=safe, errors="surrogateescape") for value in values for safe in ("", "/")}
     # Longest first, so a secret that contains a shorter one is removed whole.
     for value in sorted(values, key=len, reverse=True):
-        text = text.replace(value, "<redacted>")
+        text = re.sub("".join(map(_any_form, value)), "<redacted>", text)
     return text
+
+
+def _any_form(char: str) -> str:
+    """A pattern for a character as it is, as a URL has it, or escaped as in JSON."""
+    # An environment variable can hold a byte that is not UTF-8, which Python reads as a surrogate escape.
+    forms = {
+        char,
+        quote(char, safe="", errors="surrogateescape"),
+        quote_plus(char, safe="", errors="surrogateescape"),  # a space as ``+``
+        "".join(f"%{byte:02x}" for byte in char.encode(errors="surrogateescape")),  # some clients write ``%2b``
+        json.dumps(char)[1:-1],  # a repr escapes a line break and a backslash the same way
+    }
+    return f"(?:{'|'.join(map(re.escape, forms))})"
 
 
 def _shorten(text: str) -> str:

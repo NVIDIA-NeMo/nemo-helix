@@ -200,6 +200,35 @@ async def test_a_host_secret_that_goes_missing_fails_one_trial_and_not_the_run(
 
 
 @pytest.mark.parametrize("sandbox", [False, True])
+@pytest.mark.parametrize("in_config", [False, True])
+async def test_a_key_that_only_the_model_names_is_hidden_too(
+    in_config: bool, sandbox: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config: dict[str, Any] = {
+        **_CONFIG,
+        "models": {"default": {"provider": "nvidia", "model": "nvidia/m", "api_key_env": "NVIDIA_API_KEY"}},
+    }
+    monkeypatch.setenv("NVIDIA_API_KEY", "another key" if in_config else "boom")
+    if in_config:
+        config["environment"] = {"env": {"NVIDIA_API_KEY": "boom"}}
+
+    def handler(agent: Any, kwargs: dict[str, Any]) -> _FakeResult:
+        return _FakeResult(status="failed", error=_FakeError(stage="invoke", code="E", message="stderr-boom"))
+
+    if sandbox:
+        # The fake harness prints "stderr-boom" itself.
+        runtime = FabricAgentRuntime(config, sandbox=_FakeProvider(return_code=1), image="img:test")
+    else:
+        _install_fake_fabric(monkeypatch, handler)
+        runtime = FabricAgentRuntime(config)
+
+    (trial,) = await runtime.run_tasks([_TASK], AgentEvalRunConfig(work_dir=tmp_path))
+
+    assert trial.error is not None and trial.error.message is not None
+    assert trial.error.message.endswith("stderr-<redacted>")
+
+
+@pytest.mark.parametrize("sandbox", [False, True])
 async def test_provider_change_fails_before_tasks_or_image_build(
     sandbox: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

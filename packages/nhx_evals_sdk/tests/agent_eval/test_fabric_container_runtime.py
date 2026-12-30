@@ -301,6 +301,7 @@ async def test_early_failure_trial_carries_image_metadata(tmp_path: Path) -> Non
     provider = _BrokenProvider()
     (trial,) = await _run(_runtime(provider, image="doc-tools:1.0"), [_task()], tmp_path)
     assert trial.status == AgentEvalTrialStatus.FAILED
+    assert trial.error == TrialError(type="RuntimeError", message="sandbox died mid-download")
     assert trial.metadata["image"] == "doc-tools:1.0"
     assert trial.metadata["runtime"] == "fabric"
 
@@ -367,6 +368,38 @@ async def test_exec_timeout_with_stale_success_file_fails(tmp_path: Path) -> Non
     assert trial.evidence is not None
     assert trial.evidence.require("trace").format == "otlp"
     assert trial.evidence.require("trace:atif").ref is not None
+
+
+@pytest.mark.parametrize(
+    ("error_type", "expected"),
+    [
+        ("timeout", TrialError(type="TimeoutError", message="fabric run timed out in the sandbox after 600s")),
+        ("ExecutionError", TrialError(type="RuntimeError", message="fabric run failed in the sandbox: stderr-boom")),
+    ],
+)
+async def test_a_silent_harness_leaves_the_provider_to_explain_a_failure_but_not_a_timeout(
+    tmp_path: Path, error_type: str, expected: TrialError
+) -> None:
+    class _SilentHarness(_FakeProvider):
+        async def download_dir(self, handle: SandboxHandle, source_dir: str, target_dir: Path) -> None:
+            await super().download_dir(handle, source_dir, target_dir)
+            (target_dir / "logs" / "fabric-stderr.txt").write_text("\n", encoding="utf-8")
+
+    # "stderr-boom" is now what the provider says. About a timeout it only repeats the limit and quotes our command.
+    (trial,) = await _run(_runtime(_SilentHarness(error_type=error_type, return_code=1)), [_task()], tmp_path)
+
+    assert trial.error == expected
+
+
+async def test_a_timeout_is_still_named_when_the_files_cannot_be_copied_out(tmp_path: Path) -> None:
+    class _BrokenDownload(_FakeProvider):
+        async def download_dir(self, handle: SandboxHandle, source_dir: str, target_dir: Path) -> None:
+            raise RuntimeError("docker cp failed")
+
+    (trial,) = await _run(_runtime(_BrokenDownload(error_type="timeout", return_code=125)), [_task()], tmp_path)
+
+    message = "fabric run timed out in the sandbox after 600s, and its files could not be copied out: docker cp failed"
+    assert trial.error == TrialError(type="TimeoutError", message=message)
 
 
 async def test_non_object_result_fails(tmp_path: Path) -> None:

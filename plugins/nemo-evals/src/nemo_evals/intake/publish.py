@@ -179,9 +179,10 @@ async def publish_to_intake(
 ) -> PublishReport:
     """Publish a completed ``AgentEvalResult`` to Intake under an existing Evaluation.
 
-    For each trial: POST its OTLP trace when it has one, else fall back to the ATIF
-    trajectory, then POST one evaluator-result per metric output against the trial's
-    root span. Trials are published concurrently up to ``max_concurrency``.
+    For each trial: POST its OTLP trace when it has one to use (see
+    ``mapping.otlp_ingest_for_trial``), else fall back to the ATIF trajectory, then
+    POST one evaluator-result per metric output against the trial's root span. Trials are
+    published concurrently up to ``max_concurrency``.
 
     If run logs have already been uploaded, pass their fileset name in the publish
     workspace or a qualified ``workspace/fileset[#path]`` reference as ``logs_fileset``.
@@ -281,7 +282,7 @@ async def publish_to_intake(
     otlp_trial_count = 0
 
     async def _publish_otlp(trial: AgentEvalTrial, *, measurements: TrialMeasurements, session_id: str) -> str | None:
-        """Publish the trial's OTLP trace and return its root span id, or ``None`` when it has none."""
+        """Publish the trial's OTLP trace and return its root span id, or ``None`` when it has none to use."""
         otlp = await mapping.otlp_ingest_for_trial(
             trial,
             session_id=session_id,

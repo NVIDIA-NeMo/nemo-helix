@@ -421,8 +421,11 @@ class FabricAgentRuntime:
         codex_env: dict[str, str] | None = None
         try:
             # Read per task, like the adapters do, and inside the guarded block: a variable that is gone by now
-            # fails this task and not the whole run.
-            run.secrets = tuple(env_secret_values(self._env_secrets, self._secret_resolver).values())
+            # fails this task and not the whole run. A model's key can also be named by ``api_key_env`` alone.
+            run.secrets = (
+                *env_secret_values(self._env_secrets, self._secret_resolver).values(),
+                *_common.model_key_values(self._config),
+            )
             # Inside the guarded block: a port it cannot bind costs this trial its trace, like any
             # other per-task failure, rather than aborting every task in the gather.
             trace_receiver = self._start_trace_receiver(evidence_dir)
@@ -478,15 +481,19 @@ class FabricAgentRuntime:
                     workspace_dir=workspace_dir,
                 )
 
-            result = await wait_for(
-                # ``Fabric.run`` folds the per-invocation input + request id into a ``RunRequest``.
-                client.run(
-                    task_config,
-                    base_dir=self._base_dir,
-                    request=RunRequest(input=task.agent_prompt(), request_id=task.id),
-                ),
-                timeout=self._timeout_s,
-            )
+            try:
+                result = await wait_for(
+                    # ``Fabric.run`` folds the per-invocation input + request id into a ``RunRequest``.
+                    client.run(
+                        task_config,
+                        base_dir=self._base_dir,
+                        request=RunRequest(input=task.agent_prompt(), request_id=task.id),
+                    ),
+                    timeout=self._timeout_s,
+                )
+            except TimeoutError as exc:
+                # ``wait_for`` gives no text. A timeout inside Fabric arrives as a ``FabricRuntimeError`` instead.
+                raise TimeoutError(f"fabric run timed out after {self._timeout_s}s") from exc
             run.result = _common.ResultView.from_result(result)
         except Exception as exc:  # noqa: BLE001 - a task failure must not abort the whole run
             run.error = exc

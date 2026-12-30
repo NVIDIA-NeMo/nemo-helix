@@ -714,7 +714,7 @@ async def test_fabric_runtime_maps_timeout_to_failed_trial(tmp_path: Path, monke
     trials = await runtime.run_tasks([_TASK])
 
     assert trials[0].status == "failed"
-    assert trials[0].error == TrialError(type="TimeoutError")  # a plain timeout says nothing more
+    assert trials[0].error == TrialError(type="TimeoutError", message="fabric run timed out after 600s")
     assert trials[0].metadata["error_type"] == "TimeoutError"
     assert trials[0].measurements.total_tokens == 6
     # What the agent did before the timeout is still readable from the trial.
@@ -742,11 +742,20 @@ async def test_fabric_runtime_captures_run_exception_as_failed_trial(
     assert trials[0].metadata["error"] == "client blew up"
 
 
-@pytest.mark.parametrize("error", [{"code": " ", "message": "boom"}, {"stage": "", "message": "boom"}])
-def test_a_failure_with_a_blank_type_is_still_reported(tmp_path: Path, error: dict[str, str]) -> None:
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        ({"code": " ", "message": "boom"}, TrialError(type="FabricError", message="boom")),
+        ({"stage": "", "message": "boom"}, TrialError(type="FabricError", message="boom")),
+        (RuntimeError(), TrialError(type="RuntimeError")),
+    ],
+)
+def test_a_failure_with_a_blank_type_or_no_text_is_still_reported(
+    tmp_path: Path, error: Exception | dict[str, str], expected: TrialError
+) -> None:
     trial = _common.build_failed_trial(_TASK, tmp_path, error, runtime_name="fabric", trial_id_suffix="fabric")
 
-    assert trial.error == TrialError(type="FabricError", message="boom")
+    assert trial.error == expected
 
 
 def test_a_long_failure_keeps_both_ends_of_its_message(tmp_path: Path) -> None:
@@ -770,7 +779,10 @@ def test_a_long_failure_keeps_both_ends_of_its_message(tmp_path: Path) -> None:
         pytest.param(["s3cret", "s3cret-prod"], "bad s3cret-prod", "bad <redacted>", id="one inside another"),
         pytest.param(["s3cret\n"], r"bad header b's3cret\n'", r"bad header b'<redacted>\n'", id="line break"),
         pytest.param(["a+b/c="], "401 for /v1?key=a%2Bb%2Fc%3D", "401 for /v1?key=<redacted>", id="in a URL"),
-        pytest.param(["a+b/c="], "401 for /v1?key=a%2Bb/c%3D", "401 for /v1?key=<redacted>", id="slash kept in a URL"),
+        pytest.param(["a+b/c="], "401 for /v1?key=a%2Bb/c%3D", "401 for /v1?key=<redacted>", id="partly encoded"),
+        pytest.param(["a+b/c="], "401 for /v1?key=a%2bb%2fc%3d", "401 for /v1?key=<redacted>", id="lowercase hex"),
+        pytest.param(["a+b cd"], "a%2Bb+cd or a+b%20cd", "<redacted> or <redacted>", id="space in a URL"),
+        pytest.param(['a\nb\\c"d'], r'bad "a\nb\\c\"d"', 'bad "<redacted>"', id="escaped"),
         pytest.param(["s3cret\udca0"], "bad s3cret\udca0", "bad <redacted>", id="not UTF-8"),
         pytest.param(["", "\n", "x"], "exit code 1", "exit code 1", id="blank or too short to be a secret"),
     ],

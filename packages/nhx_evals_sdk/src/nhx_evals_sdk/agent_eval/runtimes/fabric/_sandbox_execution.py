@@ -113,7 +113,7 @@ class SandboxExecution:
         run = _common.TaskRun(
             workspace_dir=evidence_dir / "workspace",
             relay_dir=evidence_dir / "relay",
-            secrets=tuple(self._env.values()),
+            secrets=(*self._env.values(), *_common.model_key_values(self._config)),
             metadata=self.metadata(),
         )
         try:
@@ -123,7 +123,15 @@ class SandboxExecution:
                 await sandbox.start()
                 await self._seed_workspace(sandbox, task)
                 exec_result = await sandbox.exec(self._fabric_command(), timeout_s=self._timeout_s)
-                await sandbox.download_dir(_OUT_DIR, evidence_dir)
+                try:
+                    await sandbox.download_dir(_OUT_DIR, evidence_dir)
+                except Exception as exc:
+                    if exec_result.error_type != "timeout":
+                        raise
+                    raise TimeoutError(
+                        f"fabric run timed out in the sandbox after {self._timeout_s}s, "
+                        f"and its files could not be copied out: {exc}"
+                    ) from exc
             if self._capture_trajectory:
                 # After download, because folding needs protobuf and the sandbox image is not
                 # guaranteed to have it.
@@ -136,14 +144,17 @@ class SandboxExecution:
                         task.id,
                         evidence_dir / "logs" / "otlp-receiver.log",
                     )
-            stderr = _read_text(evidence_dir / "logs" / "fabric-stderr.txt") or (exec_result.stderr or "")
+            harness_stderr = _read_text(evidence_dir / "logs" / "fabric-stderr.txt").strip()
+            stderr = harness_stderr or (exec_result.stderr or "")
             # A timed-out or non-zero driver run is untrustworthy even when a stale/partial
             # fabric_result.json is left behind (the shell ``>`` redirect truncates the file regardless).
             if exec_result.error_type or exec_result.return_code != 0:
-                detail = stderr.strip() or exec_result.error_type or f"exit code {exec_result.return_code}"
                 if exec_result.error_type == "timeout":
-                    # The type a timeout has on the host too. The harness's stderr rarely says that time ran out.
-                    raise TimeoutError(f"fabric run timed out in the sandbox after {self._timeout_s}s: {detail}")
+                    # The type a timeout has on the host too. The harness's stderr rarely says that time ran out, and
+                    # the provider's text would only repeat the limit and quote our command.
+                    printed = f": {harness_stderr}" if harness_stderr else ""
+                    raise TimeoutError(f"fabric run timed out in the sandbox after {self._timeout_s}s{printed}")
+                detail = stderr.strip() or exec_result.error_type or f"exit code {exec_result.return_code}"
                 raise RuntimeError(f"fabric run failed in the sandbox: {detail}")
             payload = _read_json(evidence_dir / "fabric_result.json")
             # The driver writes a normalized RunResult object (a failed harness run still produces one,
