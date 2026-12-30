@@ -82,7 +82,7 @@ def test_supported_example_parses_targets_real_fields_and_emits_its_objectives(
     metrics = _build_metrics(payload, payload["eval"])
     (judge_metric,) = [metric for metric in metrics if isinstance(metric, TunableRagEvaluatorMetric)]
     assert judge_metric.inference is not None
-    assert judge_metric.inference.max_tokens == 512
+    assert judge_metric.inference.max_tokens == 2048
     emitted = {spec.name for metric in metrics for spec in metric.output_spec()}
     objectives = {item["evaluator_name"] for item in payload["optimizer"]["eval_metrics"].values()}
     assert objectives == {"average_score"}
