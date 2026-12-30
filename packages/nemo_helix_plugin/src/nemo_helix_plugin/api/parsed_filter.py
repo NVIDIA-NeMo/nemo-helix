@@ -74,6 +74,19 @@ def _operation_references_any(operation: FilterOperation | None, fields: set[str
     return False
 
 
+def _contains_nul(value: Any) -> bool:
+    pending = [value]
+    while pending:
+        operand = pending.pop()
+        if isinstance(operand, str) and "\x00" in operand:
+            return True
+        if isinstance(operand, dict):
+            pending.extend(operand.values())
+        elif isinstance(operand, list):
+            pending.extend(operand)
+    return False
+
+
 def _validate_fields(
     operation: FilterOperation, valid_fields: set[str], namespaces: frozenset[str] = frozenset()
 ) -> None:
@@ -90,8 +103,7 @@ def _validate_fields(
     """
     if isinstance(operation, ComparisonOperation):
         f = operation.field
-        values = operation.value if isinstance(operation.value, list) else [operation.value]
-        if f == "name" and any(isinstance(value, str) and "\x00" in value for value in values):
+        if f == "name" and _contains_nul(operation.value):
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Invalid name filter value: NUL characters are not allowed.",
