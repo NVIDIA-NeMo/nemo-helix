@@ -565,7 +565,8 @@ adds `stage-environment` before `agent-evaluate` on a sandbox-enabled deployment
 
 A job's `metadata.json` has the commit of the Gym that ran in `target.config.gym_revision`. Be careful when
 you compare scores from different commits: a new Gym build can change how an environment grades an answer,
-or how failed tasks count toward an average. The field is left out when Gym wasn't installed from Git.
+or how failed tasks count toward an average. The field is left out when Helix can't tell which commit ran,
+for example because Gym wasn't installed from Git.
 
 ### Size the colocated Gym job
 
