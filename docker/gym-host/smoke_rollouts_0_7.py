@@ -68,12 +68,13 @@ def main():
         if "raw_body" in case:
             # The one reply that is not JSON fails its own rollout and leaves the others alone.
             assert result["_ng_failure_class"], result
-        elif isinstance(case["reply"], dict):
-            # Gym 0.7 checks nothing in a reply, so the host returns it as it came.
-            assert "reward" not in case["reply"] or result["reward"] == case["reply"]["reward"], (case, result)
+        elif not isinstance(case["reply"], dict):
+            assert result["_ng_failure_class"] == "environment_protocol_violation", (case, result)
+        elif case["reply"].get("_ng_no_persist") and case["reply"].get("_ng_failure_class") is None:
+            assert result["_ng_failure_class"] == "skipped" and "reward" not in result, (case, result)
         else:
-            assert result == case["reply"], (case, result)
-            continue
+            # Gym 0.7 checks nothing else in a reply, so the host returns it as it came.
+            assert "reward" not in case["reply"] or result["reward"] == case["reply"]["reward"], (case, result)
         assert result["_ng_task_index"] == index and result[host.GYM_0_7_RESULT_KEY] is True, result
 
 
