@@ -33,6 +33,7 @@ from sandboxed_gym.backends.base import (
 from sandboxed_gym.config import EpisodeBrokerConfig
 from sandboxed_gym.episodes import EpisodeRegistry
 from sandboxed_gym.errors import BrokerRequestError
+from sandboxed_gym.model_routes import ModelRoutes
 from sandboxed_gym.sanitize import (
     sanitize_create_request,
     sanitize_exec_request,
@@ -196,6 +197,7 @@ def build_broker_app(
     config: EpisodeBrokerConfig,
     token: str,
     observer: EpisodeObserver | None = None,
+    model_routes: ModelRoutes | None = None,
 ) -> FastAPI:
     """Build the broker's FastAPI application.
 
@@ -236,6 +238,14 @@ def build_broker_app(
             )
 
     auth = Depends(_authenticate)
+
+    if model_routes is not None:
+
+        @app.post("/model/authorize", dependencies=[auth])
+        async def authorize_model(body: dict[str, str]) -> Response:
+            if not app.state.closing and model_routes.allows(body.get("key", ""), body.get("source", "")):
+                return Response(status_code=204)
+            return Response(status_code=403)
 
     @app.exception_handler(BrokerRequestError)
     async def _on_broker_error(request: Request, exc: BrokerRequestError) -> JSONResponse:

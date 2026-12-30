@@ -4647,3 +4647,35 @@ def test_step_pods_carry_the_jobs_uid_but_are_not_found_by_it(
     job_body = kubernetes_job._batch_v1.create_namespaced_job.call_args.kwargs["body"]
     assert job_body.spec.template.metadata.labels[JOB_UID_LABEL] == "platform-job-test-uid"
     assert JOB_UID_LABEL not in common_labels_for_step(test_step_pending)
+
+
+def test_gym_host_ingress_is_limited_to_one_agent_peer(test_step_pending):
+    step = test_step_pending
+    step.step_spec.network = StepNetwork(gym_agent_to_host=True)
+    policy = build_step_network_policy(step)
+    assert policy is not None
+    assert policy.metadata.name == name_for_step(step)
+    assert policy.spec.policy_types == ["Ingress"] and policy.spec.egress is None
+    assert policy.spec.pod_selector.match_labels == {"nemo-rl-job-id": step.job_id, "nemo-rl-sandbox-role": "host"}
+    (rule,) = policy.spec.ingress
+    (peer,) = rule._from
+    assert peer.pod_selector.match_labels == {"nemo-rl-job-id": step.job_id, "nemo-rl-sandbox-role": "agent"}
+    assert peer.namespace_selector is None and peer.ip_block is None
+    (port,) = rule.ports
+    assert (port.protocol, port.port, port.end_port) == ("TCP", 21001, None)
+
+
+def test_gym_host_ingress_refuses_disabled_profile(kubernetes_job, cpu_execution_provider, test_step_pending):
+    kubernetes_job._execution_profile_config.step_network_policies_enabled = False
+    test_step_pending.step_spec.network = StepNetwork(gym_agent_to_host=True)
+    with pytest.raises(FailedToScheduleError, match="step_network_policies_enabled"):
+        kubernetes_job.schedule(cpu_execution_provider, test_step_pending)
+    kubernetes_job._batch_v1.create_namespaced_job.assert_not_called()
+
+
+def test_gym_host_ingress_cannot_extend_step_rules(test_step_pending):
+    step = _step_with_network(test_step_pending)
+    assert step.step_spec is not None and step.step_spec.network is not None
+    step.step_spec.network.gym_agent_to_host = True
+    with pytest.raises(FailedToScheduleError, match="ingress"):
+        build_step_network_policy(step)

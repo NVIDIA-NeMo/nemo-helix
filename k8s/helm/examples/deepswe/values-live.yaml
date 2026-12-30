@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+
+# Layer over a sandbox-capable deployment with namespace isolation in place.
+platformConfig:
+  jobs:
+    executor_defaults:
+      kubernetes_job:
+        step_network_policies_enabled: true

@@ -33,6 +33,10 @@ spec:
   variables:
     - name: sel
       expression: object.spec.podSelector.matchLabels
+    - name: gymHost
+      expression: "'nemo-rl-sandbox-role' in variables.sel"
+    - name: gymUid
+      expression: "string(object.metadata.labels['nhx.nvidia.com/job_uid'])"
     - name: jobId
       expression: string(variables.sel['nhx.nvidia.com/job_id'])
     {{- /*
@@ -55,19 +59,33 @@ spec:
     - expression: >-
         request.operation == 'CREATE' ||
         (oldObject.metadata.labels['nhx.nvidia.com/managed_by'] == 'jobs-controller' &&
-        oldObject.spec.podSelector.matchLabels['nhx.nvidia.com/managed_by'] == 'jobs-controller' &&
+        (('nhx.nvidia.com/job_uid' in oldObject.metadata.labels &&
+        oldObject.metadata.labels['nhx.nvidia.com/job_uid'] != '' &&
+        oldObject.spec.podSelector.matchLabels == {'nemo-rl-sandbox-role': 'host', 'nemo-rl-job-id': string(oldObject.metadata.labels['nhx.nvidia.com/job_uid'])}) ||
+        (oldObject.spec.podSelector.matchLabels['nhx.nvidia.com/managed_by'] == 'jobs-controller' &&
         oldObject.spec.podSelector.matchLabels['nhx.nvidia.com/job_id'] != '' &&
-        oldObject.spec.podSelector.matchLabels['nhx.nvidia.com/job_step_id'] != '')
+        oldObject.spec.podSelector.matchLabels['nhx.nvidia.com/job_step_id'] != '')))
       message: The jobs controller may only modify or delete NetworkPolicies it manages.
     - expression: >-
         request.operation == 'DELETE' ||
         (object.metadata.labels['nhx.nvidia.com/managed_by'] == 'jobs-controller' &&
         object.spec.policyTypes == ['Ingress'] && !has(object.spec.egress) &&
-        !has(object.spec.podSelector.matchExpressions) && variables.sel['nhx.nvidia.com/managed_by'] == 'jobs-controller' &&
-        variables.sel['nhx.nvidia.com/job_step_id'] != '' && variables.jobId != '')
-      message: The jobs controller may only write managed, ingress-only NetworkPolicies that select one job step.
+        !has(object.spec.podSelector.matchExpressions) &&
+        (variables.gymHost || (variables.sel['nhx.nvidia.com/managed_by'] == 'jobs-controller' &&
+        variables.sel['nhx.nvidia.com/job_step_id'] != '' && variables.jobId != '')))
+      message: The jobs controller may only write managed ingress policies for a step or a Gym host.
     - expression: >-
-        request.operation == 'DELETE' || !has(object.spec.ingress) ||
+        request.operation == 'DELETE' || !variables.gymHost ||
+        (variables.gymUid != '' && object.metadata.labels['nhx.nvidia.com/job_step_id'] != '' &&
+        variables.sel == {'nemo-rl-job-id': variables.gymUid, 'nemo-rl-sandbox-role': 'host'} &&
+        object.spec.ingress.size() == 1 && object.spec.ingress.all(rule,
+        rule.from.size() == 1 && rule.from.all(peer,
+        !has(peer.namespaceSelector) && !has(peer.ipBlock) && !has(peer.podSelector.matchExpressions) &&
+        peer.podSelector.matchLabels == {'nemo-rl-job-id': variables.gymUid, 'nemo-rl-sandbox-role': 'agent'}) &&
+        rule.ports.size() == 1 && rule.ports.all(p, p.protocol == 'TCP' && p.port == 21001 && !has(p.endPort))))
+      message: A Gym agent may reach only its own Gym host on TCP 21001.
+    - expression: >-
+        request.operation == 'DELETE' || variables.gymHost || !has(object.spec.ingress) ||
         object.spec.ingress.all(rule, rule.from.size() > 0 && rule.from.all(peer,
         !has(peer.ipBlock) && !has(peer.namespaceSelector) && !has(peer.podSelector.matchExpressions) &&
         (peer.podSelector.matchLabels == variables.sameJobPeer ||
@@ -77,7 +95,7 @@ spec:
     {{- $ports := dig "allowedIngressTcpPorts" (list 51234) $jobSteps }}
     {{- $ranges := dig "allowedIngressTcpPortRanges" (list (dict "low" 3000 "high" 4999)) $jobSteps }}
     - expression: >-
-        request.operation == 'DELETE' || !has(object.spec.ingress) ||
+        request.operation == 'DELETE' || variables.gymHost || !has(object.spec.ingress) ||
         object.spec.ingress.all(rule, has(rule.ports) ?
         rule.ports.all(p, (!has(p.protocol) || p.protocol == 'TCP') && (
         (!has(p.endPort) && p.port in {{ $ports | toJson }}) ||
