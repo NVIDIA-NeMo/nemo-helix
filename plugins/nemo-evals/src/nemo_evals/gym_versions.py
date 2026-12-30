@@ -89,8 +89,14 @@ def require_approved_gym(name: str | None, *, approved: str | None, running: str
     """
     if approved is None or running == approved:
         return
+    ask = "ask your operator to correct the image or `gym_revision` of this version in `evals.gym_versions`."
+    if running is None:
+        problem = "does not report a commit"
+        fix = f"If the job sets `PYTHONPATH`, remove any entry that has another copy of Gym. Otherwise, {ask}"
+    else:
+        problem = f"is commit {running}"
+        fix = f"To fix this, {ask}"
     raise GymVersionError(
-        f"`gym_version` {name!r} is approved at Gym commit {approved}, but the Gym in its image "
-        f"{f'is commit {running}' if running else 'does not report a commit, or `PYTHONPATH` supplies another Gym'}. No rollouts were run. Ask your "
-        "operator to correct the image or `gym_revision` of this version in `evals.gym_versions`."
+        f"`gym_version` {name!r} is approved at Gym commit {approved}, but the Gym in its image {problem}. "
+        f"No rollouts were run. {fix}"
     )

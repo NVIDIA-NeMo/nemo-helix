@@ -1244,7 +1244,7 @@ def test_a_job_container_refuses_a_gym_version_when_pythonpath_supplies_another_
     checkout = tmp_path / "Gym"
     (checkout / "nemo_gym").mkdir(parents=True)
 
-    with pytest.raises(GymVersionError, match="`PYTHONPATH` supplies another Gym"):
+    with pytest.raises(GymVersionError, match="If the job sets `PYTHONPATH`, remove"):
         AgentEvalJob._resolve_target(
             _colocated_gym_target(gym_version="0.7.1", env_vars={"PYTHONPATH": str(checkout)}), _job_context(tmp_path)
         )
