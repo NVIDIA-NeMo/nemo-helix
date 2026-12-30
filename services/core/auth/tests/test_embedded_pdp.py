@@ -362,6 +362,7 @@ class TestPolicyLoading:
 
         assert errors.empty(), errors.get()
         worker_policy = policies.get_nowait()
+        assert isinstance(main_policy, OPAPolicy)
         assert worker_policy is not main_policy
         assert worker_policy._owner_thread_id != main_policy._owner_thread_id
 
@@ -1418,7 +1419,8 @@ class TestWasmNativeBuiltins:
     def test_policy_wasm_requires_no_host_builtins(self):
         """The compiled policy must not depend on any host-provided builtin."""
         policy = get_policy()
-        required = policy._read_json(policy.exports["builtins"](policy.store))
+        assert isinstance(policy, OPAPolicy)
+        required = policy._read_json(policy._export_func("builtins")(policy.store))
         assert required == {}, (
             f"policy.wasm requires host builtins {list(required)} which the embedded "
             "engine stubs out — rewrite the policy using wasm-native builtins only "

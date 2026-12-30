@@ -20,6 +20,7 @@ from nhx.core.auth.api.v2.bundle import endpoints as bundle
 from nhx.core.auth.api.v2.discovery import endpoints as discovery
 from nhx.core.auth.api.v2.iam import endpoints as iam
 from nhx.core.auth.app.embedded_pdp.data import apply_embedded_policy_document
+from nhx.core.auth.app.embedded_pdp.engine import close_go_policy, get_policy
 from nhx.core.auth.app.embedded_pdp.policy_wasm import ensure_embedded_policy_wasm
 from nhx.core.auth.config import AuthServiceConfig
 from nhx.core.auth.oidc_broker import routes as oidc_broker
@@ -103,7 +104,11 @@ class AuthService(Service[AuthServiceConfig]):
         except InvalidTokenError as exc:
             logger.warning("Kubernetes workload issuer discovery failed at startup: %s", exc)
         if config.policy_decision_point_provider == "embedded":
-            ensure_embedded_policy_wasm(auto_build=config.embedded_pdp_auto_build_wasm)
+            if config.embedded_pdp_backend == "go-opa":
+                # Load the optional library and compile the packaged Rego before startup succeeds.
+                await asyncio.to_thread(get_policy)
+            else:
+                ensure_embedded_policy_wasm(auto_build=config.embedded_pdp_auto_build_wasm)
 
     async def _start_refresh_loop(self) -> asyncio.Task:
         """Start background task to periodically refresh policy data."""
@@ -181,6 +186,8 @@ class AuthService(Service[AuthServiceConfig]):
                     with contextlib.suppress(asyncio.CancelledError):
                         await self._refresh_task
             self._refresh_task = None
+            if config.embedded_pdp_backend == "go-opa":
+                await asyncio.to_thread(close_go_policy)
             logger.info("Policy data refresh loop stopped")
         # Account resolution may lazily create an entities engine on this loop.
         await dispose_async_engine()

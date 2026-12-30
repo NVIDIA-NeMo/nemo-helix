@@ -19,7 +19,7 @@ import yaml
 from nhx.common.config import Configuration
 from nhx.core.auth.app.embedded_pdp import PolicyEngineError, evaluate, set_policy_data
 from nhx.core.auth.app.embedded_pdp import engine as embedded_pdp_engine
-from nhx.core.auth.app.embedded_pdp.engine import get_policy
+from nhx.core.auth.app.embedded_pdp.engine import OPAPolicy, get_policy
 from nhx.core.auth.config import AuthServiceConfig
 
 # Defaults before PR #3012 raised them to 1500 / 256.
@@ -130,7 +130,9 @@ def test_unscoped_check_is_independent_of_table_size(static_authz_data, extra_ro
 def _fuel_consumed(request: dict[str, Any]) -> int:
     """Wasm fuel burned by one eval; deterministic, unlike wall-clock time."""
     evaluate("allow", request)
-    return ORIGINAL_FUEL_LIMIT_M * 1_000_000 - get_policy().store.get_fuel()
+    policy = get_policy()
+    assert isinstance(policy, OPAPolicy)
+    return ORIGINAL_FUEL_LIMIT_M * 1_000_000 - policy.store.get_fuel()
 
 
 # Scoped minus unscoped isolates the scope-family check (route matching scales with table size either way).

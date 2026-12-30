@@ -926,6 +926,13 @@ jobs:
           # back to the much slower CTracer.
           PYTEST_COVERAGE: ${{ matrix.python-version == '3.14' }}
           _TYPER_FORCE_DISABLE_TERMINAL: "1"
+      - name: Exercise the optional Go OPA backend
+        if: matrix.group == 'core-services'
+        run: |
+          uv --no-config pip install --python .venv/bin/python --no-deps --only-binary=:all: --require-hashes -r services/core/auth/requirements-go-opa.txt
+          uv run --no-sync python -c 'from opa_bindings import OpaEngine'
+          uv run --no-sync pytest -c pytest.ini --no-cov -q services/core/auth/tests/test_go_opa_backend.py services/core/auth/tests/test_policy_data_reload.py
+          uv run --no-sync pytest -c pytest.ini --no-cov -q services/core/auth/tests/test_delegated_permissions.py -k go-opa
       - name: Record test provenance
         # Flaky-test detection compares report.xml outcomes across attempts of the same
         # commit. Artifact names repeat across re-run attempts, and a pull request's API

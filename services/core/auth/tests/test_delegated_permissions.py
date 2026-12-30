@@ -20,6 +20,7 @@ from nhx.common.auth.client import AuthClient
 from nhx.common.auth.models import Principal
 from nhx.common.config import AuthConfig
 from nhx.core.auth.app.embedded_pdp import OPAPolicy
+from nhx.core.auth.app.embedded_pdp.go_opa import GoPolicyRuntime
 from nhx.core.auth.app.embedded_pdp.policy_wasm import ensure_embedded_policy_wasm
 from nhx.core.auth.app.scope_families import with_scope_families
 from nhx.core.entities.api.v2.entity_access import (
@@ -60,8 +61,13 @@ def policy_wasm(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.fixture
-def policy(policy_data: dict[str, Any], policy_wasm: Path) -> OPAPolicy:
-    policy = OPAPolicy(str(policy_wasm))
+def policy(policy_data: dict[str, Any], request: pytest.FixtureRequest) -> OPAPolicy | GoPolicyRuntime:
+    policy: OPAPolicy | GoPolicyRuntime
+    if getattr(request, "param", "wasmtime") == "go-opa":
+        pytest.importorskip("opa_bindings", reason="optional Go OPA backend")
+        policy = GoPolicyRuntime()
+    else:
+        policy = OPAPolicy(str(request.getfixturevalue("policy_wasm")))
     policy.set_data(policy_data)
     return policy
 
@@ -791,8 +797,9 @@ ENTITIES_GET = "/apis/entities/v2/workspaces/-/entities/example"
         "service-shaped-group-helix-admin",
     ],
 )
+@pytest.mark.parametrize("policy", ["wasmtime", "go-opa"], indirect=True)
 def test_direct_wildcard_reads_require_route_permission_in_system(
-    policy: OPAPolicy,
+    policy: OPAPolicy | GoPolicyRuntime,
     policy_data: dict[str, Any],
     principal: str,
     bindings: PrincipalBindings,
@@ -811,8 +818,9 @@ def test_direct_wildcard_reads_require_route_permission_in_system(
 
 @pytest.mark.parametrize("actor_allowed", [True, False])
 @pytest.mark.parametrize("subject", ["non-member", "platform-admin"])
+@pytest.mark.parametrize("policy", ["wasmtime", "go-opa"], indirect=True)
 def test_delegated_cross_workspace_reads_keep_actor_requirements(
-    policy: OPAPolicy, policy_data: dict[str, Any], actor_allowed: bool, subject: str
+    policy: OPAPolicy | GoPolicyRuntime, policy_data: dict[str, Any], actor_allowed: bool, subject: str
 ) -> None:
     declaration = policy_data["authz"]["endpoints"]["/apis/models/v2/workspaces/{workspace}/models"]["get"]
     declaration["delegated"] = {"actor_perms": ["entities.read"], "subject_perms": ["models.read"]}
