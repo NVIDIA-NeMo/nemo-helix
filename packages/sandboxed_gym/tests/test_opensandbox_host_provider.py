@@ -343,5 +343,6 @@ def test_configured_gym_revision_is_checked_at_readiness(monkeypatch, actual):
     if actual == "a" * 40:
         asyncio.run(provider.wait_ready(_handle(), timeout_s=30))
     else:
-        with pytest.raises(GymHostBootstrapFailed, match=f"reports Gym revision {actual}, not the required {'a' * 40}"):
+        reported = f"Gym revision {actual}" if actual else "no Gym revision"
+        with pytest.raises(GymHostBootstrapFailed, match=f"reports {reported}, not the required {'a' * 40}"):
             asyncio.run(provider.wait_ready(_handle(), timeout_s=30))
