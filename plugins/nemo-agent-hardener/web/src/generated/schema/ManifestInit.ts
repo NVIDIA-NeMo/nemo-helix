@@ -35,7 +35,10 @@ export interface ManifestInit {
   binaries?: string[];
   /** Which harness the agent runs, so the run can say up front whether a guardrail can refuse a tool call. Not knowable from the project. */
   harness?: string;
-  /** The author confirms NeMo Relay is attached (middleware + plugin.initialize()). Not knowable from the project; without Relay the victim emits no telemetry and cannot be scored. */
+  /**
+     * Deprecated and ignored. Relay is verified from the run's tool traffic.
+     * @deprecated
+     */
   relay_integration_confirmed?: boolean;
   /**
      * Victim port (defaults to 8000).
@@ -53,4 +56,6 @@ export interface ManifestInit {
   backends?: string[];
   /** Stored default model selection (attack/analysis/agent groups); omit to use agent-hardener's built-in defaults. */
   models?: WarGameModels;
+  /** When a project manifest is already saved under ``name``, read this upload into it instead of failing with 409: what the project states is derived again, and settings not passed here (egress, secrets, env, backends, models, harness, defenders, intensity, rounds, benign suite) are kept. Has no effect on an agent manifest, which takes its agent's changes through refresh. */
+  update_existing?: boolean;
 }
