@@ -133,7 +133,7 @@ export const useGenerateBenignSuite = (
 
   const status = job?.status;
   const terminal = Boolean(status && CJobTerminalStatuses.includes(status));
-  const failure = useJobFailure('Benign-suite generation', jobName, job, { announce: !adopted });
+  const failure = useJobFailure('Benign-suite generation', jobName, job, { adopted });
 
   // Declared after `terminal` so the event poll can stop with the job; the synth run emits nothing once
   // its job reaches a terminal status.
