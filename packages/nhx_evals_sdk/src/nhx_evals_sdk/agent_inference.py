@@ -57,12 +57,11 @@ from nhx_evals_sdk.values.evidence import (
     EVIDENCE_STREAM_EVENTS,
     EVIDENCE_TRACE,
     EVIDENCE_TRANSLATION_ERROR,
+    STREAM_ERROR_KEY,
     CandidateEvidence,
     EvidenceDescriptor,
 )
 
-#: Metadata key for the error in a streamed reply, or ``None`` when it had none.
-STREAM_ERROR_KEY = "stream_error"
 # Default timeout for agent requests (seconds).
 _DEFAULT_TIMEOUT = 120.0
 

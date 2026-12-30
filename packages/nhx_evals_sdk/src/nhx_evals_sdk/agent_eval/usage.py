@@ -23,8 +23,12 @@ from nhx_evals_sdk.agent_eval.trials import (
     RunnerInfo,
     TrialMeasurements,
 )
-from nhx_evals_sdk.agent_inference import STREAM_ERROR_KEY
-from nhx_evals_sdk.values.evidence import EVIDENCE_FORMAT_JSON, EVIDENCE_TRACE, EvidenceDescriptor
+from nhx_evals_sdk.values.evidence import (
+    EVIDENCE_FORMAT_JSON,
+    EVIDENCE_TRACE,
+    STREAM_ERROR_KEY,
+    EvidenceDescriptor,
+)
 from pydantic import BaseModel, Field, computed_field
 
 #: Evidence key under which a runner keeps the tokens of one trial by model, as :class:`UsageByModel`.

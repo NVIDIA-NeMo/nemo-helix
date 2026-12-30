@@ -287,6 +287,7 @@ Some tokens can't be counted, and the file can't show that they are missing:
 - When an agent is stopped in the middle of a model call, for example by a timeout, there may be no record of
   that call.
 - When Harbor retries a trial, it deletes the attempt that the retry replaces.
+- When a request to a model or a deployed agent fails and is sent again, only the attempt that worked is counted.
 
 The tokens of a judge model that one of your metrics calls aren't in the file. If the Gym environment calls
 a judge model itself, Gym may record those calls with the agent's, and they are then counted in the trial. A
