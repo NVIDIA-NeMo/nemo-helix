@@ -1285,17 +1285,22 @@ def test_stored_acp_job_keeps_the_registry_entry_from_its_name_on_retry(tmp_path
     assert target.agent_kwargs["registry_spec"] == "ignored"
 
 
-def test_stored_job_keeps_run_mcp_servers_on_retry(tmp_path: Path) -> None:
-    source = HarborBuiltinAgentSource.model_validate(
-        {"name": "codex", "mcp_servers": [{"name": "docs", "url": "https://mcp.example.com/sse"}]}
+@pytest.mark.parametrize("agent", [{"name": "codex"}, {"import_path": "pkg:Agent"}])
+def test_the_runs_mcp_servers_reach_harbor_and_replace_a_stored_jobs_kwarg(
+    tmp_path: Path, agent: dict[str, str]
+) -> None:
+    target = HarborRunnerTarget.model_validate(
+        {
+            "source": {**agent, "mcp_servers": [{"name": "docs", "url": "https://mcp.example.com/sse"}]},
+            "agent_kwargs": {"mcp_servers": []},
+        }
     )
-    target = HarborRunnerTarget(source=source, agent_kwargs={"mcp_servers": []})
     with pytest.raises(ValidationError, match=r"agent_kwargs\.mcp_servers.*source\.mcp_servers"):
         AgentEvalInputSpec(tasks=TasksetRef("default/suite"), target=target)
 
     runner, _, _ = AgentEvalJob._resolve_target(target, _job_context(tmp_path))
     assert isinstance(runner, HarborAgentTaskRunner) and runner._config is not None
-    assert runner._config.mcp_servers == source.mcp_servers
+    assert [server.name for server in runner._config.mcp_servers] == ["docs"]
     assert "mcp_servers" not in runner._config.agent_kwargs
     assert target.agent_kwargs == {"mcp_servers": []}
 

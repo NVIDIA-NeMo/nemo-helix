@@ -354,8 +354,9 @@ def test_a_built_in_agents_mcp_servers_and_skills_are_part_of_the_request_identi
 @pytest.mark.parametrize(
     ("source", "hashed_source"),
     [
-        # A built-in agent's new fields, left unset, stay out of the digest.
+        # A built-in or imported agent's new fields, left unset, stay out of the digest.
         (None, {"name": "oracle", "model": None}),
+        ({"import_path": "pkg:Agent"}, {"import_path": "pkg:Agent", "model_name": None}),
         # A registered agent's `files` and `fileset_id` were hashed before those fields existed for a built-in one.
         (
             {"agent": "default/my-agent"},

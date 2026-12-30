@@ -53,6 +53,7 @@ from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial
 from nhx_evals_sdk.values import Agent, Model, ModelRef, RunConfigOnline, RunConfigOnlineModel, SecretRef
 from nhx_evals_sdk.values.agents import AgentBase
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Discriminator,
@@ -362,10 +363,29 @@ def _require_mcp_servers_the_agent_can_take(agent: str, servers: Sequence[Harbor
             )
 
 
+def _uniquely_named(servers: list[HarborMcpServer]) -> list[HarborMcpServer]:
+    require_unique_mcp_server_names(servers)
+    return servers
+
+
+#: The MCP servers a run gives a built-in or imported agent. ``HarborMcpServer`` refuses one that holds a credential.
+HarborRunMcpServers: TypeAlias = Annotated[
+    list[HarborMcpServer],
+    AfterValidator(_uniquely_named),
+    Field(
+        description="MCP servers the agent gets in every trial of this run, on top of the ones a task declares; a "
+        "server named like a task's replaces it. Harbor gives these servers no environment variables or headers, so "
+        "they carry no secrets: an MCP server that needs one belongs to a registered agent. A task that restricts "
+        "network access must itself allow a server's host. The agent must support MCP servers."
+    ),
+]
+
+
 class HarborBuiltinAgentSource(BaseModel):
     """One of Harbor's built-in agents, selected by name."""
 
-    model_config = ConfigDict(extra="forbid")
+    # A rejected MCP server may hold a credential, so validation error text never echoes inputs.
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     name: str = Field(description="Built-in Harbor agent to run, e.g. `oracle`.")
     model: HarborAgentModel | None = Field(
@@ -373,16 +393,12 @@ class HarborBuiltinAgentSource(BaseModel):
         description='Optional model for the agent: `{"name": ...}` passes a model slug as-is, `{"ref": ...}` '
         "calls a model the Inference Gateway serves.",
     )
-    mcp_servers: list[HarborMcpServer] = Field(
+    mcp_servers: HarborRunMcpServers = Field(
         default_factory=list,
         # This field and the ones after it are left out when unset, so a run without them serializes as it
         # did before they existed: a task Job rebuilt from an older plan still validates on that plan's
         # dispatcher image.
         exclude_if=lambda servers: not servers,
-        description="MCP servers the agent gets in every trial of this run, on top of the ones a task declares; a "
-        "server named like a task's replaces it. Harbor gives these servers no environment variables or headers, so "
-        "they carry no secrets: an MCP server that needs one belongs to a registered agent. A task that restricts "
-        "network access must itself allow a server's host. The agent must support MCP servers.",
     )
     skills: list[HarborSkillRef] = Field(
         default_factory=list,
@@ -402,7 +418,6 @@ class HarborBuiltinAgentSource(BaseModel):
 
     @model_validator(mode="after")
     def _agent_takes_what_it_is_given(self) -> Self:
-        require_unique_mcp_server_names(self.mcp_servers)
         repeated = sorted(name for name, count in Counter(skill.name for skill in self.skills).items() if count > 1)
         if repeated:
             raise ValueError(f"skill names must be unique; repeated: {', '.join(repeated)}")
@@ -450,13 +465,17 @@ class HarborBuiltinAgentSource(BaseModel):
 class HarborImportedAgentSource(BaseModel):
     """A Harbor agent class the run environment can already import."""
 
-    model_config = ConfigDict(extra="forbid")
+    # A rejected MCP server may hold a credential, so validation error text never echoes inputs.
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     import_path: str = Field(
         description="Harbor agent import path, e.g. `harbor_wrapper:WrappedAgent`. The module must already be "
         "importable in the run environment.",
     )
     model_name: str | None = Field(default=None, description="Optional model slug passed to the agent.")
+    # Left out when empty, like a built-in agent's. Submit can't import the class to ask what it supports, so
+    # Harbor checks that when it runs the trial.
+    mcp_servers: HarborRunMcpServers = Field(default_factory=list, exclude_if=lambda servers: not servers)
 
 
 #: What Harbor runs in each task container.
@@ -487,7 +506,7 @@ class HarborRunnerTarget(_EvalTarget):
         default_factory=lambda: HarborBuiltinAgentSource(name="oracle"),
         description="The agent Harbor runs in each task container: a built-in agent by `name` (with an optional "
         "`model`, by name or as a gateway model ref, and optional `mcp_servers` and `skills` for this run), your own "
-        "by `import_path`, or a registered platform `agent` "
+        "by `import_path` (with an optional `model_name` and `mcp_servers`), or a registered platform `agent` "
         "(with an optional `environment`). A registered agent is resolved at submit into the SDK's installed Fabric "
         "agent with the agent's translated config in `agent_kwargs.fabric_config`, so it runs as registered — "
         "identity, skills, MCP servers, and telemetry included — and stays, qualified, as the run's provenance.",
@@ -615,8 +634,8 @@ class HarborRunnerTarget(_EvalTarget):
 
     @property
     def mcp_servers(self) -> list[HarborMcpServer]:
-        """The MCP servers the run gives a built-in agent."""
-        return self.source.mcp_servers if isinstance(self.source, HarborBuiltinAgentSource) else []
+        """The MCP servers the run gives a built-in or imported agent; a registered agent brings its own."""
+        return [] if isinstance(self.source, RegisteredAgentSource) else self.source.mcp_servers
 
     @property
     def agent_import_path(self) -> str | None:

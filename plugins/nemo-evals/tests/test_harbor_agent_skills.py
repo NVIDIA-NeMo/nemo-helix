@@ -141,10 +141,12 @@ def test_a_built_in_agent_takes_mcp_servers_and_skills_for_the_run() -> None:
     assert isinstance(target.source, HarborBuiltinAgentSource)
     # A skill keeps its Skill's name, whichever workspace the Skill is in.
     assert [skill.name for skill in target.source.skills] == ["review", "code-review"]
-    # An import-path agent has none to give.
+    # An imported agent takes the MCP servers, but no skills.
     assert HarborRunnerTarget.model_validate({"source": {"import_path": "x:Y"}}).mcp_servers == []
+    imported = HarborRunnerTarget.model_validate({"source": {"import_path": "x:Y", "mcp_servers": [_DOCS_SERVER]}})
+    assert [server.name for server in imported.mcp_servers] == ["docs"]
     with pytest.raises(ValidationError):
-        HarborRunnerTarget.model_validate({"source": {"import_path": "x:Y", "mcp_servers": [_DOCS_SERVER]}})
+        HarborRunnerTarget.model_validate({"source": {"import_path": "x:Y", "skills": [_REVIEW]}})
 
 
 @pytest.mark.parametrize(
