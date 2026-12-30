@@ -39,15 +39,15 @@ export const MarkdownDataViewTable: FC<MarkdownDataViewTableProps> = ({ children
         return;
       }
 
-      const rowElement = event.target.closest('tbody tr[data-row-id]');
-      const rowId = rowElement?.getAttribute('data-row-id');
-      if (!rowId) {
+      const rowElement = event.target.closest('tbody tr[data-index]');
+      const row = rows[Number(rowElement?.getAttribute('data-index') ?? NaN)];
+      if (!row) {
         return;
       }
 
-      toggleExpandedRow(rowId);
+      toggleExpandedRow(row.id);
     },
-    [tableOptions.expandableCells, toggleExpandedRow]
+    [rows, tableOptions.expandableCells, toggleExpandedRow]
   );
   const makeColumns = useMemo<DataView.MakeColumns<MarkdownTableRow>>(
     () => (columnHelper) =>

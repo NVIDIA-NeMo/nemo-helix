@@ -259,7 +259,6 @@ describe('MessageContent', () => {
     const dataRow = within(table).getAllByRole('row')[1];
     const expandableCell = within(table).getByRole('button', { name: longCellText });
 
-    expect(dataRow).toHaveAttribute('data-row-id', 'row-0');
     expect(expandableCell).toHaveClass('overflow-hidden');
     expect(expandableCell).toHaveAttribute('aria-expanded', 'false');
     const collapsedCellContent = within(expandableCell).getByText(longCellText);
@@ -275,5 +274,33 @@ describe('MessageContent', () => {
       expect(expandedCellContent).not.toHaveAttribute('data-collapsed');
       expect(expandedCellContent).not.toHaveClass('line-clamp-2');
     });
+  });
+
+  it('expands the clicked markdown table row after the table is filtered', async () => {
+    const user = userEvent.setup();
+    render(
+      <MessageContent
+        content={['| ID | Summary |', '| --- | --- |', '| 1 | First |', '| 2 | Second |'].join(
+          '\n'
+        )}
+      />
+    );
+    const table = screen.getByRole('table');
+
+    await user.type(screen.getByPlaceholderText('Search table'), 'Second');
+    await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(2));
+    await user.click(within(table).getAllByRole('row')[1]);
+
+    await waitFor(() =>
+      expect(within(table).getByRole('button', { name: 'Second' })).toHaveAttribute(
+        'aria-expanded',
+        'true'
+      )
+    );
+    await user.clear(screen.getByPlaceholderText('Search table'));
+    expect(await within(table).findByRole('button', { name: 'First' })).toHaveAttribute(
+      'aria-expanded',
+      'false'
+    );
   });
 });

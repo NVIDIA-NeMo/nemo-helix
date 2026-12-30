@@ -17,6 +17,7 @@ import {
   ROW_SELECTION_COLUMN_SIZE,
   StudioDataView,
 } from '@nemo/common/src/components/StudioDataView';
+import { customFilter } from '@nemo/common/src/components/StudioDataView/utils/customFilter';
 import { dateTimeFilter } from '@nemo/common/src/components/StudioDataView/utils/dateTimeFilter';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import { getSortParam } from '@nemo/common/src/utils/query';
@@ -330,8 +331,7 @@ export const CustomModelsDataView: FC<CustomModelsDataViewProps> = ({
           header: 'Type',
           enableSorting: false,
           meta: {
-            filter: {
-              type: 'custom',
+            filter: customFilter({
               label: 'Finetuning Type',
               options: FINETUNING_TYPE_FILTER_OPTIONS,
               renderFilter: ({ setValue, value }) => (
@@ -340,7 +340,7 @@ export const CustomModelsDataView: FC<CustomModelsDataViewProps> = ({
                   onValueChange={(v) => setValue(toFinetuningTypeFilterState(v))}
                 />
               ),
-            },
+            }),
           },
           cell: ({ row }) =>
             row.original.finetuning_type ? (

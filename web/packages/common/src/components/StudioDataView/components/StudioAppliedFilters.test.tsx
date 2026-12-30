@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { StudioAppliedFilters } from '@nemo/common/src/components/StudioDataView/components/StudioAppliedFilters';
+import { customFilter } from '@nemo/common/src/components/StudioDataView/utils/customFilter';
 import { dateTimeFilter } from '@nemo/common/src/components/StudioDataView/utils/dateTimeFilter';
 import { numberRangeFilter } from '@nemo/common/src/components/StudioDataView/utils/numberRangeFilter';
 import { render, screen, fireEvent } from '@testing-library/react';
@@ -130,14 +131,14 @@ describe('StudioAppliedFilters', () => {
       filterValue: { lora: true, full: true },
       header: 'Kind',
       meta: {
-        filter: {
-          type: 'custom',
+        filter: customFilter({
+          label: 'Kind',
           options: [
             { value: 'lora', label: 'LoRA' },
             { value: 'full', label: 'Full' },
           ],
           renderFilter: () => <div />,
-        },
+        }),
       },
     });
     mockColumns.set('kind', column);
