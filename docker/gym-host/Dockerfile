@@ -295,11 +295,12 @@ RUN --network=none --mount=type=bind,source=docker/gym-host,target=/smoke \
 RUN --network=none --mount=type=bind,source=docker/gym-host,target=/smoke \
     --mount=type=bind,source=e2e/data/gym_greeting_env,target=/job/environment \
     timeout 120 python /smoke/smoke_custom_server.py greeting_verifier
-# Only the public package index and loopback model may bypass the closed proxy.
+# Only the public package index and local servers may bypass the closed proxy. Gym 0.7 reaches its
+# own head server at 0.0.0.0.
 RUN --mount=type=bind,source=docker/gym-host,target=/smoke \
     --mount=type=bind,source=plugins/nemo-evals/examples/finance_gym/environment,target=/job/environment \
     GIT_ALLOW_PROTOCOL=file HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 \
-    NO_PROXY=pypi.org,files.pythonhosted.org,127.0.0.1 \
+    NO_PROXY=pypi.org,files.pythonhosted.org,127.0.0.1,0.0.0.0 \
     timeout 600 python /smoke/smoke_custom_server.py finance_qa
 
 FROM runtime
