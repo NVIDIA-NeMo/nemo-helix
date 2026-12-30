@@ -17,7 +17,11 @@ from typing import Any
 
 from nemo_automodel._transformers.registry import ModelRegistry
 from nhx.automodel.app.constants import PAUSE_SENTINEL_FILE_NAME, PAUSE_SIGNAL
-from nhx.automodel.tasks.training.backends.checkpoints import auto_torch_dtype, embedding_pooling
+from nhx.automodel.tasks.training.backends.checkpoints import (
+    auto_torch_dtype,
+    embedding_pooling,
+    logit_post_processing,
+)
 from nhx.automodel.tasks.training.backends.registry import (
     causal_reranker_class,
     causal_reranker_collator,
@@ -584,7 +588,8 @@ def _build_loss_fn(cfg: dict[str, Any], customizer_config: TrainingStepConfig, *
     ``FusedLinearCrossEntropy`` consumes the final hidden states and the LM-head weight, so the
     ``[tokens, vocab]`` logits are never materialized. The recipe requests the hidden states on every
     forward and gathers the head itself; nothing else in the config changes. Automodel falls back to
-    ``MaskedCrossEntropy`` on its own for a model that cannot return hidden states.
+    ``MaskedCrossEntropy`` on its own for a model that cannot return hidden states. The checkpoint's
+    ``final_logit_softcapping`` is passed on as ``logit_softcapping``, as the loss would otherwise skip it.
     """
     if not customizer_config.training.fused_linear_cross_entropy:
         cfg["loss_fn"] = {"_target_": _MASKED_CE_TARGET}
@@ -600,7 +605,18 @@ def _build_loss_fn(cfg: dict[str, Any], customizer_config: TrainingStepConfig, *
             "Set training.precision to 'bf16' or turn fused_linear_cross_entropy off."
         )
 
-    cfg["loss_fn"] = {"_target_": _FUSED_LINEAR_CE_TARGET}
+    # The fused loss projects the final hidden states with the raw head weight, so it skips whatever the model
+    # applies to the logits afterwards. A softcap is forwarded to the kernel; a rescaling cannot be, so reject it.
+    softcap, rescaling = logit_post_processing(customizer_config.model.path)
+    if rescaling:
+        raise ValueError(
+            f"fused_linear_cross_entropy cannot reproduce the logit rescaling this model's config sets "
+            f"({', '.join(rescaling)}). Turn fused_linear_cross_entropy off."
+        )
+    loss_fn: dict[str, Any] = {"_target_": _FUSED_LINEAR_CE_TARGET}
+    if softcap:
+        loss_fn["logit_softcapping"] = softcap
+    cfg["loss_fn"] = loss_fn
     if not is_vlm:
         # Matches the Automodel LLM docs and examples. VLMs are left alone: the recipe requests the hidden
         # states itself, and `text_config` does not exist on every VLM config.

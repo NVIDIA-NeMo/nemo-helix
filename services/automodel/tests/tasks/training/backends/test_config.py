@@ -1724,3 +1724,61 @@ def test_the_fused_loss_follows_the_checkpoint_dtype_when_precision_is_unset(
     else:
         with pytest.raises(ValueError, match="loads as float32"):
             _compile_causal_lm(config, tmp_path)
+
+
+def _fused_config_for_checkpoint(tmp_path: Path, checkpoint_config: dict[str, object]) -> TrainingStepConfig:
+    model_dir = tmp_path / "model"
+    model_dir.mkdir(exist_ok=True)
+    (model_dir / "config.json").write_text(json.dumps(checkpoint_config), encoding="utf-8")
+    config = _lora_step_config(fused_linear_cross_entropy=True)
+    config.model.path = str(model_dir)
+    config.model.precision = Precision.BF16
+    return config
+
+
+@pytest.mark.parametrize(
+    "checkpoint_config",
+    [
+        {"final_logit_softcapping": 30.0},
+        {"text_config": {"final_logit_softcapping": 30.0}},
+        {"final_logit_softcapping": 50.0, "text_config": {"final_logit_softcapping": 30.0}},
+    ],
+    ids=["top-level", "text_config", "text_config-wins"],
+)
+def test_the_fused_loss_forwards_the_checkpoint_logit_softcap(
+    tmp_path: Path, checkpoint_config: dict[str, object]
+) -> None:
+    """The fused loss skips the model's softcap, which Gemma-style heads apply after the projection."""
+    compiled = _compile_causal_lm(_fused_config_for_checkpoint(tmp_path, checkpoint_config), tmp_path)
+
+    assert compiled["loss_fn"] == {"_target_": _FUSED_LINEAR_CE, "logit_softcapping": 30.0}
+
+
+@pytest.mark.parametrize("checkpoint_config", [{}, {"final_logit_softcapping": None}, {"final_logit_softcapping": 0}])
+def test_the_fused_loss_sets_no_softcap_when_the_checkpoint_has_none(
+    tmp_path: Path, checkpoint_config: dict[str, object]
+) -> None:
+    compiled = _compile_causal_lm(_fused_config_for_checkpoint(tmp_path, checkpoint_config), tmp_path)
+
+    assert compiled["loss_fn"] == {"_target_": _FUSED_LINEAR_CE}
+
+
+@pytest.mark.parametrize(
+    ("checkpoint_config", "key"),
+    [
+        ({"logits_scaling": 8.0}, "logits_scaling"),
+        ({"logit_scale": 0.0625}, "logit_scale"),
+        ({"text_config": {"output_multiplier": 2.0}}, "output_multiplier"),
+    ],
+)
+def test_the_fused_loss_rejects_a_checkpoint_that_rescales_the_logits(
+    tmp_path: Path, checkpoint_config: dict[str, object], key: str
+) -> None:
+    with pytest.raises(ValueError, match=f"logit rescaling.*{key}"):
+        _compile_causal_lm(_fused_config_for_checkpoint(tmp_path, checkpoint_config), tmp_path)
+
+
+def test_the_fused_loss_accepts_a_neutral_logit_rescaling(tmp_path: Path) -> None:
+    config = _fused_config_for_checkpoint(tmp_path, {"logits_scaling": 1.0, "logit_scale": 1})
+
+    assert _compile_causal_lm(config, tmp_path)["loss_fn"] == {"_target_": _FUSED_LINEAR_CE}

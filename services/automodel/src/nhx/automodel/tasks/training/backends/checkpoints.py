@@ -125,6 +125,11 @@ def auto_torch_dtype(model_path: str | Path) -> str:
     return "float32"
 
 
+# config.json keys of causal LMs that rescale the logits after the LM head (Granite ``logits_scaling``,
+# Cohere ``logit_scale``). A loss that takes hidden states and the raw head weight skips that step.
+_LOGIT_RESCALING_KEYS = ("logits_scaling", "logit_scale", "output_multiplier")
+
+
 # Poolings the ONNX export and the Sentence Transformers files can express. Automodel also
 # accepts others (weighted_avg, colbert, multi_vector) from a base config.json.
 _DECLARABLE_POOLINGS = ("avg", "cls", "last")
@@ -132,6 +137,17 @@ _DECLARABLE_POOLINGS = ("avg", "cls", "last")
 
 def _read_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+
+
+def logit_post_processing(model_path: str | Path) -> tuple[float | None, tuple[str, ...]]:
+    """The ``final_logit_softcapping`` cap and the logit-rescaling keys a checkpoint's ``config.json`` sets.
+
+    A multimodal config keeps them under ``text_config``. Neutral rescaling values (1) are not reported.
+    """
+    config = _read_json(Path(model_path) / "config.json") or {}
+    text = config.get("text_config") or config
+    rescaling = tuple(key for key in _LOGIT_RESCALING_KEYS if text.get(key) not in (None, 1, 1.0))
+    return text.get("final_logit_softcapping") or None, rescaling
 
 
 def _automodel_bi_encoder_pooling(model_path: str, pooling: str | None, normalize: bool | None) -> tuple[str, bool]:
