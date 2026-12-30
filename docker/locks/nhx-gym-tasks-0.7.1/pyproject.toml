@@ -1,0 +1,45 @@
+# SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+[project]
+name = "nhx-gym-tasks"
+version = "0.0.0"
+requires-python = ">=3.13.14,<3.14"
+dependencies = [
+    # Only these agents require Ray: anyterminal_agent, harbor_agent, harbor_agent_general,
+    # mini_swe_agent, mini_swe_agent_2, osworld_agent and swe_agents.
+    # Some resource and model servers also use Ray.
+    "nemo-gym[ray]",
+    "tiktoken==0.13.0",
+]
+
+[tool.uv.sources]
+# The v0.7.1 release.
+nemo-gym = { git = "https://github.com/NVIDIA-NeMo/Gym.git", rev = "52f85817b769b111746753356914f1ed1f15c263" }
+
+[tool.uv]
+constraint-dependencies = [
+    "cryptography>=50.0.0",
+    "certifi>=2026.10.19",
+    "pip>=26.2.2",
+    "mlflow>=3.17.2",
+    "mlflow-skinny>=3.17.2,<3.18.0",
+    "sqlparse>=0.6.0,<0.7",
+    # Gym 0.7 needs Hydra 1.3.
+    "hydra-core>=1.3.7,<1.4", # GHSA-rqx7-p7vv-w7hr, GHSA-c3wx-c55w-pxjq, GHSA-mwj6-rfh8-7qf4
+    "wandb>=0.31.2",
+    "virtualenv>=21.14.13", # GHSA-cx6f-vjhg-g3cc and GHSA-4f8h-vr72-p32c
+    "nltk>=3.10.4",                 # GHSA-8mgp-746c-j5xp and CVE-2026-7{1513,8680,8681,8682,9657,9674,9675} + CVE-2026-8{1722,1726,1727}
+    "gitpython>=3.2.1",             # BDSA-2026-{30097,30098,31388}
+    "graphql-core>=3.2.12",
+    "msgpack>=1.2.3",
+    "pyasn1>=0.6.5",
+    "filelock>=4.2.1",
+    "mcp>=1.30.0",
+    "pillow>=13.0.0",
+]
+required-version = ">=0.13.4"
+environments = [
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "sys_platform == 'linux' and platform_machine == 'aarch64'",
+]

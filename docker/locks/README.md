@@ -61,6 +61,10 @@ The Gym task and sandbox-host images use separate lock projects:
 - `docker/gym-host/Dockerfile` uses `nhx-gym-host` for the Gym runtime that
   Evaluator provisions through OpenSandbox.
 
+`nhx-gym-tasks-0.7.1` and `nhx-gym-host-0.7.1` are the same projects with Gym 0.7.1. The Dockerfiles
+take the folder to use as the `GYM_LOCK` build argument, and the `nhx-gym-tasks-0-7-1-docker` and
+`nhx-gym-host-0-7-1-docker` bake targets set it. Raise a security floor in both versions of a lock.
+
 The locks are separate from the workspace because Gym and Ray are image-specific
 dependencies that are intentionally excluded from the shared CPU task
 environment.
@@ -71,9 +75,11 @@ Python 3.13.15 or newer:
 ```bash
 uv lock --project docker/locks/nhx-gym-tasks --python 3.13.15
 uv lock --project docker/locks/nhx-gym-host --python 3.13.15
+uv lock --project docker/locks/nhx-gym-tasks-0.7.1 --python 3.13.15
+uv lock --project docker/locks/nhx-gym-host-0.7.1 --python 3.13.15
 ```
 
-Verify both image architectures:
+Verify both image architectures, and do the same for the `-0.7.1` projects if you changed them:
 
 :::::{tab-set}
 
@@ -108,6 +114,7 @@ relocks dynamically:
    ```bash
    docker buildx bake nhx-gym-tasks-smoke-test
    docker buildx bake nhx-gym-host-smoke-test
+   docker buildx bake docker-gym-0-7-1-ci
    ```
 
 6. Run the Evaluator agent-evaluation compiler tests, which verify that Gym

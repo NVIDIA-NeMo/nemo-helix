@@ -9,8 +9,10 @@ ARG NHX_PYTHON_IMAGE=python:3.13.18-slim-trixie
 
 FROM ${NHX_PYTHON_BASE} AS builder
 
+# The folder in docker/locks that pins the Gym to install.
+ARG GYM_LOCK=nhx-gym-host
 # Copy the host's standalone dependency manifest and lockfile.
-COPY docker/locks/nhx-gym-host /app/docker/locks/nhx-gym-host
+COPY docker/locks/${GYM_LOCK} /app/docker/locks/nhx-gym-host
 
 # Gym installs the parent's exact PEP 610 Git reference in external server venvs.
 # Give it a local origin that also works with a fresh, unprivileged uv cache.
@@ -182,7 +184,10 @@ if not gym_host_runtime.image_gym_revision():
 # A successful import check certifies this image venv for wheels-v1 component reuse.
 from pathlib import Path
 import sys
-from nemo_gym.utils.venv_setup import SETUP_COMPLETE_MARKER
+try:
+    from nemo_gym.utils.venv_setup import SETUP_COMPLETE_MARKER
+except ModuleNotFoundError:  # Gym 0.7
+    from nemo_gym.cli._venv_setup import SETUP_COMPLETE_MARKER
 (Path(sys.prefix) / SETUP_COMPLETE_MARKER).touch()
 PY
 RUN --network=none set -eu; \
@@ -197,9 +202,15 @@ RUN --network=none set -eu; \
     done
 
 # The packaged resource server uses the host installation. Codex reconnects
-# in its own venv, where Gym inherits the provider wheel during prefetch.
+# in its own venv, where Gym inherits the provider wheel during prefetch. Gym 0.7
+# doesn't pass the wheel on, and its Codex agent doesn't use sandboxes.
 RUN --network=none set -eu; \
-    for py in /opt/gym-host-venv/bin/python "${NEMO_GYM_VENV_DIR}/responses_api_agents/codex_agent/.venv/bin/python"; do \
+    set -- /opt/gym-host-venv/bin/python; \
+    gym_0_7="$(python -I -c 'from pathlib import Path; import nemo_gym; from sandboxed_gym.runtime.gym_host_runtime import _is_gym_0_7; print(_is_gym_0_7(str(Path(nemo_gym.__file__).parent)))')"; \
+    if [ "${gym_0_7}" != True ]; then \
+        set -- "$@" "${NEMO_GYM_VENV_DIR}/responses_api_agents/codex_agent/.venv/bin/python"; \
+    fi; \
+    for py in "$@"; do \
         "${py}" -I -c 'from nemo_gym.sandbox.providers.registry import get_provider_class; get_provider_class("helix_broker")'; \
     done
 
@@ -265,6 +276,7 @@ RUN podman --version && docker --version && docker compose version && docker-com
     && python -c 'from sandboxed_gym.runtime import container_engine; print(container_engine.ENGINE_ENV)'
 
 FROM runtime AS smoke-test
+ARG GYM_SMOKE_ROLLOUTS=smoke_rollouts.py
 RUN gym --help >/dev/null \
     && test -z "$(find /opt/gym-host-venv /opt/gym_venvs /home/ubuntu/.cache/uv \
         -path '*/mlflow-*.dist-info/METADATA' -print -quit)" \
@@ -279,7 +291,7 @@ ENV HOME=/tmp
 WORKDIR /tmp
 RUN --network=none --mount=type=bind,source=docker/gym-host,target=/smoke \
     --mount=type=bind,source=packages/sandboxed_gym/tests/fixtures,target=/fixtures \
-    GYM_FIXTURES=/fixtures timeout 120 python /smoke/smoke_rollouts.py
+    GYM_FIXTURES=/fixtures timeout 120 python "/smoke/${GYM_SMOKE_ROLLOUTS}"
 RUN --network=none --mount=type=bind,source=docker/gym-host,target=/smoke \
     --mount=type=bind,source=e2e/data/gym_greeting_env,target=/job/environment \
     timeout 120 python /smoke/smoke_custom_server.py greeting_verifier

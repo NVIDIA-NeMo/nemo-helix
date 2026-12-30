@@ -15,7 +15,9 @@ FROM ${NHX_CPU_TASKS_BASE} AS cpu-tasks
 
 FROM ${NHX_PYTHON_BASE} AS gym-builder
 
-COPY docker/locks/nhx-gym-tasks /opt/nhx-gym-tasks-lock
+# The folder in docker/locks that pins the Gym to install.
+ARG GYM_LOCK=nhx-gym-tasks
+COPY docker/locks/${GYM_LOCK} /opt/nhx-gym-tasks-lock
 
 RUN --mount=type=cache,target=/root/.cache/uv \
     UV_CACHE_DIR=/root/.cache/uv UV_LINK_MODE=copy uv venv --python /usr/local/bin/python3.13 /opt/gym-venv \

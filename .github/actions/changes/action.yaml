@@ -115,6 +115,9 @@ outputs:
   cpu-gym-host:
     description: "'true' if Gym host build inputs changed"
     value: ${{ steps.filter.outputs.cpu-shared == 'true' || steps.filter.outputs.helm == 'true' || steps.filter.outputs.k8s-smoke == 'true' || steps.filter.outputs.gym-host-docker == 'true' }}
+  gym-0-7-1:
+    description: "'true' if anything in the Gym 0.7.1 images' own build changed"
+    value: ${{ steps.filter.outputs.gym-0-7-1-docker == 'true' }}
   auth-idp:
     description: "'true' if auth-idp tests or their containerized E2E harness inputs changed"
     value: ${{ steps.filter.outputs.auth-idp == 'true' }}
@@ -350,6 +353,18 @@ runs:
           gym-host-docker:
             - 'docker/gym-host/**'
             - 'docker/locks/nhx-gym-host/**'
+            - 'packages/nhx_build_tools/**'
+            - 'packages/sandboxed_gym/**'
+          gym-0-7-1-docker:
+            - '.dockerignore'
+            - '.github/workflows/build-cpu-smoke-images.yaml'
+            - 'docker-bake.hcl'
+            - 'docker/base/Dockerfile.nhx-python-base'
+            - 'docker/scripts/**'
+            - 'docker/Dockerfile.nhx-gym-tasks'
+            - 'docker/gym-host/**'
+            - 'docker/locks/nhx-gym-tasks-0.7.1/**'
+            - 'docker/locks/nhx-gym-host-0.7.1/**'
             - 'packages/nhx_build_tools/**'
             - 'packages/sandboxed_gym/**'
           helm:

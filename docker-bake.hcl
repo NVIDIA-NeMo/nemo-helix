@@ -446,6 +446,19 @@ group "docker-gym-host-ci" {
   ]
 }
 
+# Images with Gym 0.7.1, for deployments that offer it in `evals.gym_versions`.
+group "docker-gym-0-7-1" {
+  targets = ["nhx-gym-tasks-0-7-1-docker", "nhx-gym-host-0-7-1-docker"]
+}
+
+group "docker-gym-0-7-1-ci" {
+  targets = [
+    "docker-gym-0-7-1",
+    "nhx-gym-tasks-0-7-1-smoke-test",
+    "nhx-gym-host-0-7-1-smoke-test",
+  ]
+}
+
 group "docker-gpu" {
   targets = [
     "nhx-safe-synthesizer-tasks-docker",
@@ -1028,6 +1041,40 @@ target "nhx-gym-host-smoke-test" {
   cache-from = maybe_registry_cache_from("nhx-gym-host")
   output     = ["type=cacheonly"]
   platforms  = get_platforms()
+}
+
+# The same images with Gym 0.7.1.
+target "nhx-gym-tasks-0-7-1-docker" {
+  inherits = ["nhx-gym-tasks-docker"]
+  args = {
+    GYM_LOCK = "nhx-gym-tasks-0.7.1"
+  }
+  cache-to = []
+  tags     = [for tag in sha_and_maybe_latest_tags("nhx-gym-tasks") : "${tag}-gym-0.7.1" if tag != ""]
+}
+
+target "nhx-gym-tasks-0-7-1-smoke-test" {
+  inherits = ["nhx-gym-tasks-smoke-test"]
+  args = {
+    GYM_LOCK = "nhx-gym-tasks-0.7.1"
+  }
+}
+
+target "nhx-gym-host-0-7-1-docker" {
+  inherits = ["nhx-gym-host-docker"]
+  args = {
+    GYM_LOCK = "nhx-gym-host-0.7.1"
+  }
+  cache-to = []
+  tags     = [for tag in sha_and_maybe_latest_tags("nhx-gym-host") : "${tag}-gym-0.7.1" if tag != ""]
+}
+
+target "nhx-gym-host-0-7-1-smoke-test" {
+  inherits = ["nhx-gym-host-smoke-test"]
+  args = {
+    GYM_LOCK = "nhx-gym-host-0.7.1"
+    GYM_SMOKE_ROLLOUTS = "smoke_rollouts_0_7.py"
+  }
 }
 
 # Sandboxed Gym host with rootless Podman behind the Docker CLI, for environments whose resource

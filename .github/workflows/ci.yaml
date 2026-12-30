@@ -80,6 +80,7 @@ jobs:
       cpu-tasks: ${{ steps.changes.outputs.cpu-tasks }}
       cpu-build-tools: ${{ steps.changes.outputs.cpu-build-tools }}
       cpu-gym-host: ${{ steps.changes.outputs.cpu-gym-host }}
+      gym-0-7-1: ${{ steps.changes.outputs.gym-0-7-1 }}
       guardrails-benchmark: ${{ steps.changes.outputs.guardrails-benchmark }}
       deployments-openshell: ${{ steps.changes.outputs.deployments-openshell }}
       go: ${{ steps.changes.outputs.go }}
@@ -318,7 +319,7 @@ jobs:
         shell: bash
         run: |
           make docker-print TARGET='docker-cpu docker-cpu-ci'
-          make docker-print TARGET='docker-api-ci docker-tasks-ci docker-build-tools-ci docker-gym-host-ci'
+          make docker-print TARGET='docker-api-ci docker-tasks-ci docker-build-tools-ci docker-gym-host-ci docker-gym-0-7-1-ci'
           make docker-print TARGET=docker-gpu
           make docker-print TARGET=docker-garak
           make docker-print TARGET=docker-python-base
@@ -388,6 +389,20 @@ jobs:
       source_sha: ${{ github.event.pull_request.head.sha || github.sha }}
       image_tag: ${{ github.event_name == 'workflow_dispatch' && inputs.image_tag || '' }}
       write_cache: true
+      publish: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+    secrets: *cpu-image-secrets
+
+  build-gym-0-7-1-images:
+    name: Build Gym 0.7.1 images
+    needs: [changes]
+    if: >-
+      !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.outputs.gym-0-7-1 == 'true')
+    permissions: *cpu-image-permissions
+    uses: ./.github/workflows/build-cpu-smoke-images.yaml
+    with:
+      family: gym-0-7-1
+      source_sha: ${{ github.event.pull_request.head.sha || github.sha }}
+      image_tag: ${{ github.event_name == 'workflow_dispatch' && inputs.image_tag || '' }}
       publish: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
     secrets: *cpu-image-secrets
 
@@ -1707,6 +1722,7 @@ jobs:
       - build-task-images
       - build-tooling-images
       - build-gym-host-image
+      - build-gym-0-7-1-images
       - build-garak-test-image
       - build-safe-synthesizer-test-image
     # E2E runs in its own workflow; this notification covers only CI image builds
@@ -2416,6 +2432,7 @@ jobs:
       - build-task-images
       - build-tooling-images
       - build-gym-host-image
+      - build-gym-0-7-1-images
       - helm-lint
       - helm-chart-verifier
       - lint
@@ -2480,14 +2497,17 @@ jobs:
           TASKS_REQUIRED: ${{ (github.event_name == 'workflow_dispatch' || needs.changes.outputs.cpu-tasks == 'true' || needs.changes.outputs.auth-idp == 'true') }}
           TOOLS_REQUIRED: ${{ (github.event_name == 'workflow_dispatch' || needs.changes.outputs.cpu-build-tools == 'true' || needs.changes.outputs.builder-e2e == 'true') }}
           GYM_HOST_REQUIRED: ${{ (github.event_name == 'workflow_dispatch' || needs.changes.outputs.cpu-gym-host == 'true') && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.publish)) }}
+          GYM_0_7_1_REQUIRED: ${{ (github.event_name == 'workflow_dispatch' || needs.changes.outputs.gym-0-7-1 == 'true') }}
           NEEDS_JSON: ${{ toJson(needs) }}
         run: |
           jq -e --arg api "$API_REQUIRED" --arg tasks "$TASKS_REQUIRED" \
-            --arg tools "$TOOLS_REQUIRED" --arg gym "$GYM_HOST_REQUIRED" '
+            --arg tools "$TOOLS_REQUIRED" --arg gym "$GYM_HOST_REQUIRED" \
+            --arg gym_0_7_1 "$GYM_0_7_1_REQUIRED" '
             ($api != "true" or ."build-api-images".result == "success") and
             ($tasks != "true" or ."build-task-images".result == "success") and
             ($tools != "true" or ."build-tooling-images".result == "success") and
-            ($gym != "true" or ."build-gym-host-image".result == "success")
+            ($gym != "true" or ."build-gym-host-image".result == "success") and
+            ($gym_0_7_1 != "true" or ."build-gym-0-7-1-images".result == "success")
           ' <<< "$NEEDS_JSON"
 
       - name: Check OPA policy test outcome
