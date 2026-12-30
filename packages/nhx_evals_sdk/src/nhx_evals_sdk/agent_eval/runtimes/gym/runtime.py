@@ -49,6 +49,7 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.progress import (
 )
 from nhx_evals_sdk.agent_eval.runtimes.gym.records import ENV_LOG_NAME
 from nhx_evals_sdk.agent_eval.runtimes.gym.results import (
+    add_unrecorded_attempts,
     aggregate_scores_from_gym,
     ensure_fresh_output,
     failures_path_for,
@@ -228,6 +229,10 @@ class GymAgentTaskRunner:
         finally:
             if self._progress is not None:
                 await tell(self._progress.stopped())
+        # Gym also leaves out attempts that its dispatch budget never started. Those didn't fail, so with a budget the
+        # two can't be told apart.
+        if self._gym_0_7 and rollouts_path.exists() and cfg.hydra_params.get("dispatch_budget_s") is None:
+            add_unrecorded_attempts(rollouts_path)
         self._run_aggregations = None if cfg.scoring == "external" else read_run_aggregations(rollouts_path)
         trials = trials_from_rollouts(
             rollouts_path,

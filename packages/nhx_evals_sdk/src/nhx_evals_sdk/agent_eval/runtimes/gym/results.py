@@ -530,6 +530,37 @@ def failures_path_for(rollouts_path: Path) -> Path:
     return rollouts_path.with_name(rollouts_path.stem + "_failures.jsonl")
 
 
+def add_unrecorded_attempts(rollouts_path: Path) -> None:
+    """Add a failure row for each planned attempt that a finished Gym 0.7 collection left out of both its files.
+
+    Gym 0.7 drops an attempt when the agent asks for that, which bundled agents do when their infrastructure fails.
+    The current Gym records it. Without a row, one such attempt could leave its task with no trial and fail the run.
+    """
+    planned_path = rollouts_path.with_name(rollouts_path.stem + "_materialized_inputs.jsonl")
+    if not planned_path.exists():
+        return
+    failures_path = failures_path_for(rollouts_path)
+    records = read_jsonl(rollouts_path)
+    if failures_path.exists():
+        records += read_jsonl(failures_path, tolerant=True)
+    recorded = {(record.get(NG_TASK_INDEX), record.get(NG_ROLLOUT_INDEX)) for record in records}
+    planned = [(row.get(NG_TASK_INDEX), row.get(NG_ROLLOUT_INDEX)) for row in read_jsonl(planned_path)]
+    unrecorded = [attempt for attempt in planned if attempt not in recorded]
+    if not unrecorded:
+        return
+    logger.warning("Gym 0.7 recorded no result for %d of %d attempt(s).", len(unrecorded), len(planned))
+    with failures_path.open("a", encoding="utf-8") as handle:
+        for task_index, rollout_index in unrecorded:
+            row = {
+                NG_TASK_INDEX: task_index,
+                NG_ROLLOUT_INDEX: rollout_index,
+                NG_FAILURE_CLASS: "not_recorded",
+                "_ng_failure_message": "The agent asked Gym not to record this attempt, usually because its "
+                f"infrastructure failed. Gym 0.7 doesn't keep the cause; {ENV_LOG_NAME} may show it.",
+            }
+            handle.write(f"{json.dumps(row)}\n")
+
+
 def _aggregate_metrics_path_for(rollouts_path: Path) -> Path:
     """Sidecar Gym writes run-level aggregate metrics to (``<stem>_aggregate_metrics.json``)."""
     return rollouts_path.with_name(rollouts_path.stem + "_aggregate_metrics.json")
