@@ -27,6 +27,7 @@ import os
 import posixpath
 import re
 from collections.abc import Awaitable, Callable, Mapping
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any, Literal
 
@@ -768,7 +769,8 @@ def serve_config(
 def _reported_gym_revision(host: gym_host_models.GymHostHandle) -> str | None:
     """The Gym commit the host reports on ``/health``, or ``None`` when its image records none."""
     with gym_host_models.open_host(host, host.health_url, timeout=30) as response:
-        revision = json.load(response).get("gym_revision")
+        health = json.load(response)
+    revision = health.get("gym_revision") if isinstance(health, dict) else None
     return revision if isinstance(revision, str) else None
 
 
@@ -972,11 +974,11 @@ class SessionBackedGymRunner:
             await asyncio.to_thread(session.shutdown)
 
     async def _record_gym(self, session: Any) -> None:
-        """Record which Gym commit the host runs. The run doesn't depend on the answer, so a failure only warns."""
+        """Record which Gym commit the host runs. A host that can't be read only warns, so the run goes on."""
         try:
             revision = await asyncio.to_thread(_reported_gym_revision, session.host)
-        except Exception:
-            logger.warning("Could not read which Gym commit the sandbox runs", exc_info=True)
+        except (OSError, ValueError, HTTPException) as exc:
+            logger.warning("Could not read which Gym commit the sandbox runs: %s", exc)
             return
         if revision is not None:
             self._rollout_settings["gym_revision"] = revision

@@ -91,8 +91,8 @@ def installed_gym_revision(gym: str, env: Mapping[str, str]) -> str | None:
             return None
         vcs = json.loads(packages[0].read_text("direct_url.json") or "{}").get("vcs_info", {})
         return vcs.get("commit_id") if vcs.get("vcs") == "git" else None
-    except (OSError, ValueError, AttributeError):
-        logger.warning("Could not read which NeMo Gym commit %s runs", gym, exc_info=True)
+    except (OSError, ValueError, AttributeError) as exc:
+        logger.warning("Could not read which NeMo Gym commit %s runs: %s", gym, exc)
     return None
 
 

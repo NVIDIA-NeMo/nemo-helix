@@ -15,6 +15,7 @@ import io
 import json
 import threading
 from collections.abc import Callable
+from http.client import IncompleteRead
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -1839,7 +1840,7 @@ def test_a_platform_job_reaches_the_runner_with_its_unique_id(
     assert runner._sandbox_id == job_uid
 
 
-def _start_gym_host(monkeypatch: pytest.MonkeyPatch, health: dict[str, Any] | OSError) -> list[str]:
+def _start_gym_host(monkeypatch: pytest.MonkeyPatch, health: dict[str, Any] | Exception) -> list[str]:
     """Stand in for a started Gym host that answers `/health` with ``health``; returns what the run did with it."""
     import sandboxed_gym
     from nhx_evals_sdk.agent_eval.runtimes.gym.sandboxed import SandboxedGymAgentTaskRunner
@@ -1848,7 +1849,7 @@ def _start_gym_host(monkeypatch: pytest.MonkeyPatch, health: dict[str, Any] | OS
 
     def open_host(host: Any, url: str, *, timeout: float) -> io.BytesIO:
         assert url == "http://host/health"
-        if isinstance(health, OSError):
+        if isinstance(health, Exception):
             raise health
         return io.BytesIO(json.dumps({"status": "ready", **health}).encode())
 
@@ -1890,9 +1891,13 @@ async def test_a_sandboxed_run_records_the_gym_commit_it_ran_on(monkeypatch: pyt
 
 
 @pytest.mark.usefixtures("armed", "reaps")
-@pytest.mark.parametrize("health", [{}, OSError("connection reset")], ids=["no-commit", "unreachable"])
+@pytest.mark.parametrize(
+    "health",
+    [{}, OSError("connection reset"), IncompleteRead(b"{")],
+    ids=["no-commit", "unreachable", "cut-off"],
+)
 async def test_a_sandboxed_run_does_not_depend_on_knowing_the_gym_commit(
-    monkeypatch: pytest.MonkeyPatch, health: dict[str, Any] | OSError
+    monkeypatch: pytest.MonkeyPatch, health: dict[str, Any] | Exception
 ) -> None:
     events = _start_gym_host(monkeypatch, health)
     runner = SessionBackedGymRunner(target=target(), plan=capable_plan(), job_id="job-1", job_uid="job-1-uid")
