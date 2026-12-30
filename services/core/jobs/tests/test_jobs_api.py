@@ -1845,6 +1845,11 @@ class MockRequest:
                 and HelixJobStatus.PENDING in result.status
             ),
         ),
+        # A single status is a one-item list
+        (
+            "filter[status]=paused",
+            lambda result: result.status == [HelixJobStatus.PAUSED],
+        ),
         # Empty filter
         (
             "",

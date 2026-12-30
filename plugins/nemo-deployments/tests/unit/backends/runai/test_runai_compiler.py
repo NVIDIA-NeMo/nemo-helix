@@ -97,6 +97,7 @@ ROOT_GROUP_ONLY = ent.K8sDeploymentConfig(securityContext=ent.PodSecurityContext
         (lambda c: setattr(c.containers[0].ports[0], "protocol", "UDP"), None, {}, "non-TCP"),
         (None, None, {"default_node_selector": {"gpu": "l4"}}, "executor default nodeSelector"),
         (None, None, {"base_url": "http://runai.test"}, "https"),
+        (lambda c: c.containers[0].resources.limits.update({"nvidia.com/gpu": "0.5"}), None, {}, "whole number"),
         (None, FS_GROUP, {}, "fsGroup"),
         (None, GROUP_ONLY, {}, "runAsGroup without runAsUser"),
         (None, ROOT_GROUP_ONLY, {}, "runAsGroup without runAsUser"),  # 0 is a group too

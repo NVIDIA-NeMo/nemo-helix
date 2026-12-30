@@ -67,6 +67,15 @@ class K8sExecutorConfig(BaseModel):
             "Job's main container exits."
         ),
     )
+    default_pod_labels: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Executor-level default pod labels stamped onto every Job/Deployment pod this executor "
+            "renders. The workload's own labels win for a shared key. The Helm chart sets "
+            "kai.scheduler/preemptibility: non-preemptible here under scheduling.scheduler=kai, so "
+            "a scheduler such as Run:ai does not preempt these Jobs, which cannot pause."
+        ),
+    )
     default_node_selector: dict[str, str] = Field(
         default_factory=dict,
         description=(
@@ -154,6 +163,7 @@ class K8sExecutorConfig(BaseModel):
         """
         return ExecutorK8sDefaults(
             pod_annotations=dict(self.default_pod_annotations),
+            pod_labels=dict(self.default_pod_labels),
             node_selector=dict(self.default_node_selector),
             tolerations=deepcopy(self.default_tolerations),
             affinity=deepcopy(self.default_affinity),

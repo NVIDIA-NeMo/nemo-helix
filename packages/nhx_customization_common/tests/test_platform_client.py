@@ -149,6 +149,22 @@ async def test_gym_layout_rejects_a_fileset_without_a_training_file() -> None:
         await check_gym_dataset_layout(platform, "default/data", "default")
 
 
+@pytest.mark.parametrize(
+    "listed",
+    [
+        ["train/a.jsonl", "train/b.jsonl"],
+        ["training.jsonl", "validation_a.jsonl", "validation_b.jsonl"],
+    ],
+)
+async def test_gym_layout_rejects_several_files_for_one_split(listed: list[str]) -> None:
+    _, files, platform = _clients(SimpleNamespace())
+    items = [SimpleNamespace(path=path) for path in listed]
+    files.list_files = AsyncMock(return_value=SimpleNamespace(data=lambda: SimpleNamespace(data=items)))
+
+    with pytest.raises(ValueError, match="one training file and at most one validation file"):
+        await check_gym_dataset_layout(platform, "default/data", "default")
+
+
 async def test_environment_access_rejects_directory_path() -> None:
     _, _, platform = _clients(SimpleNamespace())
 

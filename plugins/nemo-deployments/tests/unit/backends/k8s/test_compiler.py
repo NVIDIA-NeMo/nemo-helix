@@ -454,6 +454,27 @@ def test_build_job_body_stamps_pod_annotations_on_template() -> None:
     assert template_meta["annotations"] == {"sidecar.istio.io/nativeSidecar": "true"}
 
 
+def test_build_job_body_stamps_default_pod_labels_under_the_workload_labels() -> None:
+    built = build_job_body(
+        job_name="default-task",
+        labels={"managed-by": "nemo-deployments", "team": "workload"},
+        config=sample_config(restart_policy="Never"),
+        workspace="default",
+        deployment_name="task",
+        k8s_config=None,
+        executor_defaults=ExecutorK8sDefaults(
+            pod_labels={"kai.scheduler/preemptibility": "non-preemptible", "team": "executor"}
+        ),
+    )
+    serialized = _serialized(built.job)
+    assert serialized["spec"]["template"]["metadata"]["labels"] == {
+        "managed-by": "nemo-deployments",
+        "team": "workload",
+        "kai.scheduler/preemptibility": "non-preemptible",
+    }
+    assert "kai.scheduler/preemptibility" not in serialized["metadata"]["labels"]
+
+
 def test_build_job_body_omits_annotations_when_none() -> None:
     config = sample_config(restart_policy="Never")
     built = build_job_body(

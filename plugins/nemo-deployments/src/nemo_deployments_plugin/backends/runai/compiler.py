@@ -20,6 +20,14 @@ def _cores(quantity: str) -> float:
     return int(quantity[:-1]) / 1000 if quantity.endswith("m") else float(quantity)
 
 
+def _gpus(requests: dict[str, str], limits: dict[str, str]) -> int:
+    quantity = limits.get("nvidia.com/gpu") or requests.get("nvidia.com/gpu") or "0"
+    try:
+        return int(quantity)
+    except ValueError:
+        raise RunaiConfigError(f"nvidia.com/gpu must be a whole number of GPUs, got '{quantity}'") from None
+
+
 SUPPORTED_RESOURCES = {"cpu", "memory", "nvidia.com/gpu"}
 PROGRESS_DEADLINE_ANNOTATION = "serving.knative.dev/progress-deadline"
 
@@ -81,7 +89,7 @@ def compile_inference_spec(
         ),
         autoscaling=m.Autoscaling(min_replicas=executor.min_replicas, max_replicas=executor.max_replicas),
         compute=m.Compute(
-            gpu_devices_request=int(limits.get("nvidia.com/gpu") or requests.get("nvidia.com/gpu") or 0) or None,
+            gpu_devices_request=_gpus(requests, limits) or None,
             cpu_core_request=_cores(requests["cpu"]) if "cpu" in requests else None,
             cpu_core_limit=_cores(limits["cpu"]) if "cpu" in limits else None,
             cpu_memory_request=requests.get("memory"),

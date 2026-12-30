@@ -148,6 +148,26 @@ def test_the_preemptibility_label_follows_whether_the_step_can_pause(
         assert labels.get("kai.scheduler/preemptibility") == expected
 
 
+@pytest.mark.parametrize(
+    ("config", "expected"),
+    [
+        (KAI_CONFIG, {"kai.scheduler/preemptibility": "non-preemptible"}),
+        ({**KAI_CONFIG, "pod_metadata": PREEMPTIBLE}, {"kai.scheduler/preemptibility": "preemptible"}),  # profile wins
+        (
+            {**KAI_CONFIG, "pod_metadata": {"labels": {"team": "nlp"}}},
+            {"kai.scheduler/preemptibility": "non-preemptible", "team": "nlp"},
+        ),
+        ({"scheduler_name": ""}, {}),
+    ],
+)
+def test_storage_cleanup_pods_are_not_preemptible_under_a_scheduler(
+    mock_nemo_client, kube, mock_platform_config, config, expected
+):
+    backend = _backend(mock_nemo_client, kube, mock_platform_config, **config)
+
+    assert backend._storage_cleanup_pod_metadata.labels == expected
+
+
 def test_a_job_that_asks_for_no_gpus_gets_none(kai_backend, test_step_pending):
     kai_backend.schedule(_provider(num_gpus=0), test_step_pending)
 

@@ -1143,6 +1143,11 @@ baseHelixConfig: |
         backend: k8s
         config:
           default_namespace: {{ .Release.Namespace | quote }}
+          {{- if eq (include "nemo-helix.distributedScheduler" .) "kai" }}
+          # Deployment Jobs cannot pause, so a scheduler must not preempt them.
+          default_pod_labels:
+            kai.scheduler/preemptibility: non-preemptible
+          {{- end }}
     default_executor: local-k8s
 
   # -- inference_gateway is the configuration specific to inference request routing

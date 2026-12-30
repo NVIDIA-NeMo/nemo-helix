@@ -33,7 +33,7 @@ from nhx.common.entities import (
 from nhx.common.jobs.schemas import HelixJobResultResponse
 from nhx.common.jobs.schemas import HelixJobStatus as HelixJobStatus
 from nhx.core.jobs.entities import HelixJobTask
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field
 
 CreateHelixJobRequest = _types.CreateHelixJobRequest
 UpdateHelixJobRequest = _types.UpdateHelixJobRequest
@@ -142,6 +142,18 @@ class HelixJobsListFilter(Filter):
     )
 
 
+def _as_status_list(value: Any) -> Any:
+    """Accept one status as a one-item list.
+
+    ``filter[status]=paused`` reaches the schema as a bare string, because only a comma-separated or repeated
+    value becomes a list.
+    """
+    return [value] if isinstance(value, (str, HelixJobStatus)) else value
+
+
+StatusList = Annotated[List[HelixJobStatus], BeforeValidator(_as_status_list)]
+
+
 class HelixJobAttemptsListFilter(Filter):
     """Filter options for listing platform job attempts."""
 
@@ -151,7 +163,7 @@ class HelixJobAttemptsListFilter(Filter):
 class HelixAttemptStepsListFilter(Filter):
     """Filter options for steps nested under one attempt."""
 
-    status: Optional[List[HelixJobStatus]] = Field(None, description="The list of statuses to filter steps by.")
+    status: Optional[StatusList] = Field(None, description="The list of statuses to filter steps by.")
     task_cleanup_pending: bool | None = Field(None, description="Whether terminal child-task cleanup is unfinished.")
 
 
@@ -160,6 +172,6 @@ class HelixJobStepsListFilter(Filter):
 
     # job/source kept as str pending typed-filter support (read as scalars by the in-memory dispatcher)
     job: Optional[str] = Field(None, description="The ID of the job to filter steps by.")
-    status: Optional[List[HelixJobStatus]] = Field(None, description="The list of statuses to filter steps by.")
+    status: Optional[StatusList] = Field(None, description="The list of statuses to filter steps by.")
     source: Optional[str] = Field(None, description="The source of the job steps.")
     task_cleanup_pending: bool | None = Field(None, description="Whether terminal child-task cleanup is unfinished.")

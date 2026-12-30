@@ -178,6 +178,7 @@ class ExecutorK8sDefaults:
     """
 
     pod_annotations: dict[str, str] = field(default_factory=dict)
+    pod_labels: dict[str, str] = field(default_factory=dict)
     node_selector: dict[str, str] = field(default_factory=dict)
     tolerations: list[dict[str, Any]] = field(default_factory=list)
     affinity: dict[str, Any] = field(default_factory=dict)
@@ -196,6 +197,7 @@ class CompiledWorkload:
     secret_body: Any | None = None
     secret_name: str | None = None
     pod_annotations: dict[str, str] = field(default_factory=dict)
+    pod_labels: dict[str, str] = field(default_factory=dict)
 
 
 def _reraise_api_unless(exc: ApiException, *allowed_statuses: int) -> None:
@@ -713,8 +715,10 @@ def compile_workload(
                 pod_spec_kwargs["topology_spread_constraints"] = default_tsc
         # Annotations merge key-wise: executor default first, per-entity wins.
         pod_annotations = {**executor_defaults.pod_annotations, **entity_pod_annotations}
+        pod_labels = dict(executor_defaults.pod_labels)
     else:
         pod_annotations = entity_pod_annotations
+        pod_labels = {}
 
     return CompiledWorkload(
         pod_spec_kwargs=pod_spec_kwargs,
@@ -724,6 +728,7 @@ def compile_workload(
         secret_body=secret_body,
         secret_name=secret_name,
         pod_annotations=pod_annotations,
+        pod_labels=pod_labels,
     )
 
 

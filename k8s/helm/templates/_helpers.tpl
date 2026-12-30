@@ -953,7 +953,9 @@ it from here. The deprecated `rbac.volcanoEnabled` is mapped here only: false wi
 true contradicts `kai` and `none`.
 */}}
 {{- define "nemo-helix.distributedScheduler" -}}
-{{- $scheduler := .Values.scheduling.scheduler -}}
+{{- $scheduling := .Values.scheduling | default dict -}}
+{{- $kai := $scheduling.kai | default dict -}}
+{{- $scheduler := $scheduling.scheduler | default "volcano" -}}
 {{- if not (has $scheduler (list "volcano" "kai" "none")) -}}
 {{- fail (printf "scheduling.scheduler must be 'volcano', 'kai' or 'none', got '%v'" $scheduler) -}}
 {{- end -}}
@@ -964,13 +966,13 @@ true contradicts `kai` and `none`.
 {{- $scheduler = "none" -}}
 {{- end -}}
 {{- if eq $scheduler "kai" -}}
-{{- if not .Values.scheduling.kai.queue -}}
+{{- if not $kai.queue -}}
 {{- fail "scheduling.kai.queue must be set when scheduling.scheduler is 'kai'" -}}
 {{- end -}}
-{{- if not .Values.scheduling.kai.schedulerName -}}
+{{- if not $kai.schedulerName -}}
 {{- fail "scheduling.kai.schedulerName must be set when scheduling.scheduler is 'kai'" -}}
 {{- end -}}
-{{- if not .Values.scheduling.kai.queueLabelKey -}}
+{{- if not $kai.queueLabelKey -}}
 {{- fail "scheduling.kai.queueLabelKey must be set when scheduling.scheduler is 'kai'" -}}
 {{- end -}}
 {{- end -}}

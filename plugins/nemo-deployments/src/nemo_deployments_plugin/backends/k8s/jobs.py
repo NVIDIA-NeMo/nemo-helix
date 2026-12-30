@@ -206,7 +206,7 @@ def build_job_body(
             ttl_seconds_after_finished=ttl_seconds_after_finished,
             template=k8s.client.V1PodTemplateSpec(
                 metadata=k8s.client.V1ObjectMeta(
-                    labels=labels,
+                    labels={**compiled.pod_labels, **labels},
                     annotations=compiled.pod_annotations or None,
                 ),
                 spec=k8s.client.V1PodSpec(**compiled.pod_spec_kwargs),

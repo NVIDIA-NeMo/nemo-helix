@@ -33,6 +33,7 @@ def test_default_namespace_rejects_invalid_dns_label() -> None:
 def test_to_k8s_defaults_bundles_executor_pod_defaults() -> None:
     config = K8sExecutorConfig(
         default_pod_annotations={"sidecar.istio.io/nativeSidecar": "true"},
+        default_pod_labels={"kai.scheduler/preemptibility": "non-preemptible"},
         default_node_selector={"gpu": "a100"},
         default_tolerations=[{"key": "gpu", "operator": "Equal", "value": "true", "effect": "NoSchedule"}],
         default_affinity={"nodeAffinity": {}},
@@ -40,6 +41,7 @@ def test_to_k8s_defaults_bundles_executor_pod_defaults() -> None:
     )
     defaults = config.to_k8s_defaults()
     assert defaults.pod_annotations == {"sidecar.istio.io/nativeSidecar": "true"}
+    assert defaults.pod_labels == {"kai.scheduler/preemptibility": "non-preemptible"}
     assert defaults.node_selector == {"gpu": "a100"}
     assert defaults.tolerations[0]["key"] == "gpu"
     assert defaults.affinity == {"nodeAffinity": {}}

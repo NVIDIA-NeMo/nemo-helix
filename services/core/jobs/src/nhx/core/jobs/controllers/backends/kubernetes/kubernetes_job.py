@@ -10,6 +10,7 @@ from kubernetes.client import BatchV1Api, CoreV1Api, NetworkingV1Api
 from kubernetes.client.models import V1Job, V1JobCondition, V1JobStatus
 from kubernetes.client.rest import ApiException
 from nemo_helix_plugin.jobs.constants import PAUSE_EXIT_CODE, SIGTERM_MODE_ENVVAR, SIGTERM_MODE_PAUSE
+from nemo_helix_plugin.jobs.execution_profiles import KubernetesObjectMetadata
 from nemo_helix_plugin.jobs.types import HelixJobStepWithContext
 from nhx.common.auth import get_workload_delegation_audience
 from nhx.common.jobs.schemas import HelixJobStatus
@@ -930,9 +931,21 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
             execution_backend=self.BACKEND_NAME,
             execution_profile=self._profile_name,
             job_metadata=self._execution_profile_config.job_metadata,
-            pod_metadata=self._execution_profile_config.pod_metadata,
+            pod_metadata=self._storage_cleanup_pod_metadata,
             pod_security_context=self._execution_profile_config.pod_security_context,
         )
+
+    @property
+    def _storage_cleanup_pod_metadata(self) -> KubernetesObjectMetadata:
+        """Pod metadata for a storage cleanup Job, which a scheduler must not preempt.
+
+        The Job uses no GPU and cannot pause. A profile ``pod_metadata`` label overrides this.
+        """
+        metadata = self._execution_profile_config.pod_metadata
+        if not self._execution_profile_config.scheduler_name:
+            return metadata
+        labels = {KAI_PREEMPTIBILITY_LABEL: KAI_NON_PREEMPTIBLE, **(metadata.labels if metadata else {})}
+        return KubernetesObjectMetadata(labels=labels, annotations=dict(metadata.annotations) if metadata else {})
 
     def cleanup_steps(self, on_progress: Callable[[], None] | None = None):
         self._configmap_sweeper.sweep(on_progress)
@@ -1034,7 +1047,7 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
                             execution_backend=self.BACKEND_NAME,
                             execution_profile=self._profile_name,
                             job_metadata=self._execution_profile_config.job_metadata,
-                            pod_metadata=self._execution_profile_config.pod_metadata,
+                            pod_metadata=self._storage_cleanup_pod_metadata,
                             pod_security_context=self._execution_profile_config.pod_security_context,
                         )
                     else:
