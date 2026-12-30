@@ -10075,17 +10075,6 @@ declare function DateCell<TData, TValue>(cellOrContext: DateCellProps | CellCont
 declare const DEFAULT_DEBOUNCE_MS = 500;
 export declare const JOB_POLLING_INTERVAL_MS = 5000;
 //#endregion
-//#region src/components/DataView/internal/DebouncedTextInput.d.ts
-interface DebouncedTextInputProps extends TextInputProps {
-  /**
-   * The number of milliseconds to debounce the onValueChange handler.
-   * @defaultValue DEFAULT_DEBOUNCE_MS
-   */
-  debounce?: typeof DEFAULT_DEBOUNCE_MS | number;
-}
-/** A TextInput component with a debounced onValueChange handler. */
-declare function DebouncedTextInput({ debounce, onValueChange, value: initialValue, ...props }: DebouncedTextInputProps): JSX$1.Element;
-//#endregion
 //#region src/components/DataView/internal/cells/DefaultCell.d.ts
 /**
  * The default cell rendered for columns. Renders the value or a dash if the value is undefined.
@@ -10309,20 +10298,6 @@ declare function RowSelectionCell<TData>({ ctx, ...props }: {
 declare function RowSelectionHeaderCell<TData>({ ctx, ...props }: {
   ctx: HeaderContext<TData, unknown>;
 } & CheckboxProps): JSX$1.Element;
-//#endregion
-//#region src/components/DataView/internal/SearchBar.d.ts
-interface DataViewSearchBarProps extends Omit<Partial<DebouncedTextInputProps>, 'placeholder'> {
-  /**
-   * Provide a placeholder that informs the user what they're able to search for.
-   * @defaultValue "Search table"
-   */
-  placeholder?: string;
-}
-/**
- * A search bar for the data view. Should be rendered in `DataView.Toolbar`. Controls the
- * DataView's "global filter" — i.e. cross-column search.
- */
-declare function SearchBar(props: DataViewSearchBarProps): JSX$1.Element;
 //#endregion
 //#region ../../node_modules/.pnpm/@tanstack+virtual-core@3.13.6/node_modules/@tanstack/virtual-core/dist/esm/index.d.ts
 type ScrollDirection = 'forward' | 'backward';
@@ -10605,6 +10580,31 @@ type MakeTriggerCellProps<TData> = {
  * `onSelect` function or a `link` component.
  */
 declare function makeTriggerCell<TData, TValue = unknown>({ link: LinkComponent, onSelect }: MakeTriggerCellProps<TData>): (cellContext: CellContext<TData, TValue>) => JSX$1.Element;
+//#endregion
+//#region src/components/DataView/components/DebouncedTextInput.d.ts
+interface DebouncedTextInputProps extends TextInputProps {
+  /**
+   * The number of milliseconds to debounce the onValueChange handler.
+   * @defaultValue DEFAULT_DEBOUNCE_MS
+   */
+  debounce?: typeof DEFAULT_DEBOUNCE_MS | number;
+}
+/** A TextInput component with a debounced onValueChange handler. */
+declare function DebouncedTextInput({ debounce, onValueChange, value: initialValue, ...props }: DebouncedTextInputProps): JSX$1.Element;
+//#endregion
+//#region src/components/DataView/components/SearchBar.d.ts
+interface DataViewSearchBarProps extends Omit<Partial<DebouncedTextInputProps>, 'placeholder'> {
+  /**
+   * Provide a placeholder that informs the user what they're able to search for.
+   * @defaultValue "Search table"
+   */
+  placeholder?: string;
+}
+/**
+ * A search bar for the data view. Should be rendered in `DataView.Toolbar`. Controls the
+ * DataView's "global filter" — i.e. cross-column search.
+ */
+declare function SearchBar(props: DataViewSearchBarProps): JSX$1.Element;
 declare namespace index_d_exports {
   export { AppliedFilters, BulkActions, ColumnFilterTag, CopyCell, CustomContent, CustomContentProps, DEFAULT_VIEW_ITEMS, DataMode, DataViewBulkActionsProps, DataViewCommonProps, DataViewContext, DataViewFilterFns, DataViewPaginationProps, DataViewProps, DataViewSearchBarProps, DataViewState, DataViewTab, DateCell, DebouncedTextInput, DebouncedTextInputProps, DefaultCell, DownloadButton, DownloadButtonFileContent, DownloadButtonProps, EditColumnsMenu, FilterItem, FilterMenu, FilterValue, IntentionalAny, LoadingCell, MakeColumns, Pagination, PaginationStatus, PrebuiltColumnIds, PrebuiltColumns, PrepareDownloadContext, QueryStatus, RefreshButton, Root, RowActionsCell, RowActionsCellProps, RowExpansionCell, RowExpansionCellProps, RowExpansionHeaderCell, RowExpansionHeaderCellProps, RowSelectionCell, RowSelectionHeaderCell, SearchBar, StatusResult, StatusResultProps, TSFixMe, TableContent, TableContentProps, Tabs, index_d_exports$1 as TanstackTable, Toolbar, ViewToggleButton, VirtualizedTableContent, VirtualizedTableContentProps, WithDataViewDataMode, filterFunctions, formatMultiCapitalize, formatSimplifiedDateTime, getCellTitle, isCellContext, makeCell, makeDateFormatter, makeTriggerCell, renderCell, useDataViewState, useInnerDataViewContext };
 }
