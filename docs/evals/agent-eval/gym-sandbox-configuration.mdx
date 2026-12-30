@@ -475,11 +475,14 @@ For jobs with `docker: true`, build `nhx-gym-host-podman-docker` with
 `--set 'nhx-gym-host-podman-docker.args.GYM_LOCK=nhx-gym-host-0.7.1'` and list it as `docker_host_image`.
 Give it a `BAKE_TAG` of its own, because this build doesn't add `-gym-0.7.1`.
 
-Two things differ on Gym 0.7.1:
+Three things differ on Gym 0.7.1:
 
 - A reward of `true` or `"0.8"` counts as a number. The default Gym accepts only numbers.
 - A server that Gym installs when the job starts can't create nested sandboxes. Servers that run from the
   image's own installation can.
+- When an agent asks Gym not to record an attempt, a job that runs Gym in the job container reports the
+  attempt as failed with the type `not_recorded`, without the cause. Some agents do this when their
+  infrastructure fails.
 
 ### Add a patched build
 
