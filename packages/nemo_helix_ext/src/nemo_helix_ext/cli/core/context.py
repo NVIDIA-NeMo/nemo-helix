@@ -232,9 +232,10 @@ class CLIContext:
 
         Resolution order:
             1. Explicit command override (e.g. ``-f json``)
-            2. SDK context preference (default ``table``)
-            3. Non-TTY override (only when ``apply_non_tty_default=True``): when
-               the resolved preference is ``table`` and stdout is not a TTY
+            2. Global ``nemo --output-format`` flag
+            3. SDK context preference (default ``table``)
+            4. Non-TTY override (only when ``apply_non_tty_default=True``): when
+               step 3 gives ``table`` and stdout is not a TTY
                (pipe, redirect, agent stdin), prefer ``json`` so callers parsing
                the output get structured data instead of box-drawing characters.
 
@@ -248,7 +249,8 @@ class CLIContext:
         from nemo_helix_ext.cli.core.api import is_tty
 
         resolved = self._preferred_output_format()
-        if apply_non_tty_default and resolved == "table" and not is_tty():
+        explicit = self.overrides.get("output_format") is not None
+        if apply_non_tty_default and not explicit and resolved == "table" and not is_tty():
             return "json"
         return resolved
 
