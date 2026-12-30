@@ -931,25 +931,15 @@ async def test_a_trial_without_an_otlp_trace_still_publishes_atif() -> None:
     assert len(intake.atif_requests) == 1
 
 
-@pytest.mark.parametrize(
-    "extra_span",
-    [
-        pytest.param({"traceId": _OTLP_TRACE_ID, "spanId": "aabbccddeeff0011", "name": "other root"}, id="two roots"),
-        # A run cut off before its own root ended: the span without a parent is only an event mark in another trace.
-        pytest.param(
-            {"traceId": "f" * 32, "spanId": "aabbccddeeff0011", "parentSpanId": "1" * 16, "name": "llm"},
-            id="only an event mark",
-        ),
-    ],
-)
-async def test_an_otlp_trace_with_no_single_root_falls_back_to_atif(extra_span: dict[str, Any]) -> None:
+async def test_an_otlp_trace_with_no_single_root_falls_back_to_atif() -> None:
     # Nothing stands for the whole run, so there is no span to attach a trial score to.
+    second_root = {"traceId": _OTLP_TRACE_ID, "spanId": "aabbccddeeff0011", "name": "other root"}
     intake = InMemoryIntakeService()
     client = intake.client()
 
     await publish_to_intake(
         _result(
-            [_otlp_trial(extra_spans=[extra_span])],
+            [_otlp_trial(extra_spans=[second_root])],
             [_score("t-1", "accuracy", [MetricOutput(name="score", value=1.0)])],
         ),
         client=client,
@@ -959,6 +949,56 @@ async def test_an_otlp_trace_with_no_single_root_falls_back_to_atif(extra_span: 
 
     assert intake.otlp_requests == []
     assert len(intake.atif_requests) == 1
+
+
+def _marked_trial(*, finished: bool, steps: list[dict[str, Any]] | None = None) -> AgentEvalTrial:
+    """A trial with an event mark from before the run and one model call. The run's own span is there if it finished."""
+    run = {"traceId": "f" * 32, "spanId": "1" * 16, "name": "run"}
+    call = {"traceId": "f" * 32, "spanId": "2" * 16, "parentSpanId": "1" * 16, "name": "model call"}
+    trial = _otlp_trial(extra_spans=[call, run] if finished else [call])
+    assert trial.evidence is not None
+    mark = trial.evidence.descriptors["trace"].data["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
+    mark["attributes"] = [{"key": "nemo_relay.mark.uuid", "value": {"stringValue": "mark-1"}}]
+    if steps is not None:
+        trial.evidence.descriptors["trace:atif"] = EvidenceDescriptor(
+            kind="trace", format="atif", data={"schema_version": "ATIF-v1.7", "steps": steps}
+        )
+    return trial if finished else trial.model_copy(update={"error": TrialError(type="TimeoutError", message="late")})
+
+
+_STEPS = [{"step_id": 1, "source": "user", "message": "q"}, {"step_id": 2, "source": "agent", "message": "so far"}]
+
+
+async def test_a_run_that_was_cut_off_publishes_its_recorded_steps() -> None:
+    intake = InMemoryIntakeService()
+    trial = _marked_trial(finished=False, steps=_STEPS)
+
+    await publish_to_intake(_result([trial], []), client=intake.client(), evaluation_name="exp-1")
+
+    assert intake.otlp_requests == []
+    assert [step["message"] for step in intake.atif_requests[0]["steps"]] == ["q", "so far"]
+
+
+async def test_a_run_that_was_cut_off_without_recorded_steps_publishes_its_finished_calls() -> None:
+    intake = InMemoryIntakeService()
+    trial = _marked_trial(finished=False)
+
+    await publish_to_intake(_result([trial], []), client=intake.client(), evaluation_name="exp-1")
+
+    assert intake.atif_requests == []
+    mark, call = _published_spans(intake)
+    assert mark.status.message == "late"
+    assert call.name == "model call"
+
+
+async def test_a_finished_run_publishes_its_otlp_trace_beside_a_mark_and_recorded_steps() -> None:
+    intake = InMemoryIntakeService()
+    trial = _marked_trial(finished=True, steps=_STEPS)
+
+    report = await publish_to_intake(_result([trial], []), client=intake.client(), evaluation_name="exp-1")
+
+    assert intake.atif_requests == []
+    assert report.published_trials[0].span_id == "1" * 16
 
 
 async def test_trial_totals_land_on_the_root_span_only() -> None:

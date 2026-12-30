@@ -420,6 +420,9 @@ class FabricAgentRuntime:
         codex_home: Path | None = None
         codex_env: dict[str, str] | None = None
         try:
+            # Read per task, like the adapters do, and inside the guarded block: a variable that is gone by now
+            # fails this task and not the whole run.
+            run.secrets = tuple(env_secret_values(self._env_secrets, self._secret_resolver).values())
             # Inside the guarded block: a port it cannot bind costs this trial its trace, like any
             # other per-task failure, rather than aborting every task in the gather.
             trace_receiver = self._start_trace_receiver(evidence_dir)
@@ -522,6 +525,7 @@ class FabricAgentRuntime:
         if run.error is not None or run.result is None:
             return self._failed_trial(
                 task,
+                run,
                 evidence_dir,
                 run.error if run.error is not None else RuntimeError("Fabric produced no result"),
                 extra_metadata={**run.metadata, **skill_metadata},
@@ -570,6 +574,7 @@ class FabricAgentRuntime:
         if result.status != "succeeded":
             return self._failed_trial(
                 task,
+                run,
                 evidence_dir,
                 result.failure(),
                 extra_metadata=base_metadata,
@@ -639,6 +644,7 @@ class FabricAgentRuntime:
     def _failed_trial(
         self,
         task: AgentEvalTask,
+        run: _common.TaskRun,
         evidence_dir: Path,
         error: Exception | Mapping[str, Any],
         extra_metadata: Mapping[str, Any] | None = None,
@@ -655,7 +661,7 @@ class FabricAgentRuntime:
             measurements=measurements,
             atif=atif_path,
             otlp=otlp_trace_path(evidence_dir),
-            secrets=env_secret_values(self._env_secrets, self._secret_resolver).values(),
+            secrets=run.secrets,
         )
 
     def _start_trace_receiver(self, evidence_dir: Path) -> OTLPReceiver | None:

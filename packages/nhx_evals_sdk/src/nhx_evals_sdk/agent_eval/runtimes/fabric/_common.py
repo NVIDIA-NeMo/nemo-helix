@@ -20,6 +20,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
+from urllib.parse import quote
 
 from nhx_evals_sdk.agent_eval.runtimes.fabric.otlp_writer import otlp_endpoint_fields
 from nhx_evals_sdk.agent_eval.runtimes.fabric.skills import SkillProvenance
@@ -49,9 +50,12 @@ ATOF_FILENAME = "events.atof.jsonl"
 #: ATIF ``agent.version``. Reports the agent *framework* rather than a real version; the resolved
 #: nemo-fabric version would be the better answer.
 FABRIC_AGENT_VERSION = "fabric"
-#: Cap on ``TrialError.message``. A sandbox failure quotes the harness's whole stderr, and the message is
-#: printed in the run summary and sent to Intake with the trace. ``error.json`` keeps the full text.
+#: How much of a failure's text ``TrialError.message`` keeps. A sandbox failure quotes the harness's whole
+#: stderr, and the message is printed in the run summary and sent to Intake. ``error.json`` has the full text.
 _MAX_ERROR_MESSAGE_CHARS = 8192
+#: A shorter value stays in a failure's text, as in the sandbox logs. It is a placeholder such as ``x``, and
+#: replacing it would cut up ordinary words.
+_MIN_SECRET_CHARS = 4
 
 
 def to_mapping(config: Any) -> dict[str, Any]:
@@ -245,6 +249,8 @@ class TaskRun:
 
     workspace_dir: Path
     relay_dir: Path
+    #: The secret values the harness was given, which a failure's text must not repeat.
+    secrets: tuple[str, ...] = field(default=(), repr=False)
     skill_provenances: list[SkillProvenance] = field(default_factory=list)
     #: Workspace-relative skill bundles copied in for a workspace-rooted harness; removed after the run.
     relocated_skills: list[str] = field(default_factory=list)
@@ -261,6 +267,31 @@ def _mapping_list(value: object) -> list[Mapping[str, Any]]:
     if not isinstance(value, list):
         return []
     return [cast(Mapping[str, Any], item) for item in value if isinstance(item, Mapping)]
+
+
+def _redact(text: str, secrets: Iterable[str]) -> str:
+    """Replace the secrets in ``text``, also where an HTTP client changed how they look.
+
+    A client refuses a key that ends in a line break and prints the break escaped, so each value is looked for
+    without the whitespace around it. In a URL the key is percent-encoded.
+    """
+    values = {stripped for secret in secrets if len(stripped := secret.strip()) >= _MIN_SECRET_CHARS}
+    # Clients differ on the slash: httpx and requests encode it, aiohttp doesn't. An environment variable can hold a
+    # byte that is not UTF-8, which Python reads as a surrogate escape.
+    values |= {quote(value, safe=safe, errors="surrogateescape") for value in values for safe in ("", "/")}
+    # Longest first, so a secret that contains a shorter one is removed whole.
+    for value in sorted(values, key=len, reverse=True):
+        text = text.replace(value, "<redacted>")
+    return text
+
+
+def _shorten(text: str) -> str:
+    """Cut a long text in the middle: an exception names itself first, and a harness's stderr ends with the cause."""
+    omitted = len(text) - _MAX_ERROR_MESSAGE_CHARS
+    if omitted <= 0:
+        return text
+    half = _MAX_ERROR_MESSAGE_CHARS // 2
+    return f"{text[:half]}\n... ({omitted} characters omitted) ...\n{text[-half:]}"
 
 
 def build_failed_trial(
@@ -281,8 +312,8 @@ def build_failed_trial(
     ``error`` is either a raised exception or a Fabric error mapping (``stage``/``code``/``message``).
     ``atif`` and ``otlp`` are the traces the run left behind, filed as they are for a completed trial:
     an agent that stopped early has usually recorded what it did up to that point.
-    ``secrets`` are values the harness was given and may have printed. They are taken out of the message,
-    which is shown in the run summary and in Intake.
+    ``secrets`` are values the harness was given and may have printed. They are taken out of the error's text,
+    which the run summary and Intake show.
     """
     if isinstance(error, Mapping):
         # A trial error needs a non-blank type, and a blank code must not cost the whole batch.
@@ -291,9 +322,7 @@ def build_failed_trial(
     else:
         error_type = error.__class__.__name__
         error_message = str(error)
-    # Longest first, so a secret that contains a shorter one is removed whole.
-    for secret in sorted(filter(None, secrets), key=len, reverse=True):
-        error_message = error_message.replace(secret, "<redacted>")
+    error_message = _redact(error_message, secrets)
     error_path = evidence_dir / "error.json"
     error_path.write_text(json.dumps({"error_type": error_type, "error": error_message}) + "\n", encoding="utf-8")
     descriptors = {"error": EvidenceDescriptor(kind="error", format="json", ref=str(error_path))}
@@ -304,8 +333,7 @@ def build_failed_trial(
         status=AgentEvalTrialStatus.FAILED,
         output=None,
         evidence=CandidateEvidence(descriptors=descriptors, metadata={"runtime": runtime_name}),
-        # The end of a long message is kept: that is where a harness's stderr names the cause.
-        error=TrialError(type=error_type, message=error_message[-_MAX_ERROR_MESSAGE_CHARS:] or None),
+        error=TrialError(type=error_type, message=_shorten(error_message) or None),
         measurements=measurements if measurements is not None else TrialMeasurements(),
         metadata={
             **(dict(extra_metadata) if extra_metadata else {}),

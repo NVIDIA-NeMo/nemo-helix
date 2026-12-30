@@ -111,7 +111,10 @@ class SandboxExecution:
 
     async def run_task(self, task: AgentEvalTask, evidence_dir: Path, skill_mode: SkillMode | None) -> _common.TaskRun:
         run = _common.TaskRun(
-            workspace_dir=evidence_dir / "workspace", relay_dir=evidence_dir / "relay", metadata=self.metadata()
+            workspace_dir=evidence_dir / "workspace",
+            relay_dir=evidence_dir / "relay",
+            secrets=tuple(self._env.values()),
+            metadata=self.metadata(),
         )
         try:
             seed_files, run.skill_provenances = self._seed_files(task, skill_mode)
@@ -138,6 +141,9 @@ class SandboxExecution:
             # fabric_result.json is left behind (the shell ``>`` redirect truncates the file regardless).
             if exec_result.error_type or exec_result.return_code != 0:
                 detail = stderr.strip() or exec_result.error_type or f"exit code {exec_result.return_code}"
+                if exec_result.error_type == "timeout":
+                    # The type a timeout has on the host too. The harness's stderr rarely says that time ran out.
+                    raise TimeoutError(f"fabric run timed out in the sandbox after {self._timeout_s}s: {detail}")
                 raise RuntimeError(f"fabric run failed in the sandbox: {detail}")
             payload = _read_json(evidence_dir / "fabric_result.json")
             # The driver writes a normalized RunResult object (a failed harness run still produces one,

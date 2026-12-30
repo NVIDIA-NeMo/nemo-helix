@@ -96,6 +96,9 @@ SESSION_ID_ATTRIBUTE = "gen_ai.conversation.id"
 EVALUATION_NAME_ATTRIBUTE = "nemo.evaluation.name"
 TEST_CASE_NAME_ATTRIBUTE = "nemo.test_case.name"
 
+# Relay sets this on the span it exports for an event mark, such as ``mark:session.start``, and on no other span.
+_EVENT_MARK_ATTRIBUTE = "nemo_relay.mark.uuid"
+
 # The GenAI attribute keys Intake's catalog reads an agent's identity back from: a trace's
 # agent comes from the root span's ``gen_ai.agent.name`` (``filter[agent_name]`` resolves through
 # it), its version from ``gen_ai.agent.version``, and its model from the request-model key that
@@ -219,7 +222,8 @@ async def otlp_ingest_for_trial(
     """Return the trial's OTLP payload stamped with evaluation identity, and its root span id.
 
     ``None`` when the trial has no readable OTLP trace, or when its spans have no single root
-    carrying a usable id: a trial-level score needs one span standing for the whole run.
+    carrying a usable id: a trial-level score needs one span standing for the whole run. Also
+    ``None`` when the run was cut off and its ATIF trace has the steps it took until then.
 
     ``started_at`` fills in any span that recorded no start time of its own, because Intake
     otherwise stores it against the ingest clock and start time is part of the key its spans
@@ -262,6 +266,17 @@ async def otlp_ingest_for_trial(
     # so stamping the request's spans leaves the cached read untouched.
     request = ExportTraceServiceRequest(resource_spans=cached)
     resource_spans = list(request.resource_spans)
+
+    # Relay exports a span when it ends, so a run that was cut off has no root of its own, and an event mark from
+    # before the run can be the one parentless span left. The mark sits in a trace of its own: with the trial's
+    # totals on it, Intake would count the tokens of the finished calls twice. ATIF has the run as a whole.
+    root = root_span(resource_spans)
+    if (
+        root is not None
+        and any(attribute.key == _EVENT_MARK_ATTRIBUTE for attribute in root.attributes)
+        and await atif_steps_from_trial(trial, started_at=started_at) is not None
+    ):
+        return None
 
     span_id = root_span_id(resource_spans)
     if span_id is None:

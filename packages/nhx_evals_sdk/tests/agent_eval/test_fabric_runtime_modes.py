@@ -19,13 +19,14 @@ from nhx_evals_sdk.agent_eval.runtimes.fabric import _sandbox_execution
 from nhx_evals_sdk.agent_eval.runtimes.fabric.runtime import FabricAgentRuntime
 from nhx_evals_sdk.agent_eval.runtimes.sandbox.base import SandboxHandle
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig, AgentEvalTask
-from nhx_evals_sdk.agent_eval.trials import AgentEvalTrialStatus
+from nhx_evals_sdk.agent_eval.trials import AgentEvalTrialStatus, TrialError
 from nhx_evals_sdk.resolver_protocols import EnvSecretSource, MissingSecretError
 from nhx_evals_sdk.values.common import SecretRef
 
 from packages.nhx_evals_sdk.tests.agent_eval.test_fabric_container_runtime import _FakeProvider
 from packages.nhx_evals_sdk.tests.agent_eval.test_fabric_runtime import (
     _FakeArtifact,
+    _FakeError,
     _FakeResult,
     _install_fake_fabric,
 )
@@ -173,6 +174,29 @@ async def test_reused_host_runner_resolves_each_run(tmp_path: Path, monkeypatch:
         await runtime.run_tasks([_TASK], AgentEvalRunConfig(work_dir=tmp_path))
     assert seen == [("WS_NVIDIA_API_KEY", "first"), ("WS_NVIDIA_API_KEY", "rotated"), ("NVIDIA_API_KEY", "bare")]
     assert len(client_cls.recorded) == 3
+
+
+async def test_a_host_secret_that_goes_missing_fails_one_trial_and_not_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = {
+        **_CONFIG,
+        "models": {"default": {"provider": "nvidia", "model": "nvidia/m", "api_key_env": "NVIDIA_API_KEY"}},
+    }
+    monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
+    monkeypatch.setenv("WS_NVIDIA_API_KEY", "value")
+
+    def handler(agent: Any, kwargs: dict[str, Any]) -> _FakeResult:
+        monkeypatch.delenv("WS_NVIDIA_API_KEY")
+        return _FakeResult(status="failed", error=_FakeError(stage="invoke", code="E", message="bad key: value"))
+
+    _install_fake_fabric(monkeypatch, handler)
+    runtime = FabricAgentRuntime(config, env_secrets={"NVIDIA_API_KEY": SecretRef("ws/nvidia-api-key")})
+    first, second = await runtime.run_tasks([_TASK, _TASK], AgentEvalRunConfig(work_dir=tmp_path, parallelism=1))
+
+    # The first harness was given the key and printed it. The second had none to be given.
+    assert first.error == TrialError(type="E", message="bad key: <redacted>")
+    assert second.error is not None and second.error.type == "MissingSecretError"
 
 
 @pytest.mark.parametrize("sandbox", [False, True])

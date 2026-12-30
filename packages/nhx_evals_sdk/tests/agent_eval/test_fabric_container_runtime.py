@@ -29,7 +29,7 @@ from nhx_evals_sdk.agent_eval.runtimes.sandbox.base import (
     SandboxStatus,
 )
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig, AgentEvalTask
-from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, AgentEvalTrialStatus
+from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, AgentEvalTrialStatus, TrialError
 from nhx_evals_sdk.values.common import SecretRef
 
 from packages.nhx_evals_sdk.tests.agent_eval._otlp_testkit import write_answer_trace
@@ -320,9 +320,15 @@ async def test_no_run_result_fails_trial(tmp_path: Path) -> None:
 async def test_a_failure_does_not_repeat_a_secret_the_harness_printed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    class _ChangingEnv(_FakeProvider):
+        async def exec(self, handle: SandboxHandle, command: str, **kwargs: object) -> SandboxExecResult:
+            # The sandbox got the value at setup. What the variable holds by the time the trial fails is irrelevant.
+            monkeypatch.delenv("RESOLVED_SECRET")
+            return await super().exec(handle, command, **kwargs)
+
     monkeypatch.setenv("RESOLVED_SECRET", "boom")  # the fake harness prints "stderr-boom"
     runtime = _runtime(
-        _FakeProvider(return_code=1, write_result=False),
+        _ChangingEnv(return_code=1, write_result=False),
         env_secrets={"NVIDIA_API_KEY": SecretRef(root="nvidia-build-api-key")},
         secret_resolver=_FakeEnvSource(),
     )
@@ -353,6 +359,9 @@ async def test_exec_timeout_with_stale_success_file_fails(tmp_path: Path) -> Non
     provider = _FakeProvider(error_type="timeout", return_code=125, status="succeeded", otlp_answer="so far")
     (trial,) = await _run(_runtime(provider), [_task()], tmp_path)
     assert trial.status == AgentEvalTrialStatus.FAILED
+    # The harness's own output says nothing about the time, so the error has to.
+    message = "fabric run timed out in the sandbox after 600s: stderr-boom"
+    assert trial.error == TrialError(type="TimeoutError", message=message)
     assert provider.closed == 1
     # The trace came back with the rest of /out, so the trial keeps it.
     assert trial.evidence is not None

@@ -749,18 +749,52 @@ def test_a_failure_with_a_blank_type_is_still_reported(tmp_path: Path, error: di
     assert trial.error == TrialError(type="FabricError", message="boom")
 
 
-def test_a_long_failure_keeps_the_end_of_its_message(tmp_path: Path) -> None:
-    text = "x" * _common._MAX_ERROR_MESSAGE_CHARS + "the cause"
+def test_a_long_failure_keeps_both_ends_of_its_message(tmp_path: Path) -> None:
+    text = "what failed" + "x" * _common._MAX_ERROR_MESSAGE_CHARS + "the cause"
 
     trial = _common.build_failed_trial(
         _TASK, tmp_path, RuntimeError(text), runtime_name="fabric", trial_id_suffix="fabric"
     )
 
     assert trial.error is not None and trial.error.message is not None
-    assert len(trial.error.message) == _common._MAX_ERROR_MESSAGE_CHARS
-    assert trial.error.message.endswith("the cause")
-    # Nothing is lost: the file the trial points to has all of it.
+    assert trial.error.message.startswith("what failed") and trial.error.message.endswith("the cause")
+    assert "x\n... (20 characters omitted) ...\nx" in trial.error.message
+    # Nothing is lost: the metadata and the file the trial points to have all of it.
+    assert trial.metadata["error"] == text
     assert json.loads((tmp_path / "error.json").read_text(encoding="utf-8"))["error"] == text
+
+
+@pytest.mark.parametrize(
+    ("secrets", "text", "expected"),
+    [
+        pytest.param(["s3cret", "s3cret-prod"], "bad s3cret-prod", "bad <redacted>", id="one inside another"),
+        pytest.param(["s3cret\n"], r"bad header b's3cret\n'", r"bad header b'<redacted>\n'", id="line break"),
+        pytest.param(["a+b/c="], "401 for /v1?key=a%2Bb%2Fc%3D", "401 for /v1?key=<redacted>", id="in a URL"),
+        pytest.param(["a+b/c="], "401 for /v1?key=a%2Bb/c%3D", "401 for /v1?key=<redacted>", id="slash kept in a URL"),
+        pytest.param(["s3cret\udca0"], "bad s3cret\udca0", "bad <redacted>", id="not UTF-8"),
+        pytest.param(["", "\n", "x"], "exit code 1", "exit code 1", id="blank or too short to be a secret"),
+    ],
+)
+def test_a_failure_hides_a_secret_however_it_was_printed(
+    tmp_path: Path, secrets: list[str], text: str, expected: str
+) -> None:
+    trial = _common.build_failed_trial(
+        _TASK, tmp_path, RuntimeError(text), runtime_name="fabric", trial_id_suffix="fabric", secrets=secrets
+    )
+
+    assert trial.error == TrialError(type="RuntimeError", message=expected)
+
+
+def test_a_secret_where_a_long_message_is_cut_leaves_nothing_behind(tmp_path: Path) -> None:
+    head = "x" * (_common._MAX_ERROR_MESSAGE_CHARS // 2 - 3)
+    error = RuntimeError(f"{head}s3cret{'x' * _common._MAX_ERROR_MESSAGE_CHARS}")
+
+    trial = _common.build_failed_trial(
+        _TASK, tmp_path, error, runtime_name="fabric", trial_id_suffix="fabric", secrets=["s3cret"]
+    )
+
+    assert trial.error is not None and trial.error.message is not None
+    assert "s3" not in trial.error.message
 
 
 @pytest.mark.asyncio
