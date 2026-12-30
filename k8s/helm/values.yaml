@@ -1669,7 +1669,8 @@ core:
     # multiple job pods can write to the volume concurrently.
     accessModes:
       - ReadWriteMany
-    # -- size of the persistent volume claim used for persistent storage
+    # -- size of the persistent volume claim used for persistent storage. Some provisioners enforce a minimum
+    # size, for example Google Filestore's `standard` tier needs at least `1Ti`.
     size: 200Gi
     # -- volumePermissionsImage is the image used to set permissions on the volume
     volumePermissionsImage: "docker.io/library/busybox:stable"

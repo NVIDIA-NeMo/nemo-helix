@@ -481,9 +481,11 @@ def test_oauth_builder_fails_on_refresh_with_stale_broker_refresh_endpoint(tmp_p
         client = build_nemo_client(config_path=config)
     seen = _wire(client)
 
-    with pytest.raises(RuntimeError, match="Stored OIDC refresh credentials do not match"):
+    with pytest.raises(RuntimeError, match="Stored OIDC refresh credentials do not match") as raised:
         client.send(probe())
 
+    assert "nemo auth login" in str(raised.value)
+    assert str(client.base_url).rstrip("/") in str(raised.value)
     assert seen == []
 
 

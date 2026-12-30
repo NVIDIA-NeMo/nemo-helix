@@ -19,7 +19,7 @@ The NeMo Helix Helm chart does **not** install [KAI Scheduler](https://github.co
 
 - Kubernetes **1.28 or later**. KAI does not declare a hard minimum, but 1.28 is the oldest version its releases are validated on. Use Volcano on older clusters.
 - [Helm](https://helm.sh/docs/intro/install) 3.
-- [NVIDIA GPU Operator](https://github.com/NVIDIA/gpu-operator) to schedule GPU workloads.
+- [NVIDIA GPU Operator](https://github.com/NVIDIA/gpu-operator) to schedule GPU workloads. On GKE, use GKE-managed drivers (`gpu-driver-version=default`) instead. The GPU Operator cannot install drivers on Container-Optimized OS.
 - Cluster-admin access. The install creates CRDs and cluster-scoped webhooks.
 
 ## Install
@@ -100,6 +100,8 @@ A deployment uses one scheduler. Switch only when no multi-node jobs are running
 
 All pods of a multi-node job are scheduled together. If the cluster cannot fit the whole group, no pod starts.
 
+A job requests a multi-node run with `num_nodes` greater than 1, which runs as a `gpu_distributed` step.
+
 Multi-node NCCL injection still requires [Kyverno](/documentation/kubernetes-deployment/setup/helm/multinode-networking).
 
 Ranks connect to each other directly. When network policies are on (`networkPolicies.enabled` and `networkPolicies.jobs.enabled`), the chart's job policy denies egress to private addresses, so ranks cannot reach each other until you allow it.
@@ -165,6 +167,15 @@ The jobs controller does not create these egress policies. Delete each one when 
 When a group does not fit, KAI marks its pods `Unschedulable`. A node autoscaler (Cluster Autoscaler, Karpenter) reads that condition and adds nodes. Volcano does not report this, so multi-node jobs on Volcano never trigger scale-up.
 
 While the group waits for nodes, the step stays `pending`, and `status_details.waiting_for_capacity` is `true` with KAI's reason in `status_details.scheduling_message`. The step fails once it has been pending for `waitForCapacitySeconds` (default 3600) or `ttl_seconds_before_active` (default 1800), whichever is longer, so a smaller value changes nothing. This applies to every step that runs on the built-in Kubernetes Job profiles, not only multi-node ones. Set it to cover your node start-up time. Set `scheduling.kai.waitForCapacitySeconds: null` to use the regular pending timeout, `ttl_seconds_before_active`, instead.
+
+Expect these delays so that a slow start is not mistaken for a failure:
+
+- A new GPU node can be `Ready` for a minute or more before `nvidia.com/gpu` is allocatable. KAI reports `No node in the default node-pool has GPU resources` until the driver finishes installing.
+- After you add, change, or delete a node pool, the autoscaler can take about 3 minutes to try it, because it waits out the backoff from an earlier failed scale-up.
+- Large images, such as `nhx-customizer-tasks` and `nhx-automodel-training`, take about 5 to 6 minutes each to pull on a cold node. A pool that scales to zero pays this on every cold start.
+- A job's first pod might log `PodGrouperWarning: podgroups.scheduling.run.ai "pg-..." already exists`. The pods of one job race to create the same PodGroup. It is harmless.
+
+The autoscaler's resource limits must cover whole GPU nodes, or it never starts one. On GKE, use a dedicated GPU node pool that autoscales from zero (`--min-nodes 0`) rather than node auto-provisioning (NAP). NAP's cluster-wide cpu and memory maximums count every node, including pools you created yourself. For example, one `g4-standard-48` node (48 vCPU, about 180 GiB) exceeds a NAP maximum of 32 vCPU and 64 GiB, so the autoscaler answers `NotTriggerScaleUp ... exceeded quota: "cluster-wide"`. If you use NAP, set the maximums to at least your CPU nodes plus the GPU nodes a job needs, and keep the GPU minimum at 0.
 
 ### Preemption
 
@@ -248,3 +259,20 @@ Common messages:
 - `QueueDoesNotExist: Queue '<name>' does not exist.` The queue label names a queue that is not in `kubectl get queues.scheduling.run.ai`.
 - `Resources were found for 0 pods while N are required for gang scheduling.` The cluster cannot fit the whole group. A node autoscaler reads this same `Unschedulable` condition to add nodes.
 - No events at all. The pod is missing `schedulerName: kai-scheduler`, or KAI is not running. Check `kubectl get pods -n kai-scheduler`.
+
+### Scale-up is triggered but no node appears
+
+The pods stay `Pending` and the node pool never grows. The step shows the latest autoscaler events for its pods in `status_details.events`. The same events are on the pods:
+
+```sh
+kubectl describe pod <pod> -n <namespace>
+kubectl get events -A --field-selector reason=FailedScaleUp
+kubectl get events -A --field-selector reason=NotTriggerScaleUp
+```
+
+- `NotTriggerScaleUp` means the autoscaler's own limits or node pool shapes cannot fit the pod. Raise the resource limits to cover a whole GPU node, or add a pool that fits.
+- `FailedScaleUp`, or `TriggeredScaleUp` with no node, means the cloud refused the request. The reason is on the node pool's instance group, not in Kubernetes. On GKE, run `gcloud compute instance-groups managed list-errors <mig-name> --zone <zone>`:
+  - `ZONE_RESOURCE_POOL_EXHAUSTED` or `STOCKOUT`: the zone has no capacity for that machine type. Try another zone or a smaller shape.
+  - `Quota '...' exceeded`: a project quota such as `GPUS_PER_GPU_FAMILY` is too low.
+  - `constraints/...`: an organization policy blocks the machine type or requires a reservation.
+  - `Invalid value for field 'resource.reservationAffinity'`: the pool targets a reservation that was not created with `--require-specific-reservation`. Use `--reservation-affinity any`.

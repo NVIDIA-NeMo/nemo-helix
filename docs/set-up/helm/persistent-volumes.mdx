@@ -96,6 +96,53 @@ For high-performance workloads:
 2. Create an FSx for Lustre file system.
 3. Configure storage classes and reference them in `core.storage.storageClass` or NIM config as needed.
 
+## Google Cloud persistent volumes
+
+On GKE, the Persistent Disk CSI classes (`standard-rwo`, `premium-rwo`) only support ReadWriteOnce (RWO), so the shared `core.storage` PVC cannot bind to them. Use [Filestore](https://cloud.google.com/filestore/docs/csi-driver) for the shared RWX volume. PostgreSQL can keep using a Persistent Disk class.
+
+1. Enable the Filestore CSI driver add-on when you create the cluster (`--addons GcpFilestoreCsiDriver`), or on an existing cluster. Enabling it takes about 5 minutes and does not recreate nodes.
+
+   ```sh
+   gcloud container clusters update <cluster> --region <region> \
+     --update-addons=GcpFilestoreCsiDriver=ENABLED
+   ```
+
+2. Create a StorageClass that names your cluster's VPC. The built-in Filestore classes (`standard-rwx` and others) use the VPC named `default`. On any other VPC the PVC stays `Pending` with `network 'default' does not exist`.
+
+   ```yaml
+   apiVersion: storage.k8s.io/v1
+   kind: StorageClass
+   metadata:
+     name: filestore-rwx
+   provisioner: filestore.csi.storage.gke.io
+   volumeBindingMode: WaitForFirstConsumer
+   allowVolumeExpansion: true
+   parameters:
+     tier: standard
+     network: <cluster-vpc-name>
+   ```
+
+   To find the VPC, run `gcloud container clusters describe <cluster> --region <region> --format='value(networkConfig.network)'`.
+
+3. Set at least 1 TiB, the minimum for the `standard` (Basic HDD) tier. The chart default of `200Gi` is rejected.
+
+   ```yaml
+   core:
+     storage:
+       storageClass: filestore-rwx
+       accessModes:
+         - ReadWriteMany
+       size: 1Ti
+   ```
+
+<Note>
+
+The first Filestore volume takes about 4 minutes to provision. The PVC keeps showing old `Warning` events after you fix the StorageClass, so read the newest event.
+
+A Filestore instance bills until it is deleted (about $0.25 per hour for 1 TiB on `standard`). `helm uninstall` keeps the PVC, so delete the PVC before you delete the cluster.
+
+</Note>
+
 ## Azure persistent volumes
 
 On AKS, Azure Disk (`managed-csi`) only supports ReadWriteOnce (RWO). Use **Azure Files** for the shared RWX volumes required by NeMo Helix. PostgreSQL must use `managed-csi` because Azure Files does not support the POSIX permissions it requires.
