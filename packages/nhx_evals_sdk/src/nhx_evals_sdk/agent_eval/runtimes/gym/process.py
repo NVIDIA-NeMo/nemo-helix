@@ -15,6 +15,7 @@ import logging
 import os
 import re
 import signal
+import subprocess
 from collections import deque
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
@@ -64,6 +65,33 @@ def gym_executable() -> str:
             "ships its own requirements.txt, installed from that server's directory."
         )
     return resolved
+
+
+#: Finds Gym without importing it. Prints whether it lacks the ``rollouts`` package, which the Gym after 0.7 added.
+_IS_GYM_0_7 = """
+import os
+from importlib.util import find_spec
+print(not any(os.path.isdir(os.path.join(p, "rollouts")) for p in find_spec("nemo_gym").submodule_search_locations))
+"""
+
+
+def is_gym_0_7(gym: str) -> bool:
+    """Whether the ``gym`` executable belongs to a Gym 0.7 release.
+
+    Asks the interpreter beside it, because Gym lives in its own environment. The version isn't enough:
+    development builds of the next Gym also call themselves 0.7.0. ``False``, with a warning, when it can't be told
+    (``gym`` is a wrapper script, say), which keeps the current Gym's rules.
+    """
+    # Resolved because a tool installer puts a symlink to the environment's `gym` on PATH.
+    python = Path(gym).resolve().parent / "python"
+    try:
+        answer = subprocess.run(
+            [python, "-I", "-c", _IS_GYM_0_7], capture_output=True, text=True, timeout=30, check=True
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        logger.warning("Could not tell which Gym %s runs, so its results are read as the current Gym's: %s", gym, error)
+        return False
+    return answer.stdout.strip() == "True"
 
 
 _READY = re.compile(r"All \d+ / \d+ servers ready! Polling every")

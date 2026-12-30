@@ -1229,6 +1229,64 @@ def test_bootstrap_composes_a_wheels_package_like_native_v1(tmp_path, monkeypatc
     assert runtime.os.environ[runtime.NEMO_GYM_EXTRA_ROOTS_ENV_KEY] == f"{tmp_path.resolve()}:/operator/root"
 
 
+@pytest.mark.usefixtures("isolated_gym_host_process_state")
+def test_bootstrap_on_gym_0_7_adds_the_image_pins_to_each_server_install(monkeypatch, tmp_path):
+    overrides = tmp_path / "image pins.txt"
+    overrides.write_text("datasets==5.0.1\n")
+    resolved: dict[str, Any] = {"head_server_deps": ["ray[default]==2.59.2"], "head_server": {"port": 5000}}
+    started: list[list[str]] = []
+
+    class FakeRunHelper:
+        def start(self, config):
+            started.append(list(resolved["head_server_deps"]))
+
+    # Gym 0.7 has no `nemo_gym.config` package, so importing from it here would fail.
+    fake_modules = {
+        "nemo_gym": ModuleType("nemo_gym"),
+        "nemo_gym.cli": ModuleType("nemo_gym.cli"),
+        "nemo_gym.cli.env": ModuleType("nemo_gym.cli.env"),
+        "nemo_gym.global_config": ModuleType("nemo_gym.global_config"),
+        "nemo_gym.server_utils": ModuleType("nemo_gym.server_utils"),
+        "omegaconf": ModuleType("omegaconf"),
+    }
+    setattr(fake_modules["nemo_gym.cli.env"], "RunHelper", FakeRunHelper)
+    setattr(fake_modules["nemo_gym.global_config"], "GlobalConfigDictParserConfig", lambda **kwargs: kwargs)
+    setattr(fake_modules["nemo_gym.global_config"], "HEAD_SERVER_DEPS_KEY_NAME", "head_server_deps")
+    setattr(fake_modules["nemo_gym.global_config"], "get_global_config_dict", lambda config=None: resolved)
+    setattr(fake_modules["nemo_gym.server_utils"], "HEAD_SERVER_KEY_NAME", "head_server")
+    setattr(fake_modules["nemo_gym.server_utils"], "BaseServerConfig", lambda **kwargs: kwargs)
+    setattr(fake_modules["omegaconf"], "DictConfig", lambda value: value)
+    for name, module in fake_modules.items():
+        monkeypatch.setitem(runtime.sys.modules, name, module)
+    monkeypatch.setattr(runtime, "_GYM_0_7", True)
+    monkeypatch.setattr(runtime, "_load_global_config_dict", lambda: {})
+    monkeypatch.setattr(runtime, "_apply_uv_dirs", lambda config: None)
+    monkeypatch.setattr(runtime, "_free_port_in_range", lambda low, high: 5000)
+    monkeypatch.setattr(runtime, "_create_rollout_helper", lambda: "rollout-helper")
+    monkeypatch.setenv(runtime.HOST_OVERRIDES_ENV_KEY, str(overrides))
+    monkeypatch.setenv("NHX_ENVIRONMENT_PATH", str(tmp_path / "absent"))
+    monkeypatch.setenv("NHX_WORK_PATH", str(tmp_path / "work"))
+    monkeypatch.setenv("NHX_DATASET_PATH", str(tmp_path / "dataset"))
+    monkeypatch.delenv(runtime.ENVIRONMENT_PACKAGE_REQUIRED_ENV_KEY, raising=False)
+
+    runtime.bootstrap_gym_host()
+
+    # Gym puts these words on a shell command line unquoted, so the path has to survive that.
+    assert started == [["ray[default]==2.59.2", f"--override='{overrides}'"]]
+
+
+@pytest.mark.parametrize(("packages", "expected"), [((), True), (("rollouts",), False)])
+def test_gym_0_7_is_told_from_the_next_gym_by_its_files(tmp_path, packages, expected):
+    for package in packages:
+        (tmp_path / package).mkdir()
+
+    assert runtime._is_gym_0_7(str(tmp_path)) is expected
+
+
+def test_a_host_without_gym_is_not_gym_0_7():
+    assert runtime._is_gym_0_7(None) is False
+
+
 @pytest.mark.parametrize("bound_port", [5000, 16658])
 def test_bootstrap_installs_wheels_before_starting_gym(monkeypatch, bound_port, tmp_path):
     # Record bootstrap milestones so the assertion verifies ordering rather than only invocation.
@@ -3037,6 +3095,30 @@ def test_a_routing_host_returns_a_failed_rollout_as_a_failure_row_beside_the_oth
     assert (failed["_ng_task_index"], failed["_ng_rollout_index"]) == (1, 0)
 
 
+async def test_a_gym_0_7_host_returns_what_gym_answered_and_marks_it(monkeypatch):
+    # Rewards the current Gym refuses, a failure whose class only 0.7 knows, and a reply that isn't an object.
+    replies = [
+        {"response": {}, "reward": True},
+        {"response": {}, "reward": "0.8"},
+        {"_ng_failure_class": "anything", "_ng_failure_message": "500"},
+        None,
+    ]
+    monkeypatch.setattr(runtime, "_GYM_0_7", True)
+    rows = _rollout_examples(len(replies))
+
+    results = await runtime._collect_rollout_results(rows, None, _RawReplies(replies), route_failures_to_sidecar=True)
+
+    for row, reply, result in zip(rows[:3], replies[:3], results[:3], strict=True):
+        assert reply is not None
+        assert reply.items() <= result.items()
+        assert result[runtime.GYM_0_7_RESULT_KEY] is True
+        assert result["_ng_task_index"] == row["_ng_task_index"]
+    assert results[3] is None
+    # A training host doesn't route failures, and its results stay as they were.
+    (plain,) = await runtime._collect_rollout_results(rows[:1], None, _RawReplies(replies[:1]))
+    assert runtime.GYM_0_7_RESULT_KEY not in plain
+
+
 def test_a_host_leaves_gyms_default_alone_unless_routing_is_on():
     helper = _FailureRoutingHelper()
 
@@ -3347,6 +3429,7 @@ def test_bootstrap_fails_when_the_jobs_pythonpath_supplies_gym(monkeypatch, tmp_
     monkeypatch.setattr(runtime, "image_gym_revision", lambda: "a" * 40)
     monkeypatch.setattr(runtime, "_STARTUP_GYM_DIR", None)
     monkeypatch.setattr(runtime, "_IMAGE_GYM_REVISION", None)
+    monkeypatch.setattr(runtime, "_GYM_0_7", False)
     monkeypatch.setenv(runtime.JOB_ENV_ENV_KEY, runtime.encode_job_env({"PYTHONPATH": str(shadow)}))
 
     _run_main_recording(monkeypatch, setup=lambda: False, bootstrap=runtime.bootstrap_gym_host)
