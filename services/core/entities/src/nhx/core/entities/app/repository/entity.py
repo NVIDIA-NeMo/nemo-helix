@@ -93,6 +93,7 @@ class EntityRepositoryInterface(ABC):
         relationship_child_workspaces: Optional[set[str]] = None,
         workspaces: Sequence[str] | None = None,
         distinct_on: Literal["name"] | None = None,
+        exclude_deleting_workspaces: bool = False,
         session: AsyncSession | None = None,
     ) -> tuple[List[Entity], int]:
         """List entities with optional filtering.
@@ -109,6 +110,7 @@ class EntityRepositoryInterface(ABC):
                 (full access / same as parent scope when auth is off).
             workspaces: With workspace "-", only list entities in these workspaces
             distinct_on: Keep one entity per name, from the earliest of ``workspaces`` that has it
+            exclude_deleting_workspaces: Limit the query to entities in active workspaces
             session: Optional database session
 
         Returns:
@@ -127,6 +129,7 @@ class EntityRepositoryInterface(ABC):
         relationship_child_workspaces: set[str] | None = None,
         workspaces: Sequence[str] | None = None,
         distinct_on: Literal["name"] | None = None,
+        exclude_deleting_workspaces: bool = False,
         session: AsyncSession | None = None,
     ) -> dict[str, int]:
         """Count filtered entities grouped by a direct string data field."""

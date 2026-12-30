@@ -8,7 +8,8 @@ Mirrors the API: ``relationship_child_workspaces`` matches
 """
 
 import pytest
-from nhx.core.entities.app.repository import SQLAlchemyEntityRepository
+from nhx.core.entities.app.repository import SQLAlchemyEntityRepository, SQLAlchemyWorkspaceRepository
+from nhx.core.entities.entities import WorkspaceDeletionStage
 from nhx.core.entities.utils.filter import RelationshipFilterOperation, _parse_json_filter
 from nhx.core.entities.utils.relationships import Relationship
 
@@ -201,3 +202,38 @@ class TestRelationshipChildWorkspaceScoping:
         )
         assert total == 0
         assert entities == []
+
+
+@pytest.mark.parametrize("exclude_deleting_workspaces", [False, True])
+async def test_relationship_filters_respect_deleting_workspaces(
+    entity_repo: SQLAlchemyEntityRepository,
+    workspace_repo: SQLAlchemyWorkspaceRepository,
+    setup_workspaces,
+    exclude_deleting_workspaces: bool,
+):
+    model = await entity_repo.create_entity(
+        workspace="workspace-1", entity_type="model", name="m1", data={"category": "test"}
+    )
+    await entity_repo.create_entity(workspace="workspace-2", entity_type="adapter", name="a1", parent=model.id, data={})
+    await workspace_repo.mark_workspace_for_deletion(name="workspace-2", deletion_stage=WorkspaceDeletionStage.DELETING)
+
+    for exists in (True, False):
+        relationship_filter = _adapters_exists_filter()
+        relationship_filter.exists = exists
+        entities, total = await entity_repo.list_entities(
+            workspace="-",
+            entity_type="model",
+            filter_op=relationship_filter,
+            exclude_deleting_workspaces=exclude_deleting_workspaces,
+        )
+        counts = await entity_repo.count_entities_by(
+            workspace="-",
+            entity_type="model",
+            group_by="data.category",
+            filter_op=relationship_filter,
+            exclude_deleting_workspaces=exclude_deleting_workspaces,
+        )
+        matches = exists != exclude_deleting_workspaces
+        assert [entity.name for entity in entities] == (["m1"] if matches else [])
+        assert total == int(matches)
+        assert counts == ({"test": 1} if matches else {})
