@@ -482,26 +482,28 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
         pod_names = {pod.metadata.name for pod in _pods_for_job(self._core_v1, job, step) if pod.metadata is not None}
         if not pod_names:
             return []
-        try:
-            events = self._core_v1.list_namespaced_event(
-                namespace=self.namespace,
-                field_selector=build_event_field_selector(kind="Pod", api_version="v1"),
+        selected = []
+        for pod_name in sorted(pod_names):
+            try:
+                events = self._core_v1.list_namespaced_event(
+                    namespace=self.namespace,
+                    field_selector=build_event_field_selector(kind="Pod", api_version="v1", name=pod_name),
+                )
+            except ApiException:
+                logger.exception("Failed to get autoscaler events for pod %s of a Kubernetes Job", pod_name)
+                continue
+            selected.extend(
+                {
+                    "type": event.type,
+                    "reason": event.reason,
+                    "message": event.message,
+                    "first_timestamp": str(event.first_timestamp),
+                    "last_timestamp": str(event.last_timestamp),
+                    "count": event.count,
+                }
+                for event in events.items
+                if event.reason in AUTOSCALER_EVENT_REASONS
             )
-        except ApiException:
-            logger.exception("Failed to get autoscaler events for pods of a Kubernetes Job")
-            return []
-        selected = [
-            {
-                "type": event.type,
-                "reason": event.reason,
-                "message": event.message,
-                "first_timestamp": str(event.first_timestamp),
-                "last_timestamp": str(event.last_timestamp),
-                "count": event.count,
-            }
-            for event in events.items
-            if event.reason in AUTOSCALER_EVENT_REASONS and event.involved_object.name in pod_names
-        ]
         # Every pod of a gang gets the same event, so keep a few of the most recent.
         return sorted(selected, key=lambda event: event["last_timestamp"])[-MAX_AUTOSCALER_EVENTS:]
 

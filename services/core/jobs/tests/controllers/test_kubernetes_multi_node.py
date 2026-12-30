@@ -627,9 +627,11 @@ def test_a_step_waiting_for_capacity_shows_the_latest_autoscaler_events_of_its_p
 
     events = [event("pod-0", "FailedScaleUp", f"stockout {i}", i) for i in range(MAX_AUTOSCALER_EVENTS + 2)]
     events += [event("pod-1", "Scheduled", "assigned", 0), event("other-pod", "FailedScaleUp", "other job", 59)]
-    # The API filters by ``involvedObject.kind``, so only the Pod query returns these events.
+    # The API filters by the field selector, so each query returns only the events of the pod it names.
     kube["core_v1"].list_namespaced_event.side_effect = lambda namespace, field_selector="": MagicMock(
-        items=events if "involvedObject.kind=Pod," in field_selector else []
+        items=[e for e in events if f"involvedObject.name={e.involved_object.name}" in field_selector]
+        if "involvedObject.kind=Pod," in field_selector
+        else []
     )
     step = _preemptible_step(test_step_pending)
 

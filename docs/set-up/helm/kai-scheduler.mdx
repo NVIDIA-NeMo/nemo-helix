@@ -270,9 +270,10 @@ kubectl get events -A --field-selector reason=FailedScaleUp
 kubectl get events -A --field-selector reason=NotTriggerScaleUp
 ```
 
-- `NotTriggerScaleUp` means the autoscaler's own limits or node pool shapes cannot fit the pod. Raise the resource limits to cover a whole GPU node, or add a pool that fits.
+- `NotTriggerScaleUp` means the autoscaler decided no node group can help. Read the event message and fix that reason. Common ones are resource limits too small for a GPU node, a pool at its maximum size, and a node selector that matches no pool.
 - `FailedScaleUp`, or `TriggeredScaleUp` with no node, means the cloud refused the request. The reason is on the node pool's instance group, not in Kubernetes. On GKE, run `gcloud compute instance-groups managed list-errors <mig-name> --zone <zone>`:
   - `ZONE_RESOURCE_POOL_EXHAUSTED` or `STOCKOUT`: the zone has no capacity for that machine type. Try another zone or a smaller shape.
   - `Quota '...' exceeded`: a project quota such as `GPUS_PER_GPU_FAMILY` is too low.
   - `constraints/...`: an organization policy blocks the machine type or requires a reservation.
-  - `Invalid value for field 'resource.reservationAffinity'`: the pool targets a reservation that was not created with `--require-specific-reservation`. Use `--reservation-affinity any`.
+  - `Invalid value for field 'resource.reservationAffinity'`: the pool targets a reservation that was not created with `--require-specific-reservation`. You cannot change a pool's affinity, so create a replacement pool with `--reservation-affinity any`. That setting uses any matching reservation and falls back to on-demand capacity.
+  - No errors: the VM might have started but failed to register as a node. Check the VM's serial console output.

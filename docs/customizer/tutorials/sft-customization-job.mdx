@@ -387,7 +387,7 @@ Create a customization job to fine-tune all model weights using the **Automodel*
 
 Adjust `num_gpus_per_node` based on your model size.
 
-**Training on more than one node:** Set `parallelism.num_nodes` above 1 and change only the `parallelism` block. For example, two nodes with one GPU each:
+**Training on more than one node:** Set `parallelism.num_nodes` above 1 and change only the `parallelism` block. `global_batch_size` must be divisible by `micro_batch_size` x the data-parallel size, so with `global_batch_size=64` and `micro_batch_size=8`, use 2, 4, or 8 nodes with one GPU each. For example, two nodes:
 
 ```python
 parallelism={

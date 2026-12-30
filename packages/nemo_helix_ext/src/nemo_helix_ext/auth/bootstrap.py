@@ -44,15 +44,16 @@ _MISSING_REFRESH_CONFIGURATION_MESSAGE = (
 
 
 def _missing_refresh_configuration_message(context: AuthBootstrapContext) -> str:
-    """Explain a refresh that cannot run, naming the stored login and the URL it was checked against.
+    """Explain a refresh that cannot run, naming the stored login.
 
     The usual cause is a stored login that belongs to another deployment reachable at the same address, such as two
-    clusters port-forwarded to ``localhost:8080`` one after the other. The base URL alone cannot tell them apart.
+    clusters port-forwarded to ``localhost:8080`` one after the other. The message names only the context, not the
+    base URL, because providers are cached per context and the same provider can serve clients with different URLs.
     """
     return (
         f"{_MISSING_REFRESH_CONFIGURATION_MESSAGE} "
-        f"The stored login is for context '{context.resolved.context_name}' and was checked against "
-        f"{context.base_url}. If that address now serves a different deployment, run `nemo auth login` for it, "
+        f"The stored login is for context '{context.resolved.context_name}'. If the address you are connecting to "
+        f"now serves a different deployment, run `nemo auth login` for it, "
         f"or point the SDK at a config file without this login (set NHX_CONFIG_FILE to a new path, "
         f"or use `nemo auth logout`)."
     )
