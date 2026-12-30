@@ -85,6 +85,7 @@ function renderCellContent(col: Record<string, unknown>, flatRow: FlatRow): Reac
 }
 
 vi.mock('@nemo/common/src/components/DataView/internal', () => ({
+  CustomContent: () => null,
   useInnerDataViewContext: () => ({
     table: { getAllLeafColumns: () => [], getSelectedRowModel: () => ({ flatRows: [] }) },
   }),

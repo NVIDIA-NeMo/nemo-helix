@@ -22,7 +22,7 @@ from pathlib import Path
 from shutil import which
 
 import psutil
-from httpx import AsyncClient, HTTPError
+from httpx import AsyncClient, HTTPError, InvalidURL
 from nhx_evals_sdk.agent_eval.runtimes.gym.config import GymRuntimeConfig
 
 logger = logging.getLogger(__name__)
@@ -66,24 +66,61 @@ def gym_executable() -> str:
     return resolved
 
 
-# Gym prefixes child output with "(instance)". Only the supervisor's own Uvicorn
-# announcement identifies the head, which may have moved after a bind conflict.
-_HEAD_BIND = re.compile(r"^INFO:[ \t]+Uvicorn running on http://([^\s/@?#]+):(\d+)\s", re.MULTILINE)
+_READY = re.compile(r"All \d+ / \d+ servers ready! Polling every")
+_BIND = re.compile(r"Uvicorn running on http://(\S+):(\d{1,5})\s")
+#: Used only when Gym's sockets cannot be listed. Other output on the same line hides the address from it.
+_CLEAN_BIND = re.compile(r"^INFO:[ \t]+Uvicorn running on http://([^\s/@?#]+):(\d{1,5})\s", re.MULTILINE)
 
 
-def bound_head(text: str) -> tuple[str, int] | None:
-    """Use the last head binding before Gym announces that its components have started."""
-    ready = re.search(r"^All \d+ / \d+ servers ready!", text, re.MULTILINE)
+def bound_head(text: str, supervisor_pid: int) -> tuple[str, int] | None:
+    """The announced port that Gym's own process listens on, or None until its components are ready.
+
+    Processes share this log, so other output can precede any message on its line. The head runs inside
+    the supervisor process and components do not. The address comes from its socket, not from the log,
+    because a component can use the same port on another address.
+
+    If the process cannot be inspected, fall back to the last unprefixed address in the log.
+    """
+    ready = _READY.search(text)
     if not ready:
         return None
-    bindings = _HEAD_BIND.findall(text, 0, ready.start())
-    if not bindings:
+    announced = {(host.strip("[]"), int(port)) for host, port in _BIND.findall(text)}
+    ports = {port for _, port in announced}
+    # Uvicorn logs the configured host, but a socket reports the address it resolved to.
+    announced |= {(ip, port) for host, port in announced if host == "localhost" for ip in ("127.0.0.1", "::1")}
+    try:
+        connections = psutil.Process(supervisor_pid).net_connections(kind="tcp")
+    except (psutil.Error, OSError) as error:
+        # Components prefix their lines, so an unprefixed address is normally the head's.
+        clean = _CLEAN_BIND.findall(text, 0, ready.start())
+        if clean:
+            host, port = clean[-1]
+            # Never log the host: it is log text, so it could be anything, including a secret.
+            logger.warning(
+                "Cannot inspect Gym PID %s (%s). Using port %s from its startup log.",
+                supervisor_pid,
+                type(error).__name__,
+                port,
+            )
+            return {"0.0.0.0": "127.0.0.1", "[::]": "[::1]"}.get(host, host), int(port)
         raise RuntimeError(
-            "Gym started its components without reporting the head server address. "
-            "Check the Uvicorn startup line in gym_env.log and the installed Gym version."
-        )
-    host, port = bindings[-1]
-    return {"0.0.0.0": "127.0.0.1", "[::]": "[::1]"}.get(host, host), int(port)
+            f"Cannot find Gym's head server: inspecting PID {supervisor_pid} failed "
+            f"({type(error).__name__}). Allow Helix to inspect its own child processes."
+        ) from error
+    own = [c.laddr for c in connections if c.status == psutil.CONN_LISTEN and c.laddr.port in ports]
+    if own:
+        # Another socket in this process, such as Ray's, can share a component's port number on a different
+        # address. Prefer the socket whose full address was announced.
+        head = max(own, key=lambda address: (address.ip, address.port) in announced)
+        host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(head.ip, head.ip)
+        logger.info("Gym head found on port %s from its process's sockets.", head.port)
+        return f"[{host}]" if ":" in host else host, head.port
+    raise RuntimeError(
+        "Gym started its components, but its own process is not listening on any announced port "
+        f"({', '.join(map(str, sorted(ports))) or 'none'}). "
+        "Check the Uvicorn startup lines in gym_env.log and the installed Gym version. "
+        "If `gym` on PATH is a wrapper script, start Gym with `exec` so that it keeps the wrapper's process."
+    )
 
 
 async def head_ready(host: str, port: int) -> bool:
@@ -93,10 +130,13 @@ async def head_ready(host: str, port: int) -> bool:
             response = await client.get(f"http://{host}:{port}/readyz")
             if response.status_code in (404, 405):
                 raise RuntimeError(
-                    f"Gym head at {host}:{port} does not support GET /readyz (HTTP {response.status_code}). "
+                    f"Gym head on port {port} does not support GET /readyz (HTTP {response.status_code}). "
                     "Upgrade NeMo Gym on PATH to the revision in the Gym runner installation guide."
                 )
             return response.status_code == 200 and response.json() == {"status": "ok"}
+        except InvalidURL:
+            # HTTPX quotes the address, which can come from the log. "from None" keeps it out of the traceback.
+            raise RuntimeError(f"Gym announced an invalid head address on port {port}. Check gym_env.log.") from None
         except (HTTPError, ValueError):
             return False
 

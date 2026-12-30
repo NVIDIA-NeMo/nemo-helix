@@ -18,6 +18,14 @@ class DeploymentsPluginConfig(BaseModel):
         description="Maximum seconds a deployment may stay PENDING before ERROR.",
     )
     max_restart_count: int = 5
+    server_workload_identity: bool = Field(
+        default=True,
+        description=(
+            "Give the serving deployment a workload identity when the platform exchanges workload tokens. The "
+            "weights puller always gets it. Turn this off for an executor that cannot honor it (the `runai` "
+            "executor rejects an explicit one)."
+        ),
+    )
     default_storage_class: str | None = None
     default_pvc_size: str = "200Gi"
     default_pod_annotations: dict[str, str] = Field(
@@ -66,6 +74,14 @@ class DeploymentsPluginConfig(BaseModel):
         description=(
             "--max-lora-rank for vLLM deployments with LoRA enabled, unless additional_args sets it. "
             "vLLM refuses adapters above this rank; set it to the highest rank you train."
+        ),
+    )
+    server_fs_group: bool = Field(
+        default=True,
+        description=(
+            "Set the pod `fsGroup` on the serving deployment. The weights puller always sets it, and it makes "
+            "the volume group-writable for the engine's group. Turn this off for an executor that cannot honor "
+            "it (the `runai` executor rejects it): the server then reads the weights through its `runAsGroup`."
         ),
     )
     default_user_id: int | None = 1000

@@ -956,6 +956,19 @@ def test_compile_model_deployment_adds_workload_identity_when_auth_context_prese
     assert compiled.server_config.workload_identity.token_audience == "model-audience"
 
 
+def test_server_workload_identity_can_be_left_to_the_puller() -> None:
+    resolved = _resolved("vllm")
+    resolved.deployment.auth_context = AuthContext(principal_id="user:alice", principal_groups=["research"])
+    with patch(
+        "nhx.core.models.controllers.backends.deployments_plugin.compiler.is_workload_identity_token_exchange_enabled",
+        return_value=True,
+    ):
+        compiled = compile_model_deployment(resolved, DeploymentsPluginConfig(server_workload_identity=False))
+
+    assert compiled.server_config.workload_identity is None
+    assert compiled.puller_config is not None and compiled.puller_config.workload_identity is not None
+
+
 @pytest.mark.parametrize("engine", ["vllm", "nim", "generic"])
 @pytest.mark.parametrize("runtime", [Runtime.KUBERNETES, Runtime.DOCKER])
 @pytest.mark.parametrize("exchange", [False, True])
@@ -1035,3 +1048,18 @@ def test_gpu_server_gets_shared_memory_per_gpu(engine: str, gpu: int, expected: 
     # plugin's 8Gi default.
     assert deployment_config_create_request(compiled.server_config).shm_size == (expected or "8Gi")
     assert compiled.puller_config is not None and compiled.puller_config.shm_size is None
+
+
+@pytest.mark.parametrize("engine", ["vllm", "nim"])
+def test_server_fs_group_can_be_left_to_the_puller(engine: str) -> None:
+    """An executor that rejects fsGroup (runai) gets a server without one; the puller keeps it."""
+    default = compile_model_deployment(_resolved(engine), DeploymentsPluginConfig())
+    assert default.server_config.backend_config.k8s.security_context.fs_group is not None
+
+    compiled = compile_model_deployment(_resolved(engine), DeploymentsPluginConfig(server_fs_group=False))
+    server = compiled.server_config.backend_config.k8s.security_context
+    puller = compiled.puller_config.backend_config.k8s.security_context
+    assert server.fs_group is None
+    assert (server.run_as_user, server.run_as_group) == (puller.run_as_user, puller.run_as_group)  # still not root
+    assert server.run_as_user not in (None, 0)
+    assert puller.fs_group == puller.run_as_group  # the puller still makes the volume group-writable

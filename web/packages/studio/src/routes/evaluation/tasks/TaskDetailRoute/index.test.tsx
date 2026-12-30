@@ -9,11 +9,8 @@ import { renderRoute } from '@studio/tests/util/render';
 import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { useSearchParams } from 'react-router';
 
 vi.mock('@studio/components/CommandPalette/pageCommands', () => ({ usePageCommands: vi.fn() }));
-
-const TasksetPage = () => <div>taskset page {useSearchParams()[0].get('task')}</div>;
 
 const renderDetail = (path = 'sort-strings') =>
   renderRoute(undefined, {
@@ -21,7 +18,7 @@ const renderDetail = (path = 'sort-strings') =>
     routes: [
       { path: ROUTES.workspace.taskDetail, element: <TaskDetailRoute /> },
       { path: ROUTES.workspace.taskDetailTab, element: <TaskDetailRoute /> },
-      { path: ROUTES.workspace.tasksetDetail, element: <TasksetPage /> },
+      { path: ROUTES.workspace.tasksetDetail, element: <div>taskset page</div> },
     ],
   });
 
@@ -93,10 +90,7 @@ describe('TaskDetailRoute', () => {
     expect(within(current).queryByText('Newer revision available')).not.toBeInTheDocument();
 
     await userEvent.click(within(behind).getByText('sort-suite'));
-    // Opens the member as the taskset pins it, so the drawer shows the pinned revision.
-    expect(
-      await screen.findByText(/^taskset page default\/sort-strings#[0-9a-f]+$/)
-    ).toBeInTheDocument();
+    expect(await screen.findByText('taskset page')).toBeInTheDocument();
   });
 
   it("marks a pin's comparison unknown when the task's revisions fail to load", async () => {

@@ -36,8 +36,8 @@ def create_provider_entity(
     """Helper to create ModelProviderEntity with proper private attributes."""
     entity = ModelProviderEntity(**kwargs)
     entity._id = entity_id
-    entity._created_at = created_at or datetime.now(timezone.utc)
-    entity._updated_at = updated_at or datetime.now(timezone.utc)
+    entity._created_at = created_at or datetime(2026, 1, 1, tzinfo=timezone.utc)
+    entity._updated_at = updated_at or datetime(2026, 1, 1, tzinfo=timezone.utc)
     return entity
 
 
@@ -82,6 +82,133 @@ def sample_provider_entity():
         status=ModelProviderStatus.CREATED,
         status_message="Model provider created",
     )
+
+
+@pytest.mark.asyncio
+async def test_migrate_provider_connection_preserves_representation_and_status(mock_entity_client):
+    entity = create_provider_entity(
+        name="provider",
+        workspace="default",
+        host_url="https://example.com/v1",
+        api_key_secret_name="key",
+        status=ModelProviderStatus.READY,
+    )
+    mock_entity_client.get.return_value = entity
+    mock_entity_client.update.side_effect = lambda value: value
+    service = ModelProviderService(mock_entity_client)
+    request = UpsertModelProviderRequest.model_validate(
+        {"backend_config": {"host_url": "https://example.com/v1", "api_key_secret_name": "key"}}
+    )
+
+    nested = await service.upsert_model_provider("default", "provider", request)
+
+    assert nested.host_url == "https://example.com/v1"
+    assert nested.api_key_secret_name == "key"
+    assert entity.host_url is None
+    assert entity.api_key_secret_name is None
+    assert nested.backend_config == request.backend_config
+    assert nested.status == ModelProviderStatus.READY
+    assert entity.model_dump()["backend_config"]["api_key_secret_name"] == "key"
+
+    legacy = await service.upsert_model_provider(
+        "default", "provider", UpsertModelProviderRequest(host_url="https://example.com/v1", api_key_secret_name="key")
+    )
+    assert legacy.backend_config == request.backend_config
+    assert legacy.host_url == "https://example.com/v1"
+    assert legacy.status == ModelProviderStatus.READY
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored_nested", [False, True])
+@pytest.mark.parametrize("legacy,nested", [("B", None), (None, "B"), ("B", "B")])
+async def test_update_authorizes_resolved_configuration_and_persists_only_nested(
+    mock_entity_client, stored_nested, legacy, nested
+):
+    old = {"host_url": "https://A.example", "api_key_secret_name": "A-key"}
+    fields: dict[str, Any] = {"backend_config": old} if stored_nested else old
+    entity = create_provider_entity(name="provider", workspace="default", **fields)
+    mock_entity_client.get.return_value = entity
+    mock_entity_client.update.side_effect = lambda value: value
+    authorize = AsyncMock()
+    result = await ModelProviderService(mock_entity_client).upsert_model_provider(
+        "default",
+        "provider",
+        UpsertModelProviderRequest.model_validate(
+            {
+                **({"host_url": f"https://{legacy}.example", "api_key_secret_name": f"{legacy}-key"} if legacy else {}),
+                **(
+                    {
+                        "backend_config": {
+                            "host_url": f"https://{nested}.example",
+                            "api_key_secret_name": f"{nested}-key",
+                        }
+                    }
+                    if nested
+                    else {}
+                ),
+            }
+        ),
+        authorize_connection=authorize,
+    )
+    assert authorize.await_args is not None
+    connection = authorize.await_args.args[0]
+    assert connection.host_url == "https://B.example"
+    assert connection.api_key_secret_name == "B-key"
+    assert entity.host_url is None and entity.api_key_secret_name is None
+    assert result.host_url == result.backend_config.host_url == "https://B.example"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("repair_nested", [False, True])
+@pytest.mark.parametrize(
+    "invalid_field,invalid_value",
+    [("host_url", "historical-host"), ("auth_header_format", "X-Key: {{ auth_secret | upper }}")],
+)
+async def test_update_repairs_historical_connection_using_one_representation(
+    mock_entity_client, repair_nested, invalid_field, invalid_value
+):
+    old: dict[str, Any] = {"host_url": "https://example.com", "auth_header_format": "X-Key: <auth_secret>"}
+    old[invalid_field] = invalid_value
+    repaired = {"host_url": "https://example.com", "auth_header_format": "X-Key: <auth_secret>"}
+    entity = create_provider_entity(name="provider", workspace="default", **old)
+    mock_entity_client.get.return_value = entity
+    mock_entity_client.update.side_effect = lambda value: value
+    request = UpsertModelProviderRequest.model_validate({"backend_config": repaired} if repair_nested else repaired)
+    result = await ModelProviderService(mock_entity_client).upsert_model_provider("default", "provider", request)
+    assert result.http_config.model_dump()[invalid_field] == repaired[invalid_field]
+
+
+@pytest.mark.asyncio
+async def test_denied_resolved_connection_does_not_mutate_storage(mock_entity_client):
+    entity = create_provider_entity(name="provider", workspace="default", host_url="https://old.example")
+    before = entity.model_dump()
+    mock_entity_client.get.return_value = entity
+    with pytest.raises(PermissionError):
+        await ModelProviderService(mock_entity_client).upsert_model_provider(
+            "default",
+            "provider",
+            UpsertModelProviderRequest(host_url="https://new.example", api_key_secret_name="key"),
+            authorize_connection=AsyncMock(side_effect=PermissionError("denied")),
+        )
+    assert entity.model_dump() == before
+    mock_entity_client.update.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_nested_connection_change_resets_status(mock_entity_client):
+    entity = create_provider_entity(
+        name="provider", workspace="default", host_url="https://old.example", status=ModelProviderStatus.READY
+    )
+    mock_entity_client.get.return_value = entity
+    mock_entity_client.update.side_effect = lambda value: value
+    service = ModelProviderService(mock_entity_client)
+    result = await service.upsert_model_provider(
+        "default",
+        "provider",
+        UpsertModelProviderRequest.model_validate({"backend_config": {"host_url": "https://new.example"}}),
+    )
+    assert result.status == ModelProviderStatus.CREATED
+    assert result.http_config.host_url == "https://new.example"
 
 
 @pytest.mark.asyncio
@@ -242,7 +369,7 @@ async def test_upsert_model_provider_update_existing(
         status=ModelProviderStatus.CREATED,
         status_message="Model provider created",
         created_at=sample_provider_entity.created_at,
-        updated_at=datetime.now(timezone.utc),
+        updated_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
     )
     mock_entity_client.update.return_value = updated_entity
 
@@ -288,7 +415,8 @@ async def test_upsert_resets_status_to_created_on_host_url_change(
 
     updated = mock_entity_client.update.call_args[0][0]
     assert updated.status == ModelProviderStatus.CREATED
-    assert updated.host_url == "https://api.new.com/v1"
+    assert updated.http_config.host_url == "https://api.new.com/v1"
+    assert updated.host_url is None
 
 
 @pytest.mark.asyncio
@@ -314,7 +442,8 @@ async def test_upsert_resets_status_to_created_on_api_key_change(
 
     updated = mock_entity_client.update.call_args[0][0]
     assert updated.status == ModelProviderStatus.CREATED
-    assert updated.api_key_secret_name == "secret-new"
+    assert updated.http_config.api_key_secret_name == "secret-new"
+    assert updated.api_key_secret_name is None
 
 
 @pytest.mark.asyncio
@@ -495,7 +624,7 @@ async def test_update_model_provider_status_success(model_provider_service, mock
         status=ModelProviderStatus.READY,
         status_message="All models discovered",
         created_at=sample_provider_entity.created_at,
-        updated_at=datetime.now(timezone.utc),
+        updated_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
     )
     mock_entity_client.update.return_value = updated_entity
 
@@ -537,7 +666,7 @@ async def test_update_model_provider_status_partial(model_provider_service, mock
         status=sample_provider_entity.status,
         status_message=sample_provider_entity.status_message,
         created_at=sample_provider_entity.created_at,
-        updated_at=datetime.now(timezone.utc),
+        updated_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
     )
     mock_entity_client.update.return_value = updated_entity
 
@@ -688,8 +817,8 @@ def _create_model_entity(
         **kwargs,
     )
     model._id = f"model-{name}"
-    model._created_at = datetime.now(timezone.utc)
-    model._updated_at = datetime.now(timezone.utc)
+    model._created_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    model._updated_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
     return model
 
 
@@ -1144,3 +1273,121 @@ async def test_delete_provider_retry_cannot_select_a_replacement(model_provider_
     mock_entity_client.delete_by_id.assert_awaited_once_with(
         ModelProviderEntity, "original-id", expected_db_version=original.db_version
     )
+
+
+@pytest.mark.asyncio
+async def test_bedrock_create_and_update_are_canonical_schema_only(mock_entity_client):
+    from nemo_helix_plugin.models.backends import BedrockRuntimeBackendConfig
+
+    mock_entity_client.get.side_effect = EntityNotFoundError("missing")
+    mock_entity_client.create.side_effect = lambda value: create_provider_entity(**value.model_dump())
+    service = ModelProviderService(mock_entity_client)
+    created = await service.create_model_provider(
+        CreateModelProviderRequest.model_validate({"name": "bedrock", "backend_type": "aws_bedrock_runtime"}), "default"
+    )
+    assert isinstance(created.backend_config, BedrockRuntimeBackendConfig)
+    assert created.backend_config.region is None
+    assert created.host_url is created.api_key_secret_name is created.auth_header_format is None
+    entity = create_provider_entity(
+        name="bedrock",
+        workspace="default",
+        backend_type=created.backend_type,
+        backend_config=created.backend_config,
+        status=ModelProviderStatus.READY,
+    )
+    mock_entity_client.get.side_effect = None
+    mock_entity_client.get.return_value = entity
+    mock_entity_client.update.side_effect = lambda value: value
+    authorize = AsyncMock()
+    updated = await service.upsert_model_provider(
+        "default",
+        "bedrock",
+        UpsertModelProviderRequest.model_validate(
+            {"backend_type": "aws_bedrock_runtime", "backend_config": {"region": "us-east-1"}}
+        ),
+        authorize_connection=authorize,
+    )
+    authorize.assert_awaited_once_with(updated.backend_config)
+    assert updated.status == ModelProviderStatus.CREATED
+    assert isinstance(entity.backend_config, BedrockRuntimeBackendConfig)
+    assert entity.backend_config.region == "us-east-1"
+    assert entity.host_url is entity.api_key_secret_name is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend_type", ["aws_bedrock_runtime", "aws_bedrock_mantle"])
+async def test_http_to_aws_does_not_inherit_router_flag_or_mutate_before_authorization(
+    mock_entity_client, backend_type
+):
+    from nhx.core.models.api.service.model_provider_service import ModelProviderConnectionError
+
+    entity = create_provider_entity(
+        name="provider", workspace="default", host_url="https://example.com", calls_back_as_caller=True
+    )
+    mock_entity_client.get.return_value = entity
+    service = ModelProviderService(mock_entity_client)
+    with pytest.raises(ModelProviderConnectionError, match="calls_back_as_caller"):
+        await service.upsert_model_provider(
+            "default", "provider", UpsertModelProviderRequest(backend_type=backend_type)
+        )
+    mock_entity_client.update.assert_not_called()
+    with pytest.raises(PermissionError):
+        await service.upsert_model_provider(
+            "default",
+            "provider",
+            UpsertModelProviderRequest(backend_type=backend_type, calls_back_as_caller=False),
+            authorize_connection=AsyncMock(side_effect=PermissionError()),
+        )
+    assert entity.host_url == "https://example.com" and entity.calls_back_as_caller
+    assert entity.backend_type == "generic_http"
+
+
+@pytest.mark.parametrize("backend_type", ["generic_http", "aws_bedrock_runtime", "aws_bedrock_mantle"])
+@pytest.mark.parametrize("put_create", [False, True])
+async def test_request_path_rules_crud_replacement_roundtrip(mock_entity_client, backend_type, put_create):
+    """Rules survive canonical storage and read projections; PUT omission resets, not merges."""
+    connection = {"host_url": "https://example.com"} if backend_type == "generic_http" else {"region": "us-west-2"}
+    rules = {"default_prefix": "/v1", "model_prefix_overrides": [{"model_pattern": "family-*", "prefix": "/custom/v1"}]}
+    values = {"backend_type": backend_type, "backend_config": connection, "request_path_rewrite_rules": rules}
+    mock_entity_client.get.side_effect = EntityNotFoundError("missing")
+    mock_entity_client.create.side_effect = lambda value: create_provider_entity(**value.model_dump())
+    mock_entity_client.update.side_effect = lambda value: value
+    service = ModelProviderService(mock_entity_client)
+    if put_create:
+        created = await service.upsert_model_provider(
+            "default", "provider", UpsertModelProviderRequest.model_validate(values)
+        )
+    else:
+        created = await service.create_model_provider(
+            CreateModelProviderRequest.model_validate({"name": "provider", **values}), "default"
+        )
+    assert created.request_path_rewrite_rules is not None
+    assert created.request_path_rewrite_rules.model_dump() == rules
+    saved = mock_entity_client.create.call_args.args[0]
+    assert saved.model_dump()["request_path_rewrite_rules"] == rules
+    entity = create_provider_entity(**saved.model_dump())
+    mock_entity_client.get.side_effect = None
+    mock_entity_client.get.return_value = entity
+    read = await service.get_model_provider(GetModelProviderRequest(workspace="default", name="provider"))
+    assert read is not None
+    assert read.request_path_rewrite_rules == created.request_path_rewrite_rules
+    for replacement in ({"default_prefix": "/repaired"}, {}, None):
+        updated = await service.upsert_model_provider(
+            "default",
+            "provider",
+            UpsertModelProviderRequest.model_validate({**values, "request_path_rewrite_rules": replacement}),
+        )
+        assert updated.request_path_rewrite_rules == entity.request_path_rewrite_rules
+        if replacement is None:
+            assert updated.request_path_rewrite_rules is None
+        else:
+            assert updated.request_path_rewrite_rules is not None
+            assert updated.request_path_rewrite_rules.default_prefix == replacement.get("default_prefix", "")
+            assert updated.request_path_rewrite_rules.model_prefix_overrides == []
+    await service.upsert_model_provider("default", "provider", UpsertModelProviderRequest.model_validate(values))
+    omitted = await service.upsert_model_provider(
+        "default",
+        "provider",
+        UpsertModelProviderRequest.model_validate({"backend_type": backend_type, "backend_config": connection}),
+    )
+    assert omitted.request_path_rewrite_rules is None

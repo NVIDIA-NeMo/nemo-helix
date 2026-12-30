@@ -5,6 +5,7 @@ import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import { requestStatus } from '@nemo/common/src/components/DataView/requestStatus';
 import { StudioDataView } from '@nemo/common/src/components/DataView/StudioDataView';
 import { ErrorPanel } from '@nemo/common/src/components/ErrorPanel';
+import { useRowLinks } from '@nemo/common/src/hooks/useRowNavigation';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import type { Taskset } from '@nemo/sdk/generated/evals/schema';
 import { Flex, Tag, Text } from '@nvidia/foundations-react-core';
@@ -13,16 +14,19 @@ import { parseTaskRef, RUNNER_LABELS, RUNNER_OPTIONS } from '@studio/routes/eval
 import { formatValue, matchesTaskFilters } from '@studio/routes/evaluation/tasksets/helpers';
 import type { TaskFilters, TasksetTaskRow } from '@studio/routes/evaluation/tasksets/types';
 import { useResolvedTasks } from '@studio/routes/evaluation/tasksets/useResolvedTasks';
+import { getTaskDetailRoute } from '@studio/routes/utils';
 import { type ComponentProps, type FC, useCallback, useMemo } from 'react';
 
 interface TaskTableProps {
   taskset: Taskset;
-  onTaskClick: (row: TasksetTaskRow) => void;
 }
 
 /** The taskset's member tasks. Every member is resolved (in batches) so search and filters span
  *  all pages; paging is client-side since the refs are inline on the taskset. */
-export const TaskTable: FC<TaskTableProps> = ({ taskset, onTaskClick }) => {
+export const TaskTable: FC<TaskTableProps> = ({ taskset }) => {
+  const rowLinks = useRowLinks((row: TasksetTaskRow) =>
+    getTaskDetailRoute(row.workspace, row.name)
+  );
   const dataViewState = useStudioDataViewState<TaskFilters>({ defaultSort: [] });
   const { searchText, filter } = dataViewState.apiFilter;
   const { pageIndex, pageSize } = dataViewState.pagination.state;
@@ -119,7 +123,7 @@ export const TaskTable: FC<TaskTableProps> = ({ taskset, onTaskClick }) => {
       dataViewState={dataViewState}
       searchField="name"
       makeColumns={makeColumns}
-      onRowClick={onTaskClick}
+      {...rowLinks}
       attributes={{
         DataViewSearchBar: { placeholder: 'Search tasks...' },
         DataViewRoot: {

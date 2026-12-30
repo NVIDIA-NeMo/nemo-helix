@@ -11,7 +11,15 @@ from typing import Annotated, Any, Dict, List, Literal, Optional, Self, Union
 from urllib.parse import urlparse
 
 from nemo_helix_plugin.inference_middleware import BackendFormat
+from nemo_helix_plugin.models.backends import (
+    GenericHTTPBackendConfig,
+    ModelProviderConnection,
+    connection_schema,
+    create_connection_schema,
+    update_connection_schema,
+)
 from nemo_helix_plugin.models.types import ModelCapability, ModelMetadata, ModelModality
+from nemo_helix_plugin.models.types import PatchModelProviderRequest as PatchModelProviderRequest
 from nhx.common.api.filter import ComparisonOperation, FilterOperation, FilterOperator, LogicalOperation
 from nhx.common.auth import AuthContext
 from nhx.common.entities import Filter, constants
@@ -494,7 +502,7 @@ class ServedModelMapping(BaseModel):
     )
 
 
-class ModelProvider(ModelEntityBaseModel):
+class ModelProvider(ModelEntityBaseModel, ModelProviderConnection):
     """
     A ModelProvider defines a reachable network endpoint that provides an inference
     service for one or more Model Entities. Examples of Model Providers include
@@ -506,16 +514,22 @@ class ModelProvider(ModelEntityBaseModel):
     The unique identifier for a ModelProvider is the combination of workspace/name.
     """
 
+    model_config = ConfigDict(regex_engine="python-re", json_schema_extra=connection_schema)
+
     id: str = Field(
         default_factory=lambda: get_model_id("modelprovider"), description="Unique identifier for the model provider"
+    )
+    db_version: int | None = Field(
+        default=None, description="Entity revision used to condition discovery status updates.", ge=1
     )
     description: Optional[str] = Field(
         default=None,
         description="Optional description of the model provider",
         max_length=1000,
     )
-    host_url: str = Field(
-        description="The network endpoint URL for the model provider",
+    host_url: str | None = Field(
+        default=None,
+        description="Legacy network endpoint URL for the model provider",
         max_length=2048,
     )
     api_key_secret_name: Optional[str] = Field(
@@ -594,10 +608,18 @@ class ModelProviderSort(StrEnum):
     STATUS_DESC = "-status"
 
 
-class CreateModelProviderRequest(BaseModel):
+class CreateModelProviderRequest(ModelProviderConnection):
     """Request model for creating a ModelProvider."""
 
-    model_config = ENTITY_NAME_CONFIG
+    model_config = ConfigDict(regex_engine="python-re", json_schema_extra=create_connection_schema)
+
+    @model_validator(mode="after")
+    def validate_backend_connection(self) -> Self:
+        self.validate_connection()
+        if isinstance(self.connection_config, GenericHTTPBackendConfig):
+            _validate_host_url(self.http_config.host_url)
+            _validate_auth_header_format(self.http_config.auth_header_format)
+        return self
 
     name: str = Field(
         description=f"Name of the model provider. {constants.NAME_PATTERN_DESCRIPTION}",
@@ -615,10 +637,6 @@ class CreateModelProviderRequest(BaseModel):
         default=None,
         description="Optional description of the model provider",
         max_length=1000,
-    )
-    host_url: str = Field(
-        description="The network endpoint URL for the model provider",
-        max_length=2048,
     )
     api_key_secret_name: Optional[str] = Field(
         default=None,
@@ -678,16 +696,28 @@ class CreateModelProviderRequest(BaseModel):
 
     @field_validator("host_url")
     @classmethod
-    def validate_host_url(cls, v: str) -> str:
-        return _validate_host_url(v)
+    def validate_host_url(cls, v: str | None) -> str | None:
+        return _validate_host_url(v) if v is not None else None
 
 
-class UpsertModelProviderRequest(BaseModel):
+class UpsertModelProviderRequest(ModelProviderConnection):
     """Request model for upserting a ModelProvider (PUT /apis/models/v2/workspaces/{workspace}/providers/{name}).
 
-    All fields must be provided - partial updates are not supported for security reasons.
-    Use PUT /status endpoint to update status-related fields only.
+    Settings you leave out go back to their defaults, except calls_back_as_caller and status, which
+    keep their current value. Use PATCH to change only some settings.
     """
+
+    model_config = ConfigDict(regex_engine="python-re", json_schema_extra=update_connection_schema)
+
+    @model_validator(mode="after")
+    def validate_backend_connection(self) -> Self:
+        self.validate_connection(allow_mirrors=True)
+        if isinstance(self.connection_config, GenericHTTPBackendConfig) and not (
+            self.backend_config is not None and self.has_legacy_connection
+        ):
+            _validate_host_url(self.http_config.host_url)
+            _validate_auth_header_format(self.http_config.auth_header_format)
+        return self
 
     project: Optional[str] = Field(
         default=None,
@@ -699,10 +729,6 @@ class UpsertModelProviderRequest(BaseModel):
         default=None,
         description="Optional description of the model provider",
         max_length=1000,
-    )
-    host_url: str = Field(
-        description="The network endpoint URL for the model provider",
-        max_length=2048,
     )
     api_key_secret_name: Optional[str] = Field(
         default=None,
@@ -755,22 +781,18 @@ class UpsertModelProviderRequest(BaseModel):
         ),
     )
 
-    @field_validator("auth_header_format")
-    @classmethod
-    def validate_auth_header_format(cls, v: str | None) -> str | None:
-        return _validate_auth_header_format(v)
-
-    @field_validator("host_url")
-    @classmethod
-    def validate_host_url(cls, v: str) -> str:
-        return _validate_host_url(v)
-
 
 class UpdateModelProviderStatusRequest(BaseModel):
     """Request model for updating ModelProvider status and autodiscovery fields.
 
     This endpoint supports partial updates for fields managed by Models Controller.
     """
+
+    expected_db_version: int | None = Field(
+        default=None,
+        description="Apply only if the provider still has this entity revision; otherwise return 409.",
+        ge=1,
+    )
 
     model_deployment_id: Optional[str] = Field(
         default=None,
@@ -2156,8 +2178,26 @@ class PromptFilter(Filter):
     updated_at: Optional[DatetimeFilter] = Field(None, description="Filter by update date.")
 
 
+def _provider_host_filter(operation: FilterOperation) -> FilterOperation:
+    """Match the effective host within its stored representation, before pagination."""
+    if isinstance(operation, LogicalOperation):
+        return operation.model_copy(update={"operations": [_provider_host_filter(op) for op in operation.operations]})
+    if isinstance(operation, ComparisonOperation) and operation.field == "data.host_url":
+        config_absent = ComparisonOperation(operator=FilterOperator.EQ, field="data.backend_config", value=None)
+        config_present = LogicalOperation(operator=FilterOperator.NOT, operations=[config_absent])
+        nested_host_match = operation.model_copy(update={"field": "data.backend_config.host_url"})
+        legacy_match = LogicalOperation(operator=FilterOperator.AND, operations=[config_absent, operation])
+        nested_match = LogicalOperation(operator=FilterOperator.AND, operations=[config_present, nested_host_match])
+        return LogicalOperation(operator=FilterOperator.OR, operations=[legacy_match, nested_match])
+    return operation
+
+
 class ModelProviderFilter(Filter):
     """Filter for ModelProvider queries."""
+
+    @classmethod
+    def translate_operation(cls, operation: FilterOperation) -> FilterOperation:
+        return _provider_host_filter(super().translate_operation(operation))
 
     workspace: Optional[str] = Field(None, description="Filter by workspace.")
     project: Optional[str] = Field(None, description="Filter by project URN.")

@@ -71,6 +71,12 @@ describe('defaultWizardValues', () => {
     expect(vals.name.length).toBeGreaterThan(0);
   });
 
+  it('seeds one blank environment variable row that is left out of the request', () => {
+    const { additionalEnvs } = defaultWizardValues();
+    expect(additionalEnvs).toEqual([{ id: expect.any(String), key: '', value: '' }]);
+    expect(additionalEnvsFormToApi(additionalEnvs)).toBeUndefined();
+  });
+
   it('defaults the engine to vLLM, which needs no image', () => {
     expect(defaultWizardValues().engine).toBe(Engine.vllm);
     expect(engineRequiresImage(Engine.vllm)).toBe(false);
@@ -198,8 +204,8 @@ describe('createDeploymentWizardSchema', () => {
     const result = createDeploymentWizardSchema.safeParse({
       ...validNgc,
       additionalEnvs: [
-        { key: 'FOO', value: '1' },
-        { key: 'FOO', value: '2' },
+        { id: '1', key: 'FOO', value: '1' },
+        { id: '2', key: 'FOO', value: '2' },
       ],
     });
     expect(result.success).toBe(false);

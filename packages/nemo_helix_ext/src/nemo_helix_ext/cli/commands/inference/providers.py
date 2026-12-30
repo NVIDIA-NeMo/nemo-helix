@@ -5,9 +5,10 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Literal, cast
+from typing import Annotated, Any, Literal, cast
 
 import typer
+from nemo_helix_plugin.models.backends import ModelProviderBackendType, is_aws_backend_type
 from nemo_helix_plugin.models.client import ModelsClient
 from nemo_helix_plugin.models.types import (
     CreateModelProviderRequest,
@@ -56,6 +57,11 @@ app = create_typer_app(name="providers", help="Manage providers")
 ProviderStatusValue = Literal["UNKNOWN", "CREATED", "PENDING", "READY", "ERROR", "DELETING", "DELETED", "LOST"]
 
 
+def _requires_host_url(input_payload: dict[str, Any]) -> bool:
+    """Only a generic HTTP provider given as flat fields takes ``host_url`` at the top level."""
+    return input_payload.get("backend_config") is None and not is_aws_backend_type(input_payload.get("backend_type"))
+
+
 @app.command("create")
 @collect_warnings
 @handle_errors
@@ -68,8 +74,22 @@ def create_providers(
         ),
     ] = None,
     workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    backend_type: Annotated[ModelProviderBackendType | None, typer.Option("--backend-type")] = None,
+    backend_config: Annotated[
+        str | None,
+        typer.Option(
+            "--backend-config", help="Backend connection settings as JSON; replaces legacy connection fields."
+        ),
+    ] = None,
+    request_path_rewrite_rules: Annotated[
+        str | None,
+        typer.Option(
+            "--request-path-rewrite-rules",
+            help="Inference prefix rules as JSON (default_prefix, ordered model_prefix_overrides); replaces backend defaults.",
+        ),
+    ] = None,
     host_url: Annotated[
-        str | None, typer.Option("--host-url", help="The network endpoint URL for the model provider (required)")
+        str | None, typer.Option("--host-url", help="Legacy endpoint URL; required unless --backend-config is provided")
     ] = None,
     api_key_secret_name: Annotated[
         str | None,
@@ -162,7 +182,7 @@ def create_providers(
 ) -> None:
     """Create a new model provider.
 
-    [bold red]Required fields:[/] host_url, name
+    [bold red]Required fields:[/] name; generic_http also requires host_url or backend_config.host_url
 
     [green]Examples:[/]
     nemo inference providers create <name> --input-file config.json
@@ -178,6 +198,14 @@ def create_providers(
         input_payload["host_url"] = host_url
     if name is not None:
         input_payload["name"] = name
+    if backend_type is not None:
+        input_payload["backend_type"] = backend_type
+    if backend_config is not None:
+        input_payload["backend_config"] = read_payload("backend_config", backend_config)
+    if request_path_rewrite_rules is not None:
+        input_payload["request_path_rewrite_rules"] = read_payload(
+            "request_path_rewrite_rules", request_path_rewrite_rules
+        )
     if api_key_secret_name is not None:
         input_payload["api_key_secret_name"] = api_key_secret_name
     if auth_header_format is not None:
@@ -208,7 +236,7 @@ def create_providers(
         input_payload["exist_ok"] = exist_ok
     validate_required_fields(
         input_payload,
-        ["host_url", "name"],
+        ["host_url", "name"] if _requires_host_url(input_payload) else ["name"],
         "inference providers create",
         {
             "host_url": "The network endpoint URL for the model provider (required)",
@@ -385,8 +413,22 @@ def update_providers(
     ctx: typer.Context,
     name: Annotated[str, typer.Argument()],
     workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    backend_type: Annotated[ModelProviderBackendType | None, typer.Option("--backend-type")] = None,
+    backend_config: Annotated[
+        str | None,
+        typer.Option(
+            "--backend-config", help="Backend connection settings as JSON; replaces legacy connection fields."
+        ),
+    ] = None,
+    request_path_rewrite_rules: Annotated[
+        str | None,
+        typer.Option(
+            "--request-path-rewrite-rules",
+            help="Inference prefix rules as JSON (default_prefix, ordered model_prefix_overrides); replaces backend defaults.",
+        ),
+    ] = None,
     host_url: Annotated[
-        str | None, typer.Option("--host-url", help="The network endpoint URL for the model provider (required)")
+        str | None, typer.Option("--host-url", help="Legacy endpoint URL; required unless --backend-config is provided")
     ] = None,
     api_key_secret_name: Annotated[
         str | None,
@@ -473,7 +515,7 @@ def update_providers(
 ) -> None:
     """Create or update a model provider.
 
-    [bold red]Required fields:[/] host_url
+    [bold red]Required fields:[/] generic_http requires host_url or backend_config.host_url; AWS derives its endpoint
 
     [green]Examples:[/]
     nemo inference providers update <name> --input-file config.json
@@ -487,6 +529,14 @@ def update_providers(
         input_payload["workspace"] = workspace
     if host_url is not None:
         input_payload["host_url"] = host_url
+    if backend_type is not None:
+        input_payload["backend_type"] = backend_type
+    if backend_config is not None:
+        input_payload["backend_config"] = read_payload("backend_config", backend_config)
+    if request_path_rewrite_rules is not None:
+        input_payload["request_path_rewrite_rules"] = read_payload(
+            "request_path_rewrite_rules", request_path_rewrite_rules
+        )
     if api_key_secret_name is not None:
         input_payload["api_key_secret_name"] = api_key_secret_name
     if auth_header_format is not None:
@@ -515,7 +565,7 @@ def update_providers(
         input_payload["status_message"] = status_message
     validate_required_fields(
         input_payload,
-        ["host_url"],
+        ["host_url"] if _requires_host_url(input_payload) else [],
         "inference providers update",
         {
             "host_url": "The network endpoint URL for the model provider (required)",

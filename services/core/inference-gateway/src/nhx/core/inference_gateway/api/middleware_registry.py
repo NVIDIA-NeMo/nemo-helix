@@ -31,6 +31,8 @@ from nemo_helix_plugin.inference_middleware import (
     ModelProviderInferenceTarget,
     NemoInferenceMiddleware,
     OpenAICompatibleInferenceTarget,
+    ServedModel,
+    UnsupportedDirectInferenceTargetError,
 )
 from nemo_helix_plugin.inference_middleware_models import (
     MiddlewareCall,
@@ -38,12 +40,13 @@ from nemo_helix_plugin.inference_middleware_models import (
 from nemo_helix_plugin.inference_middleware_models import (
     VirtualModel as PluginVirtualModel,
 )
+from nemo_helix_plugin.models.backends import is_aws_backend_type
 from nhx.common.config import get_platform_config
 from nhx.common.entities.utils import parse_entity_ref, parse_model_entity_ref
 from nhx.core.inference_gateway.api.backend_format import resolve_backend_format
-from nhx.core.inference_gateway.api.provider_request import render_auth_header
 from nhx.core.inference_gateway.api.typed_request import parse_typed_request
 from nhx.core.inference_gateway.api.typed_response import TypedResponseStream, parse_typed_response
+from nhx.core.inference_gateway.backends.generic_http import render_auth_header
 
 logger = logging.getLogger(__name__)
 
@@ -78,7 +81,7 @@ class InferenceMiddlewareCacheAccessorImpl:
         entity_info = self._model_cache.get_from_model_entity(ref.workspace, ref.name)
         if entity_info is None:
             return []
-        return [info.model_provider for _, info in entity_info.model_providers]
+        return entity_info.providers
 
     def get_model_entity(self, model_entity_id: str) -> Any | None:
         """Return the :class:`~nhx.core.inference_gateway.api.model_cache.ModelEntityInfo`
@@ -125,6 +128,30 @@ class InferenceMiddlewareCacheAccessorImpl:
         """Return VirtualModel IDs (``"workspace/name"``) in ``workspace``."""
         return [f"{ws}/{name}" for (ws, name) in self._virtual_model_cache.virtual_model_map.keys() if ws == workspace]
 
+    def _selected_provider(self, model_entity_id: str) -> tuple[str, Any]:
+        """The served model name and ``ModelProviderInfo`` IGW selects for ``model_entity_id`` at proxy time."""
+        try:
+            ref = parse_model_entity_ref(model_entity_id)
+        except ValueError as exc:
+            raise KeyError(f"Invalid model_entity_id format: {model_entity_id!r}") from exc
+
+        entity_info = self._model_cache.get_from_model_entity(ref.workspace, ref.name)
+        if entity_info is None or not entity_info.model_providers:
+            raise KeyError(f"Model entity {model_entity_id!r} not in ModelCache")
+        return entity_info.model_providers[0]
+
+    def get_served_model(self, model_entity_id: str) -> ServedModel:
+        """Return the served model name and callback policy for ``model_entity_id``, for any backend.
+
+        Raises:
+            KeyError: If ``model_entity_id`` is not in the ModelCache.
+        """
+        served_name, provider_info = self._selected_provider(model_entity_id)
+        return ServedModel(
+            served_model_name=served_name,
+            calls_back_as_caller=provider_info.model_provider.calls_back_as_caller,
+        )
+
     def get_inference_url_and_model(
         self,
         model_entity_id: str,
@@ -142,20 +169,17 @@ class InferenceMiddlewareCacheAccessorImpl:
 
         Raises:
             KeyError: If ``model_entity_id`` is not in the ModelCache.
+            UnsupportedDirectInferenceTargetError: If the provider is an AWS provider.
             ValueError: If the provider's stored ``auth_header_format`` is invalid.
         """
-        try:
-            ref = parse_model_entity_ref(model_entity_id)
-        except ValueError as exc:
-            raise KeyError(f"Invalid model_entity_id format: {model_entity_id!r}") from exc
-
-        entity_info = self._model_cache.get_from_model_entity(ref.workspace, ref.name)
-        if entity_info is None or not entity_info.model_providers:
-            raise KeyError(f"Model entity {model_entity_id!r} not in ModelCache")
-
-        served_name, provider_info = entity_info.model_providers[0]
+        served_name, provider_info = self._selected_provider(model_entity_id)
         provider = provider_info.model_provider
-        base_url = provider.host_url.rstrip("/")
+        if is_aws_backend_type(provider.backend_type):
+            raise UnsupportedDirectInferenceTargetError(
+                "AWS providers require an authenticated gateway request; static direct inference targets cannot sign AWS requests"
+            )
+        http_config = provider.http_config
+        base_url = http_config.host_url.rstrip("/")
         if append_v1_suffix and not base_url.endswith("/v1"):
             base_url = f"{base_url}/v1"
 
@@ -163,7 +187,7 @@ class InferenceMiddlewareCacheAccessorImpl:
         for key, value in (provider.required_extra_headers or {}).items():
             outbound_headers[key] = value
         if provider_info.secret_value and not provider.calls_back_as_caller:
-            header_name, header_value = render_auth_header(provider_info.secret_value, provider.auth_header_format)
+            header_name, header_value = render_auth_header(provider_info.secret_value, http_config.auth_header_format)
             outbound_headers[header_name] = header_value
 
         return ModelProviderInferenceTarget(
@@ -172,8 +196,8 @@ class InferenceMiddlewareCacheAccessorImpl:
             default_extra_body=dict(provider.default_extra_body or {}),
             required_extra_body=dict(provider.required_extra_body or {}),
             outbound_headers=dict(outbound_headers.items()),
-            missing_secret_name=provider.api_key_secret_name
-            if provider.api_key_secret_name and not provider_info.secret_value
+            missing_secret_name=http_config.api_key_secret_name
+            if http_config.api_key_secret_name and not provider_info.secret_value
             else None,
             calls_back_as_caller=provider.calls_back_as_caller,
         )

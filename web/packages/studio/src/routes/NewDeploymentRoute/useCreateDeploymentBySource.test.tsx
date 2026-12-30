@@ -436,7 +436,7 @@ describe('createUnboundDeploymentConfig', () => {
         workspacePickerType: WORKSPACE_PICKER_MODEL,
         modelRef: 'ws/output',
         diskSize: '200Gi',
-        additionalEnvs: [{ key: 'NIM_MAX_MODEL_LEN', value: '8192' }],
+        additionalEnvs: [{ id: 'env-1', key: 'NIM_MAX_MODEL_LEN', value: '8192' }],
       }),
       'out-config',
       noop

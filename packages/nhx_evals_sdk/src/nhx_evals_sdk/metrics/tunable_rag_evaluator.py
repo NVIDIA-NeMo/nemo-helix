@@ -17,6 +17,7 @@ from typing import Any, Literal
 import nhx_evals_sdk.inference as inference
 from nhx_evals_sdk.inference import InferenceFn
 from nhx_evals_sdk.metrics.hooks import HooksBase
+from nhx_evals_sdk.metrics.judge_token_limit import send_with_default_token_limit
 from nhx_evals_sdk.metrics.protocol import MetricInput, MetricOutput, MetricOutputSpec, MetricResult
 from nhx_evals_sdk.metrics.resolution import collect_model_refs, resolve_model_refs
 from nhx_evals_sdk.metrics.tunable_rag_defaults import (
@@ -117,10 +118,12 @@ class TunableRagEvaluatorMetric(HooksBase, TunableRagEvaluator):
     async def compute_scores(self, input: MetricInput) -> MetricResult:
         instruction, answer_description, generated_answer = _extract_eval_fields(input)
         request = self._build_request(instruction, answer_description, generated_answer)
-        max_retries = self._max_retries
+
+        async def send(judge_request: dict) -> dict:
+            return await self.inference_fn(self._require_model(), judge_request, self._max_retries, client=self.client)
 
         try:
-            response = await self.inference_fn(self._require_model(), request, max_retries, client=self.client)
+            response = await send_with_default_token_limit(send, request)
             output_text = inference.process_output(
                 response, hooks=[*self._postprocess_hooks, inference.RejectReasoningOnly("judge")]
             )
@@ -161,9 +164,6 @@ class TunableRagEvaluatorMetric(HooksBase, TunableRagEvaluator):
         }
         if self.inference is not None:
             request.update(self.inference.model_dump(exclude_none=True))
-        # Some models reject `max_tokens`. Only default it when no limit is configured.
-        if "max_completion_tokens" not in request:
-            request.setdefault("max_tokens", 1024)
         return self._apply_preprocess_hooks(request)
 
     def _score_from_parsed(self, parsed: dict[str, Any]) -> MetricResult:

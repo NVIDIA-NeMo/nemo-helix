@@ -41,3 +41,5 @@ class Endpoint(BaseModel):
     name: str
     url: str
     protocol: Literal["http", "https", "grpc", "tcp"] = "http"
+    auth_secret: str | None = None
+    """Platform secret, in the deployment's workspace, holding the bearer token callers must send."""

@@ -825,6 +825,11 @@ def _bundle_trials(bundle: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in lines if line.strip()]
 
 
+#: What the runner logs when it finds Gym's head from the sockets of Gym's process.
+#: packages/nhx_evals_sdk/tests/agent_eval/test_gym_runtime.py pins the full message.
+GYM_HEAD_LOOKUP_LOG_TEXT = "from its process's sockets"
+
+
 @pytest.mark.gym_e2e
 @pytest.mark.timeout(1800)
 def test_gym_agent_evaluate_job_completes(
@@ -881,6 +886,8 @@ def test_gym_agent_evaluate_job_completes(
         assert [trial.get("status") for trial in trials] == ["completed", "completed"]
         rewards = [float(trial["metadata"]["reward"]) for trial in trials]
         assert sorted(rewards) == [0.0, 1.0]
+        # The run also completes if Helix cannot inspect Gym's process and falls back to the startup log.
+        _assert_job_logged(evaluator_client, evaluator_workspace, job_name, GYM_HEAD_LOOKUP_LOG_TEXT)
     finally:
         _cleanup_evaluator_job(evaluator_client, job_name)
 

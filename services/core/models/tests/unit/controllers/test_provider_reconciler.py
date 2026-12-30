@@ -12,15 +12,22 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from nemo_helix_plugin.client.errors import NemoHTTPError
 from nemo_helix_plugin.client.types import RetryPolicy
+from nemo_helix_plugin.models.backends import (
+    BedrockMantleBackendConfig,
+    BedrockRuntimeBackendConfig,
+    ModelProviderBackendType,
+)
 from nemo_helix_plugin.models.types import ModelProvider, ModelProviderStatus, ServedModelMapping
 from nhx.core.models.config import ControllerConfig
 from nhx.core.models.controllers.context import ModelContext
 from nhx.core.models.controllers.entity_cache import ModelEntityCache
 from nhx.core.models.controllers.provider_reconciler import (
     _AUTH_FAILURE_STATUS_PREFIX,
+    _TRANSIENT_FAILURE_STATUS_PREFIX,
     PROVIDER_ERROR_RETRY_INTERVAL_SECONDS,
     PROVIDER_ERROR_THRESHOLD_SECONDS,
     PROVIDER_LOST_THRESHOLD_SECONDS,
+    PROVIDER_READY_FAILURE_THRESHOLD,
     ArtifactDetails,
     DiscoveryAuthError,
     DiscoveryNonCompliant,
@@ -43,6 +50,8 @@ from .conftest import (
     patch_typed_clients,
     seed_entity_cache,
 )
+
+pytestmark = pytest.mark.time_machine("2026-01-01T00:00:00Z", tick=False)
 
 
 def _discovery_models_from_ids(ids: list[str]) -> list[dict]:
@@ -214,6 +223,27 @@ async def test_get_available_models_from_provider_success(reconciler, mock_clien
     mock_client.with_retry.assert_called_once_with(
         RetryPolicy(max_retries=controller_config.provider_discovery_max_retries)
     )
+
+
+@pytest.mark.asyncio
+async def test_bedrock_catalog_does_not_follow_http_cursors(reconciler, mock_client):
+    from nemo_helix_plugin.models.backends import BedrockRuntimeBackendConfig, ModelProviderBackendType
+
+    provider = _make_discoverable_provider().model_copy(
+        update={
+            "backend_type": ModelProviderBackendType.AWS_BEDROCK_RUNTIME,
+            "backend_config": BedrockRuntimeBackendConfig(),
+        }
+    )
+    mock_client.gateway_provider_client.get_provider_models = AsyncMock(
+        return_value={"data": [{"id": "model-1"}], "has_more": True, "last_id": "model-1"}
+    )
+
+    result = await reconciler._discover_models(provider)
+
+    assert isinstance(result, DiscoverySuccess)
+    assert result.model_ids == ["model-1"]
+    mock_client.gateway_provider_client.get_provider_models.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -770,7 +800,9 @@ def test_entity_name_from_discovered_model_digit_leading_gets_prefix():
 async def test_get_artifact_details_external_provider(reconciler):
     """Test getting artifact details for external provider."""
     provider = MagicMock()
+    provider.backend_type = "generic_http"
     provider.host_url = "https://external-api.com"
+    provider.http_config.host_url = provider.host_url
 
     with patch("nhx.core.models.controllers.provider_reconciler.get_model_weights_type") as mock_get_location:
         from nhx.core.models.app import ModelWeightsType
@@ -1352,6 +1384,7 @@ async def test_virtual_model_listing_failure_does_not_abort_provider_reconciliat
     provider.workspace = "test-ns"
     provider.name = "test-provider"
     provider.host_url = "https://provider.example/v1"
+    provider.http_config.host_url = provider.host_url
     provider.model_deployment_id = None
     provider.enabled_models = None
     provider.served_models = []
@@ -2046,9 +2079,11 @@ def _make_provider():
         updated_at=None,
         served_models=None,
         status_message=None,
+        id="provider-1",
     ):
         now = datetime.now(timezone.utc)
         return ModelProvider(
+            id=id,
             name=name,
             workspace=workspace,
             host_url="https://test-provider.com",
@@ -2119,15 +2154,265 @@ async def test_reconcile_does_not_propagate_exception(reconciler):
 
 
 # ============================================================================
+# Previously READY discovery failure streaks and recoverable ERROR
+# ============================================================================
+
+
+@pytest.fixture
+def ready_discovery_context(reconciler, _make_provider):
+    """A mature provider with status writes reflected in the next reconciliation pass."""
+    ctx = ModelContext(
+        model_provider=_make_provider(
+            status=ModelProviderStatus.READY,
+            created_at=datetime.now(timezone.utc) - timedelta(days=1),
+            served_models=[ServedModelMapping(model_entity_id="test-ns/model-1", served_model_name="model-1")],
+        )
+    )
+
+    async def update_status(*, name, workspace, body):
+        assert ctx.model_provider is not None
+        assert (workspace, name) == (ctx.model_provider.workspace, ctx.model_provider.name)
+        return _ModelResponse(
+            ctx.model_provider.model_copy(
+                update={**body.model_dump(exclude_unset=True), "updated_at": datetime.now(timezone.utc)}
+            )
+        )
+
+    reconciler._models_client.update_provider_status = AsyncMock(side_effect=update_status)
+    return ctx
+
+
+async def _fail_discovery_cycles(reconciler, ctx, count=1, message="catalog unavailable"):
+    with patch.object(reconciler, "_discover_models", return_value=DiscoveryTransientError(message)) as discover:
+        for _ in range(count):
+            await reconciler.reconcile_model_providers([ctx])
+    return discover
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend_type", list(ModelProviderBackendType))
+async def test_ready_provider_demoted_on_tenth_actual_failure(reconciler, ready_discovery_context, backend_type):
+    ctx = ready_discovery_context
+    assert ctx.model_provider is not None
+    if backend_type != ModelProviderBackendType.GENERIC_HTTP:
+        ctx.model_provider.backend_type = backend_type
+        ctx.model_provider.host_url = None
+        ctx.model_provider.backend_config = (
+            BedrockRuntimeBackendConfig()
+            if backend_type == ModelProviderBackendType.AWS_BEDROCK_RUNTIME
+            else BedrockMantleBackendConfig()
+        )
+    previous_models = ctx.model_provider.served_models
+    discover = await _fail_discovery_cycles(reconciler, ctx, 9)
+    assert discover.await_count == 9
+    assert ctx.model_provider.status == ModelProviderStatus.READY
+    reconciler._models_client.update_provider_status.assert_not_awaited()
+
+    await _fail_discovery_cycles(reconciler, ctx)
+    assert ctx.model_provider.status == ModelProviderStatus.ERROR
+    assert ctx.model_provider.served_models == previous_models
+    assert ctx.served_models is None
+    message = ctx.model_provider.status_message
+    assert message.startswith(_TRANSIENT_FAILURE_STATUS_PREFIX)
+    assert "10 consecutive attempts" in message and "60s" in message
+    assert "catalog unavailable" in message and "Keeping last known models" in message
+    assert "served_models" not in _provider_status_call(reconciler._models_client.update_provider_status)
+    assert reconciler._consecutive_discovery_failures == {}
+
+    # A skipped cooldown pass is not a discovery attempt, and mature age must not cause LOST.
+    discover = await _fail_discovery_cycles(reconciler, ctx, 12)
+    discover.assert_not_awaited()
+    assert reconciler._models_client.update_provider_status.await_count == 1
+    assert ctx.model_provider.status == ModelProviderStatus.ERROR
+
+
+@pytest.mark.asyncio
+async def test_failed_transient_demotion_write_retries_next_failure(reconciler, ready_discovery_context):
+    ctx = ready_discovery_context
+    update = reconciler._models_client.update_provider_status
+    persist = update.side_effect
+    update.side_effect = RuntimeError("database unavailable")
+    await _fail_discovery_cycles(reconciler, ctx, 11)
+    assert update.await_count == 2  # both the tenth and eleventh attempts try to persist ERROR
+    assert ctx.model_provider is not None and ctx.model_provider.status == ModelProviderStatus.READY
+    assert reconciler._consecutive_discovery_failures == {"provider-1": 10}
+
+    update.side_effect = persist
+    await _fail_discovery_cycles(reconciler, ctx)
+    assert ctx.model_provider.status == ModelProviderStatus.ERROR
+    assert reconciler._consecutive_discovery_failures == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status_write_fails", [False, True])
+async def test_successful_discovery_breaks_failure_streak(reconciler, ready_discovery_context, status_write_fails):
+    ctx = ready_discovery_context
+    await _fail_discovery_cycles(reconciler, ctx, 9)
+    update = reconciler._models_client.update_provider_status
+    persist = update.side_effect
+    if status_write_fails:
+        update.side_effect = RuntimeError("database unavailable")
+    with patch.object(reconciler, "_discover_models", return_value=DiscoverySuccess([])):
+        await reconciler.reconcile_model_providers([ctx])
+    assert reconciler._consecutive_discovery_failures == {}
+    update.side_effect = persist
+    update.reset_mock()
+    await _fail_discovery_cycles(reconciler, ctx, 9)
+    update.assert_not_awaited()
+    assert ctx.model_provider is not None and ctx.model_provider.status == ModelProviderStatus.READY
+
+
+@pytest.mark.asyncio
+async def test_transient_demotion_recovers_after_restart(reconciler, ready_discovery_context, mock_client):
+    ctx = ready_discovery_context
+    assert ctx.model_provider is not None
+    previous_models = ctx.model_provider.served_models
+    await _fail_discovery_cycles(reconciler, ctx, PROVIDER_READY_FAILURE_THRESHOLD)
+    # Restart with only the persisted provider; no in-memory history of its READY state.
+    restarted = ModelProviderReconciler(mock_client, ControllerConfig(), reconciler._entity_cache, lambda: None)
+    assert restarted._consecutive_discovery_failures == {}
+    for _ in range(2):
+        ctx.model_provider.updated_at = datetime.now(timezone.utc) - timedelta(seconds=61)
+        discover = await _fail_discovery_cycles(restarted, ctx, message="new timeout")
+        discover.assert_awaited_once()
+        assert ctx.model_provider.status == ModelProviderStatus.ERROR
+        assert ctx.model_provider.status_message.startswith(_TRANSIENT_FAILURE_STATUS_PREFIX)
+        assert "new timeout" in ctx.model_provider.status_message
+        assert ctx.model_provider.served_models == previous_models
+
+    ctx.model_provider.updated_at = datetime.now(timezone.utc) - timedelta(seconds=61)
+    with patch.object(restarted, "_discover_models", return_value=DiscoverySuccess([])):
+        await restarted.reconcile_model_providers([ctx])
+    assert ctx.model_provider.status == ModelProviderStatus.READY
+    assert ctx.model_provider.status_message == ""
+    assert ctx.model_provider.served_models == []  # successful discovery may replace stale mappings
+    assert restarted._consecutive_discovery_failures == {}
+
+
+@pytest.mark.asyncio
+async def test_prethreshold_discovery_count_resets_on_restart(reconciler, ready_discovery_context, mock_client):
+    await _fail_discovery_cycles(reconciler, ready_discovery_context, 9)
+    restarted = ModelProviderReconciler(mock_client, ControllerConfig(), reconciler._entity_cache, lambda: None)
+    await _fail_discovery_cycles(restarted, ready_discovery_context)
+    reconciler._models_client.update_provider_status.assert_not_awaited()
+    assert restarted._consecutive_discovery_failures == {"provider-1": 1}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reset_status", [ModelProviderStatus.CREATED, ModelProviderStatus.UNKNOWN])
+async def test_config_status_reset_clears_discovery_count(reconciler, ready_discovery_context, reset_status):
+    ctx = ready_discovery_context
+    await _fail_discovery_cycles(reconciler, ctx, 9)
+    assert ctx.model_provider is not None
+    ctx.model_provider = ctx.model_provider.model_copy(update={"status": reset_status})
+    await _fail_discovery_cycles(reconciler, ctx)
+    assert reconciler._consecutive_discovery_failures == {}
+    reconciler._models_client.update_provider_status.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_provider_recreated_under_the_same_name_starts_a_new_count(reconciler, ready_discovery_context):
+    ctx = ready_discovery_context
+    await _fail_discovery_cycles(reconciler, ctx, 9)
+    assert ctx.model_provider is not None
+    ctx.model_provider = ctx.model_provider.model_copy(update={"id": "provider-2"})
+    await _fail_discovery_cycles(reconciler, ctx)
+    assert reconciler._consecutive_discovery_failures == {"provider-2": 1}
+    reconciler._models_client.update_provider_status.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_removed_provider_prunes_discovery_count(reconciler, ready_discovery_context):
+    await _fail_discovery_cycles(reconciler, ready_discovery_context, 9)
+    await reconciler.reconcile_model_providers([])
+    assert reconciler._consecutive_discovery_failures == {}
+    await _fail_discovery_cycles(reconciler, ready_discovery_context)
+    reconciler._models_client.update_provider_status.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_discovery_counts_isolated_by_workspace(reconciler, ready_discovery_context, _make_provider):
+    first = ready_discovery_context
+    second = ModelContext(
+        model_provider=_make_provider(id="provider-2", workspace="other-ns", status=ModelProviderStatus.READY)
+    )
+    with patch.object(reconciler, "_discover_models", return_value=DiscoveryTransientError()):
+        for _ in range(9):
+            await reconciler.reconcile_model_providers([first, second])
+    update = reconciler._models_client.update_provider_status
+    update.side_effect = None
+    update.return_value = _ModelResponse()
+    with patch.object(reconciler, "_discover_models", side_effect=[DiscoveryTransientError(), DiscoverySuccess([])]):
+        await reconciler.reconcile_model_providers([first, second])
+    calls = update.call_args_list
+    assert [(c.kwargs["workspace"], c.kwargs["body"].status) for c in calls] == [
+        ("test-ns", ModelProviderStatus.ERROR),
+        ("other-ns", ModelProviderStatus.READY),
+    ]
+    assert reconciler._consecutive_discovery_failures == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("response", ["missing", "noncompliant"])
+async def test_unsupported_generic_discovery_never_counts_as_failure(
+    reconciler, ready_discovery_context, mock_client, response
+):
+    ctx = ready_discovery_context
+    await _fail_discovery_cycles(reconciler, ctx, 9)
+    if response == "missing":
+        mock_client.gateway_provider_client.get_provider_models.side_effect = _status_error(
+            424, "upstream rejected the request [nemo_upstream_status=404]"
+        )
+    else:
+        mock_client.gateway_provider_client.get_provider_models.return_value = "<html>No catalog</html>"
+    for _ in range(12):
+        await reconciler.reconcile_model_providers([ctx])
+    assert ctx.model_provider is not None and ctx.model_provider.status == ModelProviderStatus.READY
+    assert ctx.model_provider.served_models == []
+    assert reconciler._consecutive_discovery_failures == {}
+    await _fail_discovery_cycles(reconciler, ctx)
+    assert reconciler._consecutive_discovery_failures == {"provider-1": 1}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("auth_status", [401, 403])
+async def test_auth_failure_immediate_during_transient_streak(reconciler, ready_discovery_context, auth_status):
+    ctx = ready_discovery_context
+    await _fail_discovery_cycles(reconciler, ctx, 3)
+    with patch.object(reconciler, "_discover_models", return_value=DiscoveryAuthError(auth_status, "denied")):
+        await reconciler.reconcile_model_providers([ctx])
+    assert ctx.model_provider is not None and ctx.model_provider.status == ModelProviderStatus.ERROR
+    assert ctx.model_provider.status_message.startswith(_AUTH_FAILURE_STATUS_PREFIX)
+    assert reconciler._consecutive_discovery_failures == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["transient", "auth"])
+async def test_discovery_demotion_message_bounded(reconciler, ready_discovery_context, failure):
+    ctx = ready_discovery_context
+    if failure == "transient":
+        await _fail_discovery_cycles(reconciler, ctx, 10, message="x" * 2000)
+        prefix = _TRANSIENT_FAILURE_STATUS_PREFIX
+    else:
+        with patch.object(reconciler, "_discover_models", return_value=DiscoveryAuthError(401, "x" * 2000)):
+            await reconciler.reconcile_model_providers([ctx])
+        prefix = _AUTH_FAILURE_STATUS_PREFIX
+    assert ctx.model_provider is not None and ctx.model_provider.status == ModelProviderStatus.ERROR
+    assert ctx.model_provider.status_message.startswith(prefix)
+    assert len(ctx.model_provider.status_message) == 1000
+
+
+# ============================================================================
 # Provider state machine: CREATED -> ERROR -> LOST
 # ============================================================================
 
 
 @pytest.mark.asyncio
-async def test_created_provider_escalated_to_error_after_threshold(reconciler, _make_provider):
-    """A CREATED provider with updated_at older than the error threshold should transition to ERROR."""
+@pytest.mark.parametrize("initial_status", [ModelProviderStatus.CREATED, ModelProviderStatus.UNKNOWN])
+async def test_created_provider_escalated_to_error_after_threshold(reconciler, _make_provider, initial_status):
+    """A new provider with updated_at older than the error threshold should transition to ERROR."""
     stale = datetime.now(timezone.utc) - timedelta(seconds=PROVIDER_ERROR_THRESHOLD_SECONDS + 10)
-    provider = _make_provider(status=ModelProviderStatus.CREATED, created_at=stale, updated_at=stale)
+    provider = _make_provider(status=initial_status, created_at=stale, updated_at=stale)
     ctx = ModelContext(model_provider=provider)
 
     reconciler._models_client.update_provider_status = AsyncMock(return_value=_ModelResponse())
@@ -2146,10 +2431,11 @@ async def test_created_provider_escalated_to_error_after_threshold(reconciler, _
 
 
 @pytest.mark.asyncio
-async def test_created_provider_not_escalated_before_threshold(reconciler, _make_provider):
-    """A freshly CREATED provider with transient errors should NOT escalate to ERROR yet."""
+@pytest.mark.parametrize("initial_status", [ModelProviderStatus.CREATED, ModelProviderStatus.UNKNOWN])
+async def test_created_provider_not_escalated_before_threshold(reconciler, _make_provider, initial_status):
+    """A new provider with transient errors should NOT escalate to ERROR yet."""
     recent = datetime.now(timezone.utc) - timedelta(seconds=5)
-    provider = _make_provider(status=ModelProviderStatus.CREATED, created_at=recent, updated_at=recent)
+    provider = _make_provider(status=initial_status, created_at=recent, updated_at=recent)
     ctx = ModelContext(model_provider=provider)
 
     reconciler._models_client.update_provider_status = AsyncMock(return_value=_ModelResponse())
@@ -4197,3 +4483,154 @@ async def test_non_compliant_unlink_skipped_when_provider_update_fails(reconcile
         await reconcile_and_flush(reconciler, entity_cache, [ctx])
 
     mock_client.models_client.update_model.assert_not_awaited()
+
+
+def _bedrock_provider():
+    from nemo_helix_plugin.models.backends import BedrockRuntimeBackendConfig
+
+    provider = _make_discoverable_provider()
+    provider.host_url = None
+    provider.backend_type = "aws_bedrock_runtime"
+    provider.backend_config = BedrockRuntimeBackendConfig()
+    provider.status = ModelProviderStatus.READY
+    provider.served_models = [
+        ServedModelMapping(served_model_name="vendor.model:1", model_entity_id="test-ns/custom-name"),
+        ServedModelMapping(served_model_name="us.vendor.disabled:1", model_entity_id="test-ns/disabled"),
+    ]
+    return provider
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ids", [[], ["vendor.model:1", "us.vendor.profile:1"]])
+async def test_bedrock_discovery_accepts_ordinary_openai_list(reconciler, ids):
+    provider = _bedrock_provider()
+    reconciler._gateway_provider_client.get_provider_models = AsyncMock(
+        return_value={"object": "list", "data": [{"id": model_id} for model_id in ids]}
+    )
+    result = await reconciler._discover_models(provider)
+    assert isinstance(result, DiscoverySuccess)
+    assert result.model_ids == ids
+    provider.enabled_models = []
+    assert reconciler._generate_external_served_model_mappings(provider, result) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allowlist", [None, []])
+@pytest.mark.parametrize("retained_ids", [[], ["vendor.model:1"], ["vendor.stale"]])
+async def test_bedrock_failure_ignores_stale_retained_data_without_catalog_or_diagnostic_writes(
+    reconciler, mock_client, entity_cache, allowlist, retained_ids
+):
+    import httpx
+
+    provider = _bedrock_provider()
+    provider.enabled_models = allowlist
+    previous = list(provider.served_models)
+    await seed_entity_cache(
+        mock_client,
+        entity_cache,
+        [
+            _existing_entity("test-ns", name, model_providers=["test-ns/test-provider"])
+            for name in ("custom-name", "disabled")
+        ],
+    )
+    # A stale gateway can still send the removed envelope; it has no authority over stored mappings.
+    error = NemoHTTPError(
+        httpx.Response(
+            502,
+            json={
+                "detail": "Bedrock geographic discovery failed (ThrottlingException)",
+                "bedrock_discovery": {
+                    "model_ids": retained_ids,
+                    "retained_models": {name: "test-ns/custom-name" for name in retained_ids},
+                    "diagnostics": ["stale cached warning"],
+                    "failed": True,
+                    "auth_error": False,
+                },
+            },
+            request=httpx.Request("GET", "https://gateway.example"),
+        )
+    )
+    reconciler._gateway_provider_client.get_provider_models = AsyncMock(side_effect=error)
+    ctx = ModelContext(model_provider=provider, model_deployment=None, model_deployment_config=None, model_entity=None)
+    await reconcile_and_flush(reconciler, entity_cache, [ctx])
+    assert ctx.served_models is None
+    assert provider.served_models == previous
+    mock_client.models_client.update_provider_status.assert_not_awaited()
+    mock_client.models_client.create_model.assert_not_awaited()
+    mock_client.models_client.update_model.assert_not_awaited()
+    mock_client.virtual_models_client.create_virtual_model.assert_not_awaited()
+    mock_client.virtual_models_client.delete_virtual_model.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("auth_error", [False, True])
+@pytest.mark.parametrize("initial_status", [ModelProviderStatus.READY, ModelProviderStatus.CREATED])
+async def test_bedrock_errors_use_existing_auth_and_transient_status_handling(
+    reconciler, mock_client, entity_cache, auth_error, initial_status
+):
+    import httpx
+
+    provider = _bedrock_provider()
+    provider.status = initial_status
+    provider.enabled_models = []
+    detail = "Bedrock geographic discovery failed; check IAM permissions"
+    if auth_error:
+        detail = "upstream rejected the request [nemo_upstream_status=403]. " + detail
+    reconciler._gateway_provider_client.get_provider_models = AsyncMock(
+        side_effect=NemoHTTPError(
+            httpx.Response(
+                424 if auth_error else 502,
+                json={"detail": detail},
+                request=httpx.Request("GET", "https://gateway.example"),
+            )
+        )
+    )
+    result = await reconciler._discover_models(provider)
+    assert isinstance(result, DiscoveryAuthError if auth_error else DiscoveryTransientError)
+    assert "Bedrock geographic" in result.message
+    ctx = ModelContext(model_provider=provider, model_deployment=None, model_deployment_config=None, model_entity=None)
+    await reconcile_and_flush(reconciler, entity_cache, [ctx])
+    assert ctx.served_models is None
+    if auth_error:
+        update = mock_client.models_client.update_provider_status.call_args.kwargs["body"]
+        assert update.status == ModelProviderStatus.ERROR
+        assert update.status_message.startswith(_AUTH_FAILURE_STATUS_PREFIX)
+        assert "Bedrock geographic" in update.status_message
+        assert "served_models" not in update.model_fields_set
+    else:
+        mock_client.models_client.update_provider_status.assert_not_awaited()
+    mock_client.models_client.create_model.assert_not_awaited()
+    mock_client.virtual_models_client.create_virtual_model.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    ["not-json", {}, {"data": None}, {"data": [None]}, {"data": [{"id": 123}]}, {"data": [{"id": "ok"}, {"id": ""}]}],
+)
+async def test_invalid_bedrock_success_response_does_not_clear_catalog(reconciler, body):
+    reconciler._gateway_provider_client.get_provider_models = AsyncMock(return_value=body)
+    assert isinstance(await reconciler._discover_models(_bedrock_provider()), DiscoveryTransientError)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("token", ["", "[nemo_upstream_status=404]", "[nemo_upstream_status=garbled]"])
+async def test_bedrock_rejection_never_uses_noncompliant_ready_fallback(reconciler, mock_client, entity_cache, token):
+    import httpx
+
+    provider = _bedrock_provider()
+    provider.status = ModelProviderStatus.CREATED
+    reconciler._gateway_provider_client.get_provider_models = AsyncMock(
+        side_effect=NemoHTTPError(
+            httpx.Response(
+                424,
+                json={"detail": f"upstream rejected the request {token}"},
+                request=httpx.Request("GET", "https://gateway.example"),
+            )
+        )
+    )
+    assert isinstance(await reconciler._discover_models(provider), DiscoveryTransientError)
+    ctx = ModelContext(model_provider=provider, model_deployment=None, model_deployment_config=None, model_entity=None)
+    await reconcile_and_flush(reconciler, entity_cache, [ctx])
+    assert ctx.served_models is None
+    mock_client.models_client.update_provider_status.assert_not_awaited()

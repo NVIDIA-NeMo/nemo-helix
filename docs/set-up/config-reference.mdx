@@ -610,6 +610,8 @@ models:
         pending_timeout_seconds: 7200
         # default: 5
         max_restart_count: 5
+        # Give the serving deployment a workload identity when the platform exchanges workload tokens. The weights puller always gets it. Turn this off for an executor that cannot honor it (the `runai` executor rejects an explicit one). | default: True
+        server_workload_identity: true
         default_storage_class:
         # default: '200Gi'
         default_pvc_size: 200Gi
@@ -633,6 +635,8 @@ models:
         default_vllm_image_tag: v0.32.0
         # --max-lora-rank for vLLM deployments with LoRA enabled, unless additional_args sets it. vLLM refuses adapters above this rank; set it to the highest rank you train. | default: 32
         default_vllm_max_lora_rank: 32
+        # Set the pod `fsGroup` on the serving deployment. The weights puller always sets it, and it makes the volume group-writable for the engine's group. Turn this off for an executor that cannot honor it (the `runai` executor rejects it): the server then reads the weights through its `runAsGroup`. | default: True
+        server_fs_group: true
         # default: 1000
         default_user_id: 1000
         # default: 2000

@@ -825,7 +825,6 @@ class TestLLMJudgeMetric:
 
         warn.assert_called_once()
         assert request["messages"][0]["content"] == "sample 1"
-        assert request["max_tokens"] == 1024
 
     def test_retry_with_max_completion_tokens_updates_request(self):
         metric = LLMJudgeMetric(model=_make_model(), scores=[_make_metric_score()])
@@ -835,15 +834,6 @@ class TestLLMJudgeMetric:
 
         assert metric._use_max_completion_tokens is True
         assert rewritten == {"max_completion_tokens": 64, "messages": []}
-
-    def test_render_request_uses_max_completion_tokens_when_flag_enabled(self):
-        metric = LLMJudgeMetric(model=_make_model(), scores=[_make_metric_score()])
-        metric._use_max_completion_tokens = True
-
-        request = metric._render_request({"prompt": "hello"}, {"output_text": "world"})
-
-        assert "max_tokens" not in request
-        assert request["max_completion_tokens"] == 1024
 
     @pytest.mark.parametrize("field", ["max_tokens", "max_completion_tokens"])
     @pytest.mark.parametrize("source", ["inference", "template"])

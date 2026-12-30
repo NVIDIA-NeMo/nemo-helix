@@ -8,8 +8,10 @@ from typing import Annotated, Any
 
 from aiohttp import ClientSession
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response, status
+from fastapi.responses import JSONResponse
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.inference_middleware import InferenceAccessRequest
+from nemo_helix_plugin.models.backends import GenericHTTPBackendConfig, ModelProviderBackendType
 from nemo_helix_plugin.models.reasoning import REASONING_FIELD
 from nhx.common.service.dependencies import get_nemo_client
 from nhx.core.inference_gateway.api.authz import (
@@ -25,6 +27,7 @@ from nhx.core.inference_gateway.api.dependencies import (
 )
 from nhx.core.inference_gateway.api.errors import raise_unresolved_provider_secret
 from nhx.core.inference_gateway.api.images import FILESET_URL_PREFIX, resolve_fileset_images
+from nhx.core.inference_gateway.api.metrics import record_upstream_request
 from nhx.core.inference_gateway.api.middleware_registry import MiddlewareRegistry, execute_access_checks
 from nhx.core.inference_gateway.api.mock_provider import (
     handle_mock_request,
@@ -35,12 +38,17 @@ from nhx.core.inference_gateway.api.model_cache import ModelCache, ModelProvider
 from nhx.core.inference_gateway.api.proxy import (
     PROXY_OPENAPI_EXTRA,
     UpstreamProviderContext,
-    build_next_request,
+    _dependency_failure_detail,
+    _upstream_request_labels,
+    fetch_proxy_response,
     proxy_request,
 )
 from nhx.core.inference_gateway.api.reasoning import reasoning_note_headers, translate_reasoning
 from nhx.core.inference_gateway.api.request_metrics_middleware import RAW_PROVIDER_PASSTHROUGH
 from nhx.core.inference_gateway.api.validation import validate_workspace_and_name
+from nhx.core.inference_gateway.backends import bedrock_mantle
+from nhx.core.inference_gateway.backends.bedrock_runtime import BedrockDiscoveryError, discover_served_models
+from nhx.core.inference_gateway.backends.provider import aws_session, build_provider_request
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +97,7 @@ async def provider_ready(
     return {
         "ready": True,
         "provider": f"{workspace}/{name}",
-        "host_url": model_info.model_provider.host_url,
+        "host_url": model_info.model_provider.configured_endpoint_url,
     }
 
 
@@ -170,7 +178,11 @@ async def provider_proxy(
     if model_info is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"Model provider not found for {workspace}/{name}")
 
-    if model_info.model_provider.api_key_secret_name and not model_info.secret_value:
+    # Cache refresh mutates model_info while body/fileset reads await; keep one request snapshot.
+    provider = model_info.model_provider
+    secret_value = model_info.secret_value
+    connection = provider.connection_config
+    if isinstance(connection, GenericHTTPBackendConfig) and connection.api_key_secret_name and not secret_value:
         raise_unresolved_provider_secret(workspace, name)
 
     # Check if this specific provider is a mock provider based on name prefix
@@ -178,8 +190,59 @@ async def provider_proxy(
         return await handle_mock_request(
             request=request,
             trailing_uri=trailing_uri,
-            default_extra_headers=model_info.model_provider.default_extra_headers,
+            default_extra_headers=provider.default_extra_headers,
         )
+
+    if (
+        provider.backend_type == ModelProviderBackendType.AWS_BEDROCK_RUNTIME
+        and request.method == "GET"
+        and trailing_uri.strip("/") == "v1/models"
+    ):
+        try:
+            catalog = await discover_served_models(provider, aws_session)
+        except BedrockDiscoveryError as exc:
+            detail = (
+                _dependency_failure_detail(exc.auth_status, str(exc), None) if exc.auth_status is not None else str(exc)
+            )
+            raise HTTPException(
+                status.HTTP_424_FAILED_DEPENDENCY if exc.auth_error else status.HTTP_502_BAD_GATEWAY,
+                detail=detail,
+            ) from exc
+        return JSONResponse(
+            {
+                "object": "list",
+                "data": [{"id": model_id, "object": "model", "owned_by": "amazon-bedrock"} for model_id in catalog],
+            }
+        )
+
+    if (
+        provider.backend_type == ModelProviderBackendType.AWS_BEDROCK_MANTLE
+        and request.method == "GET"
+        and trailing_uri.strip("/") == "v1/models"
+    ):
+        prepared = await bedrock_mantle.build_discovery_request(request, provider, aws_session)
+        upstream_context = UpstreamProviderContext(
+            model_provider_name=name,
+            provider_host_url=provider.configured_endpoint_url,
+            workspace=workspace,
+            purpose="discovering models",
+        )
+        # Transport failures are already counted by fetch_proxy_response. Finalize only
+        # returned responses here, after catalog validation determines the client status.
+        catalog_response, _, upstream_status = await fetch_proxy_response(
+            http_client, prepared, upstream_context=upstream_context, allow_streaming=False
+        )
+        metric_labels = _upstream_request_labels(upstream_context)
+        try:
+            response = JSONResponse(bedrock_mantle.validate_catalog(catalog_response))
+        except HTTPException as exc:
+            record_upstream_request(metric_labels, upstream_status, exc.status_code)
+            raise
+        except Exception:
+            record_upstream_request(metric_labels, upstream_status, 500)
+            raise
+        record_upstream_request(metric_labels, upstream_status, response.status_code)
+        return response
 
     # The body is forwarded as sent, except that fileset image references are inlined and a unified
     # reasoning setting is translated, as on the model routes. Only bodies that mention one are parsed.
@@ -198,26 +261,21 @@ async def provider_proxy(
             reasoning_notes = _translate_provider_reasoning(parsed, trailing_uri, model_info, model_cache)
             body = parsed
 
-    next_request_info = await build_next_request(
+    next_request_info = await build_provider_request(
         request,
-        host_url=model_info.model_provider.host_url,
-        trailing_uri=trailing_uri,
+        provider,
+        trailing_uri,
         body=body,
-        auth_token=model_info.secret_value,
-        auth_header_format=model_info.model_provider.auth_header_format,
-        default_extra_body=model_info.model_provider.default_extra_body,
-        default_extra_headers=model_info.model_provider.default_extra_headers,
-        required_extra_body=model_info.model_provider.required_extra_body,
-        required_extra_headers=model_info.model_provider.required_extra_headers,
+        secret_value=secret_value,
+        context_headers=context_headers(provider, request.headers, gateway_seal()),
     )
-    next_request_info.headers.update(context_headers(model_info.model_provider, request.headers, gateway_seal()))
 
     response = await proxy_request(
         http_client,
         next_request_info,
         upstream_context=UpstreamProviderContext(
             model_provider_name=name,
-            provider_host_url=model_info.model_provider.host_url,
+            provider_host_url=provider.configured_endpoint_url,
             workspace=workspace,
             purpose=f"proxying {trailing_uri!r}",
         ),

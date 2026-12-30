@@ -228,6 +228,20 @@ def test_providers_create_from_input_data_with_workspace_key() -> None:
     assert _body(recorder.last) == {"name": "nvidia", "host_url": "https://h", "description": "d"}
 
 
+@pytest.mark.parametrize("command,method", [("create", "POST"), ("update", "PUT")])
+def test_provider_nested_connection_input(command: str, method: str) -> None:
+    recorder = Recorder([httpx.Response(200, json=PROVIDER)])
+    runner, state = make_runner(recorder)
+    payload = {"backend_type": "generic_http", "backend_config": {"host_url": "https://nested.example/v1"}}
+    result = runner.invoke(
+        app, ["inference", "providers", command, "nvidia", "--input-data", json.dumps(payload)], obj=state
+    )
+    assert result.exit_code == 0, result.output
+    assert recorder.last.method == method
+    expected = {"name": "nvidia", **payload} if command == "create" else payload
+    assert _body(recorder.last) == expected
+
+
 def test_providers_create_requires_host_url() -> None:
     recorder = Recorder([])
     runner, state = make_runner(recorder)
@@ -431,7 +445,7 @@ def test_providers_create_code_output_sends_nothing() -> None:
     assert "from nemo_helix_plugin.models.types import CreateModelProviderRequest" in result.stdout
     assert 'client = ModelsClient(base_url="http://test/")' in result.stdout
     assert "client.create_provider(" in result.stdout
-    assert 'CreateModelProviderRequest(name="nvidia", host_url="https://h")' in result.stdout
+    assert 'CreateModelProviderRequest(host_url="https://h", name="nvidia")' in result.stdout
     assert "exist_ok=True" in result.stdout
 
 
@@ -1512,3 +1526,47 @@ def test_pop_exist_ok_parses_string_booleans(raw: object, expected: bool) -> Non
 
     assert pop_exist_ok(payload) is expected
     assert "exist_ok" not in payload
+
+
+@pytest.mark.parametrize("command,method", [("create", "POST"), ("update", "PUT")])
+@pytest.mark.parametrize("backend_type", ["aws_bedrock_runtime", "aws_bedrock_mantle"])
+def test_bedrock_provider_cli_does_not_require_http_host(command: str, method: str, backend_type: str) -> None:
+    recorder = Recorder([httpx.Response(200, json=PROVIDER)])
+    runner, state = make_runner(recorder)
+    result = runner.invoke(
+        app, ["inference", "providers", command, "bedrock", "--backend-type", backend_type], obj=state
+    )
+    assert result.exit_code == 0, result.output
+    assert recorder.last.method == method
+    assert _body(recorder.last)["backend_type"] == backend_type
+    assert "host_url" not in _body(recorder.last)
+
+
+@pytest.mark.parametrize("command", ["create", "update"])
+@pytest.mark.parametrize("source", ["flag", "input", "file", "code"])
+def test_provider_request_path_rules_wire_and_codegen(command, source, tmp_path):
+    rules = {"default_prefix": "/v1", "model_prefix_overrides": [{"model_pattern": "family-*", "prefix": "/custom/v1"}]}
+    recorder = Recorder([httpx.Response(200, json={**PROVIDER, "request_path_rewrite_rules": rules})])
+    runner, state = make_runner(recorder)
+    args = ["inference", "providers", command, "nvidia", "--host-url", "https://example.com"]
+    if source in ("flag", "code"):
+        args += ["--request-path-rewrite-rules", json.dumps(rules)]
+    elif source == "input":
+        args += ["--input-data", json.dumps({"request_path_rewrite_rules": rules})]
+    else:
+        path = tmp_path / "provider.json"
+        path.write_text(json.dumps({"request_path_rewrite_rules": rules}))
+        args += ["--input-file", str(path)]
+    if source == "code":
+        args += ["-f", "code"]
+    result = runner.invoke(app, args, obj=state)
+    assert result.exit_code == 0, result.output
+    if source == "code":
+        assert "RequestPathRewriteRules" in result.stdout
+        assert "ModelPrefixOverride" in result.stdout
+        assert "family-*" in result.stdout
+        compile(result.stdout, "generated_provider.py", "exec")
+        assert recorder.requests == []
+    else:
+        assert _body(recorder.last)["request_path_rewrite_rules"] == rules
+        assert json.loads(result.stdout)["request_path_rewrite_rules"] == rules

@@ -151,6 +151,7 @@ async def test_get_status_projects_ready_endpoint() -> None:
                 name="my-dep",
                 workspace="default",
                 status="PENDING",
+                status_history=[],
                 created_at=datetime.now(timezone.utc),
             )
         )
@@ -368,6 +369,7 @@ async def test_pending_timeout_escalates_stuck_deployment() -> None:
                 name="my-dep",
                 workspace="default",
                 status="PENDING",
+                status_history=[],
                 created_at=created_at,
             )
         )
@@ -376,6 +378,50 @@ async def test_pending_timeout_escalates_stuck_deployment() -> None:
     assert result.error_details is not None
     assert result.error_details["reason"] == "pending_timeout"
     assert result.error_details["timeout_seconds"] == 60
+
+
+@pytest.mark.parametrize(
+    ("status", "history", "expected"),
+    [
+        # Left READY 10s ago: the wait restarts, whatever the deployment's age.
+        ("PENDING", [("PENDING", 7200), ("READY", 3600), ("PENDING", 10)], "PENDING"),
+        # Still PENDING from 90s ago (differing messages leave several adjacent PENDING entries).
+        ("PENDING", [("READY", 3600), ("PENDING", 90), ("PENDING", 30)], "ERROR"),
+        # First poll after a READY deployment degrades: not yet recorded as PENDING.
+        ("READY", [("PENDING", 7200), ("READY", 3600)], "PENDING"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_pending_timeout_counts_from_when_the_deployment_left_ready(
+    status: str, history: list[tuple[str, int]], expected: str
+) -> None:
+    # Ages are seconds before now, resolved here: at collection time a slow run would age the entries.
+    now = datetime.now(timezone.utc)
+    entries = [SimpleNamespace(status=s, timestamp=now - timedelta(seconds=ago)) for s, ago in history]
+    client = _client_mock()
+    get_dep, get_vol = _get_router(
+        {
+            "my-dep-server": DeploymentDTO(
+                name="my-dep-server", workspace="default", deployment_config="my-dep-server", status="STARTING"
+            )
+        },
+        {},
+    )
+    client.get_deployment = AsyncMock(side_effect=get_dep)
+    client.get_volume = AsyncMock(side_effect=get_vol)
+    backend = _backend_with_client(client, config=DeploymentsPluginConfig(pending_timeout_seconds=60))
+    result = await backend.get_model_deployment_status(
+        SimpleNamespace(
+            model_deployment=SimpleNamespace(
+                name="my-dep",
+                workspace="default",
+                status=status,
+                status_history=entries,
+                created_at=now - timedelta(hours=3),
+            )
+        )
+    )
+    assert result.status == expected
 
 
 @pytest.mark.asyncio

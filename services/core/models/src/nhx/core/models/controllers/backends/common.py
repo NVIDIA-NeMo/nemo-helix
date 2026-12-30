@@ -7,7 +7,12 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Protocol
 
-from nemo_helix_plugin.models.types import K8sNIMOperatorConfig, ModelDeployment, ToolCallConfig
+from nemo_helix_plugin.models.types import (
+    K8sNIMOperatorConfig,
+    ModelDeployment,
+    ModelDeploymentStatus,
+    ToolCallConfig,
+)
 
 LOG_TAIL_LINES = 80
 LOG_MAX_CHARS = 2048
@@ -102,6 +107,23 @@ def deployment_elapsed_seconds(deployment: ModelDeployment) -> float:
     controller restarts.
     """
     return _elapsed_seconds_since(deployment.created_at)
+
+
+def pending_elapsed_seconds(deployment: ModelDeployment) -> float:
+    """Seconds the deployment has been PENDING, counted from when it last entered that status.
+
+    A deployment that was READY and drops back to PENDING (a pod restart, a lapsed token) starts a new wait
+    instead of inheriting its age, which would fail it at once. Reads the status history, which survives
+    controller restarts; a deployment not yet recorded as PENDING starts at zero.
+    """
+    if deployment.status != ModelDeploymentStatus.PENDING:
+        return 0.0
+    started = None
+    for item in reversed(deployment.status_history):
+        if item.status != ModelDeploymentStatus.PENDING:
+            break
+        started = item.timestamp
+    return _elapsed_seconds_since(started or deployment.created_at)
 
 
 def deleting_elapsed_seconds(deployment: ModelDeployment) -> float:

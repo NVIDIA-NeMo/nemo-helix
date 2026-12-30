@@ -49,6 +49,13 @@ def test_ready_projects_http_endpoint() -> None:
     assert aggregate_status(None, None, server).host_url == "https://server"
 
 
+def test_ready_projects_the_endpoints_auth_secret() -> None:
+    endpoint = Endpoint(name="http", url="http://server", auth_secret="runai-token")
+    server = Deployment(name="s", workspace="default", deployment_config="s", status="READY", endpoints=[endpoint])
+    assert aggregate_status(None, None, server).api_key_secret_name == "runai-token"
+    assert aggregate_status(None, None, server.model_copy(update={"status": "STARTING"})).api_key_secret_name is None
+
+
 def test_missing_ready_server_is_lost_and_failed_puller_is_error() -> None:
     assert aggregate_status(None, None, None, previously_ready=True).status == "LOST"
     puller = Deployment(name="puller", workspace="default", deployment_config="puller", status="FAILED")
