@@ -33,6 +33,7 @@ from nhx_evals_sdk.agent_eval.scores import (
 from nhx_evals_sdk.agent_eval.reward_keys import GYM_COUNT_AS_ZERO_KEY
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig, AgentEvalTask, as_base_task, _base_task_fields
 from nhx_evals_sdk.agent_eval.trials import (
+    RESPONSE_MODEL_KEY,
     AgentEvalTarget,
     AgentEvalTrial,
     AgentEvalTrialStatus,
@@ -940,13 +941,14 @@ def _failed_generation_trial(
     runtime_sec: float | None = None,
 ) -> AgentEvalTrial:
     trial_id = _live_trial_id(task, target)
+    answered_by = response.get("model") if isinstance(response, Mapping) else None
     return AgentEvalTrial(
         id=trial_id,
         task_id=task.id,
         status=AgentEvalTrialStatus.FAILED,
         output=None,
         error=TrialError(type=exc.__class__.__name__, message=str(exc)),
-        # Keep only the numeric usage. The response itself can hold the rejected reasoning.
+        # Keep only the numeric usage and the model's name. The response itself can hold the rejected reasoning.
         measurements=_live_response_usage_measurements(response, trial_id=trial_id).with_runtime(runtime_sec),
         evidence=CandidateEvidence(
             descriptors={
@@ -962,6 +964,7 @@ def _failed_generation_trial(
             "generated": True,
             "error_type": exc.__class__.__name__,
             "error": str(exc),
+            **({RESPONSE_MODEL_KEY: answered_by} if isinstance(answered_by, str) else {}),
         },
     )
 

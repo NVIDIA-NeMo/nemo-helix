@@ -150,6 +150,7 @@ Because you called `persist()`, the same data was also written to `./agent-eval-
 | `tasks.jsonl` | the tasks that were evaluated |
 | `run.json` | the run manifest — the run id and a map of the artifact files |
 | `metadata.json` | run provenance — labels, target identity, timings, SDK version |
+| `usage.json` | tokens used by each trial and model, when the agent reports them (see [Token usage](/documentation/evaluate-models/agent-eval/reading-results#token-usage)) |
 | `report.html` | a browsable dashboard of the run — open it in a browser |
 
 The in-memory result and the on-disk bundle hold the same information: use the result object for

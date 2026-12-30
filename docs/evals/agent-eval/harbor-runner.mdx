@@ -984,7 +984,8 @@ labelled run, since evals can't check where their model calls go.
      `NaN` and infinity as `null`, which hits this gate.
    - A secondary reward key discovered for one task does not apply to another task.
 5. `result.summary` aggregates each named output, `result.trials` holds each trial's status and
-   evidence, and `result.persist()` writes the standard run bundle.
+   evidence, and `result.persist()` writes the standard run bundle, with the tokens of every trial in
+   [`usage.json`](/documentation/evaluate-models/agent-eval/reading-results#token-usage).
 
 ### What counts as a numeric reward
 

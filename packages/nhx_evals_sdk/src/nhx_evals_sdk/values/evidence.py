@@ -48,6 +48,9 @@ EVIDENCE_FORMAT_JSON = "json"
 EVIDENCE_FORMAT_OTLP = "otlp"
 EVIDENCE_FORMAT_TEXT = "text"
 
+# Metadata key for the error in an agent's streamed reply. The value is ``None`` when it had none.
+STREAM_ERROR_KEY = "stream_error"
+
 # Well-known evidence keys used by the core agent-eval artifact contract.
 WellKnownEvidenceKey = Literal["initial_state", "trace", "logs", "final_state", "verifier_logs"]
 

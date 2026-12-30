@@ -22,7 +22,7 @@ from nhx_evals_sdk.metrics.protocol import (
 from pydantic import BaseModel
 
 _ERROR_RESULT = Path(__file__).parent / "agent_eval" / "fixtures" / "harbor_error_result.json"
-_FIXTURE_AGENT_RESULT: Mapping[str, float | int | None] = MappingProxyType(
+_FIXTURE_AGENT_RESULT: Mapping[str, Any] = MappingProxyType(
     {
         "n_input_tokens": 100,
         "n_output_tokens": 10,
@@ -65,7 +65,7 @@ def harbor_trial_result(
     config: TrialConfig | None = None,
     task_path: Path | None = None,
     source: str | None = None,
-    agent_result: Mapping[str, float | int | None] | None = _FIXTURE_AGENT_RESULT,
+    agent_result: Mapping[str, Any] | None = _FIXTURE_AGENT_RESULT,
 ) -> TrialResult:
     """Build one coherent Harbor-valid result from the captured 0.20 fixture."""
     payload = TrialResult.model_validate_json(_ERROR_RESULT.read_bytes()).model_dump(mode="json")
@@ -123,7 +123,7 @@ def write_harbor_trial_result(
     config: TrialConfig | None = None,
     task_path: Path | None = None,
     source: str | None = None,
-    agent_result: Mapping[str, float | int | None] | None = _FIXTURE_AGENT_RESULT,
+    agent_result: Mapping[str, Any] | None = _FIXTURE_AGENT_RESULT,
 ) -> TrialResult:
     """Write a coherent trial ``config.json`` and Harbor-valid ``result.json``."""
     trial_dir.mkdir(parents=True, exist_ok=True)

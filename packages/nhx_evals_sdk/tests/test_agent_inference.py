@@ -493,6 +493,34 @@ class TestGenericAgentExecutor:
         assert result.response["trajectory"] == [{"id": 1}, {"id": 2}]
 
     @pytest.mark.asyncio
+    async def test_a_stream_keeps_the_last_usage_it_reports(self):
+        agent = GenericAgent(
+            url="http://agent.test/invoke",
+            name="streaming-generic",
+            body={"question": "{{ prompt }}"},
+            response_path="$.answer",
+            stream=True,
+        )
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(
+                200,
+                content=(
+                    'data: {"answer":"final","usage":{"prompt_tokens":30,"completion_tokens":1}}\n'
+                    'data: {"usage":{"prompt_tokens":30,"completion_tokens":3}}\n'
+                    'data: {"usage":null}\n'
+                    "data: [DONE]\n"
+                ),
+                headers={"content-type": "text/event-stream"},
+            )
+        )
+
+        async with httpx.AsyncClient(transport=transport) as client:
+            result = await invoke_agent(agent, {"prompt": "question"}, client=client)
+
+        assert result.output_text == "final"
+        assert result.response["usage"] == {"prompt_tokens": 30, "completion_tokens": 3}
+
+    @pytest.mark.asyncio
     async def test_stream_without_capture_or_translator_does_not_retain_raw_events(self):
         agent = GenericAgent(
             url="http://agent.test/invoke",

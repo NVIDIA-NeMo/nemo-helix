@@ -152,7 +152,7 @@ Call `result.persist()` and it writes these files (the same data, on disk):
 | `trials.jsonl` | one row per trial — output, evidence, status |
 | `tasks.jsonl` | the tasks that were evaluated |
 | `metadata.json` | run provenance — labels, target identity, timings, SDK version |
-| `usage.json` | tokens used by each trial and model, for NeMo Gym runs (see [Token usage](#token-usage)) |
+| `usage.json` | tokens used by each trial and model (see [Token usage](#token-usage)) |
 | `report.html` | a browsable dashboard — open it in a browser |
 
 `persist()` returns a `BundleLocation` telling you where the bundle landed:
@@ -199,8 +199,8 @@ JSON/JSONL artifacts and skips the HTML. The `.json` and `.jsonl` files are alwa
 
 ### Token usage
 
-A NeMo Gym run also writes `usage.json`, which counts the tokens its agent used in the whole run, with each
-model and in each trial:
+Each run also writes `usage.json`, which counts the tokens its agent or model used in the whole run, with
+each model and in each trial:
 
 ```json
 {
@@ -248,21 +248,53 @@ model and in each trial:
 - `total_tokens` is input plus output. Cached tokens are part of the input and reasoning tokens are part
   of the output, so neither is added again. A count that nobody reported is `null`, not zero.
 - Failed trials and retries count too, because they also used tokens.
-- Each trial is counted by its recorded model calls or by the total its agent reported, whichever is
-  higher. The two are never added together. Input and output are compared on their own.
-- `models` holds the recorded calls. An agent's total isn't split by model, so when the agent reported more
-  than its recorded calls add up to, the difference is in `unattributed` and `source` is `agent` instead of
-  `model_calls`.
-- `complete` is `false` when a count is missing, Gym noted that it missed a call, or a planned trial left no
-  result. The totals may then be too low. `missing_trials` and `incomplete_trials` count the trials affected.
-- `runtime_sec` is the time from the start of the trial's first recorded model call to the end of its last.
+- Each trial is counted by its tokens by model or by the total its agent reported, whichever is higher. The
+  two are never added together. Input and output are compared on their own.
+- `models` holds the tokens that are known by model. `calls` is `null` when the agent reported those tokens
+  and nobody recorded the calls. The rest of the agent's total is in `unattributed`.
+- `source` is `model_calls` when the recorded calls cover all of the tokens, `agent` when some of the tokens
+  are only in the agent's own report, and `null` when the trial has neither.
+- `complete` is `false` when a count is missing, the runner noted that it missed a call, a streamed reply broke
+  off or reported an error, or a planned trial left no result. The totals may then be too low. `missing_trials`
+  and `incomplete_trials` count the trials affected.
+- `runtime_sec` is how long the agent or model worked on the trial. For NeMo Gym, it's the time from the start
+  of the first recorded model call to the end of the last.
 - `trace` says where the trial's trace is. The path is relative to the bundle unless the file lies outside it.
   `trials.jsonl` means that the trace is in the trial's own row, under `evidence`.
+
+Where the counts come from depends on what you evaluate:
+
+| Target | Tokens by model | The agent's total |
+|---|---|---|
+| NeMo Gym | the model calls that Gym recorded | the usage in the agent's response |
+| Harbor | the split in the agent's result, when Harbor has one | the totals in the agent's result |
+| NeMo Fabric | the model calls in the ATIF trace, including those of subagents | the totals in the ATIF trace, which leave subagents out |
+| A model | one call for each task | none |
+| A deployed agent | none | the `usage` field of the agent's reply, or the last one in a streamed reply |
+| A Python function or your own runner | none | the counts it puts in each trial's `measurements` |
+
+A run without any of these, such as a deployed agent that sends no usage or a Fabric run without
+`capture_trajectory`, still writes the file, with `null` counts and `complete` set to `false`. The default
+endpoint of a NeMo Agent Toolkit agent, `/generate/full`, sends no usage.
+
+Harbor and its agents write 0 for a count they don't know, so a Harbor trial whose input or output is 0 is
+marked incomplete. When a Harbor task has several steps, the file adds them up. If the agent continued one
+session through the steps, its later reports can repeat the earlier ones. Only the highest report counts
+then, and the trial is marked incomplete.
+
+Some tokens can't be counted, and the file can't show that they are missing:
+
+- When an agent is stopped in the middle of a model call, for example by a timeout, there may be no record of
+  that call.
+- When Harbor retries a trial, it deletes the attempt that the retry replaces.
+- When a request to a model or a deployed agent fails and is sent again, only the attempt that worked is counted.
 
 The tokens of a judge model that one of your metrics calls aren't in the file. If the Gym environment calls
 a judge model itself, Gym may record those calls with the agent's, and they are then counted in the trial. A
 run that scores saved trials again doesn't write the file, because the run that produced the trials already
-counts their tokens.
+counts their tokens. A Harbor run that reuses a
+[cached job directory](/documentation/evaluate-models/agent-eval/harbor-runner#caching) does write it, and
+counts the trials it reused.
 
 To read the file in Python:
 

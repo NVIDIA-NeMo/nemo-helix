@@ -1,16 +1,22 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for ``usage.json``, the token counts a finished run saves beside its results."""
+"""Tests for ``usage.json``, the token counts a finished run saves beside its results.
+
+The tokens that Harbor and Fabric report are tested with those runners.
+"""
 
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
+from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
+from nhx_evals_sdk.agent_eval.metrics import AgentPhaseSuccessMetric
 from nhx_evals_sdk.agent_eval.results import AgentEvalResult, AgentEvalSummary, RunMetadata
 from nhx_evals_sdk.agent_eval.runtimes.gym import discover_gym_tasks
 from nhx_evals_sdk.agent_eval.runtimes.gym.config import model_call_capture_dir
@@ -22,8 +28,10 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.records import (
     NG_TASK_INDEX,
 )
 from nhx_evals_sdk.agent_eval.runtimes.gym.results import capture_filename, failures_path_for, trials_from_rollouts
+from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig, AgentEvalTask
 from nhx_evals_sdk.agent_eval.trials import RunnerInfo
 from nhx_evals_sdk.agent_eval.usage import EVIDENCE_USAGE_BY_MODEL, RunUsage, run_usage
+from nhx_evals_sdk.values import Agent, GenericAgent, Model, RunConfigOnline, RunConfigOnlineModel
 from nhx_evals_sdk.values.evidence import EvidenceDescriptor
 
 from packages.nhx_evals_sdk.tests.agent_eval._otlp_testkit import write_answer_trace
@@ -401,16 +409,143 @@ def test_a_run_whose_tokens_cannot_be_counted_is_still_saved(tmp_path: Path) -> 
     assert not (tmp_path / "usage.json").exists()
 
 
+async def _live_usage(
+    work_dir: Path, target: Model | Agent, replies: Sequence[Mapping[str, Any] | None]
+) -> dict[str, Any]:
+    """Run one task for each reply, save the run and read its ``usage.json`` back. No reply is a failed request."""
+
+    async def reply(target: Model | Agent, request: dict[str, Any], *args: Any, **kwargs: Any) -> dict[str, Any]:
+        index = next(index for index in range(len(replies)) if f"Task {index}." in json.dumps(request))
+        if (given := replies[index]) is None:
+            raise RuntimeError("no reply")
+        return {"choices": [{"message": {"role": "assistant", "content": ANSWER}}], **given}
+
+    return await _live_usage_from(AgentEvaluator(inference_fn=reply), work_dir, target, tasks=len(replies))
+
+
+async def _live_usage_from(
+    evaluator: AgentEvaluator, work_dir: Path, target: Model | Agent, *, tasks: int
+) -> dict[str, Any]:
+    params = RunConfigOnlineModel if isinstance(target, Model) else RunConfigOnline
+    result = await evaluator.run(
+        tasks=[
+            AgentEvalTask(
+                id=f"task-{index}",
+                intent="Answer.",
+                inputs={"instruction": f"Task {index}."},
+                metrics=[AgentPhaseSuccessMetric()],
+            )
+            for index in range(tasks)
+        ],
+        target=target,
+        config=AgentEvalRunConfig(params=params(ignore_request_failure=True, allow_reasoning_fallback=False)),
+    )
+    result.persist(work_dir, write_dashboard=False)
+    text = (work_dir / "usage.json").read_text(encoding="utf-8")
+    assert ANSWER not in text
+    return json.loads(text)
+
+
+@pytest.mark.asyncio
+async def test_a_plain_model_is_counted_as_one_call_for_each_task(tmp_path: Path) -> None:
+    answered = {"usage": {"prompt_tokens": 10, "prompt_tokens_details": {"cached_tokens": 4}, "completion_tokens": 2}}
+    named = {**answered, "model": "served"}
+    # This reply has no answer, so its trial fails. The call still used tokens.
+    rejected = {**named, "choices": [{"message": {"content": None, "reasoning_content": ANSWER}}]}
+    model = Model(name="asked", url="https://model.test/v1/chat/completions")
+
+    saved = await _live_usage(tmp_path, model, [named, answered, rejected, None])
+
+    # A call is listed under the model that answered, or the one that was asked when the reply names none.
+    counts = {"input_tokens": 10, "cached_input_tokens": 4, "cache_write_input_tokens": None, "output_tokens": 2}
+    twice = {"input_tokens": 20, "cached_input_tokens": 8, "cache_write_input_tokens": None, "output_tokens": 4}
+    assert saved["models"] == {
+        "served": {**twice, "total_tokens": 24, "calls": 2, "calls_missing_usage": 0},
+        "asked": {**counts, "total_tokens": 12, "calls": 2, "calls_missing_usage": 1},
+    }
+    assert (saved["tokens"]["total_tokens"], saved["unattributed"]) == (36, None)
+    assert [(trial["status"], trial["source"], trial["complete"]) for trial in saved["trials"]] == [
+        ("completed", "model_calls", True),
+        ("completed", "model_calls", True),
+        ("failed", "model_calls", True),
+        ("failed", "model_calls", False),
+    ]
+    assert (saved["complete"], saved["incomplete_trials"], saved["missing_trials"]) == (False, 1, 0)
+    assert all(trial["runtime_sec"] is not None and trial["trace"] is None for trial in saved["trials"])
+
+
+@pytest.mark.asyncio
+async def test_a_deployed_agent_is_counted_by_what_its_reply_reports(tmp_path: Path) -> None:
+    agent = GenericAgent(
+        name="agent", url="https://agent.test", body={"input": "{{ instruction }}"}, response_path="$.answer"
+    )
+    # The agent can call any number of models, so the one in its reply isn't taken for all of its tokens.
+    full = {"model": "model-a", "usage": _usage(30, 3), "trajectory": [{"tool": "search", "output": ANSWER}]}
+
+    saved = await _live_usage(tmp_path, agent, [full, {}])
+
+    assert saved["models"] == {}
+    assert (
+        saved["tokens"]
+        == saved["unattributed"]
+        == {
+            "input_tokens": 30,
+            "cached_input_tokens": None,
+            "cache_write_input_tokens": None,
+            "output_tokens": 3,
+            "total_tokens": 33,
+        }
+    )
+    assert [(trial["source"], trial["complete"], trial["trace"]) for trial in saved["trials"]] == [
+        ("agent", True, {"format": "json", "path": "trials.jsonl"}),
+        (None, False, None),
+    ]
+    assert (saved["complete"], saved["incomplete_trials"]) == (False, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("ending", "total", "complete"),
+    [
+        pytest.param({"usage": {"prompt_tokens": 30, "completion_tokens": 3}}, 33, True, id="whole"),
+        pytest.param({"error": "overloaded"}, 31, False, id="error"),
+        pytest.param(httpx.ReadError("dropped"), 31, False, id="lost-connection"),
+    ],
+)
+async def test_a_streamed_reply_that_breaks_off_leaves_the_trial_incomplete(
+    tmp_path: Path, ending: dict[str, Any] | Exception, total: int, complete: bool
+) -> None:
+    async def stream() -> AsyncIterator[bytes]:
+        so_far = {"answer": ANSWER, "usage": {"prompt_tokens": 30, "completion_tokens": 1}}
+        yield f"data: {json.dumps(so_far)}\n".encode()
+        if isinstance(ending, Exception):
+            raise ending
+        yield f"data: {json.dumps(ending)}\n".encode()
+
+    agent = GenericAgent(
+        name="agent",
+        url="https://agent.test",
+        body={"input": "{{ instruction }}"},
+        response_path="$.answer",
+        stream=True,
+    )
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=stream()))
+    async with httpx.AsyncClient(transport=transport) as client:
+        saved = await _live_usage_from(AgentEvaluator(client=client), tmp_path, agent, tasks=1)
+
+    (trial,) = saved["trials"]
+    assert (trial["tokens"]["total_tokens"], trial["source"], trial["complete"]) == (total, "agent", complete)
+    assert saved["complete"] is complete
+
+
 @pytest.mark.parametrize(
     "target",
     [
         pytest.param(None, id="unknown"),
         pytest.param(RunnerInfo(name="imported", kind="imported"), id="saved-trials-scored-again"),
-        pytest.param(RunnerInfo(name="harbor"), id="another-runner"),
-        pytest.param(RunnerInfo(name="gym", kind="model"), id="a-model-named-gym"),
     ],
 )
-def test_only_gym_runs_have_a_usage_file(tmp_path: Path, target: RunnerInfo | None) -> None:
+def test_a_run_that_did_not_produce_its_trials_has_no_usage_file(tmp_path: Path, target: RunnerInfo | None) -> None:
     result = _gym_result(tmp_path, [{"reward": 1.0, "response": {"output_text": ANSWER, "usage": _usage(30, 3)}}])
     result.metadata.target = target
 

@@ -119,7 +119,8 @@ class SandboxExecution:
             async with AsyncSandbox(self._provider, spec) as sandbox:
                 await sandbox.start()
                 await self._seed_workspace(sandbox, task)
-                exec_result = await sandbox.exec(self._fabric_command(), timeout_s=self._timeout_s)
+                with run.timed():
+                    exec_result = await sandbox.exec(self._fabric_command(), timeout_s=self._timeout_s)
                 await sandbox.download_dir(_OUT_DIR, evidence_dir)
             if self._capture_trajectory:
                 # After download, because folding needs protobuf and the sandbox image is not

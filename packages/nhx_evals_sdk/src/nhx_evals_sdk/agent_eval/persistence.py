@@ -23,8 +23,7 @@ logger = logging.getLogger(__name__)
 DASHBOARD_FILENAME = "report.html"
 #: Filename of the exact tasks file a job ran, when the caller passes one to persist.
 FROZEN_TASKS_FILENAME = "frozen_tasks.json"
-#: Filename of the run's token usage, written for the runs that :func:`~nhx_evals_sdk.agent_eval.usage.run_usage`
-#: can count.
+#: Filename of the run's token usage. A run that scores saved trials again has none.
 USAGE_FILENAME = "usage.json"
 
 

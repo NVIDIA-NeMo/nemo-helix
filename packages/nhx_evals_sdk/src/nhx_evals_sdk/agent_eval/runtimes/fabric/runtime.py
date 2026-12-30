@@ -48,7 +48,7 @@ import os
 import tempfile
 import tomllib
 from asyncio import wait_for
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from os import symlink
 from pathlib import Path
@@ -91,6 +91,7 @@ from nhx_evals_sdk.agent_eval.trials import (
     RunnerInfo,
     TrialMeasurements,
 )
+from nhx_evals_sdk.agent_eval.usage import EVIDENCE_USAGE_BY_MODEL, ModelUsage, UsageByModel
 from nhx_evals_sdk.agent_eval.workspace_seeds import SEED_FILES_INPUT_KEY, seed_workspace
 from nhx_evals_sdk.resolver_protocols import EnvSecretSource
 from nhx_evals_sdk.resolvers import LocalSecretResolver
@@ -475,15 +476,12 @@ class FabricAgentRuntime:
                     workspace_dir=workspace_dir,
                 )
 
-            result = await wait_for(
-                # ``Fabric.run`` folds the per-invocation input + request id into a ``RunRequest``.
-                client.run(
-                    task_config,
-                    base_dir=self._base_dir,
-                    request=RunRequest(input=task.agent_prompt(), request_id=task.id),
-                ),
-                timeout=self._timeout_s,
-            )
+            # ``Fabric.run`` folds the per-invocation input + request id into a ``RunRequest``.
+            request = RunRequest(input=task.agent_prompt(), request_id=task.id)
+            with run.timed():
+                result = await wait_for(
+                    client.run(task_config, base_dir=self._base_dir, request=request), timeout=self._timeout_s
+                )
             run.result = _common.ResultView.from_result(result)
         except Exception as exc:  # noqa: BLE001 - a task failure must not abort the whole run
             run.error = exc
@@ -518,16 +516,21 @@ class FabricAgentRuntime:
             await asyncio.to_thread(_remove_injected_bundle, run.workspace_dir, location)
         skill_metadata = self._skill_metadata(run.skill_provenances)
         atif_path = _atif_path(run)
-        measurements = _atif_measurements(atif_path)
+        measurements = _atif_measurements(atif_path).with_runtime(run.runtime_sec)
         if run.error is not None or run.result is None:
-            return self._failed_trial(
+            trial = self._failed_trial(
                 task,
                 evidence_dir,
                 run.error if run.error is not None else RuntimeError("Fabric produced no result"),
                 extra_metadata={**run.metadata, **skill_metadata},
                 measurements=measurements,
             )
-        return self._to_trial(task, run, run.result, evidence_dir, atif_path=atif_path, measurements=measurements)
+        else:
+            trial = self._to_trial(task, run, run.result, evidence_dir, atif_path=atif_path, measurements=measurements)
+        usage = _atif_usage_by_model(atif_path)
+        if usage.models and trial.evidence is not None:
+            trial.evidence.descriptors[EVIDENCE_USAGE_BY_MODEL] = usage.as_evidence()
+        return trial
 
     @staticmethod
     def _skill_metadata(provenances: list[SkillProvenance]) -> dict[str, Any]:
@@ -1053,6 +1056,63 @@ def _valid_atif_measurement(value: Any, *, is_float: bool) -> bool:
         return math.isfinite(value)
     except OverflowError:
         return False
+
+
+def _atif_usage_by_model(path: Path | None) -> UsageByModel:
+    """Add up a Relay ATIF trajectory's model calls by model, including those of its subagents.
+
+    The trajectory's own totals, which :func:`_atif_measurements` reads, leave the subagents out. A missing or
+    unreadable trajectory has no calls.
+    """
+    if path is None:
+        return UsageByModel()
+    try:
+        trajectory = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return UsageByModel()
+    models: dict[str, ModelUsage] = {}
+    for model, calls, metrics in _atif_model_calls(trajectory):
+        counts = {
+            sdk_key: metrics[atif_key]
+            for sdk_key, atif_key in (
+                ("prompt_tokens", "prompt_tokens"),
+                ("completion_tokens", "completion_tokens"),
+                ("cache_read_tokens", "cached_tokens"),
+            )
+            if _valid_atif_measurement(metrics.get(atif_key), is_float=False)
+        }
+        usage = ModelUsage.from_measurements(TrialMeasurements.model_validate(counts))
+        usage.calls, usage.calls_missing_usage = calls, 0
+        if usage.input_tokens is None or usage.output_tokens is None:
+            usage.calls_missing_usage = calls
+        models.setdefault(model, ModelUsage()).add(usage)
+    return UsageByModel(models=models)
+
+
+def _atif_model_calls(trajectory: Any) -> Iterator[tuple[str, int, Mapping[str, Any]]]:
+    """Yield the model, the number of calls and the metrics of each step that called a model."""
+    if not isinstance(trajectory, Mapping):
+        return
+    agent = trajectory.get("agent")
+    agent_model = agent.get("model_name") if isinstance(agent, Mapping) else None
+    for step in _mappings(trajectory.get("steps")):
+        calls, metrics = step.get("llm_call_count"), step.get("metrics")
+        if calls is None and isinstance(metrics, Mapping):
+            calls = 1
+        # Relay sets the count to 0 on a step that ran a tool.
+        if isinstance(calls, int) and calls > 0:
+            model = step.get("model_name") or agent_model
+            yield (
+                model if isinstance(model, str) and model else "unknown",
+                calls,
+                metrics if isinstance(metrics, Mapping) else {},
+            )
+    for subagent in _mappings(trajectory.get("subagent_trajectories")):
+        yield from _atif_model_calls(subagent)
+
+
+def _mappings(value: Any) -> list[Mapping[str, Any]]:
+    return [item for item in value if isinstance(item, Mapping)] if isinstance(value, list) else []
 
 
 def _new_run_id() -> str:

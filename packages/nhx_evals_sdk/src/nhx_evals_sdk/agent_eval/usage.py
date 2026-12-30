@@ -9,24 +9,37 @@ reported. The file holds counts, times, model names and IDs, never a prompt, an 
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
+from collections.abc import Mapping, Sequence
 from typing import Literal, Self
 
 from nhx_evals_sdk.agent_eval.results import AgentEvalResult
 from nhx_evals_sdk.agent_eval.trials import (
+    RESPONSE_MODEL_KEY,
     AgentEvalTrial,
     AgentEvalTrialStatus,
     FiniteNonNegativeFloat,
     NonNegativeTokenCount,
+    RunnerInfo,
     TrialMeasurements,
 )
-from nhx_evals_sdk.values.evidence import EVIDENCE_TRACE
+from nhx_evals_sdk.values.evidence import (
+    EVIDENCE_FORMAT_JSON,
+    EVIDENCE_TRACE,
+    STREAM_ERROR_KEY,
+    EvidenceDescriptor,
+)
 from pydantic import BaseModel, Field, computed_field
 
 #: Evidence key under which a runner keeps the tokens of one trial by model, as :class:`UsageByModel`.
 EVIDENCE_USAGE_BY_MODEL = "usage_by_model"
 #: :attr:`TraceLink.path` of a trace that is stored in the trial's own row instead of a file.
 INLINE_TRACE_PATH = "trials.jsonl"
+#: Where each runner that can repeat a task keeps the number of repeats in its ``RunnerInfo.config``.
+_REPEATS_KEYS = {"gym": "num_repeats", "harbor": "n_attempts"}
+
+#: Whether counts were added up from recorded model calls or come from the agent's own report.
+UsageSource = Literal["model_calls", "agent"]
 
 
 class TokenUsage(BaseModel):
@@ -79,30 +92,41 @@ class TokenUsage(BaseModel):
 
 
 class ModelUsage(TokenUsage):
-    """What the recorded calls to one model add up to."""
+    """What the calls to one model add up to."""
 
-    calls: int = Field(default=0, ge=0, description="Recorded calls, including failed ones.")
-    calls_missing_usage: int = Field(
-        default=0,
+    calls: int | None = Field(
+        default=None, ge=0, description="Recorded calls, including failed ones. Null when the calls weren't recorded."
+    )
+    calls_missing_usage: int | None = Field(
+        default=None,
         ge=0,
         description="Calls that may have used tokens but came back without a full input and output count.",
     )
 
 
 class UsageByModel(BaseModel):
-    """What the model calls recorded for one trial add up to."""
+    """What one trial used, by model."""
 
+    source: UsageSource = "model_calls"
     models: dict[str, ModelUsage] = Field(default_factory=dict, description="Usage by model name.")
-    complete: bool = Field(default=True, description="False when the runner knows that it missed a call.")
+    complete: bool = Field(
+        default=True,
+        description="False when the runner knows that a call or a count is missing. With source 'agent', the total "
+        "in the agent's report doesn't have it either.",
+    )
     runtime_sec: FiniteNonNegativeFloat | None = Field(
         default=None, description="Seconds from the start of the first call to the end of the last."
     )
+
+    def as_evidence(self) -> EvidenceDescriptor:
+        """What a runner adds to a trial's evidence under :data:`EVIDENCE_USAGE_BY_MODEL`."""
+        return EvidenceDescriptor(kind="usage", format=EVIDENCE_FORMAT_JSON, data=self.model_dump(mode="json"))
 
 
 class TraceLink(BaseModel):
     """Where to find a trial's trace."""
 
-    format: str | None = Field(default=None, description="Trace format, 'otlp' or 'atif'.")
+    format: str | None = Field(default=None, description="Trace format, such as 'otlp' or 'atif'.")
     path: str = Field(
         description="File that holds the trace, relative to the bundle unless it lies outside. 'trials.jsonl' means "
         "that the trace is in this trial's row of that file, under its evidence."
@@ -115,18 +139,19 @@ class TrialUsage(BaseModel):
     trial_id: str
     task_id: str
     status: AgentEvalTrialStatus
-    source: Literal["model_calls", "agent"] | None = Field(
-        description="'model_calls' when the recorded model calls cover all of the tokens, 'agent' when the agent "
-        "reported more than they add up to. Null when the trial has neither."
+    source: UsageSource | None = Field(
+        description="'model_calls' when the recorded model calls cover all of the tokens, 'agent' when some of them "
+        "are only in the agent's own report. Null when the trial has neither."
     )
     complete: bool = Field(description="False when a count is missing, so the tokens may be too low.")
     tokens: TokenUsage
     models: dict[str, ModelUsage] = Field(description="The part of the tokens that is known by model.")
     unattributed: TokenUsage | None = Field(
-        description="The rest of the tokens, which only the agent reported. Null when all of them are known by model."
+        description="The rest of the tokens, which the agent reported without a model. Null when there are none."
     )
     runtime_sec: FiniteNonNegativeFloat | None = Field(
-        description="Seconds from the start of the first recorded model call to the end of the last."
+        description="Seconds that the agent or model worked on the trial. For NeMo Gym, from the start of the first "
+        "recorded model call to the end of the last."
     )
     trace: TraceLink | None = Field(description="The trial's trace, or null when it has none.")
 
@@ -142,28 +167,22 @@ class RunUsage(BaseModel):
     tokens: TokenUsage = Field(description="Total of every trial, including failed ones and retries.")
     models: dict[str, ModelUsage] = Field(description="The part of the total that is known by model.")
     unattributed: TokenUsage | None = Field(
-        description="The rest of the total, which only the agent reported. Null when all of it is known by model."
+        description="The rest of the total, which agents reported without a model. Null when there is none."
     )
     trials: list[TrialUsage]
 
 
 def run_usage(result: AgentEvalResult) -> RunUsage | None:
-    """Add up the tokens of ``result``, or return ``None`` when a run like it has no usage file.
+    """Add up the tokens of ``result``, or return ``None`` when it scored saved trials again.
 
-    Only NeMo Gym runs have one so far. A run that scores saved trials again never has one: the run that
-    produced the trials already counts their tokens.
+    The run that produced those trials already counts their tokens.
     """
     target = result.metadata.target
-    if target is None or (target.kind, target.name) != ("runner", "gym"):
+    if target is None or target.kind == "imported":
         return None
-    attempts: dict[str, TrialUsage] = {}
-    for trial in result.trials:
-        usage = _trial_usage(trial)
-        known = attempts.get(trial.id)
-        # Gym can write two records for one attempt. Both describe the same calls, so only one of them counts.
-        if known is None or (usage.tokens.total_tokens or 0) > (known.tokens.total_tokens or 0):
-            attempts[trial.id] = usage
-    trials = list(attempts.values())
+    trials = [_trial_usage(trial, target) for trial in result.trials]
+    if (target.kind, target.name) == ("runner", "gym"):
+        trials = _one_per_attempt(trials)
     total = TokenUsage()
     unattributed: TokenUsage | None = None
     models: dict[str, ModelUsage] = {}
@@ -174,7 +193,7 @@ def run_usage(result: AgentEvalResult) -> RunUsage | None:
             unattributed.add(trial.unattributed)
         for name, usage in trial.models.items():
             models.setdefault(name, ModelUsage()).add(usage)
-    missing = _missing_rollouts(result, target.config.get("num_repeats"))
+    missing = _missing_trials(result, target)
     incomplete = sum(not trial.complete for trial in trials)
     return RunUsage(
         run_id=result.run_id,
@@ -188,35 +207,37 @@ def run_usage(result: AgentEvalResult) -> RunUsage | None:
     )
 
 
-def _trial_usage(trial: AgentEvalTrial) -> TrialUsage:
-    """Count a trial by its recorded model calls or by the total its agent reported, whichever is higher.
+def _trial_usage(trial: AgentEvalTrial, target: RunnerInfo) -> TrialUsage:
+    """Count a trial by its tokens by model or by the total its agent reported, whichever is higher.
 
     Both describe the same tokens, so they are never added together. Recording can miss a call and an agent can
     leave out some of its own, so the lower of the two is the one that is short. That holds for the input and for
     the output on their own, so each of them is compared by itself.
     """
-    recorded = trial.get_evidence(EVIDENCE_USAGE_BY_MODEL)
-    calls = UsageByModel() if recorded is None else UsageByModel.model_validate(recorded.data)
+    by_model = _usage_by_model(trial, target)
     # A call that never came back may have used tokens, and the agent can't know how many either.
-    has_unknown_calls = any(usage.calls_missing_usage for usage in calls.models.values())
+    has_unknown_calls = any(usage.calls_missing_usage for usage in by_model.models.values())
     tokens = TokenUsage()
-    for usage in calls.models.values():
+    for usage in by_model.models.values():
         tokens.add(usage)
     reported = TokenUsage.from_measurements(trial.measurements)
     more = reported.beyond(tokens)
 
-    source: Literal["model_calls", "agent"] | None = None
+    source: UsageSource | None = None
     complete = False
-    if calls.models and not more.total_tokens:
-        source = "model_calls"
-        complete = calls.complete and not has_unknown_calls
+    unattributed: TokenUsage | None = None
+    if by_model.models and not more.total_tokens:
+        source = by_model.source
+        complete = by_model.complete and not has_unknown_calls
     elif reported.total_tokens is not None:
         source = "agent"
         has_both_counts = reported.input_tokens is not None and reported.output_tokens is not None
-        complete = has_both_counts and not has_unknown_calls
+        # The agent's total makes up for a call that the runner missed, but not for a gap in its own report.
+        has_gap = by_model.source == "agent" and not by_model.complete
+        complete = has_both_counts and not has_unknown_calls and not has_gap
         tokens.add(more)
+        unattributed = more
 
-    trace = trial.get_evidence(EVIDENCE_TRACE)
     return TrialUsage(
         trial_id=trial.id,
         task_id=trial.task_id,
@@ -224,22 +245,60 @@ def _trial_usage(trial: AgentEvalTrial) -> TrialUsage:
         source=source,
         complete=complete,
         tokens=tokens,
-        models=calls.models,
-        unattributed=more if source == "agent" else None,
-        runtime_sec=calls.runtime_sec,
-        trace=None if trace is None else TraceLink(format=trace.format, path=trace.ref or INLINE_TRACE_PATH),
+        models=by_model.models,
+        unattributed=unattributed,
+        runtime_sec=trial.measurements.runtime_sec if by_model.runtime_sec is None else by_model.runtime_sec,
+        trace=_trace_link(trial, target),
     )
 
 
-def _missing_rollouts(result: AgentEvalResult, repeats: object) -> int:
-    """Planned Gym rollouts that left no trial. A retry shares its rollout with the attempt it replaced."""
+def _usage_by_model(trial: AgentEvalTrial, target: RunnerInfo) -> UsageByModel:
+    """The trial's tokens by model: what its runner kept, or the one call that a plain model answers."""
+    kept = trial.get_evidence(EVIDENCE_USAGE_BY_MODEL)
+    if kept is not None:
+        return UsageByModel.model_validate(kept.data)
+    if target.kind != "model":
+        # A streamed reply that broke off or reported an error may only have the counts so far.
+        return UsageByModel(source="agent", complete=not trial.metadata.get(STREAM_ERROR_KEY))
+    usage = ModelUsage.from_measurements(trial.measurements)
+    usage.calls = 1
+    usage.calls_missing_usage = int(usage.input_tokens is None or usage.output_tokens is None)
+    response = trial.output.response if trial.output is not None else None
+    # A failed trial keeps no reply, only the name of the model that sent it.
+    answered_by = response.get("model") if isinstance(response, Mapping) else trial.metadata.get(RESPONSE_MODEL_KEY)
+    return UsageByModel(models={answered_by if isinstance(answered_by, str) and answered_by else target.name: usage})
+
+
+def _trace_link(trial: AgentEvalTrial, target: RunnerInfo) -> TraceLink | None:
+    trace = trial.get_evidence(EVIDENCE_TRACE)
+    # The evaluator stores this placeholder when a model or agent sent no trace with its answer.
+    if trace is None or trace.data == {"task_id": trial.task_id, "target": target.name}:
+        return None
+    return TraceLink(format=trace.format, path=trace.ref or INLINE_TRACE_PATH)
+
+
+def _one_per_attempt(trials: Sequence[TrialUsage]) -> list[TrialUsage]:
+    """Keep one trial of each Gym attempt. Gym can write two records for one, and both describe the same calls."""
+    attempts: dict[str, TrialUsage] = {}
+    for trial in trials:
+        known = attempts.get(trial.trial_id)
+        if known is None or (trial.tokens.total_tokens or 0) > (known.tokens.total_tokens or 0):
+            attempts[trial.trial_id] = trial
+    return list(attempts.values())
+
+
+def _missing_trials(result: AgentEvalResult, target: RunnerInfo) -> int:
+    """Planned repeats that left no trial. The evaluator already refuses a run in which a whole task has none."""
+    repeats = target.config.get(_REPEATS_KEYS.get(target.name, ""))
+    if not isinstance(repeats, int):
+        return 0
     # Imported here because the Gym runtime imports this module.
     from nhx_evals_sdk.agent_eval.runtimes.gym.records import NG_ROLLOUT_INDEX
 
-    if not isinstance(repeats, int):
-        return 0
-    rollouts: defaultdict[str, set[int | str]] = defaultdict(set)
-    for trial in result.trials:
-        index = trial.metadata.get(NG_ROLLOUT_INDEX)
-        rollouts[trial.task_id].add(index if isinstance(index, int) else trial.id)
-    return sum(max(0, repeats - len(rollouts[task.id])) for task in result.tasks)
+    done: defaultdict[str, set[int | str]] = defaultdict(set)
+    for position, trial in enumerate(result.trials):
+        # A Gym retry shares its rollout with the attempt it replaced. Every Harbor trial stands for itself.
+        rollout = trial.metadata.get(NG_ROLLOUT_INDEX)
+        done[trial.task_id].add(rollout if isinstance(rollout, int) else f"trial {position}")
+    planned = Counter(task.id for task in result.tasks)
+    return sum(max(0, count * repeats - len(done[task_id])) for task_id, count in planned.items())

@@ -67,7 +67,6 @@ from nhx_evals_sdk.metrics.utils import as_finite_float
 from nhx_evals_sdk.ng_trajectory_otlp import recorded_model_calls, rollout_to_resource_spans
 from nhx_evals_sdk.ng_trajectory_otlp.convert import response_output_text
 from nhx_evals_sdk.values.evidence import (
-    EVIDENCE_FORMAT_JSON,
     EVIDENCE_FORMAT_OTLP,
     EVIDENCE_TRACE,
     CandidateEvidence,
@@ -300,7 +299,7 @@ def _call_usage(calls: Sequence[Mapping[str, Any]], record: Mapping[str, Any]) -
     models: dict[str, ModelUsage] = {}
     for call in calls:
         usage = ModelUsage.from_measurements(_call_measurements(call, record))
-        usage.calls = 1
+        usage.calls, usage.calls_missing_usage = 1, 0
         if usage.total_tokens is None and _was_refused(call):
             usage.input_tokens = usage.output_tokens = 0
         elif usage.input_tokens is None or usage.output_tokens is None or call.get("error_category") == _CUT_OFF_STREAM:
@@ -520,9 +519,7 @@ def _rollout_evidence(
         )
     model_calls = recorded_model_calls(record, _read_model_calls(capture_path, trial_id=trial_id))
     if model_calls:
-        descriptors[EVIDENCE_USAGE_BY_MODEL] = EvidenceDescriptor(
-            kind="usage", format=EVIDENCE_FORMAT_JSON, data=_call_usage(model_calls, record).model_dump(mode="json")
-        )
+        descriptors[EVIDENCE_USAGE_BY_MODEL] = _call_usage(model_calls, record).as_evidence()
     otlp, atif = _declared_fabric_trace(
         record.get(FABRIC_RESULT_KEY),
         run_dir=records_path.parent,

@@ -67,6 +67,7 @@ nemo evals runs download "$RUN_ID" --workspace "$WS" -o "$OUT_DIR"
 - `runs download` writes `<OUT_DIR>/agent-eval-results/` with `report.html`; `-o` defaults to `./<run-id>`.
   Read trials with `nhx_evals_sdk.agent_eval.persistence.read_trials("<OUT_DIR>/agent-eval-results")`:
   `trial.error` is `None` on success; tokens are in `trial.measurements.prompt_tokens` / `completion_tokens`.
+  `usage.json` in the same directory adds them up for the run, each model and each trial.
 - Submit may print `<run> is already running <taskset>`: another run uses the same taskset. Informational.
 
 ## openhands with a model

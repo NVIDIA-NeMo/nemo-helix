@@ -4,6 +4,7 @@
 """Merging task bundles gives the summary one run over the same tasks would."""
 
 import json
+from dataclasses import replace
 from datetime import timedelta
 from hashlib import sha256
 from unittest.mock import AsyncMock
@@ -17,9 +18,11 @@ from nemo_evals.taskset_runs.plan_storage import PlanDigestMismatchError, store_
 from nemo_evals.taskset_runs.specs import AcceptedTaskOutput, TasksetBundleSpec
 from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
 from nhx_evals_sdk.agent_eval.persistence import read_trials
+from nhx_evals_sdk.agent_eval.results import RunMetadata
 from nhx_evals_sdk.agent_eval.runtimes.harbor.scoring import harbor_scoring_metrics
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig
-from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, AgentOutput
+from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, AgentOutput, RunnerInfo, TrialMeasurements
+from nhx_evals_sdk.agent_eval.usage import run_usage
 
 REWARDS = {0: (1.0, 1.0), 1: (0.0, 1.0)}  # task index → (reward, format_ok)
 
@@ -111,6 +114,27 @@ def test_task_without_a_bundle_is_listed_but_adds_no_rows(harbor_plan, harbor_ru
     assert [task.id for task in merged.tasks] == [t.id for t in harbor_plan.spec.tasks]
     assert merged.summary.task_count == 2 and merged.summary.trial_count == 2
     assert {score.task_id for score in merged.scores} == {harbor_plan.spec.tasks[0].id}
+
+
+def test_merged_run_counts_the_tokens_of_every_task(harbor_plan, harbor_run, task_bundles):
+    # Both task Jobs name their trials trial-0 and trial-1. Each of the four counts.
+    target = RunnerInfo(name="harbor", config={"n_attempts": 2})
+    parts = [
+        replace(load_task_bundle(directory, accepted), metadata=RunMetadata(target=target))
+        for directory, accepted in task_bundles
+    ]
+    for part in parts:
+        for item in part.trials:
+            item.measurements = TrialMeasurements(prompt_tokens=10, completion_tokens=1)
+
+    def usage(count):
+        accepted = [part.accepted for part in parts[:count]]
+        counted = run_usage(merge_task_bundles(spec_for(harbor_plan, harbor_run, accepted), harbor_plan, parts[:count]))
+        assert counted is not None
+        return counted.tokens.total_tokens, counted.missing_trials, counted.complete
+
+    assert usage(2) == (44, 0, True)
+    assert usage(1) == (22, 2, False)  # the task without a bundle left none of its planned trials
 
 
 @pytest.mark.parametrize(
