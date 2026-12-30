@@ -6,13 +6,14 @@ kind: Test
 metadata:
   name: network-policies-workload-identity-tls
 spec:
+  template: true
   timeouts:
     apply: 30s
     assert: 2m
     cleanup: 2m
     delete: 2m
   steps:
-    - name: assert workload identity network policies rendered
+    - name: assert workload identity, multi-namespace, and builder network policies rendered
       try:
         - assert:
             resource:
@@ -41,8 +42,79 @@ spec:
               spec:
                 policyTypes:
                   - Egress
+        - assert:
+            resource:
+              apiVersion: networking.k8s.io/v1
+              kind: NetworkPolicy
+              metadata:
+                name: nemo-helix-jobs-egress
+                namespace: nhx-np-jobs
+              spec:
+                policyTypes:
+                  - Egress
+        - assert:
+            resource:
+              apiVersion: networking.k8s.io/v1
+              kind: NetworkPolicy
+              metadata:
+                name: nemo-helix-deployments-ingress
+                namespace: nhx-np-deployments
+              spec:
+                policyTypes:
+                  - Ingress
+        - assert:
+            resource:
+              apiVersion: networking.k8s.io/v1
+              kind: NetworkPolicy
+              metadata:
+                name: nemo-helix-deployments-fabric-agents-ingress
+                namespace: nhx-np-deployments
+              spec:
+                policyTypes:
+                  - Ingress
+        - assert:
+            resource:
+              apiVersion: networking.k8s.io/v1
+              kind: NetworkPolicy
+              metadata:
+                name: nemo-helix-deployments-egress
+                namespace: nhx-np-deployments
+              spec:
+                policyTypes:
+                  - Egress
+        - assert:
+            resource:
+              apiVersion: networking.k8s.io/v1
+              kind: NetworkPolicy
+              metadata:
+                name: nemo-helix-builder-sandbox
+                namespace: nhx-np-builds
+              spec:
+                policyTypes:
+                  - Ingress
+                  - Egress
+        - assert:
+            resource:
+              apiVersion: networking.k8s.io/v1
+              kind: NetworkPolicy
+              metadata:
+                name: nemo-helix-builder-steps-ingress
+                namespace: nhx-np-builds
+              spec:
+                policyTypes:
+                  - Ingress
+        - assert:
+            resource:
+              apiVersion: networking.k8s.io/v1
+              kind: NetworkPolicy
+              metadata:
+                name: nemo-helix-builder-steps-egress
+                namespace: nhx-np-builds
+              spec:
+                policyTypes:
+                  - Egress
 
-    - name: create tls-terminating proxy target
+    - name: create tls-terminating proxy and cross-namespace targets
       try:
         - apply:
             resource:
@@ -126,8 +198,153 @@ spec:
                 name: Ready
                 value: "True"
             timeout: 2m
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Service
+              metadata:
+                name: nhx-np-extra-dep-target
+                namespace: nhx-np-deployments
+              spec:
+                selector:
+                  app: nhx-np-extra-dep-target
+                ports:
+                  - name: http
+                    port: 8000
+                    targetPort: http
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-extra-dep-target
+                namespace: nhx-np-deployments
+                labels:
+                  app: nhx-np-extra-dep-target
+                  managed-by: nemo-deployments
+                  nemo.agents/deployment: extra-ns-agent
+                  nemo.agents/runtime: fabric
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: http
+                    image: docker.io/library/python:3.12-alpine
+                    ports:
+                      - name: http
+                        containerPort: 8000
+                    command:
+                      - python
+                      - -m
+                      - http.server
+                      - "8000"
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-extra-dep-target
+            namespace: nhx-np-deployments
+            for:
+              condition:
+                name: Ready
+                value: "True"
+            timeout: 2m
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Service
+              metadata:
+                name: nhx-np-builder-step-target-nemo
+                namespace: nhx-np-builds
+              spec:
+                selector:
+                  app: nemo-job
+                  nhx.nvidia.com/managed_by: jobs-controller
+                  nhx.nvidia.com/job_step_name: fetch
+                ports:
+                  - name: http
+                    port: 8080
+                    targetPort: http
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-builder-step-target-nemo
+                namespace: nhx-np-builds
+                labels:
+                  app: nemo-job
+                  nhx.nvidia.com/managed_by: jobs-controller
+                  nhx.nvidia.com/job_step_name: fetch
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: http
+                    image: docker.io/library/python:3.12-alpine
+                    ports:
+                      - name: http
+                        containerPort: 8080
+                    command:
+                      - python
+                      - -m
+                      - http.server
+                      - "8080"
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-builder-step-target-nemo
+            namespace: nhx-np-builds
+            for:
+              condition:
+                name: Ready
+                value: "True"
+            timeout: 2m
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Service
+              metadata:
+                name: nhx-np-kaniko-target
+                namespace: nhx-np-builds
+              spec:
+                selector:
+                  nhx.nvidia.com/sandbox: "true"
+                ports:
+                  - name: http
+                    port: 8080
+                    targetPort: http
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-kaniko-target
+                namespace: nhx-np-builds
+                labels:
+                  nhx.nvidia.com/sandbox: "true"
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: http
+                    image: docker.io/library/python:3.12-alpine
+                    ports:
+                      - name: http
+                        containerPort: 8080
+                    command:
+                      - python
+                      - -m
+                      - http.server
+                      - "8080"
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-kaniko-target
+            namespace: nhx-np-builds
+            for:
+              condition:
+                name: Ready
+                value: "True"
+            timeout: 2m
 
-    - name: assert job reaches helix over https through envoy
+    - name: assert workloads reach helix over https across release, extra, and builder namespaces
       try:
         - apply:
             resource:
@@ -173,8 +390,354 @@ spec:
                 path: "{.status.phase}"
                 value: Succeeded
             timeout: 2m
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-extra-job-https-gateway
+                namespace: nhx-np-jobs
+                labels:
+                  app: nemo-job
+                  nhx.nvidia.com/managed_by: jobs-controller
+              spec:
+                restartPolicy: Never
+                volumes:
+                  - name: tls-ca
+                    secret:
+                      secretName: nhx-np-tls-gateway-cert
+                      items:
+                        - key: tls.crt
+                          path: tls.crt
+                containers:
+                  - name: curl
+                    image: curlimages/curl:8.11.1
+                    volumeMounts:
+                      - name: tls-ca
+                        mountPath: /etc/tls
+                        readOnly: true
+                    command:
+                      - curl
+                      - -fsS
+                      - --cacert
+                      - /etc/tls/tls.crt
+                      - --connect-timeout
+                      - "8"
+                      - --max-time
+                      - "8"
+                      - (join('', ['https://nhx-np-tls-gateway.', $namespace, '.svc.cluster.local:443/health/ready']))
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-extra-job-https-gateway
+            namespace: nhx-np-jobs
+            for:
+              jsonPath:
+                path: "{.status.phase}"
+                value: Succeeded
+            timeout: 2m
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-extra-agent-https-gateway
+                namespace: nhx-np-deployments
+                labels:
+                  managed-by: nemo-deployments
+                  nemo.agents/deployment: extra-ns-agent
+                  nemo.agents/runtime: fabric
+              spec:
+                restartPolicy: Never
+                volumes:
+                  - name: tls-ca
+                    secret:
+                      secretName: nhx-np-tls-gateway-cert
+                      items:
+                        - key: tls.crt
+                          path: tls.crt
+                containers:
+                  - name: curl
+                    image: curlimages/curl:8.11.1
+                    volumeMounts:
+                      - name: tls-ca
+                        mountPath: /etc/tls
+                        readOnly: true
+                    command:
+                      - curl
+                      - -fsS
+                      - --cacert
+                      - /etc/tls/tls.crt
+                      - --connect-timeout
+                      - "8"
+                      - --max-time
+                      - "8"
+                      - (join('', ['https://nhx-np-tls-gateway.', $namespace, '.svc.cluster.local:443/health/ready']))
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-extra-agent-https-gateway
+            namespace: nhx-np-deployments
+            for:
+              jsonPath:
+                path: "{.status.phase}"
+                value: Succeeded
+            timeout: 2m
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-extra-puller-https-gateway
+                namespace: nhx-np-deployments
+                labels:
+                  managed-by: nemo-deployments
+                  nhx.nvidia.com/managed-by: models-controller
+                  nhx.nvidia.com/models-role: puller
+              spec:
+                restartPolicy: Never
+                volumes:
+                  - name: tls-ca
+                    secret:
+                      secretName: nhx-np-tls-gateway-cert
+                      items:
+                        - key: tls.crt
+                          path: tls.crt
+                containers:
+                  - name: curl
+                    image: curlimages/curl:8.11.1
+                    volumeMounts:
+                      - name: tls-ca
+                        mountPath: /etc/tls
+                        readOnly: true
+                    command:
+                      - curl
+                      - -fsS
+                      - --cacert
+                      - /etc/tls/tls.crt
+                      - --connect-timeout
+                      - "8"
+                      - --max-time
+                      - "8"
+                      - (join('', ['https://nhx-np-tls-gateway.', $namespace, '.svc.cluster.local:443/health/ready']))
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-extra-puller-https-gateway
+            namespace: nhx-np-deployments
+            for:
+              jsonPath:
+                path: "{.status.phase}"
+                value: Succeeded
+            timeout: 2m
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-extra-lora-https-gateway
+                namespace: nhx-np-deployments
+                labels:
+                  managed-by: nemo-deployments
+                  nhx.nvidia.com/managed-by: models-controller
+                  nhx.nvidia.com/models-role: server
+                  nhx.nvidia.com/lora-adapters: "true"
+              spec:
+                restartPolicy: Never
+                volumes:
+                  - name: tls-ca
+                    secret:
+                      secretName: nhx-np-tls-gateway-cert
+                      items:
+                        - key: tls.crt
+                          path: tls.crt
+                containers:
+                  - name: curl
+                    image: curlimages/curl:8.11.1
+                    volumeMounts:
+                      - name: tls-ca
+                        mountPath: /etc/tls
+                        readOnly: true
+                    command:
+                      - curl
+                      - -fsS
+                      - --cacert
+                      - /etc/tls/tls.crt
+                      - --connect-timeout
+                      - "8"
+                      - --max-time
+                      - "8"
+                      - (join('', ['https://nhx-np-tls-gateway.', $namespace, '.svc.cluster.local:443/health/ready']))
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-extra-lora-https-gateway
+            namespace: nhx-np-deployments
+            for:
+              jsonPath:
+                path: "{.status.phase}"
+                value: Succeeded
+            timeout: 2m
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-api-to-extra-deployment
+                labels:
+                  app.kubernetes.io/name: nemo-helix
+                  app.kubernetes.io/instance: nemo-helix
+                  app.kubernetes.io/component: nhx-api
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: curl
+                    image: curlimages/curl:8.11.1
+                    command:
+                      - curl
+                      - -fsS
+                      - --connect-timeout
+                      - "8"
+                      - --max-time
+                      - "8"
+                      - http://nhx-np-extra-dep-target.nhx-np-deployments.svc.cluster.local:8000/
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-api-to-extra-deployment
+            for:
+              jsonPath:
+                path: "{.status.phase}"
+                value: Succeeded
+            timeout: 2m
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-controller-to-extra-fabric
+                labels:
+                  app.kubernetes.io/name: nemo-helix
+                  app.kubernetes.io/instance: nemo-helix
+                  app.kubernetes.io/component: nhx-core-controller
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: curl
+                    image: curlimages/curl:8.11.1
+                    command:
+                      - curl
+                      - -fsS
+                      - --connect-timeout
+                      - "8"
+                      - --max-time
+                      - "8"
+                      - http://nhx-np-extra-dep-target.nhx-np-deployments.svc.cluster.local:8000/
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-controller-to-extra-fabric
+            for:
+              jsonPath:
+                path: "{.status.phase}"
+                value: Succeeded
+            timeout: 2m
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-builder-fetch-https-gateway
+                namespace: nhx-np-builds
+                labels:
+                  app: nemo-job
+                  nhx.nvidia.com/managed_by: jobs-controller
+                  nhx.nvidia.com/job_step_name: fetch
+              spec:
+                restartPolicy: Never
+                volumes:
+                  - name: tls-ca
+                    secret:
+                      secretName: nhx-np-tls-gateway-cert
+                      items:
+                        - key: tls.crt
+                          path: tls.crt
+                containers:
+                  - name: curl
+                    image: curlimages/curl:8.11.1
+                    volumeMounts:
+                      - name: tls-ca
+                        mountPath: /etc/tls
+                        readOnly: true
+                    command:
+                      - curl
+                      - -fsS
+                      - --cacert
+                      - /etc/tls/tls.crt
+                      - --connect-timeout
+                      - "8"
+                      - --max-time
+                      - "8"
+                      - (join('', ['https://nhx-np-tls-gateway.', $namespace, '.svc.cluster.local:443/health/ready']))
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-builder-fetch-https-gateway
+            namespace: nhx-np-builds
+            for:
+              jsonPath:
+                path: "{.status.phase}"
+                value: Succeeded
+            timeout: 2m
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-builder-push-https-gateway
+                namespace: nhx-np-builds
+                labels:
+                  app: nemo-job
+                  nhx.nvidia.com/managed_by: jobs-controller
+                  nhx.nvidia.com/job_step_name: push
+              spec:
+                restartPolicy: Never
+                volumes:
+                  - name: tls-ca
+                    secret:
+                      secretName: nhx-np-tls-gateway-cert
+                      items:
+                        - key: tls.crt
+                          path: tls.crt
+                containers:
+                  - name: curl
+                    image: curlimages/curl:8.11.1
+                    volumeMounts:
+                      - name: tls-ca
+                        mountPath: /etc/tls
+                        readOnly: true
+                    command:
+                      - curl
+                      - -fsS
+                      - --cacert
+                      - /etc/tls/tls.crt
+                      - --connect-timeout
+                      - "8"
+                      - --max-time
+                      - "8"
+                      - (join('', ['https://nhx-np-tls-gateway.', $namespace, '.svc.cluster.local:443/health/ready']))
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-builder-push-https-gateway
+            namespace: nhx-np-builds
+            for:
+              jsonPath:
+                path: "{.status.phase}"
+                value: Succeeded
+            timeout: 2m
 
-    - name: assert direct job to api and unlabelled to envoy are blocked
+    - name: assert direct workload to api, builder sandbox, plain model server, and unlabelled traffic are blocked
       try:
         - apply:
             resource:
@@ -225,6 +788,392 @@ spec:
               apiVersion: v1
               kind: Pod
               metadata:
+                name: nhx-np-extra-job-direct-api-blocked
+                namespace: nhx-np-jobs
+                labels:
+                  app: nemo-job
+                  nhx.nvidia.com/managed_by: jobs-controller
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: curl
+                    image: curlimages/curl:8.11.1
+                    command:
+                      - curl
+                      - -sS
+                      - --connect-timeout
+                      - "8"
+                      - --max-time
+                      - "8"
+                      - (join('', ['http://nemo-helix-api.', $namespace, '.svc.cluster.local:8080/health/ready']))
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-extra-job-direct-api-blocked
+            namespace: nhx-np-jobs
+            for:
+              jsonPath:
+                path: "{.status.phase}"
+                value: Failed
+            timeout: 2m
+        - assert:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-extra-job-direct-api-blocked
+                namespace: nhx-np-jobs
+              status:
+                phase: Failed
+                containerStatuses:
+                  - name: curl
+                    state:
+                      terminated:
+                        exitCode: 28
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-extra-agent-direct-api-blocked
+                namespace: nhx-np-deployments
+                labels:
+                  managed-by: nemo-deployments
+                  nemo.agents/deployment: extra-ns-agent
+                  nemo.agents/runtime: fabric
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: curl
+                    image: curlimages/curl:8.11.1
+                    command:
+                      - curl
+                      - -sS
+                      - --connect-timeout
+                      - "8"
+                      - --max-time
+                      - "8"
+                      - (join('', ['http://nemo-helix-api.', $namespace, '.svc.cluster.local:8080/health/ready']))
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-extra-agent-direct-api-blocked
+            namespace: nhx-np-deployments
+            for:
+              jsonPath:
+                path: "{.status.phase}"
+                value: Failed
+            timeout: 2m
+        - assert:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-extra-agent-direct-api-blocked
+                namespace: nhx-np-deployments
+              status:
+                phase: Failed
+                containerStatuses:
+                  - name: curl
+                    state:
+                      terminated:
+                        exitCode: 28
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-extra-dep-denied-ingress
+                namespace: nhx-np-deployments
+                labels:
+                  app: nhx-network-policy-probe
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: curl
+                    image: curlimages/curl:8.11.1
+                    command:
+                      - curl
+                      - -sS
+                      - --connect-timeout
+                      - "8"
+                      - --max-time
+                      - "8"
+                      - http://nhx-np-extra-dep-target:8000/
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-extra-dep-denied-ingress
+            namespace: nhx-np-deployments
+            for:
+              jsonPath:
+                path: "{.status.phase}"
+                value: Failed
+            timeout: 2m
+        - assert:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-extra-dep-denied-ingress
+                namespace: nhx-np-deployments
+              status:
+                phase: Failed
+                containerStatuses:
+                  - name: curl
+                    state:
+                      terminated:
+                        exitCode: 28
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-builder-fetch-direct-api-blocked
+                namespace: nhx-np-builds
+                labels:
+                  app: nemo-job
+                  nhx.nvidia.com/managed_by: jobs-controller
+                  nhx.nvidia.com/job_step_name: fetch
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: curl
+                    image: curlimages/curl:8.11.1
+                    command:
+                      - curl
+                      - -sS
+                      - --connect-timeout
+                      - "8"
+                      - --max-time
+                      - "8"
+                      - (join('', ['http://nemo-helix-api.', $namespace, '.svc.cluster.local:8080/health/ready']))
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-builder-fetch-direct-api-blocked
+            namespace: nhx-np-builds
+            for:
+              jsonPath:
+                path: "{.status.phase}"
+                value: Failed
+            timeout: 2m
+        - assert:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-builder-fetch-direct-api-blocked
+                namespace: nhx-np-builds
+              status:
+                phase: Failed
+                containerStatuses:
+                  - name: curl
+                    state:
+                      terminated:
+                        exitCode: 28
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-builder-step-denied-ingress
+                namespace: nhx-np-builds
+                labels:
+                  app: nhx-network-policy-probe
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: curl
+                    image: curlimages/curl:8.11.1
+                    command:
+                      - curl
+                      - -sS
+                      - --connect-timeout
+                      - "8"
+                      - --max-time
+                      - "8"
+                      - http://nhx-np-builder-step-target-nemo:8080/
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-builder-step-denied-ingress
+            namespace: nhx-np-builds
+            for:
+              jsonPath:
+                path: "{.status.phase}"
+                value: Failed
+            timeout: 2m
+        - assert:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-builder-step-denied-ingress
+                namespace: nhx-np-builds
+              status:
+                phase: Failed
+                containerStatuses:
+                  - name: curl
+                    state:
+                      terminated:
+                        exitCode: 28
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-kaniko-denied-api
+                namespace: nhx-np-builds
+                labels:
+                  nhx.nvidia.com/sandbox: "true"
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: curl
+                    image: curlimages/curl:8.11.1
+                    command:
+                      - curl
+                      - -sS
+                      - --connect-timeout
+                      - "8"
+                      - --max-time
+                      - "8"
+                      - (join('', ['http://nemo-helix-api.', $namespace, '.svc.cluster.local:8080/health/ready']))
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-kaniko-denied-api
+            namespace: nhx-np-builds
+            for:
+              jsonPath:
+                path: "{.status.phase}"
+                value: Failed
+            timeout: 2m
+        - assert:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-kaniko-denied-api
+                namespace: nhx-np-builds
+              status:
+                phase: Failed
+                containerStatuses:
+                  - name: curl
+                    state:
+                      terminated:
+                        exitCode: 28
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-kaniko-denied-tls-gateway
+                namespace: nhx-np-builds
+                labels:
+                  nhx.nvidia.com/sandbox: "true"
+              spec:
+                restartPolicy: Never
+                volumes:
+                  - name: tls-ca
+                    secret:
+                      secretName: nhx-np-tls-gateway-cert
+                      items:
+                        - key: tls.crt
+                          path: tls.crt
+                containers:
+                  - name: curl
+                    image: curlimages/curl:8.11.1
+                    volumeMounts:
+                      - name: tls-ca
+                        mountPath: /etc/tls
+                        readOnly: true
+                    command:
+                      - curl
+                      - -sS
+                      - --cacert
+                      - /etc/tls/tls.crt
+                      - --connect-timeout
+                      - "8"
+                      - --max-time
+                      - "8"
+                      - (join('', ['https://nhx-np-tls-gateway.', $namespace, '.svc.cluster.local:443/health/ready']))
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-kaniko-denied-tls-gateway
+            namespace: nhx-np-builds
+            for:
+              jsonPath:
+                path: "{.status.phase}"
+                value: Failed
+            timeout: 2m
+        - assert:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-kaniko-denied-tls-gateway
+                namespace: nhx-np-builds
+              status:
+                phase: Failed
+                containerStatuses:
+                  - name: curl
+                    state:
+                      terminated:
+                        exitCode: 28
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-kaniko-denied-ingress
+                namespace: nhx-np-builds
+                labels:
+                  app: nhx-network-policy-probe
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: curl
+                    image: curlimages/curl:8.11.1
+                    command:
+                      - curl
+                      - -sS
+                      - --connect-timeout
+                      - "8"
+                      - --max-time
+                      - "8"
+                      - http://nhx-np-kaniko-target:8080/
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-kaniko-denied-ingress
+            namespace: nhx-np-builds
+            for:
+              jsonPath:
+                path: "{.status.phase}"
+                value: Failed
+            timeout: 2m
+        - assert:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-kaniko-denied-ingress
+                namespace: nhx-np-builds
+              status:
+                phase: Failed
+                containerStatuses:
+                  - name: curl
+                    state:
+                      terminated:
+                        exitCode: 28
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
                 name: nhx-np-denied-envoy
                 labels:
                   app: nhx-network-policy-probe
@@ -256,6 +1205,94 @@ spec:
               kind: Pod
               metadata:
                 name: nhx-np-denied-envoy
+              status:
+                phase: Failed
+                containerStatuses:
+                  - name: curl
+                    state:
+                      terminated:
+                        exitCode: 28
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-plain-model-server-denied-envoy
+                labels:
+                  managed-by: nemo-deployments
+                  nhx.nvidia.com/managed-by: models-controller
+                  nhx.nvidia.com/models-role: server
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: curl
+                    image: curlimages/curl:8.11.1
+                    command:
+                      - curl
+                      - -sS
+                      - --connect-timeout
+                      - "8"
+                      - --max-time
+                      - "8"
+                      - http://nemo-helix-envoy:8080/health/ready
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-plain-model-server-denied-envoy
+            for:
+              jsonPath:
+                path: "{.status.phase}"
+                value: Failed
+            timeout: 2m
+        - assert:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-plain-model-server-denied-envoy
+              status:
+                phase: Failed
+                containerStatuses:
+                  - name: curl
+                    state:
+                      terminated:
+                        exitCode: 28
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-sandbox-denied-envoy
+                labels:
+                  opensandbox.io/id: nhx-np-sandbox
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: curl
+                    image: curlimages/curl:8.11.1
+                    command:
+                      - curl
+                      - -sS
+                      - --connect-timeout
+                      - "8"
+                      - --max-time
+                      - "8"
+                      - http://nemo-helix-envoy:8080/health/ready
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-sandbox-denied-envoy
+            for:
+              jsonPath:
+                path: "{.status.phase}"
+                value: Failed
+            timeout: 2m
+        - assert:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-sandbox-denied-envoy
               status:
                 phase: Failed
                 containerStatuses:

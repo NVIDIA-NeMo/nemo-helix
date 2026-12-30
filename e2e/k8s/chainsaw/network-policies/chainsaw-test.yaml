@@ -167,6 +167,52 @@ spec:
                 name: Ready
                 value: "True"
             timeout: 2m
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Service
+              metadata:
+                name: nhx-np-fabric-agent-target
+              spec:
+                selector:
+                  app: nhx-np-fabric-agent-target
+                ports:
+                  - name: http
+                    port: 8000
+                    targetPort: http
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-fabric-agent-target
+                labels:
+                  app: nhx-np-fabric-agent-target
+                  managed-by: nemo-deployments
+                  nemo.agents/deployment: smoke-agent
+                  nemo.agents/runtime: fabric
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: http
+                    image: docker.io/library/python:3.12-alpine
+                    ports:
+                      - name: http
+                        containerPort: 8000
+                    command:
+                      - python
+                      - -m
+                      - http.server
+                      - "8000"
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-fabric-agent-target
+            for:
+              condition:
+                name: Ready
+                value: "True"
+            timeout: 2m
 
     - name: assert allowed traffic
       try:
@@ -321,6 +367,133 @@ spec:
             apiVersion: v1
             kind: Pod
             name: nhx-np-api-to-deployment
+            for:
+              jsonPath:
+                path: "{.status.phase}"
+                value: Succeeded
+            timeout: 2m
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-deployed-agent-api
+                labels:
+                  managed-by: nemo-deployments
+                  nemo.agents/deployment: smoke-agent
+                  nemo.agents/runtime: fabric
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: curl
+                    image: curlimages/curl:8.11.1
+                    command:
+                      - curl
+                      - -fsS
+                      - --connect-timeout
+                      - "8"
+                      - --max-time
+                      - "8"
+                      - http://nemo-helix-api:8080/health/ready
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-deployed-agent-api
+            for:
+              jsonPath:
+                path: "{.status.phase}"
+                value: Succeeded
+            timeout: 2m
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-controller-to-fabric-agent
+                labels:
+                  app.kubernetes.io/name: nemo-helix
+                  app.kubernetes.io/instance: nemo-helix
+                  app.kubernetes.io/component: nhx-core-controller
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: curl
+                    image: curlimages/curl:8.11.1
+                    command:
+                      - curl
+                      - -fsS
+                      - --connect-timeout
+                      - "8"
+                      - --max-time
+                      - "8"
+                      - http://nhx-np-fabric-agent-target:8000/
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-controller-to-fabric-agent
+            for:
+              jsonPath:
+                path: "{.status.phase}"
+                value: Succeeded
+            timeout: 2m
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-model-puller-api
+                labels:
+                  nhx.nvidia.com/managed-by: models-controller
+                  nhx.nvidia.com/models-role: puller
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: curl
+                    image: curlimages/curl:8.11.1
+                    command:
+                      - curl
+                      - -fsS
+                      - --connect-timeout
+                      - "8"
+                      - --max-time
+                      - "8"
+                      - http://nemo-helix-api:8080/health/ready
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-model-puller-api
+            for:
+              jsonPath:
+                path: "{.status.phase}"
+                value: Succeeded
+            timeout: 2m
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-lora-adapter-api
+                labels:
+                  nhx.nvidia.com/managed-by: models-controller
+                  nhx.nvidia.com/models-role: server
+                  nhx.nvidia.com/lora-adapters: "true"
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: curl
+                    image: curlimages/curl:8.11.1
+                    command:
+                      - curl
+                      - -fsS
+                      - --connect-timeout
+                      - "8"
+                      - --max-time
+                      - "8"
+                      - http://nemo-helix-api:8080/health/ready
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-lora-adapter-api
             for:
               jsonPath:
                 path: "{.status.phase}"
@@ -510,3 +683,222 @@ spec:
                 path: "{.status.phase}"
                 value: Failed
             timeout: 2m
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-plain-model-server-denied-api
+                labels:
+                  managed-by: nemo-deployments
+                  nhx.nvidia.com/managed-by: models-controller
+                  nhx.nvidia.com/models-role: server
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: curl
+                    image: curlimages/curl:8.11.1
+                    command:
+                      - curl
+                      - -sS
+                      - --connect-timeout
+                      - "8"
+                      - --max-time
+                      - "8"
+                      - http://nemo-helix-api:8080/health/ready
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-plain-model-server-denied-api
+            for:
+              jsonPath:
+                path: "{.status.phase}"
+                value: Failed
+            timeout: 2m
+        - assert:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-plain-model-server-denied-api
+              status:
+                phase: Failed
+                containerStatuses:
+                  - name: curl
+                    state:
+                      terminated:
+                        exitCode: 28
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-plain-model-server-denied-ch
+                labels:
+                  managed-by: nemo-deployments
+                  nhx.nvidia.com/managed-by: models-controller
+                  nhx.nvidia.com/models-role: server
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: curl
+                    image: curlimages/curl:8.11.1
+                    command:
+                      - curl
+                      - -sS
+                      - --connect-timeout
+                      - "8"
+                      - --max-time
+                      - "8"
+                      - http://nemo-helix-clickhouse:8123/ping
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-plain-model-server-denied-ch
+            for:
+              jsonPath:
+                path: "{.status.phase}"
+                value: Failed
+            timeout: 2m
+        - assert:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-plain-model-server-denied-ch
+              status:
+                phase: Failed
+                containerStatuses:
+                  - name: curl
+                    state:
+                      terminated:
+                        exitCode: 28
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-sandbox-denied-api
+                labels:
+                  opensandbox.io/id: nhx-np-sandbox
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: curl
+                    image: curlimages/curl:8.11.1
+                    command:
+                      - curl
+                      - -sS
+                      - --connect-timeout
+                      - "8"
+                      - --max-time
+                      - "8"
+                      - http://nemo-helix-api:8080/health/ready
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-sandbox-denied-api
+            for:
+              jsonPath:
+                path: "{.status.phase}"
+                value: Failed
+            timeout: 2m
+        - assert:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-sandbox-denied-api
+              status:
+                phase: Failed
+                containerStatuses:
+                  - name: curl
+                    state:
+                      terminated:
+                        exitCode: 28
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-sandbox-denied-clickhouse
+                labels:
+                  opensandbox.io/id: nhx-np-sandbox
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: curl
+                    image: curlimages/curl:8.11.1
+                    command:
+                      - curl
+                      - -sS
+                      - --connect-timeout
+                      - "8"
+                      - --max-time
+                      - "8"
+                      - http://nemo-helix-clickhouse:8123/ping
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-sandbox-denied-clickhouse
+            for:
+              jsonPath:
+                path: "{.status.phase}"
+                value: Failed
+            timeout: 2m
+        - assert:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-sandbox-denied-clickhouse
+              status:
+                phase: Failed
+                containerStatuses:
+                  - name: curl
+                    state:
+                      terminated:
+                        exitCode: 28
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-denied-fabric-agent
+                labels:
+                  app: nhx-network-policy-probe
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: curl
+                    image: curlimages/curl:8.11.1
+                    command:
+                      - curl
+                      - -sS
+                      - --connect-timeout
+                      - "8"
+                      - --max-time
+                      - "8"
+                      - http://nhx-np-fabric-agent-target:8000/
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-denied-fabric-agent
+            for:
+              jsonPath:
+                path: "{.status.phase}"
+                value: Failed
+            timeout: 2m
+        - assert:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-denied-fabric-agent
+              status:
+                phase: Failed
+                containerStatuses:
+                  - name: curl
+                    state:
+                      terminated:
+                        exitCode: 28

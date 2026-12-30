@@ -48,7 +48,11 @@ image with `direct_bearer_ingress: true` **before** switching the ingress
 backend. Wait for every API replica to roll. Verify discovery, an authorized
 bearer request, and that requesting `/apis/auth/ext-authz` directly from the
 API returns `404`. Reverse the order when rolling back. If using API ingress
-NetworkPolicies, allow the actual ingress controller with a scoped rule.
+NetworkPolicies, configure `networkPolicies.tlsEndpoint.peers` for an in-cluster
+TLS-terminating Ingress or Gateway controller (automatically admitted to API
+ingress when `direct_bearer_ingress: true`, controlled by
+`networkPolicies.api.tlsEndpoint.enabled`) or add a scoped rule in
+`networkPolicies.api.extraIngress` for an out-of-cluster gateway.
 
 With OIDC server-side sessions configured, Studio can use the same listener.
 On protected API requests without an explicit credential, the API resolves the

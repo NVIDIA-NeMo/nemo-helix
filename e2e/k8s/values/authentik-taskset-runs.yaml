@@ -82,3 +82,67 @@ nemo-helix:
         - deployments
         - evals-taskset-runs
         - builder-settle
+  networkPolicies:
+    enabled: true
+    tlsEndpoint:
+      peers:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: nemo-authentik
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/component: nhx-envoy
+              app.kubernetes.io/name: nemo-helix
+      ports:
+        - protocol: TCP
+          port: 8080
+    envoyProxy:
+      extraIngress:
+        # Managed jobs in nemo-authentik and builder step jobs in nemo-authentik-builds
+        # reach Envoy :8080 over HTTPS; direct workload -> API access remains blocked.
+        - from:
+            - podSelector:
+                matchLabels:
+                  app: nemo-job
+                  nhx.nvidia.com/managed_by: jobs-controller
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: nemo-authentik-builds
+              podSelector:
+                matchLabels:
+                  app: nemo-job
+                  nhx.nvidia.com/managed_by: jobs-controller
+          ports:
+            - protocol: TCP
+              port: 8080
+        # Managed deployments (deployed agents, model pullers, LoRA adapter servers)
+        # reach Envoy :8080 over HTTPS; plain model servers remain blocked.
+        - from:
+            - podSelector:
+                matchLabels:
+                  managed-by: nemo-deployments
+                matchExpressions:
+                  - key: nhx.nvidia.com/models-role
+                    operator: DoesNotExist
+            - podSelector:
+                matchLabels:
+                  managed-by: nemo-deployments
+                  nhx.nvidia.com/models-role: puller
+            - podSelector:
+                matchLabels:
+                  managed-by: nemo-deployments
+                  nhx.nvidia.com/models-role: server
+                  nhx.nvidia.com/lora-adapters: "true"
+          ports:
+            - protocol: TCP
+              port: 8080
+    jobs:
+      extraEgress:
+        # Harbor taskset run jobs create and proxy into sandboxes through opensandbox-server.
+        - to:
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: opensandbox-system
+          ports:
+            - protocol: TCP
+              port: 8080

@@ -907,3 +907,105 @@ def test_fabric_agents_ingress_allows_core_controller_in_release_and_extra_names
     ):
         disabled = network_policies(render("--set", "networkPolicies.enabled=true", "--set", flag, namespace="helix"))
         assert (None, "customer-nemo-helix-deployments-fabric-agents-ingress") not in disabled
+
+
+def test_direct_bearer_ingress_admits_tls_endpoint_peers_to_api_without_envoy() -> None:
+    fixture = CHART / "ci" / "40-network-policies-direct-bearer-ingress.yaml"
+    policies = network_policies(render("-f", str(fixture), namespace="helix"))
+
+    assert (None, "customer-nemo-helix-envoy-ingress") not in policies
+
+    ingress_controller_peer = {
+        "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "ingress-nginx"}},
+        "podSelector": {"matchLabels": {"app.kubernetes.io/component": "controller"}},
+    }
+    api_policy = policies[(None, "customer-nemo-helix-api-ingress")]
+    assert any(
+        ingress_controller_peer in rule.get("from", []) and {"protocol": "TCP", "port": 8080} in rule.get("ports", [])
+        for rule in api_policy["spec"].get("ingress", [])
+    )
+
+    # Direct workload-to-API access stays closed because direct_bearer_ingress does not terminate TLS.
+    api_from = ingress_peers(api_policy)
+    assert {
+        "podSelector": {"matchLabels": {"app": "nemo-job", "nhx.nvidia.com/managed_by": "jobs-controller"}}
+    } not in api_from
+    assert ingress_controller_peer in egress_peers(policies[(None, "customer-nemo-helix-jobs-egress")])
+    assert ingress_controller_peer in egress_peers(policies[(None, "customer-nemo-helix-deployments-egress")])
+
+
+def test_api_tls_endpoint_ingress_stays_closed_in_envoy_mode_and_honors_overrides() -> None:
+    fixture = CHART / "ci" / "40-network-policies-direct-bearer-ingress.yaml"
+    ingress_controller_peer = {
+        "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "ingress-nginx"}},
+        "podSelector": {"matchLabels": {"app.kubernetes.io/component": "controller"}},
+    }
+
+    # In standard Envoy mode (direct_bearer_ingress=false), tlsEndpoint.peers must not bypass Envoy to API.
+    envoy_mode = network_policies(
+        render(
+            "-f",
+            str(fixture),
+            "--set",
+            "platformConfig.auth.direct_bearer_ingress=false",
+            "--set",
+            "envoyProxy.enabled=true",
+            namespace="helix",
+        )
+    )
+    assert (None, "customer-nemo-helix-envoy-ingress") in envoy_mode
+    assert ingress_controller_peer not in ingress_peers(envoy_mode[(None, "customer-nemo-helix-api-ingress")])
+
+    # Explicit opt-out suppresses the automatic tlsEndpoint rule even with direct_bearer_ingress=true.
+    opted_out = network_policies(
+        render("-f", str(fixture), "--set", "networkPolicies.api.tlsEndpoint.enabled=false", namespace="helix")
+    )
+    assert ingress_controller_peer not in ingress_peers(opted_out[(None, "customer-nemo-helix-api-ingress")])
+
+    # Disabling top-level tlsEndpoint also suppresses API ingress admission.
+    tls_disabled = network_policies(
+        render("-f", str(fixture), "--set", "networkPolicies.tlsEndpoint.enabled=false", namespace="helix")
+    )
+    assert ingress_controller_peer not in ingress_peers(tls_disabled[(None, "customer-nemo-helix-api-ingress")])
+
+    # External LB ipBlocks in tlsEndpoint are for workload egress only and must not be added to API ingress.
+    ipblock_only = network_policies(
+        render(
+            "-f",
+            str(fixture),
+            "--set",
+            "networkPolicies.tlsEndpoint.peers=null",
+            "--set",
+            "networkPolicies.tlsEndpoint.ipBlocks[0].cidr=10.20.30.40/32",
+            namespace="helix",
+        )
+    )
+    assert not any("ipBlock" in peer for peer in ingress_peers(ipblock_only[(None, "customer-nemo-helix-api-ingress")]))
+
+    # Explicit opt-in admits tlsEndpoint.peers even when direct_bearer_ingress is false.
+    explicit_opt_in = network_policies(
+        render(
+            "-f",
+            str(fixture),
+            "--set",
+            "platformConfig.auth.direct_bearer_ingress=false",
+            "--set",
+            "networkPolicies.api.tlsEndpoint.enabled=true",
+            namespace="helix",
+        )
+    )
+    assert ingress_controller_peer in ingress_peers(explicit_opt_in[(None, "customer-nemo-helix-api-ingress")])
+
+    # Cutover profile (direct_bearer_ingress=true with envoyProxy still enabled) admits both Envoy and tlsEndpoint.
+    cutover = network_policies(render("-f", str(fixture), "--set", "envoyProxy.enabled=true", namespace="helix"))
+    cutover_api_from = ingress_peers(cutover[(None, "customer-nemo-helix-api-ingress")])
+    assert ingress_controller_peer in cutover_api_from
+    assert {
+        "podSelector": {
+            "matchLabels": {
+                "app.kubernetes.io/component": "nhx-envoy",
+                "app.kubernetes.io/name": "nemo-helix",
+                "app.kubernetes.io/instance": "customer",
+            }
+        }
+    } in cutover_api_from

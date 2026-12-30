@@ -390,6 +390,10 @@ networkPolicies:
     envoyProxy:
       # -- Enable explicit ingress from the chart's Envoy proxy pods when auth and Envoy are enabled.
       enabled: true
+    # -- Allow in-cluster TLS-terminating Ingress or Gateway pods configured in networkPolicies.tlsEndpoint.peers to reach the Platform API pods directly.
+    tlsEndpoint:
+      # -- Enable ingress from networkPolicies.tlsEndpoint.peers when networkPolicies.tlsEndpoint.enabled is true and peers are configured. Null (auto) allows ingress when auth.direct_bearer_ingress is enabled and denies it otherwise (keeping traffic routed through Envoy in gateway mode); set true or false to override.
+      enabled: null
     # -- Allow managed job pods to reach the Platform API pods directly. Covers the release namespace and any namespaces in networkPolicies.jobs.extraNamespaces.
     managedJobs:
       # -- Enable direct ingress from managed job pods. Null (auto) allows ingress when workload identity auth (auth.oidc.workload) is not configured and denies it when workload identity auth is enabled; set true or false to override.
