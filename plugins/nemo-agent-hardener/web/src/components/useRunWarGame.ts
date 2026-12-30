@@ -8,6 +8,7 @@ import { useJobFailure } from '@agent-hardener/components/useJobFailure';
 import { useAgentHardenerCreateJob } from '@agent-hardener/generated/api';
 import { useToast } from '@agent-hardener/host';
 import { getAgentHardenerRunDetailsRoute, getAgentHardenerRunListRoute } from '@agent-hardener/paths';
+import { CJobTerminalStatuses } from '@nemo/common';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 
@@ -60,5 +61,10 @@ export const useRunWarGame = (workspace: string) => {
     },
   });
 
-  return { ...create, jobName, failure };
+  // One launch at a time: a second one would replace `jobName`, and the first job's failure would go unseen.
+  // Counted from the click until the job ends (or the run opens, which leaves the page).
+  const terminal = Boolean(job?.status && CJobTerminalStatuses.includes(job.status));
+  const active = create.isPending || (Boolean(jobName) && !terminal);
+
+  return { ...create, active, jobName, failure };
 };

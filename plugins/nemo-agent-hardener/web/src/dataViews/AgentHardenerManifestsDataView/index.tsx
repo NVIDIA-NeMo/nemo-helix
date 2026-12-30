@@ -100,7 +100,12 @@ export const AgentHardenerManifestsDataView: FC = () => {
       cell: ({ row }) => (
         <QuickActionsMenuRoot
           actions={[
-            { label: 'Run war-game', onSelect: () => startRun(row.original) },
+            {
+              label: 'Run war-game',
+              onSelect: () => startRun(row.original),
+              disabled: runWarGame.active,
+              disabledReason: 'A war-game launched from this page has not finished.',
+            },
             {
               label: 'Edit',
               onSelect: () =>

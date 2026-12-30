@@ -259,7 +259,7 @@ export const AgentHardenerManifestDetailRoute: FC = () => {
               </Button>
               <Button
                 color="brand"
-                disabled={runWarGame.isPending || blockedOnVictimImage}
+                disabled={runWarGame.active || blockedOnVictimImage}
                 onClick={openRunDialog}
               >
                 Run war-game
