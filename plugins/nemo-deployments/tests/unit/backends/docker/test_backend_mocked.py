@@ -51,11 +51,12 @@ from nemo_deployments_plugin.entities import Deployment, DeploymentConfig, Workl
 from nemo_deployments_plugin.types import RestartPolicy
 from nemo_helix_plugin.auth import AuthContext
 from nemo_helix_plugin.auth.workload_delegations import (
-    WorkloadDelegationConflictError,
     WorkloadDelegationEntity,
     WorkloadDelegationLookupScope,
     WorkloadDelegationScope,
+    WorkloadDelegationStore,
     WorkloadDelegationValidationError,
+    create_opaque_docker_proof_token,
     parse_opaque_docker_proof_token,
     verify_opaque_docker_proof_token_hash,
 )
@@ -63,12 +64,15 @@ from nemo_helix_plugin.auth.workload_identity import (
     WORKLOAD_IDENTITY_TOKEN_FILE_PATH,
     WORKLOAD_IDENTITY_VOLUME_PATH,
     build_docker_opaque_workload_delegation,
+    build_token_archive,
 )
 from nemo_helix_plugin.capabilities import ProbeResult
 from nemo_helix_plugin.client.constants import WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR
 from nemo_helix_plugin.entity_client import NemoEntityNotFoundError
 from requests.exceptions import ConnectionError as RequestsConnectionError
 from requests.exceptions import ReadTimeout
+from urllib3 import HTTPConnectionPool
+from urllib3.exceptions import ReadTimeoutError
 
 
 def _workload_auth_context() -> AuthContext:
@@ -97,15 +101,61 @@ def _workload_store() -> MagicMock:
 
     def save(entity: WorkloadDelegationEntity, *, require_opaque_subject_token_hash: bool) -> WorkloadDelegationEntity:
         saved = entity.model_copy()
-        saved._id = "workload-delegation-test"
+        saved._id = f"grant-{entity.workload_generation}"
         return saved
 
+    store.bind_docker_container = AsyncMock()
+    store.adopt_docker_deployment = AsyncMock(
+        side_effect=lambda grant, **kwargs: grant.model_copy(
+            update={"deployment_id": kwargs["deployment_id"], "docker_container_id": kwargs["container_id"]}
+        )
+    )
     store.register = AsyncMock(side_effect=save)
     store.revoke_by_id = AsyncMock()
     store.revoke_by_workload = AsyncMock(return_value=None)
     store.list_by_workload = AsyncMock(return_value=[])
     store.renew = AsyncMock()
     return store
+
+
+def _saved_deployment() -> Deployment:
+    deployment = Deployment(name="srv", workspace="default", deployment_config="cfg1").with_auth_context(
+        _workload_auth_context()
+    )
+    deployment._created_at = datetime.now(timezone.utc) - timedelta(hours=1)
+    deployment._id = "current-deployment-id"
+    return deployment
+
+
+def _identity_container(
+    backend: DockerDeploymentBackend, *, role: str = CONTAINER_ROLE_SERVER, legacy: bool = False
+) -> MagicMock:
+    volume = backend._workload_identity_volume_name(
+        workspace="default", name="srv", role=role, grant_id=None if legacy else f"grant-{role}"
+    )
+    labels = {
+        MANAGED_BY_KEY: MANAGED_BY_LABEL,
+        DEPLOYMENT_WORKSPACE_LABEL: "default",
+        DEPLOYMENT_NAME_LABEL: "srv",
+        RESOURCE_SCOPE_LABEL: DEFAULT_RESOURCE_SCOPE,
+        CONFIG_NAME_LABEL: "cfg1",
+        CONTAINER_ROLE_LABEL: role,
+        DOCKER_WORKLOAD_IDENTITY_VOLUME_LABEL: volume,
+    }
+    return MagicMock(
+        id=f"container-{role}",
+        status="running",
+        labels=labels,
+        attrs={
+            "Mounts": [{"Type": "volume", "Name": volume, "Destination": WORKLOAD_IDENTITY_VOLUME_PATH, "RW": False}]
+        },
+    )
+
+
+def test_workload_identity_volume_names_include_the_full_grant_id(docker_backend: DockerDeploymentBackend) -> None:
+    params = {"workspace": "default", "name": "srv", "role": CONTAINER_ROLE_SERVER}
+    assert docker_backend._workload_identity_volume_name(**params, grant_id="grant-AbC123") == "dep-wi-grant-AbC123"
+    assert docker_backend._workload_identity_volume_name(**params, grant_id="grant-aBc123") == "dep-wi-grant-aBc123"
 
 
 def _docker_workload_delegation(*, expires_in_seconds: int) -> WorkloadDelegationEntity:
@@ -123,6 +173,7 @@ def _docker_workload_delegation(*, expires_in_seconds: int) -> WorkloadDelegatio
     )
     expires_at = datetime.now(timezone.utc) + timedelta(seconds=expires_in_seconds)
     saved = delegation.model_copy(update={"expires_at": expires_at})
+    saved._created_at = datetime.now(timezone.utc)
     saved._id = "grant-server"
     return saved
 
@@ -225,7 +276,9 @@ async def test_create_deployment_mounts_executor_additional_volumes(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("bind_fails", [False, True])
 async def test_create_deployment_injects_workload_identity_volume_and_delegation(
+    bind_fails: bool,
     docker_backend: DockerDeploymentBackend,
     mock_entities: AsyncMock,
     mock_docker_client: MagicMock,
@@ -233,8 +286,10 @@ async def test_create_deployment_injects_workload_identity_volume_and_delegation
     config = _workload_identity_config()
     workload_store = _workload_store()
     docker_backend._workload_delegations = workload_store
+    if bind_fails:
+        workload_store.bind_docker_container.side_effect = RuntimeError("grant changed")
     writer = AsyncMock()
-    mock_entities.get.return_value = config
+    mock_entities.get.side_effect = [config, _saved_deployment()]
     mock_docker_client.containers.get.side_effect = NotFound("missing")
     mock_docker_client.containers.create.return_value = MagicMock(id="abc123")
     mock_docker_client.volumes.get.side_effect = NotFound("missing")
@@ -255,11 +310,18 @@ async def test_create_deployment_injects_workload_identity_volume_and_delegation
             auth_context=_workload_auth_context(),
         )
 
+    if bind_fails:
+        assert update.status == "FAILED"
+        mock_docker_client.containers.create.return_value.start.assert_not_called()
+        mock_docker_client.containers.create.return_value.remove.assert_called_once_with(force=True)
+        workload_store.revoke_by_id.assert_awaited_once_with("grant-server")
+        return
     assert update.status == "STARTING"
     volume_name = docker_backend._workload_identity_volume_name(
         workspace="default",
         name="srv",
         role=CONTAINER_ROLE_SERVER,
+        grant_id="grant-server",
     )
     mock_docker_client.volumes.create.assert_called_once()
     assert mock_docker_client.volumes.create.call_args.kwargs["name"] == volume_name
@@ -270,6 +332,8 @@ async def test_create_deployment_injects_workload_identity_volume_and_delegation
     assert create_kwargs["environment"][WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR] == WORKLOAD_IDENTITY_TOKEN_FILE_PATH
     assert create_kwargs["volumes"][volume_name] == {"bind": WORKLOAD_IDENTITY_VOLUME_PATH, "mode": "ro"}
     assert create_kwargs["labels"][CONTAINER_ROLE_LABEL] == CONTAINER_ROLE_SERVER
+    workload_store.bind_docker_container.assert_awaited_once_with("grant-server", "abc123")
+    assert workload_store.register.await_args.args[0].deployment_id == "current-deployment-id"
     writer.assert_awaited_once()
     workload_store.register.assert_awaited_once()
     delegation = workload_store.register.await_args.args[0]
@@ -303,6 +367,7 @@ async def test_create_deployment_uses_workload_identity_token_ttl(
     ):
         before = datetime.now(timezone.utc) + timedelta(seconds=1500)
         await docker_backend._prepare_workload_identity_for_container(
+            deployment_id="current-deployment-id",
             workspace="default",
             deployment_name="srv",
             config=config,
@@ -330,7 +395,7 @@ async def test_create_deployment_automatically_mounts_workload_identity_on_auth_
     )
     workload_store = _workload_store()
     docker_backend._workload_delegations = workload_store
-    mock_entities.get.return_value = config
+    mock_entities.get.side_effect = [config, _saved_deployment()]
     mock_docker_client.containers.get.side_effect = NotFound("missing")
     mock_docker_client.containers.create.side_effect = [MagicMock(id="server123"), MagicMock(id="proxy123")]
     mock_docker_client.volumes.get.side_effect = NotFound("missing")
@@ -384,6 +449,7 @@ async def test_prepare_workload_identity_scopes_shared_workload_id_by_deployment
         patch.object(docker_backend, "_write_workload_identity_subject_token", writer),
     ):
         await docker_backend._prepare_workload_identity_for_container(
+            deployment_id="current-deployment-id",
             workspace="default",
             deployment_name="srv-a",
             config=config,
@@ -392,6 +458,7 @@ async def test_prepare_workload_identity_scopes_shared_workload_id_by_deployment
             auth_context=_workload_auth_context(),
         )
         await docker_backend._prepare_workload_identity_for_container(
+            deployment_id="current-deployment-id",
             workspace="default",
             deployment_name="srv-b",
             config=config,
@@ -452,7 +519,7 @@ async def test_create_one_shot_recreate_cleans_prior_workload_identity_before_re
 
     workload_store.revoke_by_workload.side_effect = revoke_by_workload
     workload_store.register.side_effect = register_delegation
-    mock_entities.get.return_value = config
+    mock_entities.get.side_effect = [config, _saved_deployment()]
     mock_docker_client.containers.get.return_value = existing
     mock_docker_client.containers.create.return_value = _one_shot_server_container(
         restart_policy="Never",
@@ -640,105 +707,224 @@ async def test_cleanup_missing_workload_identity_uses_broad_scope(
 
 
 @pytest.mark.asyncio
-async def test_refresh_workload_identity_delegation_skips_distant_expiry(
+@pytest.mark.parametrize(
+    "failure",
+    [
+        None,
+        "old-deployment",
+        "wrong-container",
+        "partial",
+        "unmounted",
+        "distant-expiry",
+        "audience",
+        "exited",
+        "missing",
+    ],
+)
+async def test_refresh_workload_identity_uses_live_container_grant(
+    caplog: pytest.LogCaptureFixture,
     docker_backend: DockerDeploymentBackend,
+    mock_entities: AsyncMock,
+    mock_docker_client: MagicMock,
+    failure: str | None,
 ) -> None:
     config = _workload_identity_config()
-    workload_store = _workload_store()
-    workload_store.list_by_workload.return_value = [_docker_workload_delegation(expires_in_seconds=1000)]
-    docker_backend._workload_delegations = workload_store
-
-    await docker_backend._refresh_workload_delegations_for_config(workspace="default", name="srv", config=config)
-
-    workload_store.renew.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_refresh_workload_identity_delegation_extends_near_expiry(
-    docker_backend: DockerDeploymentBackend,
-) -> None:
-    config = _workload_identity_config()
-    delegation = _docker_workload_delegation(expires_in_seconds=60)
-    original_expires_at = delegation.expires_at
-    original_hash = delegation.opaque_subject_token_hash
-    workload_store = _workload_store()
-    workload_store.list_by_workload.return_value = [delegation]
-    docker_backend._workload_delegations = workload_store
+    primary = _identity_container(docker_backend)
+    if failure == "exited":
+        stopped = _identity_container(docker_backend)
+        stopped.status = "exited"
+        mock_docker_client.containers.list.return_value = [stopped]
+    elif failure == "missing":
+        replacement = _identity_container(docker_backend)
+        replacement.id = "replacement-container"
+        mock_docker_client.containers.list.return_value = [replacement]
+    else:
+        mock_docker_client.containers.list.return_value = [primary]
+    if failure == "unmounted":
+        primary.attrs["Mounts"] = []
+    delegation = _docker_workload_delegation(expires_in_seconds=1000 if failure == "distant-expiry" else 60)
+    delegation.deployment_id = "old" if failure == "old-deployment" else "current-deployment-id"
+    delegation.docker_container_id = "other" if failure == "wrong-container" else primary.id
+    if failure == "audience":
+        delegation.workload_audience = "old-audience"
+    if failure == "partial":
+        delegation.docker_container_id = None
+    stale_grant = delegation.model_copy(update={"auth_context": AuthContext(principal_id="user:previous")})
+    stale_grant.deployment_id = "previous"
+    stale_grant._id = "stale-grant"
+    store = _workload_store()
+    store.list_by_workload.return_value = [stale_grant, delegation]
+    docker_backend._workload_delegations = store
+    mock_entities.get.return_value = _saved_deployment()
     writer = AsyncMock()
 
-    with patch.object(docker_backend, "_write_workload_identity_subject_token", writer):
-        await docker_backend._refresh_workload_delegations_for_config(workspace="default", name="srv", config=config)
+    mock_docker_client.containers.get.return_value = primary
+    with (
+        patch.object(docker_backend, "_write_workload_identity_subject_token", writer),
+        patch.object(docker_backend, "_load_config_from_labels", AsyncMock(return_value=config)),
+        patch("nemo_deployments_plugin.backends.docker.backend.check_readiness_probe", return_value=(False, "waiting")),
+    ):
+        await docker_backend.read_status(workspace="default", name="srv")
 
-    workload_store.renew.assert_awaited_once()
-    renewed_args = workload_store.renew.await_args
-    assert renewed_args.args == (delegation.id,)
-    assert renewed_args.kwargs["expected_db_version"] == delegation.db_version
-    assert renewed_args.kwargs["expires_at"] > original_expires_at
-    assert renewed_args.kwargs["opaque_subject_token_hash"] != original_hash
+    assert mock_docker_client.containers.list.call_args.kwargs["ignore_removed"] is True
+    store.adopt_docker_deployment.assert_not_awaited()
+    if failure == "audience":
+        assert "audience changed for default/srv (server), recreate the deployment" in caplog.text
+    if failure is not None:
+        store.renew.assert_not_awaited()
+        writer.assert_not_awaited()
+        return
+
+    store.renew.assert_awaited_once()
+    assert store.renew.await_args.args == (delegation.id,)
+    assert store.renew.await_args.kwargs["expires_at"] > delegation.expires_at
     writer.assert_awaited_once()
-    await_args = writer.await_args
-    assert await_args is not None
-    written_token = await_args.args[1]
-    parsed = parse_opaque_docker_proof_token(written_token)
-    assert parsed.delegation_name == delegation.name
-    assert verify_opaque_docker_proof_token_hash(parsed.secret, renewed_args.kwargs["opaque_subject_token_hash"])
-
-
-@pytest.mark.asyncio
-async def test_refresh_workload_identity_delegation_handles_naive_expiry(
-    docker_backend: DockerDeploymentBackend,
-) -> None:
-    config = _workload_identity_config()
-    delegation = _docker_workload_delegation(expires_in_seconds=60).model_copy(
-        update={"expires_at": datetime.now() + timedelta(seconds=60)}
+    assert writer.await_args is not None
+    volume, written_token = writer.await_args.args
+    assert volume == primary.labels[DOCKER_WORKLOAD_IDENTITY_VOLUME_LABEL]
+    proof = parse_opaque_docker_proof_token(written_token)
+    assert proof.delegation_name == delegation.name
+    assert verify_opaque_docker_proof_token_hash(
+        proof.secret, store.renew.await_args.kwargs["opaque_subject_token_hash"]
     )
-    workload_store = _workload_store()
-    workload_store.list_by_workload.return_value = [delegation]
-    docker_backend._workload_delegations = workload_store
-
-    with patch.object(docker_backend, "_write_workload_identity_subject_token", AsyncMock()):
-        await docker_backend._refresh_workload_delegations_for_config(workspace="default", name="srv", config=config)
-
-    workload_store.renew.assert_awaited_once()
 
 
 @pytest.mark.asyncio
-async def test_refresh_workload_identity_delegation_continues_after_row_failure(
+@pytest.mark.parametrize(
+    "failure",
+    [
+        None,
+        "wrong-creator",
+        "invalid-proof",
+        "previous-deployment",
+        "wrong-role",
+        "already-bound",
+        "audience",
+        "timeout",
+    ],
+)
+async def test_refresh_legacy_workload_identity_requires_its_mounted_proof_and_creator(
     docker_backend: DockerDeploymentBackend,
+    mock_entities: AsyncMock,
+    mock_docker_client: MagicMock,
+    failure: str | None,
 ) -> None:
-    config = _workload_identity_config()
-    first = _docker_workload_delegation(expires_in_seconds=60)
-    second = _docker_workload_delegation(expires_in_seconds=60).model_copy(update={"workload_generation": "worker"})
-    second._id = "grant-worker"
-    workload_store = _workload_store()
-    workload_store.list_by_workload.return_value = [first, second]
-    docker_backend._workload_delegations = workload_store
-    writer = AsyncMock(side_effect=[RuntimeError("volume unavailable"), None])
+    primary = _identity_container(docker_backend, legacy=True)
+    delegation = _docker_workload_delegation(expires_in_seconds=60)
+    raw, proof_hash = create_opaque_docker_proof_token(delegation.name)
+    delegation.opaque_subject_token_hash = proof_hash
+    if failure == "audience":
+        delegation.workload_audience = "old-audience"
+    if failure == "previous-deployment":
+        delegation._created_at = datetime.now(timezone.utc) - timedelta(days=1)
+    if failure == "wrong-role":
+        delegation.workload_generation = "sidecar"
+    if failure == "already-bound":
+        delegation.docker_container_id = "previous-container"
+    if failure == "wrong-creator":
+        delegation.auth_context = AuthContext(principal_id="user:previous")
+    if failure == "invalid-proof":
+        raw, _ = create_opaque_docker_proof_token(delegation.name)
+    archive = build_token_archive(raw, name="token")
+    mock_docker_client.containers.list.return_value = [primary]
+    response = mock_docker_client.api.get.return_value
+    response.__enter__.return_value = response
+    response.raw.read1.side_effect = [archive.getvalue(), b""]
+    if failure == "timeout":
+        response.raw.read1.side_effect = ReadTimeoutError(
+            HTTPConnectionPool("localhost"), None, "Docker archive stalled"
+        )
+    store = _workload_store()
+    store.list_by_workload.return_value = [delegation]
+    docker_backend._workload_delegations = store
+    mock_entities.get.return_value = _saved_deployment()
+    writer = AsyncMock()
+    with patch.object(docker_backend, "_write_workload_identity_subject_token", writer):
+        await docker_backend._refresh_workload_delegations_for_config(
+            workspace="default", name="srv", config=_workload_identity_config()
+        )
+    if failure == "timeout":
+        assert mock_docker_client.api.get.call_args.kwargs["timeout"] == 5
+        response.__exit__.assert_called_once()
+    if failure is None:
+        store.adopt_docker_deployment.assert_awaited_once_with(
+            delegation, deployment_id="current-deployment-id", container_id=primary.id
+        )
+        assert store.renew.await_args.args == (delegation.id,)
+        writer.assert_awaited_once()
+        bound = delegation.model_copy(
+            update={"deployment_id": "current-deployment-id", "docker_container_id": primary.id}
+        )
+        store.list_by_workload.return_value = [bound]
+        with patch.object(docker_backend, "_write_workload_identity_subject_token", writer):
+            await docker_backend._refresh_workload_delegations_for_config(
+                workspace="default", name="srv", config=_workload_identity_config()
+            )
+        mock_docker_client.api.get.assert_called_once()
+        store.adopt_docker_deployment.assert_awaited_once()
+        assert store.renew.await_count == 2
+    else:
+        store.adopt_docker_deployment.assert_not_awaited()
+        store.renew.assert_not_awaited()
+        writer.assert_not_awaited()
 
+
+@pytest.mark.asyncio
+async def test_legacy_renewal_recovers_after_proof_write_and_failed_store_update(
+    docker_backend: DockerDeploymentBackend,
+    mock_entities: AsyncMock,
+    mock_docker_client: MagicMock,
+) -> None:
+    primary = _identity_container(docker_backend, legacy=True)
+    grant = _docker_workload_delegation(expires_in_seconds=60)
+    raw, original_hash = create_opaque_docker_proof_token(grant.name)
+    grant.opaque_subject_token_hash = original_hash
+    archive = build_token_archive(raw, name="token")
+    mock_docker_client.containers.list.return_value = [primary]
+    response = mock_docker_client.api.get.return_value
+    response.__enter__.return_value = response
+    response.raw.read1.side_effect = [archive.getvalue(), b""]
+    mock_entities.get.return_value = _saved_deployment()
+    page = MagicMock(data=[grant], pagination=MagicMock(page=1, total_pages=1))
+    mock_entities.list.return_value = page
+    docker_backend._workload_delegations = WorkloadDelegationStore(mock_entities)
+    writer = AsyncMock()
+    writes_at_failure = []
+
+    def persist(entity: WorkloadDelegationEntity) -> WorkloadDelegationEntity:
+        if entity.opaque_subject_token_hash != original_hash and not writes_at_failure:
+            writes_at_failure.append(writer.await_count)
+            raise TimeoutError("grant update timed out")
+        saved = entity.model_copy()
+        saved._db_version += 1
+        page.data = [saved]
+        mock_entities.get_by_id.return_value = saved
+        return saved
+
+    mock_entities.update.side_effect = persist
+    config = _workload_identity_config()
     with patch.object(docker_backend, "_write_workload_identity_subject_token", writer):
         await docker_backend._refresh_workload_delegations_for_config(workspace="default", name="srv", config=config)
+        assert writes_at_failure == [1]
+        bound = page.data[0]
+        assert bound.deployment_id == "current-deployment-id"
+        assert bound.docker_container_id == primary.id
+        assert bound.opaque_subject_token_hash == original_hash
+        first = parse_opaque_docker_proof_token(writer.await_args_list[0].args[1])
+        assert not verify_opaque_docker_proof_token_hash(first.secret, original_hash)
 
-    assert writer.await_count == 2
-    workload_store.renew.assert_awaited_once()
-    assert workload_store.renew.await_args.args == (second.id,)
-
-
-@pytest.mark.asyncio
-async def test_refresh_workload_identity_delegation_skips_stale_conflict(
-    docker_backend: DockerDeploymentBackend,
-) -> None:
-    config = _workload_identity_config()
-    delegation = _docker_workload_delegation(expires_in_seconds=60)
-    workload_store = _workload_store()
-    workload_store.list_by_workload.return_value = [delegation]
-    workload_store.renew.side_effect = WorkloadDelegationConflictError("stale")
-    docker_backend._workload_delegations = workload_store
-
-    with patch.object(docker_backend, "_write_workload_identity_subject_token", AsyncMock()):
         await docker_backend._refresh_workload_delegations_for_config(workspace="default", name="srv", config=config)
 
-    workload_store.renew.assert_awaited_once()
-    assert workload_store.renew.await_args.kwargs["expected_db_version"] == delegation.db_version
+    mock_docker_client.api.get.assert_called_once()
+    assert mock_entities.update.await_count == 3
+    assert writer.await_count == 2
+    volume, token = writer.await_args_list[1].args
+    assert volume == primary.labels[DOCKER_WORKLOAD_IDENTITY_VOLUME_LABEL]
+    renewed = page.data[0]
+    assert renewed.id == grant.id and renewed.expires_at > grant.expires_at
+    proof = parse_opaque_docker_proof_token(token)
+    assert proof.delegation_name == grant.name
+    assert verify_opaque_docker_proof_token_hash(proof.secret, renewed.opaque_subject_token_hash)
 
 
 @pytest.mark.asyncio
@@ -1092,6 +1278,37 @@ async def test_create_deployment_reallocates_port_after_docker_conflict(
     assert update.status == "STARTING"
     assert _published_host_ports(mock_docker_client.containers.create) == [first_port, first_port + 1]
     server_container.remove.assert_called_once_with(force=True)
+
+
+@pytest.mark.asyncio
+async def test_failed_server_removal_preserves_start_error_and_releases_gpu(
+    docker_backend: DockerDeploymentBackend,
+    mock_entities: AsyncMock,
+    mock_docker_client: MagicMock,
+) -> None:
+    pool = MagicMock()
+    pool.allocate_gpu.return_value = [0]
+    docker_backend._gpu_pool = pool
+    mock_entities.get.return_value = sample_config()
+    mock_docker_client.containers.get.side_effect = NotFound("missing")
+    created = MagicMock(id="failed-container")
+    created.start.side_effect = DockerException("start failed")
+    created.remove.side_effect = DockerException("removal timed out")
+    mock_docker_client.containers.create.return_value = created
+
+    with patch("nemo_deployments_plugin.backends.docker.backend.gpu_count_from_container", return_value=1):
+        update = await docker_backend.create_deployment(
+            workspace="default",
+            name="srv",
+            config_name="cfg1",
+            labels={},
+            backend_config={},
+        )
+
+    assert update.status == "FAILED"
+    assert "start failed" in update.status_message
+    created.remove.assert_called_once_with(force=True)
+    pool.release_gpu.assert_called_once_with(deployment_key("default", "srv"))
 
 
 @pytest.mark.asyncio
@@ -2569,7 +2786,12 @@ async def test_audience_change_requires_recreation_before_proof_write(docker_bac
         pytest.raises(WorkloadDelegationValidationError, match="recreate the deployment"),
     ):
         await docker_backend._refresh_docker_workload_delegation(
-            workspace="default", name="srv", config=config, delegation=delegation, now=datetime.now(timezone.utc)
+            workspace="default",
+            name="srv",
+            volume_name="mounted-grant",
+            config=config,
+            delegation=delegation,
+            now=datetime.now(timezone.utc),
         )
     writer.assert_not_awaited()
     store.renew.assert_not_awaited()
