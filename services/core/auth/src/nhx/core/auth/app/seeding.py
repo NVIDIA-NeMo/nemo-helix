@@ -22,10 +22,14 @@ Idempotency:
 """
 
 import logging
+import re
 from datetime import datetime, timezone
+from typing import Literal
 
 from nhx.common.config import get_service_config
 from nhx.common.entities import SYSTEM_WORKSPACE, EntityClient, EntityConflictError, EntityNotFoundError
+from nhx.common.entities.constants import NAME_PATTERN
+from nhx.core.auth.app.role_binding_names import generate_role_binding_name
 from nhx.core.auth.config import AuthServiceConfig
 from nhx.core.auth.entities import RoleBindingEntity
 
@@ -56,6 +60,25 @@ def _generate_binding_name(principal: str, workspace: str, role: str) -> str:
     return f"{sanitized}-{workspace}-{role}".lower()
 
 
+async def _platform_admin_binding_status(
+    entity_client: EntityClient, principal: str
+) -> Literal["missing", "active", "revoked"]:
+    """Look up a bootstrap grant by identity, regardless of its entity name."""
+    page = 1
+    while True:
+        result = await entity_client.list(
+            RoleBindingEntity,
+            workspace=SYSTEM_WORKSPACE,
+            filter_obj={"principal": principal, "role": PLATFORM_ADMIN_ROLE},
+            page=page,
+        )
+        if any(binding.revoked_at is None for binding in result.data):
+            return "active"
+        if page >= result.pagination.total_pages:
+            return "revoked" if page > 1 or result.data else "missing"
+        page += 1
+
+
 async def seed_platform_admin(entity_client: EntityClient) -> bool:
     """Seed the platform admin role binding if configured.
 
@@ -65,15 +88,15 @@ async def seed_platform_admin(entity_client: EntityClient) -> bool:
     This operation is idempotent:
 
     - If binding doesn't exist: creates it
-    - If binding already exists: logs and returns success
+    - An active binding counts as success. A revoked binding is left revoked.
     - Safe to run concurrently on multiple instances
 
     Args:
         entity_client: EntityClient for creating the role binding
 
     Returns:
-        True if binding exists (created or already present), False if not configured
-        or if creation failed.
+        True if an active grant exists or was created. False if unconfigured, revoked,
+        or creation failed.
     """
     config = get_service_config(AuthServiceConfig)
     admin_email = config.admin_email
@@ -82,43 +105,19 @@ async def seed_platform_admin(entity_client: EntityClient) -> bool:
         logger.debug("No admin_email configured, skipping platform admin seeding")
         return False
 
+    status = await _platform_admin_binding_status(entity_client, admin_email)
+    log_context = {"principal": admin_email, "workspace": SYSTEM_WORKSPACE, "role": PLATFORM_ADMIN_ROLE}
+    if status == "active":
+        logger.debug("Platform admin role binding already exists", extra=log_context)
+        return True
+    if status == "revoked":
+        logger.warning("Platform admin role binding exists but is revoked", extra=log_context)
+        return False
+
     binding_name = _generate_binding_name(admin_email, SYSTEM_WORKSPACE, PLATFORM_ADMIN_ROLE)
+    if not re.fullmatch(NAME_PATTERN, binding_name):
+        binding_name = generate_role_binding_name(admin_email, SYSTEM_WORKSPACE, PLATFORM_ADMIN_ROLE)
 
-    # Check if binding already exists (fast path for restarts)
-    try:
-        existing = await entity_client.get(
-            RoleBindingEntity,
-            name=binding_name,
-            workspace=SYSTEM_WORKSPACE,
-        )
-        # Binding exists - verify it's not revoked
-        if existing.revoked_at is None:
-            logger.debug(
-                "Platform admin role binding already exists",
-                extra={
-                    "principal": admin_email,
-                    "workspace": SYSTEM_WORKSPACE,
-                    "role": PLATFORM_ADMIN_ROLE,
-                },
-            )
-            return True
-        else:
-            # Binding was revoked - this is unexpected for bootstrap admin
-            logger.warning(
-                "Platform admin role binding exists but is revoked",
-                extra={
-                    "principal": admin_email,
-                    "workspace": SYSTEM_WORKSPACE,
-                    "role": PLATFORM_ADMIN_ROLE,
-                    "revoked_at": existing.revoked_at.isoformat() if existing.revoked_at else None,
-                },
-            )
-            return False
-    except EntityNotFoundError:
-        # Binding doesn't exist - create it
-        pass
-
-    # Create the role binding entity
     granted_at = datetime.now(timezone.utc)
     binding = RoleBindingEntity(
         name=binding_name,
@@ -132,37 +131,13 @@ async def seed_platform_admin(entity_client: EntityClient) -> bool:
 
     try:
         await entity_client.create(binding)
-        logger.info(
-            "Created platform admin role binding",
-            extra={
-                "principal": admin_email,
-                "workspace": SYSTEM_WORKSPACE,
-                "role": PLATFORM_ADMIN_ROLE,
-            },
-        )
+        logger.info("Created platform admin role binding", extra=log_context)
         return True
     except EntityConflictError:
-        # Another instance created it concurrently - this is fine
-        logger.debug(
-            "Platform admin role binding created by another instance",
-            extra={
-                "principal": admin_email,
-                "workspace": SYSTEM_WORKSPACE,
-                "role": PLATFORM_ADMIN_ROLE,
-            },
-        )
-        return True
+        # A name conflict can also be a binding for a different principal.
+        return await _platform_admin_binding_status(entity_client, admin_email) == "active"
     except Exception as e:
-        # Unexpected error - log but don't fail startup
-        logger.warning(
-            "Failed to seed platform admin role binding: %s",
-            e,
-            extra={
-                "principal": admin_email,
-                "workspace": SYSTEM_WORKSPACE,
-                "role": PLATFORM_ADMIN_ROLE,
-            },
-        )
+        logger.warning("Failed to seed platform admin role binding: %s", e, extra=log_context)
         return False
 
 

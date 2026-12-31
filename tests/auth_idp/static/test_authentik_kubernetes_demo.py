@@ -2130,3 +2130,60 @@ def test_nightly_taskset_run_matrix_covers_only_supported_auth_modes() -> None:
     }
 
     assert rows == {("off", False), ("on", False), ("on", True)}
+
+
+def test_authentik_kubernetes_runner_enables_network_policies_when_requested() -> None:
+    output = _run_authentik_script(
+        "test",
+        "k8s",
+        "--runtime",
+        "kind",
+        "--image",
+        "ghcr.io/example/nhx-api:test",
+        "--dry-run",
+        env={
+            "NHX_AUTHENTIK_K8S_ENABLE_NETWORK_POLICIES": "1",
+            "NHX_AUTHENTIK_K8S_NAMESPACE": "custom-auth-ns",
+        },
+    )
+
+    assert "e2e/k8s/values/authentik-network-policies.yaml" in output
+    assert "nemo-helix.networkPolicies.tlsEndpoint.peers=" in output
+    assert "custom-auth-ns" in output
+    assert "--extra-capability network_policies" in output
+
+
+def test_e2e_workflows_wire_calico_network_policies_for_authentik_kubernetes_flows() -> None:
+    e2e_workflow = _load_yaml(Path(".github/workflows/e2e.yaml"))
+    auth_idp_steps = e2e_workflow["jobs"]["python-auth-idp-e2e-test"]["steps"]
+    (setup_kind_step,) = [step for step in auth_idp_steps if step.get("name") == "Setup Kind cluster"]
+    assert (
+        setup_kind_step["with"]["kind-enable-network-policies"]
+        == "${{ matrix.provider == 'authentik' && 'true' || 'false' }}"
+    )
+    (run_auth_idp_step,) = [step for step in auth_idp_steps if str(step.get("name", "")).startswith("Run auth-idp ")]
+    assert (
+        run_auth_idp_step["env"]["NHX_AUTHENTIK_K8S_ENABLE_NETWORK_POLICIES"]
+        == "${{ matrix.provider == 'authentik' && matrix.backend == 'kubernetes' && '1' || '0' }}"
+    )
+
+    nightly_workflow = _load_yaml(Path(".github/workflows/nightly-taskset-runs-e2e.yaml"))
+    nightly_steps = nightly_workflow["jobs"]["kind-taskset-runs-e2e"]["steps"]
+    (nightly_kind_step,) = [step for step in nightly_steps if step.get("name") == "Set up kind"]
+    assert (
+        nightly_kind_step["with"]["kind-enable-network-policies"]
+        == "${{ matrix.workload_token_exchange && 'true' || 'false' }}"
+    )
+
+    overlay = yaml.safe_load(Path("e2e/k8s/values/authentik-taskset-runs.yaml").read_text())["nemo-helix"]
+    assert overlay["sandboxClusterCapable"] is True
+    assert overlay["networkPolicies"]["enabled"] is True
+    assert overlay["networkPolicies"]["tlsEndpoint"]["peers"] == []
+    assert "jobs" not in overlay["networkPolicies"]
+    envoy_from = [
+        peer for rule in overlay["networkPolicies"]["envoyProxy"]["extraIngress"] for peer in rule.get("from", [])
+    ]
+    assert not any("namespaceSelector" in peer for peer in envoy_from)
+    setup_script = Path("e2e/k8s/scripts/authentik/setup_taskset_runs.sh").read_text()
+    assert "nemo-helix.networkPolicies.tlsEndpoint.peers=${tls_peers_json}" in setup_script
+    assert "nemo-helix.networkPolicies.envoyProxy.extraIngress[0].from[1]=${builder_ingress_peer_json}" in setup_script

@@ -265,6 +265,10 @@ export const ENTITY_EMPTY_STATES: Record<EmptyStateEntityKey, EmptyStateDescript
     skillPrompt:
       'Help me import traces into the "<workspace>" workspace with the nemo-intake skill.',
   },
+  agentSessions: {
+    heading: 'No sessions yet',
+    subheading: 'Your chats with this deployment appear here once you start one from the Chat tab.',
+  },
   telemetrySpans: {
     heading: 'No spans yet',
     subheading: 'Spans will appear here once your agent starts sending telemetry.',

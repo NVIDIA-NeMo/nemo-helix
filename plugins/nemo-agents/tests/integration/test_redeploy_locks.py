@@ -1,14 +1,17 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
 import time_machine
 from fastapi.testclient import TestClient
+from nemo_agents_plugin.api.v2.redeploy_lock import require_redeploy_lock
 from nemo_agents_plugin.service import AgentsService
 from nhx.platform_runner.plugin_adapter import NemoServiceAdapter
 from nhx.testing import create_test_client
@@ -83,3 +86,31 @@ def test_delayed_redeploy_cannot_delete_replacement() -> None:
         assert client.delete(deployment).status_code == 204
         assert client.delete(agent, params=stale).status_code == 409
         assert client.delete(agent).status_code == 204
+
+
+@pytest.mark.integration
+def test_redeploy_starting_after_the_lock_check_rejects_the_agent_update() -> None:
+    with create_test_client(lambda: NemoServiceAdapter(AgentsService()), client_type=TestClient) as client:
+        base = "/apis/agents/v2/workspaces/default"
+        agent = f"{base}/agents/calc"
+        lock = f"{agent}/redeploy-locks/{uuid4()}"
+        body = {
+            "name": "calc",
+            "labels": {"team": "support"},
+            "config_format": "nat-workflow-v1",
+            "config": {"workflow": {"_type": "react_agent"}},
+        }
+        assert client.post(f"{base}/agents", json=body).status_code == 201
+        assert client.patch(agent, json={"labels": {"team": "platform"}}).status_code == 200
+
+        async def check_then_start_redeploy(*args: Any) -> None:
+            await require_redeploy_lock(*args)
+            assert (await asyncio.to_thread(client.put, lock)).status_code == 204
+
+        with patch("nemo_agents_plugin.api.v2.agents.require_redeploy_lock", check_then_start_redeploy):
+            assert client.patch(agent, json={"labels": {"team": "late"}}).status_code == 409
+
+        assert client.get(agent).json()["labels"] == {"team": "platform"}
+        assert client.patch(agent, json={"labels": {"team": "late"}}).status_code == 409
+        assert client.delete(lock).status_code == 204
+        assert client.patch(agent, json={"labels": {"team": "late"}}).status_code == 200

@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from nemo_helix_plugin.job_context import JobContext
-from nhx.customization_common.dataset_files import select_split_files
+from nhx.customization_common.dataset_files import select_split_files, skip_wrapped_json
 from nhx.customization_common.schemas.values import TrainingPhase
 from nhx.customization_common.service.context import NHXJobContext
 from nhx.customization_common.training.chat_export_metadata import apply_chat_export_metadata
@@ -506,7 +506,7 @@ def _resolve_local_data_files(
         return str(p) if split == "train" else None
 
     train, validation = select_split_files(f.relative_to(p).as_posix() for f in p.rglob("*") if f.is_file())
-    files = train if split == "train" else validation
+    files = skip_wrapped_json([p / file for file in (train if split == "train" else validation)])
     if not files:
         if split == "validation":
             return None
@@ -515,8 +515,8 @@ def _resolve_local_data_files(
             "Expected files matching patterns like train*.jsonl or a train/ directory."
         )
     if len(files) == 1:
-        return str(p / files[0])
-    return [str(p / file) for file in files]
+        return str(files[0])
+    return [str(file) for file in files]
 
 
 def _load_datasets(

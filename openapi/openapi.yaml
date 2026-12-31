@@ -11871,13 +11871,26 @@ paths:
       description: 'Create or replace a model provider.
 
 
-        PUT replaces the configuration, including optional fields. For an existing
+        PUT replaces the whole configuration. Settings you leave out, including the
+        API key secret,
 
-        provider, first read its current configuration and preserve all fields you
+        go back to their defaults, so send everything you want to keep. Only calls_back_as_caller
+        and
 
-        intend to keep, especially api_key_secret_name. The NVIDIA API example requires
+        status keep their current value when left out. To change only some settings,
+        use PATCH.
 
-        the named API-key secret to exist before this request.'
+
+        Send an HTTP connection in backend_config. The older top-level fields (host_url,
+
+        api_key_secret_name and auth_header_format) still work. If you send both,
+        they must match,
+
+        otherwise the request fails with 422.
+
+
+        Changing the connection resets the status to CREATED, so the provider is checked
+        again.'
       operationId: upsert_provider_apis_models_v2_workspaces__workspace__providers__name__put
       parameters:
       - name: workspace
@@ -11901,10 +11914,8 @@ paths:
             schema:
               allOf:
               - $ref: '#/components/schemas/UpsertModelProviderRequest'
-              description: PUT replaces the provider configuration. When updating,
-                first read the existing provider and preserve every configuration
-                field you intend to keep, including its API-key secret reference.
-                The example assumes the named API-key secret already exists.
+              description: The complete provider configuration. The example needs
+                its API key secret to exist first.
             examples:
               provider:
                 value:
@@ -11918,6 +11929,72 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ModelProvider'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    patch:
+      tags:
+      - ModelProviders
+      summary: Patch ModelProvider
+      description: 'Change only the settings you send on an existing model provider.
+
+
+        Settings you leave out keep their value, and null clears a setting that can
+        be empty.
+
+        backend_config, and model_discovery inside it, are merged with the stored
+        settings. To change
+
+        any other list or object, send its complete new value. To change backend_type,
+        send a complete
+
+        backend_config for the new type; nothing is carried over from the old connection.
+
+
+        If the provider will still use an API key secret after the change, you need
+        access to that
+
+        secret, even if the request does not mention it.
+
+
+        Changing the connection resets the status to CREATED, so the provider is checked
+        again.'
+      operationId: patch_provider_apis_models_v2_workspaces__workspace__providers__name__patch
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          maxLength: 255
+          pattern: ^[\w\-.]+$
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchModelProviderRequest'
+      responses:
+        '200':
+          description: Update only supplied fields of an existing model provider
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelProvider'
+        '404':
+          description: Provider not found
+        '409':
+          description: Concurrent provider update
         '422':
           description: Validation Error
           content:
@@ -14037,6 +14114,86 @@ components:
       title: BackendFormat
       description: Inference backend API wire formats understood by IGW and middleware
         plugins.
+    BedrockMantleBackendConfig:
+      properties:
+        region:
+          oneOf:
+          - type: string
+            maxLength: 255
+            minLength: 1
+          - type: 'null'
+          title: Region
+        endpoint_url:
+          oneOf:
+          - type: string
+            maxLength: 2048
+          - type: 'null'
+          title: Endpoint Url
+          description: Optional HTTPS inference endpoint. Discovery uses /v1/models
+            on this endpoint's origin.
+      additionalProperties: false
+      type: object
+      title: BedrockMantleBackendConfig
+      description: Bedrock Mantle configuration using the gateway's AWS SDK credential
+        chain.
+    BedrockRuntimeBackendConfig:
+      properties:
+        region:
+          oneOf:
+          - type: string
+            maxLength: 255
+            minLength: 1
+          - type: 'null'
+          title: Region
+        endpoint_url:
+          oneOf:
+          - type: string
+            maxLength: 2048
+          - type: 'null'
+          title: Endpoint Url
+          description: Optional HTTPS inference endpoint. Discovery uses the normal
+            regional Bedrock control plane.
+        model_discovery:
+          $ref: '#/components/schemas/BedrockRuntimeModelDiscovery'
+      additionalProperties: false
+      type: object
+      title: BedrockRuntimeBackendConfig
+      description: Bedrock Runtime configuration using the gateway's AWS SDK credential
+        chain.
+    BedrockRuntimeDiscoveryPatch:
+      properties:
+        direct_models:
+          type: boolean
+          title: Direct Models
+        geographic_profiles:
+          type: boolean
+          title: Geographic Profiles
+        global_profiles:
+          type: boolean
+          title: Global Profiles
+      additionalProperties: false
+      type: object
+      title: BedrockRuntimeDiscoveryPatch
+      description: Merge supplied discovery flags; omitted flags retain their current
+        values.
+    BedrockRuntimeModelDiscovery:
+      properties:
+        direct_models:
+          type: boolean
+          title: Direct Models
+          default: true
+        geographic_profiles:
+          type: boolean
+          title: Geographic Profiles
+          default: false
+        global_profiles:
+          type: boolean
+          title: Global Profiles
+          default: false
+      additionalProperties: false
+      type: object
+      title: BedrockRuntimeModelDiscovery
+      description: Catalog categories. Cross-region system profiles are opt-in.
     CPUExecutionProvider:
       properties:
         provider:
@@ -15328,7 +15485,153 @@ components:
       title: CreateModelEntityRequest
       description: Request model for creating a Model Entity.
     CreateModelProviderRequest:
+      allOf:
+      - if:
+          properties:
+            backend_type:
+              const: generic_http
+        then:
+          anyOf:
+          - properties:
+              host_url:
+                type: string
+                minLength: 1
+            required:
+            - host_url
+          - properties:
+              backend_config:
+                properties:
+                  host_url:
+                    type: string
+                    minLength: 1
+                type: object
+                required:
+                - host_url
+            required:
+            - backend_config
+        else:
+          properties:
+            host_url:
+              type: 'null'
+            api_key_secret_name:
+              type: 'null'
+            auth_header_format:
+              type: 'null'
+            calls_back_as_caller:
+              enum:
+              - false
+              - null
+      - if:
+          properties:
+            backend_type:
+              const: generic_http
+        then:
+          properties:
+            backend_config:
+              oneOf:
+              - $ref: '#/components/schemas/GenericHTTPBackendConfig'
+              - type: 'null'
+      - if:
+          properties:
+            backend_type:
+              const: aws_bedrock_runtime
+          required:
+          - backend_type
+        then:
+          properties:
+            backend_config:
+              oneOf:
+              - $ref: '#/components/schemas/BedrockRuntimeBackendConfig'
+              - type: 'null'
+      - if:
+          properties:
+            backend_type:
+              const: aws_bedrock_mantle
+          required:
+          - backend_type
+        then:
+          properties:
+            backend_config:
+              oneOf:
+              - $ref: '#/components/schemas/BedrockMantleBackendConfig'
+              - type: 'null'
+      not:
+        anyOf:
+        - properties:
+            host_url:
+              type: string
+          required:
+          - host_url
+        - properties:
+            api_key_secret_name:
+              type: string
+          required:
+          - api_key_secret_name
+        - properties:
+            auth_header_format:
+              type: string
+          required:
+          - auth_header_format
+        properties:
+          backend_config:
+            type: object
+            additionalProperties: true
+        required:
+        - backend_config
       properties:
+        backend_type:
+          allOf:
+          - $ref: '#/components/schemas/ModelProviderBackendType'
+          description: Upstream backend integration.
+          default: generic_http
+        backend_config:
+          oneOf:
+          - anyOf:
+            - $ref: '#/components/schemas/GenericHTTPBackendConfig'
+            - $ref: '#/components/schemas/BedrockRuntimeBackendConfig'
+            - $ref: '#/components/schemas/BedrockMantleBackendConfig'
+          - type: 'null'
+          title: Backend Config
+          description: Connection settings for the provider's backend.
+        request_path_rewrite_rules:
+          oneOf:
+          - $ref: '#/components/schemas/RequestPathRewriteRules'
+          - type: 'null'
+          description: 'Rules for which path prefix to add to a request, based on
+            its model. Some upstreams serve different models under different paths:
+            Bedrock Mantle, for example, serves most models under /v1 but some under
+            /openai/v1. You normally leave this empty for Bedrock, because the gateway
+            already has a list of prefixes for Bedrock models. If you set it, your
+            rules replace that list. For generic HTTP providers, no prefix is added
+            unless you set it.'
+        host_url:
+          oneOf:
+          - type: string
+            maxLength: 2048
+          - type: 'null'
+          title: Host Url
+          description: Legacy upstream endpoint URL.
+        api_key_secret_name:
+          oneOf:
+          - type: string
+            maxLength: 255
+          - type: 'null'
+          title: Api Key Secret Name
+          description: Reference to an API key secret stored in the Secrets service.
+            Create the secret first via secrets API, then pass the secret name here.
+        auth_header_format:
+          oneOf:
+          - type: string
+            maxLength: 1024
+          - type: 'null'
+          title: Auth Header Format
+          description: 'Literal header format controlling how the API key secret is
+            sent to the upstream. Must contain exactly one `<auth_secret>` placeholder,
+            which is replaced with the resolved secret value at request time. It is
+            plain text, not a template: no `{` or `}` characters or line breaks are
+            allowed. The legacy `{{ auth_secret }}` spelling is still accepted. Example:
+            `''X-Api-Key: <auth_secret>''`. If not set, defaults to `''Authorization:
+            Bearer <auth_secret>''`.'
         name:
           type: string
           maxLength: 63
@@ -15351,17 +15654,6 @@ components:
           description: Optional description of the model provider
           type: string
           maxLength: 1000
-        host_url:
-          type: string
-          maxLength: 2048
-          title: Host Url
-          description: The network endpoint URL for the model provider
-        api_key_secret_name:
-          title: Api Key Secret Name
-          description: Reference to an API key secret stored in the Secrets service.
-            Create the secret first via secrets API, then pass the secret name here.
-          type: string
-          maxLength: 255
         enabled_models:
           title: Enabled Models
           description: Optional list of specific models to enable from this provider
@@ -15409,17 +15701,6 @@ components:
           description: Status message
           type: string
           maxLength: 1000
-        auth_header_format:
-          title: Auth Header Format
-          description: 'Literal header format controlling how the API key secret is
-            sent to the upstream. Must contain exactly one `<auth_secret>` placeholder,
-            which is replaced with the resolved secret value at request time. It is
-            plain text, not a template: no `{` or `}` characters or line breaks are
-            allowed. The legacy `{{ auth_secret }}` spelling is still accepted. Example:
-            `''X-Api-Key: <auth_secret>''`. If not set, defaults to `''Authorization:
-            Bearer <auth_secret>''`.'
-          type: string
-          maxLength: 1024
         calls_back_as_caller:
           type: boolean
           title: Calls Back As Caller
@@ -15432,7 +15713,6 @@ components:
       type: object
       required:
       - name
-      - host_url
       title: CreateModelProviderRequest
       description: Request model for creating a ModelProvider.
     CreatePromptRequest:
@@ -18505,6 +18785,35 @@ components:
       type: object
       title: GenerationStats
       description: General stats about the generation.
+    GenericHTTPBackendConfig:
+      properties:
+        host_url:
+          type: string
+          maxLength: 2048
+          title: Host Url
+          description: Upstream HTTP endpoint URL.
+        api_key_secret_name:
+          oneOf:
+          - type: string
+            maxLength: 255
+          - type: 'null'
+          title: Api Key Secret Name
+          description: Name of a Secrets service secret containing the upstream API
+            key.
+        auth_header_format:
+          oneOf:
+          - type: string
+            maxLength: 1024
+          - type: 'null'
+          title: Auth Header Format
+          description: 'Literal header format containing <auth_secret>. Defaults to
+            ''Authorization: Bearer <auth_secret>''.'
+      additionalProperties: false
+      type: object
+      required:
+      - host_url
+      title: GenericHTTPBackendConfig
+      description: Connection settings for a generic HTTP inference endpoint.
     GenericSortField:
       type: string
       enum:
@@ -23086,8 +23395,118 @@ components:
       title: ModelParameters
       description: Parameters for configuring how to interact with a model in a guardrails
         config.
-    ModelProvider:
+    ModelPrefixOverride:
       properties:
+        model_pattern:
+          type: string
+          maxLength: 1024
+          minLength: 1
+          title: Model Pattern
+          description: Case-sensitive shell glob (*, ?, [seq], [!seq]) on upstream
+            model IDs, not Helix IDs. Exact IDs work too.
+        prefix:
+          type: string
+          maxLength: 2048
+          title: Prefix
+          description: Empty or absolute URI path prefix; no authority, query, fragment,
+            dot traversal or encoded separators.
+      additionalProperties: false
+      type: object
+      required:
+      - model_pattern
+      - prefix
+      title: ModelPrefixOverride
+      description: First matching case-sensitive glob on the final upstream body model
+        selects its prefix.
+    ModelProvider:
+      allOf:
+      - if:
+          properties:
+            backend_type:
+              const: generic_http
+        then:
+          properties:
+            backend_config:
+              oneOf:
+              - $ref: '#/components/schemas/GenericHTTPBackendConfig'
+              - type: 'null'
+      - if:
+          properties:
+            backend_type:
+              const: aws_bedrock_runtime
+          required:
+          - backend_type
+        then:
+          properties:
+            backend_config:
+              oneOf:
+              - $ref: '#/components/schemas/BedrockRuntimeBackendConfig'
+              - type: 'null'
+      - if:
+          properties:
+            backend_type:
+              const: aws_bedrock_mantle
+          required:
+          - backend_type
+        then:
+          properties:
+            backend_config:
+              oneOf:
+              - $ref: '#/components/schemas/BedrockMantleBackendConfig'
+              - type: 'null'
+      properties:
+        backend_type:
+          allOf:
+          - $ref: '#/components/schemas/ModelProviderBackendType'
+          description: Upstream backend integration.
+          default: generic_http
+        backend_config:
+          oneOf:
+          - anyOf:
+            - $ref: '#/components/schemas/GenericHTTPBackendConfig'
+            - $ref: '#/components/schemas/BedrockRuntimeBackendConfig'
+            - $ref: '#/components/schemas/BedrockMantleBackendConfig'
+          - type: 'null'
+          title: Backend Config
+          description: Connection settings for the provider's backend.
+        request_path_rewrite_rules:
+          oneOf:
+          - $ref: '#/components/schemas/RequestPathRewriteRules'
+          - type: 'null'
+          description: 'Rules for which path prefix to add to a request, based on
+            its model. Some upstreams serve different models under different paths:
+            Bedrock Mantle, for example, serves most models under /v1 but some under
+            /openai/v1. You normally leave this empty for Bedrock, because the gateway
+            already has a list of prefixes for Bedrock models. If you set it, your
+            rules replace that list. For generic HTTP providers, no prefix is added
+            unless you set it.'
+        host_url:
+          oneOf:
+          - type: string
+            maxLength: 2048
+          - type: 'null'
+          title: Host Url
+          description: Legacy network endpoint URL for the model provider
+        api_key_secret_name:
+          oneOf:
+          - type: string
+            maxLength: 255
+          - type: 'null'
+          title: Api Key Secret Name
+          description: Reference to the API key stored in Secrets service
+        auth_header_format:
+          oneOf:
+          - type: string
+            maxLength: 1024
+          - type: 'null'
+          title: Auth Header Format
+          description: 'Literal header format controlling how the API key secret is
+            sent to the upstream. Must contain exactly one `<auth_secret>` placeholder,
+            which is replaced with the resolved secret value at request time. It is
+            plain text, not a template: no `{` or `}` characters or line breaks are
+            allowed. The legacy `{{ auth_secret }}` spelling is still accepted. Example:
+            `''X-Api-Key: <auth_secret>''`. If not set, defaults to `''Authorization:
+            Bearer <auth_secret>''`.'
         id:
           type: string
           title: Id
@@ -23127,21 +23546,16 @@ components:
           format: date-time
           title: Updated At
           description: The timestamp of the last model entity update
+        db_version:
+          title: Db Version
+          description: Entity revision used to condition discovery status updates.
+          type: integer
+          minimum: 1.0
         description:
           title: Description
           description: Optional description of the model provider
           type: string
           maxLength: 1000
-        host_url:
-          type: string
-          maxLength: 2048
-          title: Host Url
-          description: The network endpoint URL for the model provider
-        api_key_secret_name:
-          title: Api Key Secret Name
-          description: Reference to the API key stored in Secrets service
-          type: string
-          maxLength: 255
         served_models:
           title: Served Models
           description: List of models served by this provider with routing information
@@ -23203,17 +23617,6 @@ components:
           allOf:
           - $ref: '#/components/schemas/AuthContextOutput'
           description: Auth context captured at provider creation.
-        auth_header_format:
-          title: Auth Header Format
-          description: 'Literal header format controlling how the API key secret is
-            sent to the upstream. Must contain exactly one `<auth_secret>` placeholder,
-            which is replaced with the resolved secret value at request time. It is
-            plain text, not a template: no `{` or `}` characters or line breaks are
-            allowed. The legacy `{{ auth_secret }}` spelling is still accepted. Example:
-            `''X-Api-Key: <auth_secret>''`. If not set, defaults to `''Authorization:
-            Bearer <auth_secret>''`.'
-          type: string
-          maxLength: 1024
         calls_back_as_caller:
           type: boolean
           title: Calls Back As Caller
@@ -23229,7 +23632,6 @@ components:
       - workspace
       - created_at
       - updated_at
-      - host_url
       title: ModelProvider
       description: 'A ModelProvider defines a reachable network endpoint that provides
         an inference
@@ -23246,6 +23648,58 @@ components:
 
 
         The unique identifier for a ModelProvider is the combination of workspace/name.'
+    ModelProviderBackendPatch:
+      properties:
+        host_url:
+          type: string
+          maxLength: 2048
+          title: Host Url
+        api_key_secret_name:
+          oneOf:
+          - type: string
+            maxLength: 255
+          - type: 'null'
+          title: Api Key Secret Name
+        auth_header_format:
+          oneOf:
+          - type: string
+            maxLength: 1024
+          - type: 'null'
+          title: Auth Header Format
+        region:
+          oneOf:
+          - type: string
+            maxLength: 255
+            minLength: 1
+          - type: 'null'
+          title: Region
+        endpoint_url:
+          oneOf:
+          - type: string
+            maxLength: 2048
+          - type: 'null'
+          title: Endpoint Url
+        model_discovery:
+          $ref: '#/components/schemas/BedrockRuntimeDiscoveryPatch'
+      additionalProperties: false
+      type: object
+      title: ModelProviderBackendPatch
+      description: 'Partial connection fields, validated against the effective backend
+        on update.
+
+
+        HTTP accepts host_url, api_key_secret_name and auth_header_format. AWS accepts
+
+        region and endpoint_url; Runtime additionally accepts model_discovery. Fields
+
+        belonging to another backend are rejected even when their value is null.'
+    ModelProviderBackendType:
+      type: string
+      enum:
+      - generic_http
+      - aws_bedrock_runtime
+      - aws_bedrock_mantle
+      title: ModelProviderBackendType
     ModelProviderFilter:
       additionalProperties: false
       description: Filter for ModelProvider queries.
@@ -24264,6 +24718,103 @@ components:
         \ \u2014 ``cost_usd``,\n``latency_ms``, ``tokens``, or ``evaluators.<name>``.\
         \ Defaults to cost (x) vs latency (y): both exist for\nevery group, so the\
         \ chart always has something to render before anyone customizes it."
+    PatchModelProviderRequest:
+      properties:
+        backend_type:
+          $ref: '#/components/schemas/ModelProviderBackendType'
+        backend_config:
+          $ref: '#/components/schemas/ModelProviderBackendPatch'
+        host_url:
+          type: string
+          maxLength: 2048
+          title: Host Url
+        api_key_secret_name:
+          oneOf:
+          - type: string
+            maxLength: 255
+          - type: 'null'
+          title: Api Key Secret Name
+        auth_header_format:
+          oneOf:
+          - type: string
+            maxLength: 1024
+          - type: 'null'
+          title: Auth Header Format
+        request_path_rewrite_rules:
+          oneOf:
+          - $ref: '#/components/schemas/RequestPathRewriteRules'
+          - type: 'null'
+        project:
+          type: string
+          maxLength: 255
+          pattern: ^[\w\-./]+$
+          title: Project
+          description: Omit to preserve the project association, or supply a replacement
+            project name. Null clearing is not supported.
+        description:
+          oneOf:
+          - type: string
+            maxLength: 1000
+          - type: 'null'
+          title: Description
+        enabled_models:
+          oneOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Enabled Models
+        default_extra_body:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Default Extra Body
+        default_extra_headers:
+          oneOf:
+          - additionalProperties:
+              type: string
+            type: object
+          - type: 'null'
+          title: Default Extra Headers
+        required_extra_body:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Required Extra Body
+        required_extra_headers:
+          oneOf:
+          - additionalProperties:
+              type: string
+            type: object
+          - type: 'null'
+          title: Required Extra Headers
+        model_deployment_id:
+          oneOf:
+          - type: string
+            maxLength: 255
+          - type: 'null'
+          title: Model Deployment Id
+        calls_back_as_caller:
+          type: boolean
+          title: Calls Back As Caller
+      additionalProperties: false
+      type: object
+      title: PatchModelProviderRequest
+      description: 'Settings to change on an existing provider.
+
+
+        Settings you leave out keep their value, and null clears a setting that can
+        be empty.
+
+        To change backend_type, send a complete backend_config for the new type. The
+        older top-level
+
+        host_url, api_key_secret_name and auth_header_format still work, but the same
+        setting cannot also
+
+        be in backend_config.'
     PatronusEvaluateApiParams:
       properties:
         success_strategy:
@@ -25173,6 +25724,27 @@ components:
       title: RemoteHFClassifierConfig
       description: Configuration for a remote HuggingFace classifier (vLLM, KServe,
         FMS).
+    RequestPathRewriteRules:
+      properties:
+        default_prefix:
+          type: string
+          maxLength: 2048
+          title: Default Prefix
+          description: Empty or absolute URI path prefix; no authority, query, fragment,
+            dot traversal or encoded separators.
+          default: ''
+        model_prefix_overrides:
+          items:
+            $ref: '#/components/schemas/ModelPrefixOverride'
+          type: array
+          title: Model Prefix Overrides
+          description: Ordered overrides; first matching model_pattern replaces default_prefix.
+            Requests without a string model use default_prefix.
+      additionalProperties: false
+      type: object
+      title: RequestPathRewriteRules
+      description: Complete replacement of backend defaults. Prefixes never translate
+        API operations.
     RetrievalRails:
       properties:
         flows:
@@ -26971,6 +27543,12 @@ components:
       description: Request model for updating Model Entity metadata.
     UpdateModelProviderStatusRequest:
       properties:
+        expected_db_version:
+          title: Expected Db Version
+          description: Apply only if the provider still has this entity revision;
+            otherwise return 409.
+          type: integer
+          minimum: 1.0
         model_deployment_id:
           title: Model Deployment Id
           description: Reference to the ModelDeployment ID if this provider is associated
@@ -27132,7 +27710,149 @@ components:
 
         ``null`` explicitly to clear them.'
     UpsertModelProviderRequest:
+      allOf:
+      - if:
+          properties:
+            backend_type:
+              const: generic_http
+        then:
+          allOf:
+          - if:
+              anyOf:
+              - properties:
+                  api_key_secret_name:
+                    type: string
+                required:
+                - api_key_secret_name
+              - properties:
+                  auth_header_format:
+                    type: string
+                required:
+                - auth_header_format
+            then:
+              properties:
+                host_url:
+                  type: string
+              required:
+              - host_url
+          anyOf:
+          - properties:
+              host_url:
+                type: string
+                minLength: 1
+            required:
+            - host_url
+          - properties:
+              backend_config:
+                properties:
+                  host_url:
+                    type: string
+                    minLength: 1
+                type: object
+                required:
+                - host_url
+            required:
+            - backend_config
+        else:
+          properties:
+            host_url:
+              type: 'null'
+            api_key_secret_name:
+              type: 'null'
+            auth_header_format:
+              type: 'null'
+            calls_back_as_caller:
+              enum:
+              - false
+              - null
+      - if:
+          properties:
+            backend_type:
+              const: generic_http
+        then:
+          properties:
+            backend_config:
+              oneOf:
+              - $ref: '#/components/schemas/GenericHTTPBackendConfig'
+              - type: 'null'
+      - if:
+          properties:
+            backend_type:
+              const: aws_bedrock_runtime
+          required:
+          - backend_type
+        then:
+          properties:
+            backend_config:
+              oneOf:
+              - $ref: '#/components/schemas/BedrockRuntimeBackendConfig'
+              - type: 'null'
+      - if:
+          properties:
+            backend_type:
+              const: aws_bedrock_mantle
+          required:
+          - backend_type
+        then:
+          properties:
+            backend_config:
+              oneOf:
+              - $ref: '#/components/schemas/BedrockMantleBackendConfig'
+              - type: 'null'
       properties:
+        backend_type:
+          allOf:
+          - $ref: '#/components/schemas/ModelProviderBackendType'
+          description: Upstream backend integration.
+          default: generic_http
+        backend_config:
+          oneOf:
+          - anyOf:
+            - $ref: '#/components/schemas/GenericHTTPBackendConfig'
+            - $ref: '#/components/schemas/BedrockRuntimeBackendConfig'
+            - $ref: '#/components/schemas/BedrockMantleBackendConfig'
+          - type: 'null'
+          title: Backend Config
+          description: Connection settings for the provider's backend.
+        request_path_rewrite_rules:
+          oneOf:
+          - $ref: '#/components/schemas/RequestPathRewriteRules'
+          - type: 'null'
+          description: 'Rules for which path prefix to add to a request, based on
+            its model. Some upstreams serve different models under different paths:
+            Bedrock Mantle, for example, serves most models under /v1 but some under
+            /openai/v1. You normally leave this empty for Bedrock, because the gateway
+            already has a list of prefixes for Bedrock models. If you set it, your
+            rules replace that list. For generic HTTP providers, no prefix is added
+            unless you set it.'
+        host_url:
+          oneOf:
+          - type: string
+            maxLength: 2048
+          - type: 'null'
+          title: Host Url
+          description: Legacy upstream endpoint URL.
+        api_key_secret_name:
+          oneOf:
+          - type: string
+            maxLength: 255
+          - type: 'null'
+          title: Api Key Secret Name
+          description: Reference to an API key secret stored in the Secrets service.
+            Create the secret first via secrets API, then pass the secret name here.
+        auth_header_format:
+          oneOf:
+          - type: string
+            maxLength: 1024
+          - type: 'null'
+          title: Auth Header Format
+          description: 'Literal header format controlling how the API key secret is
+            sent to the upstream. Must contain exactly one `<auth_secret>` placeholder,
+            which is replaced with the resolved secret value at request time. It is
+            plain text, not a template: no `{` or `}` characters or line breaks are
+            allowed. The legacy `{{ auth_secret }}` spelling is still accepted. Example:
+            `''X-Api-Key: <auth_secret>''`. If not set, defaults to `''Authorization:
+            Bearer <auth_secret>''`.'
         project:
           title: Project
           description: The URN of the project associated with this model provider
@@ -27144,17 +27864,6 @@ components:
           description: Optional description of the model provider
           type: string
           maxLength: 1000
-        host_url:
-          type: string
-          maxLength: 2048
-          title: Host Url
-          description: The network endpoint URL for the model provider
-        api_key_secret_name:
-          title: Api Key Secret Name
-          description: Reference to an API key secret stored in the Secrets service.
-            Create the secret first via secrets API, then pass the secret name here.
-          type: string
-          maxLength: 255
         enabled_models:
           title: Enabled Models
           description: Optional list of specific models to enable from this provider
@@ -27202,17 +27911,6 @@ components:
           description: Status message
           type: string
           maxLength: 1000
-        auth_header_format:
-          title: Auth Header Format
-          description: 'Literal header format controlling how the API key secret is
-            sent to the upstream. Must contain exactly one `<auth_secret>` placeholder,
-            which is replaced with the resolved secret value at request time. It is
-            plain text, not a template: no `{` or `}` characters or line breaks are
-            allowed. The legacy `{{ auth_secret }}` spelling is still accepted. Example:
-            `''X-Api-Key: <auth_secret>''`. If not set, defaults to `''Authorization:
-            Bearer <auth_secret>''`.'
-          type: string
-          maxLength: 1024
         calls_back_as_caller:
           title: Calls Back As Caller
           description: For a router that calls models back through the gateway on
@@ -27223,16 +27921,14 @@ components:
             an update keeps the provider's current setting.
           type: boolean
       type: object
-      required:
-      - host_url
       title: UpsertModelProviderRequest
       description: 'Request model for upserting a ModelProvider (PUT /apis/models/v2/workspaces/{workspace}/providers/{name}).
 
 
-        All fields must be provided - partial updates are not supported for security
-        reasons.
+        Settings you leave out go back to their defaults, except calls_back_as_caller
+        and status, which
 
-        Use PUT /status endpoint to update status-related fields only.'
+        keep their current value. Use PATCH to change only some settings.'
     UserConcurrencyLimitResponse:
       properties:
         user_id:

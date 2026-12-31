@@ -3,7 +3,7 @@
 
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import { withOperators } from '@nemo/common/src/api/filterOperators';
-import { EditColumnsMenu } from '@nemo/common/src/components/DataView/internal';
+import { EditColumnsMenu } from '@nemo/common/src/components/DataView';
 import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
 import { ErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { useRowLinks } from '@nemo/common/src/hooks/useRowNavigation';

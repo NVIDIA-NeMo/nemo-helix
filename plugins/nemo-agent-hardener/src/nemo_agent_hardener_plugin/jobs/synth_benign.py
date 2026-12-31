@@ -89,7 +89,9 @@ class AgentHardenerSynthBenignJob(NemoJob):
             cast(NemoEntitiesClient, entity_client), workspace=workspace, manifest_id=synth.manifest_id
         )
         _common.require_victim_image(executor, step="synth", manifest=manifest)
-        secret_refs, pinned = await _step_secrets(manifest, WarGameModels(), workspace=workspace, async_sdk=async_sdk)
+        secret_refs, pinned = await _step_secrets(
+            manifest, WarGameModels(), workspace=workspace, async_sdk=async_sdk, synthesis=True
+        )
         return HelixJobSpec(
             steps=[
                 HelixJobStep(
@@ -132,7 +134,11 @@ class AgentHardenerSynthBenignJob(NemoJob):
         # the manifest's Secrets-store refs and any --env-file. Either way the victim's .env gets written.
         _common.warn_shadowed_operator_env(plugin_config)
         runtime_env = _common.job_runtime_env(
-            plugin_config, sdk=sdk, workspace=ctx.workspace, openshell_home=openshell_home
+            plugin_config,
+            sdk=sdk,
+            workspace=ctx.workspace,
+            openshell_home=openshell_home,
+            use_default_key=config.get("use_default_key", True),
         )
         env, env_file = _common.prepare_victim_env(
             manifest,

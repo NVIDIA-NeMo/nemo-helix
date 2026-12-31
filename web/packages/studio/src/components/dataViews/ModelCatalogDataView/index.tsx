@@ -6,15 +6,13 @@ import {
   useBaseModelsCount,
   type UseBaseModelsResult,
 } from '@nemo/common/src/api/entity-store/useBaseModels';
-import * as DataView from '@nemo/common/src/components/DataView/internal';
-import {
-  StudioDataView,
-  type StudioDataViewTab,
-} from '@nemo/common/src/components/DataView/StudioDataView';
+import * as DataView from '@nemo/common/src/components/DataView';
 import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
 import { ErrorPanel } from '@nemo/common/src/components/ErrorPanel';
+import { StudioDataView, type StudioDataViewTab } from '@nemo/common/src/components/StudioDataView';
 import type { StudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import { FINE_TUNABLE_MODEL_FILTER, getModelEntityChatStatus } from '@nemo/common/src/utils/models';
+import { getModelType, MODEL_TYPE_TRAITS } from '@nemo/common/src/utils/modelType';
 import type { ModelEntity } from '@nemo/sdk/generated/platform/schema';
 import { Flex, Select, Spinner } from '@nvidia/foundations-react-core';
 import { BaseModelCard } from '@studio/components/BaseModelCard';
@@ -148,7 +146,10 @@ export const ModelCatalogDataView: FC<ModelCatalogDataViewProps> = ({
             renderCard={(model) => (
               <BaseModelCard
                 model={model}
-                isChatAvailable={getModelEntityChatStatus(model) === 'enabled'}
+                isChatAvailable={
+                  MODEL_TYPE_TRAITS[getModelType(model)].generatesText &&
+                  getModelEntityChatStatus(model) === 'enabled'
+                }
                 showCustomizationBadges={CUSTOMIZER_ENABLED}
                 onClick={() => onModelClick(model)}
               />

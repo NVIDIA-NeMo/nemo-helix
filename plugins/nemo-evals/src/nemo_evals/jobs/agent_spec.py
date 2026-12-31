@@ -28,6 +28,7 @@ from nemo_evals.api.schemas import AgentRef, TaskInputs, TaskMetadataList, TaskR
 from nemo_evals.api.task_definitions.evaluator import ResolvedEvaluatorTaskDefinition
 from nemo_evals.api.task_definitions.harbor import ResolvedHarborTaskDefinition
 from nemo_evals.filesets import FilesetRef, is_fileset_glob_pattern
+from nemo_evals.gym_versions import GymVersionName
 from nemo_evals.jobs.gateway_agents import GatewayAgentEnv, gateway_agent_env, validate_gateway_env
 from nemo_evals.jobs.harbor_agent_capabilities import harbor_agent_capabilities, harbor_agent_forbids_option
 from nemo_evals.jobs.publication_spec import PublicationSpec
@@ -45,14 +46,25 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.config import (
     GymScoring,
 )
 from nhx_evals_sdk.agent_eval.runtimes.gym.dataset import ID_PREFIX_PATTERN, check_id_prefix
-from nhx_evals_sdk.agent_eval.runtimes.harbor.env import validate_harbor_env
+from nhx_evals_sdk.agent_eval.runtimes.harbor.env import validate_harbor_agent_kwargs, validate_harbor_env
 from nhx_evals_sdk.agent_eval.runtimes.harbor.mcp_servers import HarborMcpServer, require_unique_mcp_server_names
 from nhx_evals_sdk.agent_eval.runtimes.provenance import require_no_plaintext_credentials
 from nhx_evals_sdk.agent_eval.tasks import SemanticView
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial
 from nhx_evals_sdk.values import Agent, Model, ModelRef, RunConfigOnline, RunConfigOnlineModel, SecretRef
 from nhx_evals_sdk.values.agents import AgentBase
-from pydantic import BaseModel, ConfigDict, Discriminator, Field, JsonValue, Tag, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Discriminator,
+    Field,
+    JsonValue,
+    Tag,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +116,44 @@ class AgentTarget(_EvalTarget):
     params: RunConfigOnline | None = Field(
         default=None, description="Optional online-inference parameters for trial generation."
     )
+
+
+_FLAT_RUNNER_FIELDS = {
+    "fabric": {"config", "model"},
+    "harbor": {"agent_name", "agent_import_path", "agent_model_name", "model_name"},
+    "gym": {"agent", "agent_config", "agent_ref_name"},
+}
+
+
+def reject_flat_runner_fields(target: Any, *, default_kind: str | None = None) -> Any:
+    """Refuse a target that selects its agent with pre-0.8 fields; return any other target unchanged."""
+    if not isinstance(target, dict):
+        return target
+    kind = target.get("kind", default_kind)
+    if kind is None:
+        # Each target defaults its kind. Without it, agent and model objects can be valid
+        # endpoint targets, while the old Gym component and Fabric model slug are strings.
+        fields = set.union(*_FLAT_RUNNER_FIELDS.values()).intersection(target)
+        # No endpoint target takes a source, so beside one they are always leftovers.
+        if "source" not in target:
+            for name in ("agent", "model"):
+                if not isinstance(target.get(name), str):
+                    fields.discard(name)
+    elif isinstance(kind, str) and kind in _FLAT_RUNNER_FIELDS:
+        fields = _FLAT_RUNNER_FIELDS[kind].intersection(target)
+    else:
+        return target
+    if fields:
+        message = (
+            f"Remove top-level {', '.join(sorted(fields))} from the target. Select the agent under `target.source`."
+        )
+        # hide_input_in_errors only affects str(exc). FastAPI sends errors() to the CLI,
+        # so keep the whole target (including configs and environment values) out of the error.
+        raise ValidationError.from_exception_data(
+            "Runner target",
+            [{"type": "value_error", "loc": ("source",), "input": None, "ctx": {"error": ValueError(message)}}],
+        )
+    return target
 
 
 class FabricConfigSource(BaseModel):
@@ -192,27 +242,6 @@ class FabricRunnerTarget(_EvalTarget):
         "environment at compile time, where the harness reads it by name (e.g. a model `api_key_env` or an MCP "
         "server's `env`). No credential is stored on the spec or the run bundle.",
     )
-
-    @model_validator(mode="before")
-    @classmethod
-    def _lift_legacy_flat_config(cls, data: Any) -> Any:
-        """Accept the pre-``source`` inline shape, ``{"config": ..., "model": ...}``, for one release.
-
-        Deprecated since 0.8; remove in 0.9. Persisted jobs and saved specs from before the ``source``
-        union carry ``config``/``model`` at the top level.
-        """
-        if not isinstance(data, dict) or "source" in data or "config" not in data:
-            return data
-        lifted = {key: value for key, value in data.items() if key not in ("config", "model")}
-        lifted["source"] = {
-            "config": data["config"],
-            **({"model": data["model"]} if data.get("model") is not None else {}),
-        }
-        logger.warning(
-            "FabricRunnerTarget: top-level `config`/`model` is deprecated; put them under `source`. "
-            "This shape stops being accepted in the release after 0.8."
-        )
-        return lifted
 
     @model_validator(mode="after")
     def _resolved_config_belongs_to_a_registered_agent(self) -> Self:
@@ -339,10 +368,29 @@ def _require_mcp_servers_the_agent_can_take(agent: str, servers: Sequence[Harbor
             )
 
 
+def _uniquely_named(servers: list[HarborMcpServer]) -> list[HarborMcpServer]:
+    require_unique_mcp_server_names(servers)
+    return servers
+
+
+#: The MCP servers a run gives a built-in or imported agent. ``HarborMcpServer`` refuses one that holds a credential.
+HarborRunMcpServers: TypeAlias = Annotated[
+    list[HarborMcpServer],
+    AfterValidator(_uniquely_named),
+    Field(
+        description="MCP servers the agent gets in every trial of this run, on top of the ones a task declares; a "
+        "server named like a task's replaces it. Harbor gives these servers no environment variables or headers, so "
+        "they carry no secrets: an MCP server that needs one belongs to a registered agent. A task that restricts "
+        "network access must itself allow a server's host. The agent must support MCP servers."
+    ),
+]
+
+
 class HarborBuiltinAgentSource(BaseModel):
     """One of Harbor's built-in agents, selected by name."""
 
-    model_config = ConfigDict(extra="forbid")
+    # A rejected MCP server may hold a credential, so validation error text never echoes inputs.
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     name: str = Field(description="Built-in Harbor agent to run, e.g. `oracle`.")
     model: HarborAgentModel | None = Field(
@@ -350,16 +398,12 @@ class HarborBuiltinAgentSource(BaseModel):
         description='Optional model for the agent: `{"name": ...}` passes a model slug as-is, `{"ref": ...}` '
         "calls a model the Inference Gateway serves.",
     )
-    mcp_servers: list[HarborMcpServer] = Field(
+    mcp_servers: HarborRunMcpServers = Field(
         default_factory=list,
         # This field and the ones after it are left out when unset, so a run without them serializes as it
         # did before they existed: a task Job rebuilt from an older plan still validates on that plan's
         # dispatcher image.
         exclude_if=lambda servers: not servers,
-        description="MCP servers the agent gets in every trial of this run, on top of the ones a task declares; a "
-        "server named like a task's replaces it. Harbor gives these servers no environment variables or headers, so "
-        "they carry no secrets: an MCP server that needs one belongs to a registered agent. A task that restricts "
-        "network access must itself allow a server's host. The agent must support MCP servers.",
     )
     skills: list[HarborSkillRef] = Field(
         default_factory=list,
@@ -379,7 +423,6 @@ class HarborBuiltinAgentSource(BaseModel):
 
     @model_validator(mode="after")
     def _agent_takes_what_it_is_given(self) -> Self:
-        require_unique_mcp_server_names(self.mcp_servers)
         repeated = sorted(name for name, count in Counter(skill.name for skill in self.skills).items() if count > 1)
         if repeated:
             raise ValueError(f"skill names must be unique; repeated: {', '.join(repeated)}")
@@ -427,13 +470,17 @@ class HarborBuiltinAgentSource(BaseModel):
 class HarborImportedAgentSource(BaseModel):
     """A Harbor agent class the run environment can already import."""
 
-    model_config = ConfigDict(extra="forbid")
+    # A rejected MCP server may hold a credential, so validation error text never echoes inputs.
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     import_path: str = Field(
         description="Harbor agent import path, e.g. `harbor_wrapper:WrappedAgent`. The module must already be "
         "importable in the run environment.",
     )
     model_name: str | None = Field(default=None, description="Optional model slug passed to the agent.")
+    # Left out when empty, like a built-in agent's. Submit can't import the class to ask what it supports, so
+    # Harbor checks that when it runs the trial.
+    mcp_servers: HarborRunMcpServers = Field(default_factory=list, exclude_if=lambda servers: not servers)
 
 
 #: What Harbor runs in each task container.
@@ -444,8 +491,6 @@ HarborAgentSource: TypeAlias = HarborBuiltinAgentSource | HarborImportedAgentSou
 REGISTERED_AGENT_HARBOR_IMPORT_PATH = (
     "nhx_evals_sdk.agent_eval.runtimes.harbor.fabric_installed_agent:FabricInstalledAgent"
 )
-
-_LEGACY_HARBOR_AGENT_FIELDS = ("agent_name", "agent_import_path", "agent_model_name")
 
 
 class HarborRunnerTarget(_EvalTarget):
@@ -466,7 +511,7 @@ class HarborRunnerTarget(_EvalTarget):
         default_factory=lambda: HarborBuiltinAgentSource(name="oracle"),
         description="The agent Harbor runs in each task container: a built-in agent by `name` (with an optional "
         "`model`, by name or as a gateway model ref, and optional `mcp_servers` and `skills` for this run), your own "
-        "by `import_path`, or a registered platform `agent` "
+        "by `import_path` (with an optional `model_name` and `mcp_servers`), or a registered platform `agent` "
         "(with an optional `environment`). A registered agent is resolved at submit into the SDK's installed Fabric "
         "agent with the agent's translated config in `agent_kwargs.fabric_config`, so it runs as registered — "
         "identity, skills, MCP servers, and telemetry included — and stays, qualified, as the run's provenance.",
@@ -536,27 +581,9 @@ class HarborRunnerTarget(_EvalTarget):
 
     @model_validator(mode="before")
     @classmethod
-    def _lift_legacy_agent_fields(cls, data: Any) -> Any:
-        """Accept the pre-``source`` flat fields for one release. Deprecated since 0.8; remove in 0.9."""
-        if not isinstance(data, dict) or "source" in data or not any(k in data for k in _LEGACY_HARBOR_AGENT_FIELDS):
-            return data
-        lifted = {key: value for key, value in data.items() if key not in _LEGACY_HARBOR_AGENT_FIELDS}
-        model_name = data.get("agent_model_name")
-        builtin_model = {"model": {"name": model_name}} if model_name is not None else {}
-        if data.get("agent_import_path") is not None:
-            lifted["source"] = {
-                "import_path": data["agent_import_path"],
-                **({"model_name": model_name} if model_name is not None else {}),
-            }
-        elif data.get("agent_name") is not None:
-            lifted["source"] = {"name": data["agent_name"], **builtin_model}
-        elif model_name is not None:
-            lifted["source"] = {"name": "oracle", **builtin_model}
-        logger.warning(
-            "HarborRunnerTarget: top-level `agent_name` / `agent_import_path` / `agent_model_name` are deprecated; "
-            "select the agent under `source`. This shape stops being accepted in the release after 0.8."
-        )
-        return lifted
+    def _check_source(cls, data: Any) -> Any:
+        # Unlike Fabric and Gym, Harbor defaults to oracle, so a missing source alone is valid.
+        return reject_flat_runner_fields(data, default_kind="harbor")
 
     @model_validator(mode="after")
     def _agent_kwargs_carry_no_credentials(self) -> Self:
@@ -612,8 +639,8 @@ class HarborRunnerTarget(_EvalTarget):
 
     @property
     def mcp_servers(self) -> list[HarborMcpServer]:
-        """The MCP servers the run gives a built-in agent."""
-        return self.source.mcp_servers if isinstance(self.source, HarborBuiltinAgentSource) else []
+        """The MCP servers the run gives a built-in or imported agent; a registered agent brings its own."""
+        return [] if isinstance(self.source, RegisteredAgentSource) else self.source.mcp_servers
 
     @property
     def agent_import_path(self) -> str | None:
@@ -709,8 +736,6 @@ GymSource: TypeAlias = GymAgentSource | RegisteredAgentSource
 #: The Gym agent component the staging step writes into the environment package for a registered agent.
 REGISTERED_AGENT_GYM_COMPONENT = "nemo_registered_agent"
 
-_LEGACY_GYM_AGENT_FIELDS = {"agent": "component", "agent_config": "config", "agent_ref_name": "instance"}
-
 
 def registered_agent_gym_instance(agent: AgentRef) -> str:
     """The Gym agent instance a registered agent is registered under: its name, made a Hydra key."""
@@ -721,6 +746,17 @@ def registered_agent_gym_instance(agent: AgentRef) -> str:
 def registered_agent_gym_config_path(agent: AgentRef) -> str:
     """Package-relative path of the agent-instance config the staging step generates."""
     return f"responses_api_agents/{REGISTERED_AGENT_GYM_COMPONENT}/configs/{registered_agent_gym_instance(agent)}.yaml"
+
+
+#: Left out of the serialized target when unset, so a job that names no version is stored as it was before.
+_GymVersionChoice = Annotated[
+    GymVersionName | None,
+    Field(
+        exclude_if=lambda value: value is None,
+        description="Name of a NeMo Gym version this deployment offers, matched exactly. Omit to use the "
+        "deployment's default Gym. An operator lists the versions in `evals.gym_versions`.",
+    ),
+]
 
 
 class GymRunnerTarget(_EvalTarget):
@@ -735,6 +771,7 @@ class GymRunnerTarget(_EvalTarget):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     kind: Literal["gym"] = "gym"
+    gym_version: _GymVersionChoice = None
     environment: FilesetRef | None = Field(
         default=None,
         description="Environment FileSet containing a native-v1 or wheels-v1 Gym package. "
@@ -836,25 +873,6 @@ class GymRunnerTarget(_EvalTarget):
             raise ValueError("environment FileSet references must not include a file fragment")
         return value
 
-    @model_validator(mode="before")
-    @classmethod
-    def _lift_legacy_agent_fields(cls, data: Any) -> Any:
-        """Accept the pre-``source`` flat fields for one release. Deprecated since 0.8; remove in 0.9."""
-        if not isinstance(data, dict) or "source" in data or not any(k in data for k in _LEGACY_GYM_AGENT_FIELDS):
-            return data
-        lifted = {key: value for key, value in data.items() if key not in _LEGACY_GYM_AGENT_FIELDS}
-        lifted["source"] = {
-            new_key: data[old_key]
-            for old_key, new_key in _LEGACY_GYM_AGENT_FIELDS.items()
-            if data.get(old_key) is not None
-        }
-        logger.warning(
-            "GymRunnerTarget: top-level `agent` / `agent_config` / `agent_ref_name` are deprecated; select the "
-            "agent under `source` as `component` / `config` / `instance`. This shape stops being accepted in the "
-            "release after 0.8."
-        )
-        return lifted
-
     @model_validator(mode="after")
     def _registered_agent_requires_resources_server(self) -> Self:
         if isinstance(self.source, RegisteredAgentSource) and self.resources_server is None:
@@ -920,13 +938,14 @@ class GymRunnerTarget(_EvalTarget):
 class GymPlacement(BaseModel):
     """Where and how the platform runs a :class:`GymAgentTaskRunner`, supplied at submission.
 
-    Deliberately *not* on ``GymRuntimeConfig``: the local ``gym`` CLI has no equivalent of either,
+    Deliberately *not* on ``GymRuntimeConfig``: the local ``gym`` CLI has no equivalent of any of these,
     so a runner carrying them would hold fields that do nothing wherever it actually runs. A setting
     that means the same thing in both worlds — ``env_secrets`` — stays on the runner.
     """
 
     model_config = ConfigDict(extra="forbid")
 
+    gym_version: _GymVersionChoice = None
     environment: FilesetRef | None = Field(
         default=None,
         description="Environment FileSet containing a native-v1 or wheels-v1 Gym package. "
@@ -1294,6 +1313,9 @@ class AgentEvalInputSpec(_AgentEvalSpecCommon):
     prepared on the worker.
     """
 
+    # Give a single migration hint before the target union reports errors from every alternative.
+    _check_source = field_validator("target", mode="before")(reject_flat_runner_fields)
+
     tasks: (
         TasksetRef
         | FilesetTaskSource
@@ -1304,6 +1326,19 @@ class AgentEvalInputSpec(_AgentEvalSpecCommon):
         "a stored taskset reference, or a FileSet task source (`{fileset, snapshot}`) whose dataset file is "
         "converted to tasks at submission.",
     )
+
+    @model_validator(mode="after")
+    def _validate_harbor_agent_kwargs(self) -> Self:
+        # Validate new submissions here so jobs stored before this check remain readable.
+        if isinstance(self.target, HarborRunnerTarget):
+            validate_harbor_agent_kwargs(
+                self.target.agent_kwargs,
+                agent_name=self.target.agent_name,
+                agent_import_path=self.target.agent_import_path,
+                has_mcp_servers=bool(self.target.mcp_servers),
+                registered_agent=isinstance(self.target.source, RegisteredAgentSource),
+            )
+        return self
 
     @model_validator(mode="after")
     def _fileset_source_needs_a_matching_target(self) -> Self:
@@ -1417,6 +1452,37 @@ class FrozenTasksRef(BaseModel):
     digest: str = Field(pattern=r"^[0-9a-f]{64}$", description="SHA-256 of the file's exact bytes, in hex.")
 
 
+def restore_stored_runner_target(target: Any) -> Any:
+    """Read a pre-0.8 job or step without changing the stored target or accepting a mixed shape."""
+    if not isinstance(target, dict) or "source" in target:
+        return target
+    kind = target.get("kind")
+    restored = target.copy()
+    if kind == "fabric" and "config" in target:
+        source = {"config": restored.pop("config"), "model": restored.pop("model", None)}
+    elif kind == "harbor" and not _FLAT_RUNNER_FIELDS["harbor"].isdisjoint(target):
+        name = restored.pop("agent_name", None)
+        path = restored.pop("agent_import_path", None)
+        model = restored.pop("agent_model_name", None)
+        # An import path took precedence over the built-in name, even when both were stored.
+        if path is not None:
+            source = {"import_path": path, "model_name": model}
+        else:
+            source = {"name": name if name is not None else "oracle"}
+            if model is not None:
+                source["model"] = {"name": model}
+    elif kind == "gym" and "agent" in target:
+        source = {
+            "component": restored.pop("agent"),
+            "config": restored.pop("agent_config", None),
+            "instance": restored.pop("agent_ref_name", None),
+        }
+    else:
+        return target
+    restored["source"] = source
+    return restored
+
+
 class AgentEvalOutputSpec(_AgentEvalSpecCommon):
     """An agent evaluation as its job stores and returns it.
 
@@ -1450,6 +1516,8 @@ class AgentEvalOutputSpec(_AgentEvalSpecCommon):
         description="The file that holds the job's tasks and trials, set when the job keeps them outside its "
         "record. Helix deletes it once the job succeeds; the result bundle keeps a copy, `frozen_tasks.json`.",
     )
+
+    _restore_target = field_validator("target", mode="before")(restore_stored_runner_target)
 
     @model_validator(mode="after")
     def _require_exactly_one_trial_source(self) -> Self:

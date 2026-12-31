@@ -7,7 +7,8 @@ Whether a Gym evaluation is sandboxed is a property of the deployment, not of th
 target runs colocated on a trusted dev box and sandboxed on a shared cluster, so nothing here is
 authorable by a submitter: the rollout URL and token do not exist until a session is provisioned,
 and the PVC claims, images and egress policy are cluster facts. Customizer settled this the same
-way for GRPO, which keeps one submit contract across both.
+way for GRPO, which keeps one submit contract across both. A job can name a Gym version, but the
+deployment decides which image that name runs.
 
 What the job *does* supply is the environment selection, and that maps onto Gym's own configuration
 mechanism without needing to understand its schema. Gym resolves ``config_paths`` itself, after
@@ -20,15 +21,25 @@ from __future__ import annotations
 import asyncio
 import functools
 import importlib.util
+import json
+import logging
 import math
 import os
 import posixpath
 import re
 from collections.abc import Awaitable, Callable, Mapping
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any, Literal
 
-from nemo_evals.config import DEFAULT_SANDBOX_JOB_MOUNT_ROOT, EvaluatorConfig, SandboxDockerProfile
+from nemo_evals.config import (
+    DEFAULT_SANDBOX_JOB_MOUNT_ROOT,
+    ROLLOUT_REPORT_MARGIN_S,
+    EvaluatorConfig,
+    GymSandboxLimits,
+    SandboxDockerProfile,
+)
+from nemo_evals.gym_versions import gym_version_image, require_approved_gym
 from nemo_evals.jobs.agent_spec import GymRunnerTarget, RegisteredAgentSource
 from nemo_evals.jobs.environment_stage import ENVIRONMENT_STORAGE_DIR, WORKSPACE_STORAGE_DIR
 from nemo_evals.jobs.gym_environment_package import (
@@ -54,6 +65,8 @@ from nhx_sandbox.harbor_opensandbox_services import SandboxAgentBundle
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sandboxed_gym.host import models as gym_host_models
 from sandboxed_gym.runtime.gym_host_runtime import UV_OFFLINE_ENV_KEY
+
+logger = logging.getLogger(__name__)
 
 #: The host's ``ROUTE_FAILURES_TO_SIDECAR_ENV_KEY``, spelled out rather than imported: the nemo-helix wheel
 #: depends on the published nemo-sandboxed-gym 0.2.0, which predates it. A test keeps the two equal.
@@ -192,17 +205,23 @@ def require_sandbox_available(config: EvaluatorConfig, target: GymRunnerTarget |
             "`sandbox_host_provider: sandbox-backend` needs a nemo-sandboxed-gym release that includes that "
             "provider, and the installed one doesn't; upgrade nemo-sandboxed-gym"
         )
+    _require_model_route(config, _job_egress_allow(config, target))
+
+
+def _require_model_route(config: EvaluatorConfig, egress_allow: tuple[str, ...]) -> None:
+    """Raise if a host limited to ``egress_allow`` and the policy URLs could not reach any model."""
     if _uses_platform_egress(config):
         # The sandbox service's own network rules decide what the host reaches, and the allowlist isn't applied,
         # so requiring one would only demand a setting with no effect.
         return
-    if not config.sandbox_policy_base_urls and not _job_egress_allow(config, target):
+    if not config.sandbox_policy_base_urls and not egress_allow:
         # A sandboxed host denies all egress except the broker. With no model endpoint allowed it
         # comes up healthy and fails at the first rollout, far from the setting that caused it --
         # so refuse here, where the message can name it.
         raise SandboxUnavailableError(
             "sandboxed Gym execution needs at least one of `sandbox_policy_base_urls` or "
-            "`sandbox_egress_allow`; a sandboxed host denies all egress except the episode broker, "
+            "`sandbox_egress_allow`, and a profile's `sandboxed_gym_limits` egress_allow must not remove the "
+            "last one; a sandboxed host denies all egress except the episode broker, "
             "so an environment would have no route to a model."
         )
 
@@ -270,16 +289,22 @@ class SandboxPlan(BaseModel):
     approved_images: tuple[str, ...] = ()
     # Left out of the serialized plan while at their defaults (see `serialized`), so a worker from before they
     # existed still accepts a plan that does not use them.
+    limits: GymSandboxLimits | None = None
     container_storage_bytes: int | None = Field(default=None, gt=0)
     container_storage_discard: bool = False
     job_mount_root: str = Field(default=DEFAULT_SANDBOX_JOB_MOUNT_ROOT, pattern=r"^/")
     rollout_protocol: Literal["sync", "async"] = "sync"
+
+    @property
+    def record_rollouts(self) -> bool:
+        return self.limits is not None and self.limits.min_dispatch_budget_s is not None
 
     def serialized(self) -> str:
         """The plan as JSON for the job step, without the newer settings that are at their defaults."""
         at_default = {
             name
             for name, is_default in (
+                ("limits", self.limits is None),
                 ("container_storage_bytes", self.container_storage_bytes is None),
                 ("container_storage_discard", not self.container_storage_discard),
                 ("job_mount_root", self.job_mount_root == DEFAULT_SANDBOX_JOB_MOUNT_ROOT),
@@ -335,11 +360,53 @@ def resolve_sandbox_plan(
         container_storage_bytes = (
             quantity_bytes(docker.container_storage_size) if docker.container_storage_size is not None else None
         )
+    if target.gym_version is not None:
+        runtime_image = gym_version_image(
+            config.gym_versions, target.gym_version, "host_image" if docker is None else "docker_host_image"
+        )
+    limits = config.sandboxed_gym_limits.get(profile or "default")
+    if limits is not None:
+        # The host's lifetime starts when it is created, so Gym's startup uses part of it.
+        if (
+            target.collection_timeout_s is not None
+            and target.startup_timeout_s + target.collection_timeout_s > limits.host_ttl_s
+        ):
+            raise SandboxUnavailableError(
+                f"startup_timeout_s={target.startup_timeout_s:g} plus "
+                f"collection_timeout_s={target.collection_timeout_s:g} exceeds the profile's "
+                f"host_ttl_s={limits.host_ttl_s}, so the Gym host could expire during collection"
+            )
+        if limits.min_dispatch_budget_s is not None:
+            if target.collection_timeout_s is None or target.collection_timeout_s <= limits.min_dispatch_budget_s:
+                raise SandboxUnavailableError(
+                    f"Dispatch requires more than {limits.min_dispatch_budget_s}s remaining, "
+                    f"collection_timeout_s={target.collection_timeout_s}"
+                )
+            if target.reward_key != "reward" or target.scoring != "gym":
+                raise SandboxUnavailableError("Recorded rollouts require scalar Gym scoring with reward_key=reward")
+            if rollout_parallelism(target.concurrency)[0] != 1 or target.num_repeats != 1:
+                raise SandboxUnavailableError(
+                    "Bounded rollout admission requires single-row requests and num_repeats=1"
+                )
+        if limits.egress_allow is not None:
+            if not set(limits.egress_allow).issubset(egress_allow):
+                raise SandboxUnavailableError("Profile egress_allow cannot widen deployment egress")
+            egress_allow = limits.egress_allow
+            _require_model_route(config, egress_allow)
+        if (
+            config.sandbox_episode_backend == OPENSANDBOX_PROVIDER
+            and config.sandbox_host_provider != OPENSANDBOX_PROVIDER
+        ):
+            raise SandboxUnavailableError("This profile requires an OpenSandbox host for OpenSandbox episodes")
+        if config.sandbox_host_provider == OPENSANDBOX_PROVIDER and not sandbox_server_protocol:
+            raise SandboxUnavailableError("A bounded OpenSandbox profile requires sandbox_server_protocol")
     # In-cluster OpenSandbox speaks http. If we leave this unset, the host probes the
     # sandbox over https and the readiness wait times out.
     if config.sandbox_host_provider == OPENSANDBOX_PROVIDER and sandbox_server_protocol:
         connection = dict(host_provider_options.get("connection") or {})
         connection["protocol"] = sandbox_server_protocol
+        if limits is not None:
+            connection["use_server_proxy"] = True
         host_provider_options["connection"] = connection
     if host_provider_options.get("agent_bundle") is not None:
         # Only the OpenSandbox server runs the agent-bundle init container.
@@ -356,6 +423,7 @@ def resolve_sandbox_plan(
             setting = "`sandbox_docker_profile.resources`" if docker else "`sandbox_resources`"
             raise SandboxUnavailableError(f"{setting}: {exc}") from None
     return SandboxPlan(
+        limits=limits,
         host_provider=config.sandbox_host_provider,
         runtime_image=runtime_image,
         job_storage_pvc_claim=config.sandbox_job_storage_pvc_claim,
@@ -544,6 +612,7 @@ def serve_config(
     sandbox_id: str,
     workspace: str = "default",
     persistent_storage_path: Path | None = None,
+    gym_revision: str | None = None,
 ) -> dict[str, Any]:
     """Assemble the ``SandboxedGymServeConfig`` payload for one evaluation.
 
@@ -554,6 +623,9 @@ def serve_config(
     ``job_id`` is the job's name, which names its storage. ``sandbox_id`` is what its sandboxes are
     labelled, owned and swept by, so it must be unique across workspaces: the job's entity UUID on the
     platform. A name would let a job in one workspace sweep another workspace's job of the same name.
+
+    ``gym_revision`` is the commit the operator approved for the job's Gym version. An OpenSandbox host must
+    report it, or this release's own commit when the job names no version.
     """
     environment_pvc_claim = plan.job_storage_pvc_claim
     if plan.host_provider in _PROVIDERS_WITHOUT_PVC and not environment_pvc_claim:
@@ -571,7 +643,7 @@ def serve_config(
                 "OpenSandbox requires Gym revision checks. Upgrade the Gym task image or install "
                 "a nemo-sandboxed-gym release that supports required_gym_revision."
             )
-        host_provider_options["required_gym_revision"] = revision
+        host_provider_options["required_gym_revision"] = gym_revision or revision
     fileset_environment = has_staged_environment(target)
 
     if fileset_environment:
@@ -610,6 +682,10 @@ def serve_config(
 
     offline = fileset_environment and environment_offline(plan, staged_environment_format(persistent_storage_path))
     env = host_env(target, workspace=workspace)
+    if "NHX_GYM_RECORD_ROLLOUTS" in env:
+        raise SandboxUnavailableError("Evals owns NHX_GYM_RECORD_ROLLOUTS")
+    if plan.record_rollouts:
+        env["NHX_GYM_RECORD_ROLLOUTS"] = "1"
     if offline and UV_OFFLINE_ENV_KEY in env:
         # The host keeps a pre-set UV_OFFLINE, so a job-authored value would override the deployment's decision.
         raise SandboxUnavailableError(
@@ -627,6 +703,34 @@ def serve_config(
     env[ROUTE_FAILURES_TO_SIDECAR_ENV_KEY] = "1"
 
     environment_mount_path = job_mount_path(plan, ENVIRONMENT_MOUNT_NAME)
+    host_limits: dict[str, Any] = {}
+    broker_limits: dict[str, Any] = {}
+    if limits := plan.limits:
+        host_limits.update(ttl_s=limits.host_ttl_s, max_request_bytes=limits.max_request_bytes)
+        if limits.min_dispatch_budget_s is not None:
+            if target.collection_timeout_s is None:
+                raise SandboxUnavailableError("Bounded admission requires collection_timeout_s")
+            # Even a rollout sent as the window closes reaches its own deadline before collection ends, so one
+            # that hangs fails alone instead of taking the finished rollouts with it.
+            chunk_deadline_s = float(limits.min_dispatch_budget_s - ROLLOUT_REPORT_MARGIN_S)
+            host_limits.update(
+                rollout_max_attempts=1,
+                rollout_admission_window_s=target.collection_timeout_s - limits.min_dispatch_budget_s,
+            )
+        broker_limits.update(
+            max_ttl_s=limits.episode_ttl_s,
+            default_ttl_s=min(300, limits.episode_ttl_s),
+            max_exec_timeout_s=limits.max_exec_timeout_s,
+            default_exec_timeout_s=min(180, limits.max_exec_timeout_s),
+            max_request_bytes=limits.max_request_bytes,
+            reject_excess_timeouts=True,
+            derive_resource_limits=True,
+        )
+        if plan.episode_backend == OPENSANDBOX_PROVIDER:
+            # Never copy host-specific credentials or headers into the episode backend.
+            broker_limits["backend_options"] = {
+                "connection": {"protocol": host_provider_options["connection"]["protocol"], "use_server_proxy": True}
+            }
     return {
         "job_id": sandbox_id,
         "host_provider": plan.host_provider,
@@ -635,6 +739,7 @@ def serve_config(
         # GRPO leaves this off: its documented wheels-v1 contract vendors Gym's own closure.
         "reuse_image_gym_install": True,
         "sandbox": {
+            **host_limits,
             "image": plan.runtime_image,
             "env_mount_path": environment_mount_path,
             "dataset_mount_path": job_mount_path(plan, "dataset"),
@@ -658,6 +763,7 @@ def serve_config(
         },
         "episode_broker": {
             "job_id": sandbox_id,
+            **broker_limits,
             "backend": plan.episode_backend,
             "allow_insecure_memory_backend": plan.allow_insecure_memory_backend,
             "approved_images": plan.approved_images,
@@ -668,6 +774,27 @@ def serve_config(
         "gym_global_config": gym_global_config(target),
         "host_env": env,
     }
+
+
+def _reported_gym_revision(host: gym_host_models.GymHostHandle) -> str | None:
+    """The Gym commit the host reports on ``/health``, or ``None`` when its image records none."""
+    with gym_host_models.open_host(host, host.health_url, timeout=30) as response:
+        health = json.load(response)
+    revision = health.get("gym_revision") if isinstance(health, dict) else None
+    return revision if isinstance(revision, str) else None
+
+
+def _require_rollout_recording(host: gym_host_models.GymHostHandle) -> None:
+    """A matching Gym revision alone does not guarantee active collector recording."""
+    message = "Bounded rollouts require active rollout recording. Upgrade the Gym host image and enable recording."
+    try:
+        with gym_host_models.open_host(host, host.health_url, timeout=30) as response:
+            health = json.load(response)
+    except (OSError, ValueError) as exc:
+        raise SandboxUnavailableError(f"Could not verify Gym host health. {message}") from exc
+    features = health.get("features") if isinstance(health, dict) else None
+    if not isinstance(features, list) or "rollout_recording_v1" not in features or health.get("status") != "ready":
+        raise SandboxUnavailableError(message)
 
 
 class SessionBackedGymRunner:
@@ -692,6 +819,7 @@ class SessionBackedGymRunner:
         job_uid: str | None = None,
         workspace: str = "default",
         persistent_storage_path: Path | None = None,
+        gym_revision: str | None = None,
         progress: RolloutProgress | None = None,
     ) -> None:
         """Keep the resolved plan and the job's storage identity for ``run_tasks``.
@@ -701,6 +829,9 @@ class SessionBackedGymRunner:
 
         A platform job's sandboxes are labelled with ``job_uid``, its entity UUID, not ``job_id``, its
         name: names are unique only within a workspace, and the job's sandbox sweeps match the label.
+
+        ``gym_revision`` is the commit the operator approved for the target's ``gym_version``, which the host
+        must run. ``None`` when the target names no version.
 
         ``progress`` receives each chunk of rollouts as the host returns it.
         """
@@ -719,6 +850,7 @@ class SessionBackedGymRunner:
         self._should_sweep_before_start = self._sandbox_id != self.LOCAL_JOB_ID
         self._workspace = workspace
         self._persistent_storage_path = persistent_storage_path
+        self._approved_gym_revision = gym_revision
         self._progress = progress
         self._delegate: Any | None = None
         self._rollout_settings: dict[str, Any] = {}
@@ -773,6 +905,10 @@ class SessionBackedGymRunner:
         from sandboxed_gym.job_reaper import reap_job_sandboxes
 
         reject_reward_views(tasks, self._target.scoring)
+        if self._plan.record_rollouts:
+            from nemo_evals.jobs.gym_scoring import require_scalar_metrics, scoring_row, scoring_rows
+
+            require_scalar_metrics(tasks)
 
         payload = serve_config(
             self._target,
@@ -781,6 +917,7 @@ class SessionBackedGymRunner:
             sandbox_id=self._sandbox_id,
             workspace=self._workspace,
             persistent_storage_path=self._persistent_storage_path,
+            gym_revision=self._approved_gym_revision,
         )
         serve = SandboxedGymServeConfig.model_validate(payload)
         self._rollout_settings = {
@@ -817,7 +954,21 @@ class SessionBackedGymRunner:
         # `start` provisions a host and blocks on its readiness probe, so it runs off the event loop.
         session = await asyncio.to_thread(orchestrator.start, serve)
         try:
+            await self._check_gym(session)
             descriptor = session.descriptor()
+            if self._plan.record_rollouts:
+                await asyncio.to_thread(_require_rollout_recording, session.host)
+
+            async def collect(examples, **kwargs):
+                if not self._plan.record_rollouts:
+                    return await session.arun_rollouts(examples, **kwargs)
+                if on_results := kwargs.get("on_results"):
+                    # Progress counts each row as final scoring will.
+                    kwargs["on_results"] = lambda rows: on_results([scoring_row(row) for row in rows])
+                rows = await session.arun_rollouts(examples, **kwargs)
+                projected = scoring_rows(rows, len(examples))
+                return projected
+
             self._delegate = SandboxedGymAgentTaskRunner(
                 config=SandboxedGymRuntimeConfig(
                     rollout_url=descriptor.rollout_url,
@@ -830,15 +981,32 @@ class SessionBackedGymRunner:
                 ),
                 collect=functools.partial(
                     collect_reporting,
-                    functools.partial(
-                        collect_within, session.arun_rollouts, timeout_s=self._target.collection_timeout_s
-                    ),
+                    functools.partial(collect_within, collect, timeout_s=self._target.collection_timeout_s),
                     progress=self._progress,
                 ),
             )
             return await self._delegate.run_tasks(tasks, config)
         finally:
             await asyncio.to_thread(session.shutdown)
+
+    async def _check_gym(self, session: Any) -> None:
+        """Record which Gym the host runs, and stop a job that chose a version if it is another build.
+
+        Checked here for every host provider: only OpenSandbox's compares the commit itself.
+        """
+        try:
+            revision = await asyncio.to_thread(_reported_gym_revision, session.host)
+        except (OSError, ValueError, HTTPException) as exc:
+            if self._approved_gym_revision is not None:
+                raise SandboxUnavailableError(
+                    f"Could not check that the sandbox runs `gym_version` {self._target.gym_version!r}: {exc}"
+                ) from exc
+            # A job on the default Gym doesn't depend on the answer. Its results just won't show the commit.
+            logger.warning("Could not read which Gym commit the sandbox runs: %s", exc)
+            return
+        require_approved_gym(self._target.gym_version, approved=self._approved_gym_revision, running=revision)
+        if revision is not None:
+            self._rollout_settings["gym_revision"] = revision
 
 
 async def collect_reporting(

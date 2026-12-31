@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Awaitable, Callable
 
@@ -13,6 +13,7 @@ from fastapi import HTTPException
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import NemoHTTPError, NemoTransportError
 from nemo_helix_plugin.inference_middleware import BackendFormat
+from nemo_helix_plugin.models.backends import GenericHTTPBackendConfig, is_aws_backend_type
 from nemo_helix_plugin.models.client import AsyncModelsClient
 from nemo_helix_plugin.models.types import ModelEntity, ModelMetadata, ModelProvider, ServedModelMapping
 from nhx.common.entities.utils import parse_adapters_suffix, parse_model_entity_ref
@@ -32,6 +33,9 @@ logger = logging.getLogger(__name__)
 
 SECRET_REFRESH_FAILURE_BACKOFF_SEC = 60
 """Minimum time between secret fetch attempts for a provider whose last attempt failed."""
+
+MAX_REFRESH_RETRY_DELAY_SEC = 30
+"""Longest pause between cache refresh attempts while refreshes keep failing."""
 
 
 class ModelProviderRefreshError(Exception):
@@ -56,6 +60,18 @@ class ModelProviderInfo:
 
     secret_refresh_failed_name: str | None = None
     """Secret name the last failed fetch was for; a different name is not held back by the backoff"""
+
+    @property
+    def middleware_provider(self) -> ModelProvider:
+        """Detached legacy-shaped view for the middleware provider contract."""
+        provider = self.model_provider
+        if is_aws_backend_type(provider.backend_type):
+            # AWS has no static direct-host/auth representation. Preserve backend identity.
+            return provider.model_copy(deep=True)
+        return provider.model_copy(
+            deep=True,
+            update={"backend_config": None, **provider.http_config.model_dump()},
+        )
 
 
 @dataclass
@@ -88,7 +104,7 @@ class ModelEntityInfo:
     def providers(self) -> list:
         """All provider objects serving this entity (satisfies the ``ModelEntity``
         Protocol's ``providers`` field from ``nemo_helix_plugin.inference_middleware``)."""
-        return [info.model_provider for _, info in self.model_providers]
+        return [info.middleware_provider for _, info in self.model_providers]
 
 
 @dataclass
@@ -363,17 +379,21 @@ async def refresh_model_cache(
 
     # Update or add providers from the fetched list
     for model_provider in model_providers:
-        model_info = model_cache.get_from_provider(model_provider.workspace, model_provider.name)
-        if model_info is None:
+        previous = model_cache.get_from_provider(model_provider.workspace, model_provider.name)
+        if previous is None or previous.model_provider.connection_config != model_provider.connection_config:
             model_info = ModelProviderInfo(model_provider=model_provider)
         else:
-            # Update existing provider with fresh data from API (e.g., served_models may have changed)
-            model_info.model_provider = model_provider
-        await refresh_model_provider_info(
-            model_cache=model_cache,
-            model_info=model_info,
-            client=client,
-        )
+            model_info = replace(previous, model_provider=model_provider)
+        # Fetch off-cache so a new endpoint cannot become visible with the previous credential.
+        await refresh_model_provider_info(model_cache=model_cache, model_info=model_info, client=client)
+        if previous is not None:
+            # Existing model-entity routes reference this object; publish the matching pair without an await.
+            previous.model_provider = model_info.model_provider
+            previous.secret_value = model_info.secret_value
+            previous.secret_value_updated_at = model_info.secret_value_updated_at
+            previous.secret_refresh_failed_at = model_info.secret_refresh_failed_at
+            previous.secret_refresh_failed_name = model_info.secret_refresh_failed_name
+            model_cache.update_model_info(previous)
 
     # Rebuild the entity map only when the provider layer changed since the last cycle. ModelCache
     # owns the signature compute+compare (see rebuild_model_entity_map_if_changed); refresh no longer
@@ -405,7 +425,13 @@ async def refresh_model_provider_info(
     now = datetime.now()
     model_provider = model_info.model_provider
 
-    api_key_secret_name = model_provider.api_key_secret_name
+    connection = model_provider.connection_config
+    api_key_secret_name = connection.api_key_secret_name if isinstance(connection, GenericHTTPBackendConfig) else None
+    if not api_key_secret_name:
+        model_info.secret_value = None
+        model_info.secret_value_updated_at = datetime.min
+        model_info.secret_refresh_failed_at = None
+        model_info.secret_refresh_failed_name = None
     secret_value_diff = now - model_info.secret_value_updated_at
     if (
         api_key_secret_name
@@ -473,28 +499,28 @@ async def refresh_model_cache_task(
     model_provider_getter: Callable[[], Awaitable[list[ModelProvider]]],
     client: AsyncNemoClient,
     sleep_duration_s: int,
-    max_consecutive_failures: int = 10,
     model_entity_getter: Callable[[], Awaitable[list[ModelEntity]]] | None = None,
     virtual_model_cache: VirtualModelCache | None = None,
     middleware_registry: MiddlewareRegistry | None = None,
 ) -> None:
     """Background task to periodically refresh the model provider cache.
 
+    Runs until cancelled. Nothing restarts this task, so a failed refresh never ends it: the
+    pause doubles after each consecutive failure, up to MAX_REFRESH_RETRY_DELAY_SEC (or
+    sleep_duration_s, if longer), and returns to sleep_duration_s after a success.
+
     Args:
         model_cache: The cache to refresh
         model_provider_getter: Function to fetch model providers
         client: Platform client used to read secrets and list VirtualModels
         sleep_duration_s: Interval between refresh attempts in seconds
-        max_consecutive_failures: Maximum number of consecutive failures before raising an exception
-
-    Raises:
-        ModelProviderRefreshError: If max_consecutive_failures is exceeded
     """
     logger.info(f"Starting model provider cache refresh task (interval: {sleep_duration_s}s)")
     consecutive_failures = 0
+    delay = sleep_duration_s
 
     while True:
-        await _async_pause(sleep_duration_s)
+        await _async_pause(delay)
         logger.debug("Starting model provider cache refresh cycle")
         try:
             await refresh_model_cache(
@@ -505,20 +531,16 @@ async def refresh_model_cache_task(
                 virtual_model_cache=virtual_model_cache,
                 middleware_registry=middleware_registry,
             )
-            logger.debug("Model provider cache refresh completed successfully")
-            # Reset failure counter on success
-            consecutive_failures = 0
-        except Exception as e:
+        except Exception:
             consecutive_failures += 1
+            delay = max(sleep_duration_s, min(delay * 2, MAX_REFRESH_RETRY_DELAY_SEC))
             logger.exception(
                 f"Error trying to refresh model provider cache "
-                f"(consecutive failures: {consecutive_failures}/{max_consecutive_failures})"
+                f"(consecutive failures: {consecutive_failures}); serving cached entries, retrying in {delay}s"
             )
-
-            if consecutive_failures >= max_consecutive_failures:
-                error_msg = (
-                    f"Model provider cache refresh failed {consecutive_failures} consecutive times. "
-                    f"Models API appears to be persistently unavailable."
-                )
-                logger.error(error_msg)
-                raise ModelProviderRefreshError(error_msg) from e
+        else:
+            logger.debug("Model provider cache refresh completed successfully")
+            if consecutive_failures:
+                logger.info(f"Model provider cache refresh recovered after {consecutive_failures} failed attempts")
+            consecutive_failures = 0
+            delay = sleep_duration_s

@@ -99,7 +99,10 @@ describe('AgentToolsPanel', () => {
     expect(screen.getByText('Not on PATH')).toBeInTheDocument();
     expect(screen.getByText(/was not found on the runtime PATH/)).toBeInTheDocument();
     expect(screen.getByText('Failed to start')).toBeInTheDocument();
-    expect(screen.getByText('ModuleNotFoundError: No module named foo')).toBeInTheDocument();
+    const stderr = screen.getByRole('log', { name: 'broken stderr' });
+    expect(within(stderr).getByText('ModuleNotFoundError: No module named foo')).toHaveClass(
+      'nv-terminal-line--kind-output'
+    );
     expect(screen.getByText('broken-server')).toBeInTheDocument();
     expect(screen.queryByText('calculator-server')).not.toBeInTheDocument();
     expect(screen.getByText('Running')).toBeInTheDocument();

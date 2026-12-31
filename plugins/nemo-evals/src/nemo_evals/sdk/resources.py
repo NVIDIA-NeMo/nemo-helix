@@ -210,9 +210,9 @@ class Evaluator:
         Use ``metric`` and ``dataset`` for row evaluations. Call ``wait_until_done()`` on the
         returned handle before reading results or downloading artifacts.
 
-        ``placement`` says where the platform runs the runner — a staged environment FileSet, the
-        agent instance a sandboxed host routes to — as opposed to what the evaluation is, which is
-        the runner's own config. It is typed per runner kind, so the overloads admit a
+        ``placement`` says where the platform runs the runner — the Gym version, a staged environment
+        FileSet, the agent instance a sandboxed host routes to — as opposed to what the evaluation is,
+        which is the runner's own config. It is typed per runner kind, so the overloads admit a
         ``GymPlacement`` only alongside a ``GymAgentTaskRunner``.
         """
         if spec is not None:

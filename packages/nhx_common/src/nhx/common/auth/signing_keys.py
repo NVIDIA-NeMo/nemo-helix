@@ -10,8 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeVar
 
-import aiofiles
 import aiofiles.os
+from aiofiles import open as async_open
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -73,7 +73,7 @@ class RSASigningKeyCache:
         try:
             cache_key = _file_cache_key(kid, path)
         except OSError as exc:
-            raise RuntimeError(missing_private_key_message) from exc
+            raise _key_file_error(exc, missing_private_key_message) from exc
 
         signing_key = self._sync_values.get(cache_key)
         if signing_key is None:
@@ -103,7 +103,7 @@ class RSASigningKeyCache:
         try:
             cache_key = await _file_cache_key_async(kid, path)
         except OSError as exc:
-            raise RuntimeError(missing_private_key_message) from exc
+            raise _key_file_error(exc, missing_private_key_message) from exc
         return await self._cache.get_or_load(
             cache_key,
             lambda: _load_rsa_signing_key_async(
@@ -160,6 +160,14 @@ def _reject_running_loop_for_sync_api() -> None:
     raise RuntimeError("Use RSASigningKeyCache async methods from async contexts")
 
 
+def _key_file_error(exc: OSError, missing_private_key_message: str) -> RuntimeError:
+    if isinstance(exc, PermissionError):
+        return RuntimeError(
+            "Permission denied reading the configured token signing private key file; check mount permissions"
+        )
+    return RuntimeError(missing_private_key_message)
+
+
 async def _load_rsa_signing_key_async(
     *,
     kid: str,
@@ -168,10 +176,10 @@ async def _load_rsa_signing_key_async(
     invalid_private_key_message: str,
 ) -> RSASigningKey:
     try:
-        async with aiofiles.open(path, "rb") as key_file:
+        async with async_open(path, "rb") as key_file:
             private_key_pem = await key_file.read()
     except OSError as exc:
-        raise RuntimeError(missing_private_key_message) from exc
+        raise _key_file_error(exc, missing_private_key_message) from exc
 
     return _rsa_signing_key_from_pem(
         kid=kid,
@@ -190,7 +198,7 @@ def _load_rsa_signing_key(
     try:
         private_key_pem = _read_private_key_bytes(path)
     except OSError as exc:
-        raise RuntimeError(missing_private_key_message) from exc
+        raise _key_file_error(exc, missing_private_key_message) from exc
 
     return _rsa_signing_key_from_pem(
         kid=kid,

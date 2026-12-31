@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from nhx_evals_sdk.agent_eval.runtimes.gym import GymAgentTaskRunner, GymRuntimeConfig, discover_gym_tasks
 from nhx_evals_sdk.agent_eval.runtimes.gym.progress import RolloutFileFollower
+from nhx_evals_sdk.agent_eval.runtimes.gym.records import GYM_0_7_KEY
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig
 
 EXAMPLE = Path(__file__).parent / "fixtures" / "gym_mcqa_example.jsonl"
@@ -62,6 +63,16 @@ async def test_the_follower_reports_each_complete_record_once(tmp_path: Path) ->
     await follower.report_new()
 
     assert [[record["n"] for record in batch] for batch in progress.batches] == [[1, 2], [3, 4]]
+
+
+async def test_the_follower_marks_records_written_by_gym_0_7(tmp_path: Path) -> None:
+    rollouts = tmp_path / "out.jsonl"
+    rollouts.write_text('{"n": 1}\n', encoding="utf-8")
+    progress = RecordingProgress()
+
+    await RolloutFileFollower([rollouts], progress, gym_0_7=True).report_new()
+
+    assert progress.batches == [[{"n": 1, GYM_0_7_KEY: True}]]
 
 
 async def test_the_follower_skips_lines_that_are_not_records_and_files_not_yet_written(tmp_path: Path) -> None:

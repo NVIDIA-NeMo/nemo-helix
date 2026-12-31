@@ -19,10 +19,12 @@ from nemo_evals.jobs.gym_registered_agent_package import (
     GymRegisteredAgentPackageSpec,
     download_wheels,
     host_gym_constraints,
+    host_gym_revision,
     wheel_download_command,
     write_registered_agent_package,
 )
 from pytest_mock import MockerFixture
+from sandboxed_gym.host.models import PINNED_GYM_REVISION
 
 _CONFIG = {
     "metadata": {"name": "calc"},
@@ -199,6 +201,11 @@ def test_the_bundled_host_lock_is_the_gym_host_images_lock() -> None:
     assert any(pin.startswith("openai==") for pin in pins)
     assert all("==" in pin for pin in pins) and pins == sorted(pins)
     assert not any(pin.startswith("nemo-sandboxed-gym==") or pin.startswith("nhx-gym-host==") for pin in pins)
+
+
+def test_the_bundled_lock_names_the_commit_of_the_default_gym() -> None:
+    """A job may pair a registered agent with a Gym version only when the version is this same build."""
+    assert host_gym_revision() == PINNED_GYM_REVISION
 
 
 def test_lock_entries_that_are_not_distributions_carry_no_pin() -> None:

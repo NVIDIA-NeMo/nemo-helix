@@ -3,8 +3,8 @@
 
 import { CodeEditor, type CodeEditorProps } from '@nemo/common/src/components/CodeEditor';
 import { ContentType } from '@nemo/common/src/components/CodeEditor/constants';
-import * as DataView from '@nemo/common/src/components/DataView/internal';
-import { StudioDataView } from '@nemo/common/src/components/DataView/StudioDataView';
+import * as DataView from '@nemo/common/src/components/DataView';
+import { StudioDataView } from '@nemo/common/src/components/StudioDataView';
 import { TableEmptyState } from '@nemo/common/src/components/TableEmptyState';
 import {
   type JsonlObjectSampleRow,

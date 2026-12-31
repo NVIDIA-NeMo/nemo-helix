@@ -11,17 +11,52 @@
  */
 
 import { ControlledTextInput } from '@nemo/common/src/components/form/ControlledTextInput';
-import { MappingFields } from '@nemo/common/src/components/form/MappingFields';
-import { Accordion, Stack, Text } from '@nvidia/foundations-react-core';
+import { KeyValueRowsEditor } from '@nemo/common/src/components/KeyValueRowsEditor';
+import { withMinimumOneRow } from '@nemo/common/src/components/KeyValueRowsEditor/createKeyValueRow';
+import { Accordion, Banner, Stack, Text } from '@nvidia/foundations-react-core';
 import type { WizardFormValues } from '@studio/routes/NewDeploymentRoute/schema';
 import type { FC } from 'react';
-import type { Control, FieldErrors } from 'react-hook-form';
+import { type Control, type FieldErrors, useController } from 'react-hook-form';
 
 export type AdvancedSettingsAccordionProps = {
   control: Control<WizardFormValues>;
   errors: FieldErrors<WizardFormValues>;
   advancedAccordion: string | undefined;
   onAdvancedAccordionChange: (value: string | undefined) => void;
+};
+
+const EnvironmentVariablesField: FC<Pick<AdvancedSettingsAccordionProps, 'control'>> = ({
+  control,
+}) => {
+  const {
+    field: { value, onChange, disabled },
+    formState: { errors },
+  } = useController({ control, name: 'additionalEnvs' });
+
+  const rowErrors = Array.isArray(errors.additionalEnvs) ? errors.additionalEnvs : [];
+  const firstError = rowErrors.find((rowError) => rowError?.key?.message)?.key?.message;
+
+  return (
+    <Stack gap="density-lg">
+      <KeyValueRowsEditor
+        rows={value}
+        onChange={(rows) => onChange(withMinimumOneRow(rows))}
+        disabled={disabled}
+        slotHeading={<Text kind="label/bold/md">Environment Variables</Text>}
+        keyColumn={{ header: 'Name', getInputLabel: (position) => `Name ${position}` }}
+        addLabel="Add Variable"
+      />
+      {firstError ? (
+        <Banner
+          kind="inline"
+          status="warning"
+          attributes={{ BannerIcon: { className: 'self-start' } }}
+        >
+          {firstError}
+        </Banner>
+      ) : null}
+    </Stack>
+  );
 };
 
 export const AdvancedSettingsAccordion: FC<AdvancedSettingsAccordionProps> = ({
@@ -59,12 +94,7 @@ export const AdvancedSettingsAccordion: FC<AdvancedSettingsAccordionProps> = ({
                 },
               }}
             />
-            <MappingFields
-              control={control}
-              name="additionalEnvs"
-              keyColumnLabel="Environment Variables"
-              valueColumnLabel="Value"
-            />
+            <EnvironmentVariablesField control={control} />
           </Stack>
         ),
       },

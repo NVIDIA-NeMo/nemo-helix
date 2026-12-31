@@ -4315,6 +4315,12 @@ components:
           - $ref: '#/components/schemas/AgentEvalResultSummary'
           description: Run rollup from the bundle summary; None for records stored
             before it existed.
+        gym_version:
+          title: Gym Version
+          description: NeMo Gym version the run chose, by the name the deployment
+            offers it under; None when it chose none or ran no Gym. Scores from different
+            Gym versions aren't always comparable.
+          type: string
       type: object
       required:
       - id
@@ -6358,6 +6364,14 @@ components:
           const: gym
           title: Kind
           default: gym
+        gym_version:
+          title: Gym Version
+          description: Name of a NeMo Gym version this deployment offers, matched
+            exactly. Omit to use the deployment's default Gym. An operator lists the
+            versions in `evals.gym_versions`.
+          type: string
+          maxLength: 128
+          pattern: ^[A-Za-z0-9][A-Za-z0-9._+-]*$
         environment:
           allOf:
           - $ref: '#/components/schemas/FilesetRef'
@@ -6637,6 +6651,17 @@ components:
           title: Model Name
           description: Optional model slug passed to the agent.
           type: string
+        mcp_servers:
+          items:
+            $ref: '#/components/schemas/HarborMcpServer'
+          type: array
+          title: Mcp Servers
+          description: 'MCP servers the agent gets in every trial of this run, on
+            top of the ones a task declares; a server named like a task''s replaces
+            it. Harbor gives these servers no environment variables or headers, so
+            they carry no secrets: an MCP server that needs one belongs to a registered
+            agent. A task that restricts network access must itself allow a server''s
+            host. The agent must support MCP servers.'
       additionalProperties: false
       type: object
       required:
@@ -6711,12 +6736,13 @@ components:
           title: Source
           description: "The agent Harbor runs in each task container: a built-in agent\
             \ by `name` (with an optional `model`, by name or as a gateway model ref,\
-            \ and optional `mcp_servers` and `skills` for this run), your own by `import_path`,\
-            \ or a registered platform `agent` (with an optional `environment`). A\
-            \ registered agent is resolved at submit into the SDK's installed Fabric\
-            \ agent with the agent's translated config in `agent_kwargs.fabric_config`,\
-            \ so it runs as registered \u2014 identity, skills, MCP servers, and telemetry\
-            \ included \u2014 and stays, qualified, as the run's provenance."
+            \ and optional `mcp_servers` and `skills` for this run), your own by `import_path`\
+            \ (with an optional `model_name` and `mcp_servers`), or a registered platform\
+            \ `agent` (with an optional `environment`). A registered agent is resolved\
+            \ at submit into the SDK's installed Fabric agent with the agent's translated\
+            \ config in `agent_kwargs.fabric_config`, so it runs as registered \u2014\
+            \ identity, skills, MCP servers, and telemetry included \u2014 and stays,\
+            \ qualified, as the run's provenance."
         agent_kwargs:
           additionalProperties:
             $ref: '#/components/schemas/JsonValue'
@@ -9791,6 +9817,16 @@ components:
           description: If True, request failures will be ignored and the result will
             be marked as NaN. If False (default), request failures will raise an exception.
           default: false
+        allow_reasoning_fallback:
+          type: boolean
+          title: Allow Reasoning Fallback
+          description: Agent evaluation only. If True (default), nonblank `reasoning_content`
+            becomes the trial output when the target returns no final answer. If False,
+            that trial is a generation failure and follows `ignore_request_failure`.
+            The built-in agent client drops `reasoning_content`, so for agent targets
+            this matters only with a custom inference function. Row evaluation never
+            scores reasoning as the answer.
+          default: true
         request_timeout:
           title: Request Timeout
           description: The timeout to be used for requests made to the model.
@@ -9836,6 +9872,16 @@ components:
           description: If True, request failures will be ignored and the result will
             be marked as NaN. If False (default), request failures will raise an exception.
           default: false
+        allow_reasoning_fallback:
+          type: boolean
+          title: Allow Reasoning Fallback
+          description: Agent evaluation only. If True (default), nonblank `reasoning_content`
+            becomes the trial output when the target returns no final answer. If False,
+            that trial is a generation failure and follows `ignore_request_failure`.
+            The built-in agent client drops `reasoning_content`, so for agent targets
+            this matters only with a custom inference function. Row evaluation never
+            scores reasoning as the answer.
+          default: true
         request_timeout:
           title: Request Timeout
           description: The timeout to be used for requests made to the model.

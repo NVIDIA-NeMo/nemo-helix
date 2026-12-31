@@ -119,6 +119,38 @@ def test_deployment_context_writer_requires_explicit_gateway_port(tmp_path: Path
         write_deployment_context(arguments)
 
 
+def test_deployment_context_writer_appends_and_deduplicates_extra_capabilities(tmp_path: Path) -> None:
+    manifest = Path("contrib/auth/authentik/manifest.yaml")
+    ca_bundle = tmp_path / "ca.crt"
+    ca_bundle.write_text("dummy-ca\n", encoding="utf-8")
+    output = tmp_path / "context.json"
+    arguments = argparse.Namespace(
+        output=output,
+        provider="authentik",
+        runtime="kind",
+        runtime_id="authentik-kubernetes",
+        gateway_url="https://127.0.0.1:18082",
+        workload_gateway_url="https://nemo-helix-envoy.nemo-authentik.svc.cluster.local:8080",
+        ca_bundle=ca_bundle,
+        provider_manifest=manifest,
+        namespace="nemo-authentik",
+        credential_env_file=[],
+        extra_capability=["network_policies", "network_policies", "workload_job"],
+        unmanaged_kubernetes_token_file=None,
+        deployment_ca_file="/etc/nhx/workload-token-ca/ca.crt",
+        port_forward_pid_file=tmp_path / "port-forward.pid",
+        port_forward_log_file=tmp_path / "port-forward.log",
+        kubernetes_context="kind-test",
+    )
+
+    write_deployment_context(arguments)
+    context = load_deployment_context(output)
+
+    assert "network_policies" in context.capabilities
+    assert context.capabilities.count("network_policies") == 1
+    assert context.capabilities.count("workload_job") == 1
+
+
 def test_load_deployment_context_rejects_missing_files(tmp_path: Path) -> None:
     context = _context(tmp_path, runtime="compose", port_forward=None)
     context_file = tmp_path / "context.json"

@@ -13,16 +13,16 @@
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import { getBaseModelsChangedQueryKey } from '@nemo/common/src/api/entity-store/useBaseModels';
 import { withOperators } from '@nemo/common/src/api/filterOperators';
-import {
-  ROW_ACTIONS_COLUMN_SIZE,
-  StudioDataView,
-} from '@nemo/common/src/components/DataView/StudioDataView';
 import { DeleteConfirmationModal } from '@nemo/common/src/components/DeleteConfirmationModal';
 import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
 import { ErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { QuickActionsMenuRoot } from '@nemo/common/src/components/QuickActionsMenu/QuickActionsMenuRoot';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import { StatusBadge } from '@nemo/common/src/components/StatusBadge';
+import {
+  ROW_ACTIONS_COLUMN_SIZE,
+  StudioDataView,
+} from '@nemo/common/src/components/StudioDataView';
 import { useDeferredUnmount } from '@nemo/common/src/hooks/useDeferredUnmount';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import {
@@ -39,6 +39,10 @@ import type {
 import { Stack, Text } from '@nvidia/foundations-react-core';
 import { EditInferenceProviderModal } from '@studio/routes/InferenceProvidersListRoute/EditInferenceProviderModal';
 import { InferenceProviderDetailsSidePanel } from '@studio/routes/InferenceProvidersListRoute/InferenceProviderDetailsSidePanel';
+import {
+  modelProviderConnection,
+  isHTTPModelProvider,
+} from '@studio/utils/modelProviderConnection';
 import { keepPreviousData, useQueryClient } from '@tanstack/react-query';
 import { type ComponentProps, type FC, useCallback, useMemo, useState } from 'react';
 
@@ -166,9 +170,9 @@ export const InferenceProvidersDataView: FC<InferenceProvidersDataViewProps> = (
         accessor('host_url', {
           header: 'Host URL',
           cell({ row }) {
-            const url = row.original.host_url;
+            const url = modelProviderConnection(row.original).host_url;
             return (
-              <Text className="truncate max-w-[280px]" title={url}>
+              <Text className="truncate max-w-[280px]" title={url ?? undefined}>
                 {url || '-'}
               </Text>
             );
@@ -201,6 +205,7 @@ export const InferenceProvidersDataView: FC<InferenceProvidersDataViewProps> = (
               actions={[
                 {
                   label: 'Edit',
+                  disabled: !isHTTPModelProvider(provider),
                   onSelect: () => {
                     setModalProvider(provider);
                     setModalOpen('edit');

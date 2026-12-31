@@ -163,6 +163,7 @@ Higher rank uses more VRAM. If OOM at rank 16, drop to rank 8 before lowering ba
 | Symptom | Action |
 |---------|--------|
 | CUDA OOM | Halve `micro_batch_size`, then `global_batch_size`, then `max_seq_length` |
+| CUDA OOM at the loss (large vocabulary, long `max_seq_length`) | `training.fused_linear_cross_entropy: true` avoids the full logits tensor. SFT recipes only, TP 1, bf16/fp16 weights; stacks with `activation_checkpointing` |
 | Slow / low GPU memory use | Step up toward the **high-util** column (or double default `micro`+GBS); stop at ~35–40 GiB or when training fails, then use **default** for the retry |
 | User wants max throughput | Raise `micro_batch_size` first; keep GBS ≈ 4× micro — avoid `micro_batch_size` 1 with huge GBS |
 

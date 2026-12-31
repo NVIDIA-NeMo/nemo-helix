@@ -18,15 +18,19 @@ import logging
 import math
 import os
 import re
+import shlex
+import shutil
 import signal
+import socket
 import sys
+import traceback
 from collections import Counter, deque
-from collections.abc import Sequence
-from contextlib import suppress
+from collections.abc import AsyncGenerator, Sequence
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import psutil
@@ -57,10 +61,12 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.process import (
     drain_pumps,
     gym_executable,
     gym_invocation_env,
+    installed_gym_revision,
+    is_gym_0_7,
     pending_servers,
     pump_stream,
 )
-from nhx_evals_sdk.agent_eval.runtimes.gym.records import NG_ATTEMPT_INDEX, NG_ROLLOUT_INDEX, NG_TASK_INDEX
+from nhx_evals_sdk.agent_eval.runtimes.gym.records import GYM_0_7_KEY, NG_ATTEMPT_INDEX, NG_ROLLOUT_INDEX, NG_TASK_INDEX
 from nhx_evals_sdk.agent_eval.runtimes.gym.results import (
     _INPUT_TOKEN_KEYS,
     _TOKEN_USAGE_KEYS,
@@ -76,6 +82,7 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.results import (
     read_run_aggregations,
     require_full_coverage,
     rollout_failure,
+    selected_reward,
     trials_from_rollouts,
 )
 from nhx_evals_sdk.agent_eval.runtimes.gym.runtime import FIRST_ERROR_CONTEXT_LINES, FIRST_ERROR_LINE_MAX_CHARS
@@ -1829,10 +1836,224 @@ def test_env_vars_can_restore_rays_uv_hook() -> None:
     assert env["RAY_ENABLE_UV_RUN_RUNTIME_ENV"] == "1"
 
 
+def _gym_with_packages(root: Path, *packages: str) -> str:
+    """Create a fake Gym install under ``root`` and return the path of its ``gym`` command.
+
+    It has the three things ``is_gym_0_7`` looks at:
+
+    - ``site/nemo_gym``: a Gym package holding ``cli`` and each of ``packages``. Pass ``"rollouts"`` for the Gym
+      after 0.7, or nothing for 0.7.
+    - ``venv/bin/python``: a script that starts this test's Python with ``site`` on its import path, then runs the
+      file it is given.
+    - ``gym``: the returned path, a symlink to ``venv/bin/gym``, as a tool installer creates.
+    """
+    gym_package = root / "site" / "nemo_gym"
+    for package in ("cli", *packages):
+        (gym_package / package).mkdir(parents=True)
+    # Found, never imported: Gym's own import is slow and has side effects.
+    (gym_package / "__init__.py").write_text("raise RuntimeError('imported')\n")
+    bin_dir = root / "venv" / "bin"
+    bin_dir.mkdir(parents=True)
+    python = bin_dir / "python"
+    code = (
+        f"import runpy, sys; sys.path.append({str(gym_package.parent)!r}); "
+        "runpy.run_path(sys.argv[1], run_name='__main__')"
+    )
+    # Called as `python -P <file>`, so $2 is the file.
+    python.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -P -c {shlex.quote(code)} "$2"\n')
+    python.chmod(0o755)
+    (bin_dir / "gym").write_text("")
+    link = root / "gym"
+    link.symlink_to(bin_dir / "gym")
+    return str(link)
+
+
+@pytest.mark.parametrize(("packages", "expected"), [((), True), (("rollouts",), False)])
+def test_gym_0_7_is_told_from_the_next_gym_by_its_files(
+    tmp_path: Path, packages: tuple[str, ...], expected: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        assert is_gym_0_7(_gym_with_packages(tmp_path, *packages), {}) is expected
+
+    # A failed check is also False, but it warns.
+    assert "Could not tell which Gym" not in caplog.text
+
+
+@pytest.mark.parametrize(("installed", "supplied"), [((), ("rollouts",)), (("rollouts",), ())])
+def test_the_gym_that_pythonpath_supplies_decides_whether_it_is_0_7(
+    tmp_path: Path, installed: tuple[str, ...], supplied: tuple[str, ...], caplog: pytest.LogCaptureFixture
+) -> None:
+    gym = _gym_with_packages(tmp_path / "installed", *installed)
+    _gym_with_packages(tmp_path / "supplied", *supplied)
+
+    with caplog.at_level(logging.WARNING):
+        assert is_gym_0_7(gym, {"PYTHONPATH": str(tmp_path / "supplied" / "site")}) is (supplied == ())
+
+    assert "Could not tell which Gym" not in caplog.text
+
+
+def test_a_gym_that_cannot_be_inspected_keeps_the_current_rules_and_says_so(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        assert is_gym_0_7(str(tmp_path / "gym"), {}) is False
+
+    assert "Could not tell which Gym" in caplog.text
+
+
+def test_a_failed_version_check_is_not_read_as_an_answer(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    gym = _gym_with_packages(tmp_path)
+    shutil.rmtree(tmp_path / "site")
+
+    with caplog.at_level(logging.WARNING):
+        assert is_gym_0_7(gym, {}) is False
+
+    assert "Could not tell which Gym" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("value", "current", "gym_0_7"),
+    [
+        (0.5, 0.5, 0.5),
+        (True, None, 1.0),
+        ("0.8", None, 0.8),
+        ("high", None, None),
+        (None, None, None),
+        ([1], None, None),
+        (float("nan"), None, None),
+        ("inf", None, None),
+    ],
+)
+def test_only_gym_0_7_rewards_are_read_from_strings_and_booleans(
+    value: Any, current: float | None, gym_0_7: float | None
+) -> None:
+    record = {"response": {}, "reward": value}
+
+    assert selected_reward(record, "reward") == current
+    assert selected_reward({**record, GYM_0_7_KEY: True}, "reward") == gym_0_7
+
+
+@pytest.mark.parametrize(("gym_0_7", "scored"), [(True, True), (False, False)])
+def test_trials_read_rewards_by_the_gym_that_wrote_them(tmp_path: Path, gym_0_7: bool, scored: bool) -> None:
+    tasks, index_map = _two_tasks_and_map(tmp_path)
+    rollouts = tmp_path / "rollouts.jsonl"
+    line = json.dumps({NG_TASK_INDEX: 0, NG_ROLLOUT_INDEX: 0, "response": {}, "reward": True}) + "\n"
+    rollouts.write_text(line)
+
+    (trial,) = trials_from_rollouts(rollouts, tasks, index_map, run_id="run", gym_0_7=gym_0_7)
+
+    assert (trial.status is AgentEvalTrialStatus.COMPLETED) is scored
+    # The mark is for reading only; Gym's file stays as Gym wrote it.
+    assert rollouts.read_text() == line
+
+
+@pytest.mark.parametrize(
+    ("gym_0_7", "hydra_params", "added"),
+    [(True, {}, True), (True, {"dispatch_budget_s": 60}, False), (False, {}, False)],
+)
+async def test_an_attempt_that_gym_0_7_did_not_record_is_a_failed_trial(
+    tmp_path: Path, gym_0_7: bool, hydra_params: dict[str, Any], added: bool
+) -> None:
+    tasks, index_map = _two_tasks_and_map(tmp_path)
+    rollouts = tmp_path / "rollouts.jsonl"
+    attempts = [{NG_TASK_INDEX: task, NG_ROLLOUT_INDEX: rollout} for task in (0, 1) for rollout in (0, 1)]
+    written = {
+        "rollouts_materialized_inputs": attempts,
+        "rollouts": [{**attempts[0], "response": {}, "reward": 1.0}, {**attempts[2], "response": {}, "reward": 0.5}],
+        "rollouts_failures": [{**attempts[1], "_ng_failure_class": "agent_run_error"}],
+    }
+    for name, rows in written.items():
+        (tmp_path / f"{name}.jsonl").write_text("".join(f"{json.dumps(row)}\n" for row in rows))
+    gym = tmp_path / "gym"
+    gym.write_text("#!/bin/sh\n")
+    gym.chmod(0o755)
+    progress = AsyncMock()
+    runner = GymAgentTaskRunner(config=_config(hydra_params=hydra_params), progress=progress)
+    runner._gym_0_7 = gym_0_7
+
+    await runner._collect_rollouts(str(gym), [], tmp_path / "gym_input.jsonl", rollouts, tmp_path, {})
+
+    trials = trials_from_rollouts(rollouts, tasks, index_map, run_id="run", gym_0_7=gym_0_7)
+    assert [trial.metadata["reward"] for trial in trials] == [1.0, 0.5, None] + [None] * added
+    types = [trial.error.type for trial in trials if trial.error is not None]
+    assert types == ["agent_run_error"] + ["not_recorded"] * added
+    # The live counts see it too, so they agree with the results.
+    assert sum(len(call.args[0]) for call in progress.finished.await_args_list) == len(trials)
+
+
+def test_the_gym_0_7_mark_matches_the_sandboxed_hosts() -> None:
+    host = Path(__file__).parents[3] / "sandboxed_gym/src/sandboxed_gym/runtime/gym_host_runtime.py"
+
+    assert f'GYM_0_7_RESULT_KEY = "{GYM_0_7_KEY}"' in host.read_text(encoding="utf-8")
+
+
 def test_gym_executable_reports_how_to_install_when_absent(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(gym_process, "which", lambda _: None)
     with pytest.raises(RuntimeError, match="own environment"):
         gym_executable()
+
+
+def _gym_environment(root: Path, direct_url: str | None) -> Path:
+    """An environment with NeMo Gym installed, and ``direct_url`` as the installer's record of where it came from."""
+    gym = root / "bin" / "gym"
+    gym.parent.mkdir(parents=True)
+    gym.touch()
+    package = root / "lib" / "python3.13" / "site-packages" / "nemo_gym-0.7.1.dist-info"
+    package.mkdir(parents=True)
+    (package / "METADATA").write_text("Metadata-Version: 2.1\nName: nemo-gym\nVersion: 0.7.1\n")
+    if direct_url is not None:
+        (package / "direct_url.json").write_text(direct_url)
+    return gym
+
+
+def _git_install(revision: str) -> str:
+    url = "https://github.com/NVIDIA-NeMo/Gym.git"
+    return json.dumps({"url": url, "vcs_info": {"vcs": "git", "requested_revision": "v0.7.1", "commit_id": revision}})
+
+
+@pytest.mark.parametrize(
+    ("direct_url", "revision"),
+    [
+        (_git_install("a" * 40), "a" * 40),
+        (None, None),
+        (json.dumps({"url": "file:///src/Gym", "dir_info": {"editable": True}}), None),
+        ("not json", None),
+    ],
+    ids=["git", "pypi", "editable", "unreadable"],
+)
+def test_the_installed_gym_commit_is_read_from_the_executables_own_environment(
+    tmp_path: Path, direct_url: str | None, revision: str | None
+) -> None:
+    gym = _gym_environment(tmp_path / "tools" / "nemo-gym", direct_url)
+    # A tool installer puts a symlink on PATH, not the environment itself.
+    on_path = tmp_path / "bin" / "gym"
+    on_path.parent.mkdir()
+    on_path.symlink_to(gym)
+
+    assert installed_gym_revision(str(on_path), {}) == revision
+
+
+def test_a_gym_outside_any_environment_reports_no_commit(tmp_path: Path) -> None:
+    assert installed_gym_revision(str(tmp_path / "bin" / "gym"), {}) is None
+
+
+def test_no_commit_is_reported_when_pythonpath_supplies_another_gym(tmp_path: Path) -> None:
+    gym = str(_gym_environment(tmp_path / "env", _git_install("a" * 40)))
+    checkout, unrelated = tmp_path / "Gym", tmp_path / "unrelated"
+    (checkout / "nemo_gym").mkdir(parents=True)
+    unrelated.mkdir()
+
+    assert installed_gym_revision(gym, {"PYTHONPATH": os.pathsep.join([str(unrelated), str(checkout)])}) is None
+    # The Gym tasks image sets an empty PYTHONPATH.
+    for harmless in ("", str(unrelated)):
+        assert installed_gym_revision(gym, {"PYTHONPATH": harmless}) == "a" * 40
+
+
+def test_no_commit_is_reported_when_two_pythons_in_the_environment_have_gym(tmp_path: Path) -> None:
+    gym = _gym_environment(tmp_path, _git_install("a" * 40))
+    shutil.copytree(tmp_path / "lib" / "python3.13", tmp_path / "lib" / "python3.14")
+
+    assert installed_gym_revision(str(gym), {}) is None
 
 
 #: Verbatim from a real `legal_agent_bench` startup timeout. Gym polls
@@ -2594,34 +2815,406 @@ async def test_collection_failure_points_at_the_server_log_too(tmp_path: Path) -
     assert str(tmp_path / "gym_eval.stdout.log") in message
 
 
-def test_bound_head_ignores_component_ports_and_incomplete_startup() -> None:
-    component = "(mcqa) INFO:     Uvicorn running on http://127.0.0.1:8123 (Press CTRL+C to quit)\n"
-    ready = "All 1 / 1 servers ready!\n"
-    head = "INFO:     Uvicorn running on http://0.0.0.0:14016 (Press CTRL+C to quit)\n"
-    assert gym_process.bound_head(head + component) is None
-    with pytest.raises(RuntimeError, match="head server address"):
-        gym_process.bound_head(component + ready)
-    assert gym_process.bound_head(head + component + ready) == ("127.0.0.1", 14016)
+_READY = "All 1 / 1 servers ready! Polling every 60s\n"
+
+
+def _bind_line(address: str, prefix: str = "") -> str:
+    return f"{prefix}INFO:     Uvicorn running on http://{address} (Press CTRL+C to quit)\n"
+
+
+def _stub_listeners(
+    monkeypatch: pytest.MonkeyPatch, *listeners: tuple[str, int], error: Exception | None = None
+) -> None:
+    """Replace the socket lookup with these listeners, or make it fail."""
+
+    def net_connections(kind: str) -> list[SimpleNamespace]:
+        if error is not None:
+            raise error
+        return [
+            SimpleNamespace(status=psutil.CONN_LISTEN, laddr=SimpleNamespace(ip=ip, port=port))
+            for ip, port in listeners
+        ]
+
+    stub = SimpleNamespace(
+        Process=lambda pid: SimpleNamespace(net_connections=net_connections),
+        Error=psutil.Error,
+        CONN_LISTEN=psutil.CONN_LISTEN,
+    )
+    monkeypatch.setattr(gym_process, "psutil", stub)
 
 
 @pytest.mark.parametrize(
-    ("bind", "probe"),
+    "not_ready",
+    ["", "(mcqa) All 1 / 1 servers ready!\n", "0 / 1 servers ready. Waiting for servers to spin up: ['mcqa']\n"],
+    ids=["no-message", "component-message", "still-waiting"],
+)
+def test_bound_head_waits_for_gyms_own_readiness_message(monkeypatch: pytest.MonkeyPatch, not_ready: str) -> None:
+    _stub_listeners(monkeypatch, ("127.0.0.1", 14016))
+    head = _bind_line("127.0.0.1:14016")
+
+    assert gym_process.bound_head(head + not_ready, 1) is None
+    # Another process can write to the shared log before Gym ends its line.
+    assert gym_process.bound_head(head + "(mcqa) line 3" + _READY, 1) == ("127.0.0.1", 14016)
+
+
+@pytest.mark.parametrize(
+    ("ip", "probe"),
+    [("127.0.0.1", "127.0.0.1"), ("0.0.0.0", "127.0.0.1"), ("::1", "[::1]"), ("::", "[::1]")],
+)
+def test_bound_head_uses_the_announced_port_that_gym_listens_on(
+    monkeypatch: pytest.MonkeyPatch, ip: str, probe: str
+) -> None:
+    # Ray also listens in Gym's process, and the head can move after a bind conflict.
+    _stub_listeners(monkeypatch, ("127.0.0.1", 6379), (ip, 14016))
+    text = (
+        _bind_line("localhost:11000")
+        + _bind_line("localhost:14016", prefix="(policy_model) line 34")
+        + _bind_line("127.0.0.1:8123", prefix="(mcqa) ")
+        + _READY
+    )
+    assert gym_process.bound_head(text, 1) == (probe, 14016)
+
+
+@pytest.mark.parametrize(
+    ("ip", "announced"),
     [
-        ("localhost", "localhost"),
-        ("[::]", "[::1]"),
-        ("[::ffff:127.0.0.1]", "[::ffff:127.0.0.1]"),
-        ("[fe80::1%en0]", "[fe80::1%en0]"),
+        ("127.0.0.1", "127.0.0.1"),
+        ("0.0.0.0", "0.0.0.0"),
+        ("::1", "[::1]"),
+        ("127.0.0.1", "localhost"),
+        ("::1", "localhost"),
     ],
 )
-def test_bound_head_uses_the_last_supervisor_binding_before_readiness(bind: str, probe: str) -> None:
+def test_bound_head_skips_another_gym_socket_on_a_component_port(
+    monkeypatch: pytest.MonkeyPatch, ip: str, announced: str
+) -> None:
+    # Ray listens in Gym's process too. Its port can match a component's on another address, and be listed first.
+    _stub_listeners(monkeypatch, ("10.0.0.5", 8123), (ip, 14016))
     text = (
-        "INFO: Uvicorn running on http://127.0.0.1:5000\n"
-        f"INFO: Uvicorn running on http://{bind}:14016\n"
-        "(mcqa) INFO: Uvicorn running on http://127.0.0.1:8123\n"
-        "All 1 / 1 servers ready!\n"
-        "INFO: Uvicorn running on http://127.0.0.1:9000\n"
+        _bind_line(f"{announced}:14016", prefix="(policy_model) line 34")
+        + _bind_line("127.0.0.1:8123", prefix="(mcqa) ")
+        + _READY
     )
-    assert gym_process.bound_head(text) == (probe, 14016)
+    bound = gym_process.bound_head(text, 1)
+    assert bound is not None
+    assert bound[1] == 14016
+
+
+@pytest.mark.parametrize(
+    ("bindings", "ports"),
+    [
+        ("", "none"),
+        (_bind_line("127.0.0.1:8123", prefix="(mcqa) ") + _bind_line("127.0.0.1:70000"), "8123, 70000"),
+        (_bind_line("token=EXAMPLE:12345"), "12345"),
+    ],
+    ids=["none-announced", "not-ours", "secret-in-host"],
+)
+def test_bound_head_rejects_ports_gym_does_not_own_and_names_only_ports(
+    monkeypatch: pytest.MonkeyPatch, bindings: str, ports: str
+) -> None:
+    _stub_listeners(monkeypatch, ("127.0.0.1", 6379))
+
+    message = rf"not listening on any announced port \({ports}\).*wrapper script, start Gym with `exec`"
+    with pytest.raises(RuntimeError, match=message) as excinfo:
+        gym_process.bound_head(bindings + _READY, 1)
+    assert "token" not in str(excinfo.value)
+
+
+def test_socket_lookup_logs_the_message_the_e2e_test_requires(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # e2e/test_evaluator_plugin.py looks for this text, to show that inspection works in the job container.
+    _stub_listeners(monkeypatch, ("127.0.0.1", 14016))
+    with caplog.at_level(logging.INFO, logger=gym_process.__name__):
+        gym_process.bound_head(_bind_line("127.0.0.1:14016") + _READY, 1)
+    assert caplog.messages == ["Gym head found on port 14016 from its process's sockets."]
+
+
+@pytest.mark.parametrize(
+    ("text", "head"),
+    [
+        (_bind_line("s3cr3t:14016") + _bind_line("127.0.0.1:8123", prefix="(mcqa) ") + _READY, ("s3cr3t", 14016)),
+        (
+            _bind_line("localhost:11000") + _bind_line("localhost:14016") + _READY + _bind_line("localhost:9000"),
+            ("localhost", 14016),
+        ),
+        (_bind_line("0.0.0.0:14016") + _READY, ("127.0.0.1", 14016)),
+        (_bind_line("[::]:14016") + _READY, ("[::1]", 14016)),
+        (_bind_line("127.0.0.1:14016") + "(policy_model) line 34" + _READY, ("127.0.0.1", 14016)),
+    ],
+    ids=["clean", "moved-port", "ipv4-wildcard", "ipv6-wildcard", "garbled-ready-line"],
+)
+def test_blocked_lookup_falls_back_to_the_last_clean_address(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, text: str, head: tuple[str, int]
+) -> None:
+    _stub_listeners(monkeypatch, error=psutil.AccessDenied())
+    with caplog.at_level(logging.INFO, logger=gym_process.__name__):
+        assert gym_process.bound_head(text, 1) == head
+    # One warning, without the logged host, and not the message that says the lookup worked.
+    assert [(record.levelname, record.getMessage()) for record in caplog.records] == [
+        ("WARNING", "Cannot inspect Gym PID 1 (AccessDenied). Using port 14016 from its startup log.")
+    ]
+
+
+@pytest.mark.parametrize(
+    "bindings",
+    [
+        _bind_line("token=EXAMPLE:12345", prefix="(policy_model) line 34"),
+        _bind_line("127.0.0.1:8123", prefix="(mcqa) "),
+    ],
+    ids=["garbled-head-line", "component-only"],
+)
+def test_blocked_lookup_without_a_clean_address_says_what_to_allow(
+    monkeypatch: pytest.MonkeyPatch, bindings: str
+) -> None:
+    _stub_listeners(monkeypatch, error=psutil.AccessDenied())
+    with pytest.raises(RuntimeError, match=r"inspecting PID 1 failed \(AccessDenied\)\. Allow Helix") as excinfo:
+        gym_process.bound_head(bindings + _READY, 1)
+    assert "token" not in str(excinfo.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("host", "status", "message"),
+    [
+        ("token=EXAMPLE", 404, r"Gym head on port 12345 does not support GET /readyz \(HTTP 404\)"),
+        ("token=EXAMPLE", 503, r"Gym head on port 12345 did not report ready on /readyz"),
+        # HTTPX rejects these before it sends anything, and quotes the address in its own error.
+        ("[token=EXAMPLE]", 200, r"Gym announced an invalid head address on port 12345"),
+        ("name:token=EXAMPLE", 200, r"Gym announced an invalid head address on port 12345"),
+    ],
+    ids=["unsupported", "never-ready", "invalid-ipv6", "invalid-port"],
+)
+async def test_errors_after_a_blocked_lookup_never_show_the_logged_host(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    host: str,
+    status: int,
+    message: str,
+) -> None:
+    _stub_listeners(monkeypatch, error=psutil.AccessDenied())
+    transport = httpx.MockTransport(lambda request: httpx.Response(status))
+    monkeypatch.setattr(gym_process, "AsyncClient", lambda **kw: httpx.AsyncClient(transport=transport, **kw))
+    env_log = tmp_path / "gym_env.log"
+    env_log.write_text(_bind_line(f"{host}:12345") + _READY)
+    proc = await asyncio.create_subprocess_exec("sleep", "30")
+    try:
+        with pytest.raises((RuntimeError, TimeoutError), match=message) as excinfo:
+            await GymAgentTaskRunner(config=_config(startup_timeout_s=0.3))._wait_for_servers(
+                env_log, proc, asyncio.create_task(asyncio.sleep(0))
+            )
+    finally:
+        proc.kill()
+        await proc.wait()
+    assert "token" not in "".join(traceback.format_exception(excinfo.value))
+    warnings = [record.getMessage() for record in caplog.records if record.levelno >= logging.WARNING]
+    assert len(warnings) == 1
+    assert "token" not in warnings[0]
+
+
+# Stands in for `gym env start`. The head is a socket in this process; a component is one in a child, which
+# exits when this process does because its stdin closes.
+_FAKE_GYM = """
+import socket, subprocess, sys, time
+
+LISTEN = '''
+import socket, sys
+def listen(host, port=0):
+    return socket.create_server((host, port), family=socket.AF_INET6 if ":" in host else socket.AF_INET)
+'''
+exec(LISTEN)
+
+def announce(host, port, prefix=""):
+    host = f"[{host}]" if ":" in host else host
+    print(f"{prefix}INFO:     Uvicorn running on http://{host}:{port} (Press CTRL+C to quit)", flush=True)
+
+def start_component(host, port=0):
+    serve = LISTEN + "server = listen(sys.argv[1], int(sys.argv[2]))\\n"
+    serve += "print(server.getsockname()[1], flush=True); sys.stdin.read()"
+    child = subprocess.Popen(
+        [sys.executable, "-c", serve, host, str(port)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, start_new_session=True,
+    )
+    announce(host, int(child.stdout.readline()), prefix="(mcqa) ")
+    return child
+
+def ready():
+    print("All 1 / 1 servers ready! Polling every 60s", flush=True)
+
+def fail():
+    print("model unreachable", flush=True)
+    sys.exit(3)
+"""
+
+
+@asynccontextmanager
+async def _fake_gym(
+    tmp_path: Path, script: str, *, until: str
+) -> AsyncGenerator[tuple[Path, asyncio.subprocess.Process, asyncio.Task[None]]]:
+    """Run the script as Gym and yield once its log contains ``until``."""
+    env_log = tmp_path / "gym_env.log"
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", _FAKE_GYM + script, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
+    )
+    pump = asyncio.create_task(pump_stream(proc.stdout, env_log, label="gym env start"))
+    try:
+        async with asyncio.timeout(20):
+            while not (env_log.exists() and until in env_log.read_text(encoding="utf-8")):
+                assert not pump.done(), env_log.read_text(encoding="utf-8")
+                await asyncio.sleep(0.02)
+        yield env_log, proc, pump
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+        await proc.wait()
+        await asyncio.wait_for(pump, timeout=5)
+
+
+def _record_probes(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int]]:
+    from nhx_evals_sdk.agent_eval.runtimes.gym import runtime as gym_runtime
+
+    probes: list[tuple[str, int]] = []
+
+    async def ready(host: str, port: int) -> bool:
+        probes.append((host, port))
+        return True
+
+    monkeypatch.setattr(gym_runtime, "head_ready", ready)
+    return probes
+
+
+def _has_ipv6_loopback() -> bool:
+    try:
+        with socket.create_server(("::1", 0), family=socket.AF_INET6):
+            return True
+    except OSError:
+        return False
+
+
+_needs_ipv6 = pytest.mark.skipif(not _has_ipv6_loopback(), reason="needs an IPv6 loopback address")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prefix", ["(policy_model) line 34", "(mcqa) "])
+@pytest.mark.parametrize(
+    ("head", "component", "probe"),
+    [
+        pytest.param("127.0.0.1", "start_component('127.0.0.1')", "127.0.0.1", id="managed-component"),
+        pytest.param("127.0.0.1", "", "127.0.0.1", id="all-external"),
+        pytest.param(
+            "127.0.0.1", "start_component('::1', port)", "127.0.0.1", id="component-shares-the-port", marks=_needs_ipv6
+        ),
+        pytest.param("::1", "", "[::1]", id="ipv6-head", marks=_needs_ipv6),
+    ],
+)
+async def test_wait_for_servers_probes_only_the_head_when_its_log_line_is_garbled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prefix: str, head: str, component: str, probe: str
+) -> None:
+    # Gym's processes share one log, so another write can land on the head's line before Uvicorn's does.
+    probes = _record_probes(monkeypatch)
+    script = f"""
+server = listen({head!r})
+port = server.getsockname()[1]
+print(f"head port={{port}}.", flush=True)
+child = {component or None}
+announce({head!r}, port, prefix={prefix!r})
+ready()
+time.sleep(60)
+"""
+    async with _fake_gym(tmp_path, script, until=_READY.strip()) as (env_log, proc, pump):
+        port = await GymAgentTaskRunner(config=_config())._wait_for_servers(env_log, proc, pump)
+        expected = re.search(r"head port=(\d+)\.", env_log.read_text(encoding="utf-8"))
+
+    assert expected is not None
+    assert port == int(expected[1])
+    assert probes == [(probe, port)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lookup_denied", [False, True])
+async def test_exit_after_closing_the_head_reports_gyms_own_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lookup_denied: bool
+) -> None:
+    # When a model endpoint never answers, Gym closes its head and only then reports why.
+    if lookup_denied:
+        _stub_listeners(monkeypatch, error=psutil.AccessDenied())
+    script = """
+server = listen("127.0.0.1")
+announce("127.0.0.1", server.getsockname()[1])
+ready()
+server.close()
+print("head closed", flush=True)
+time.sleep(0.5)
+fail()
+"""
+    async with _fake_gym(tmp_path, script, until="head closed") as (env_log, proc, pump):
+        with pytest.raises(RuntimeError, match=r"exited early \(rc=3\)[\s\S]*model unreachable"):
+            await GymAgentTaskRunner(config=_config())._wait_for_servers(env_log, proc, pump)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stalled_probe", [False, True])
+async def test_exit_during_the_last_wait_is_not_reported_as_a_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stalled_probe: bool
+) -> None:
+    from nhx_evals_sdk.agent_eval.runtimes.gym import runtime as gym_runtime
+
+    async def stall(host: str, port: int) -> bool:
+        await asyncio.sleep(30)
+        return True
+
+    monkeypatch.setattr(gym_runtime, "head_ready", stall)
+    script = f"""
+server = listen("127.0.0.1")
+announce("127.0.0.1", server.getsockname()[1])
+{"ready()" if stalled_probe else ""}
+print("started", flush=True)
+time.sleep(0.5)
+fail()
+"""
+    async with _fake_gym(tmp_path, script, until="started") as (env_log, proc, pump):
+        runner = GymAgentTaskRunner(config=_config(startup_timeout_s=1.5))
+        with pytest.raises(RuntimeError, match=r"exited early \(rc=3\)[\s\S]*model unreachable"):
+            await runner._wait_for_servers(env_log, proc, pump)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (psutil.AccessDenied(), r"inspecting PID \d+ failed \(AccessDenied\)"),
+        (psutil.NoSuchProcess(1), r"inspecting PID \d+ failed \(NoSuchProcess\)"),
+        (PermissionError(1, "Operation not permitted"), r"inspecting PID \d+ failed \(PermissionError\)"),
+        (None, r"not listening on any announced port \(14016\)"),
+    ],
+    ids=["denied", "missing", "sandboxed", "not-ours"],
+)
+@pytest.mark.parametrize(("startup_timeout_s", "limit_s"), [(30, 5), (0.2, 0.9)], ids=["grace", "deadline"])
+async def test_unidentified_head_fails_soon_and_within_the_startup_timeout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception | None,
+    message: str,
+    startup_timeout_s: float,
+    limit_s: float,
+) -> None:
+    _stub_listeners(monkeypatch, error=error)
+    env_log = tmp_path / "gym_env.log"
+    # Garbled, because a blocked lookup falls back to a clean line.
+    env_log.write_text(_bind_line("127.0.0.1:14016", prefix="(policy_model) line 34") + _READY)
+    proc = await asyncio.create_subprocess_exec("sleep", "30")
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    try:
+        with pytest.raises(RuntimeError, match=message):
+            await GymAgentTaskRunner(config=_config(startup_timeout_s=startup_timeout_s))._wait_for_servers(
+                env_log, proc, asyncio.create_task(asyncio.sleep(0))
+            )
+        assert loop.time() - started < limit_s
+    finally:
+        proc.kill()
+        await proc.wait()
 
 
 @pytest.mark.asyncio
@@ -2643,9 +3236,8 @@ async def test_head_probe_is_bounded_by_startup_timeout(tmp_path: Path, monkeypa
 
     monkeypatch.setattr(gym_runtime, "head_ready", stalled_probe)
     env_log = tmp_path / "gym_env.log"
-    env_log.write_text(
-        "INFO:     Uvicorn running on http://127.0.0.1:14016 (Press CTRL+C to quit)\nAll 1 / 1 servers ready!\n"
-    )
+    env_log.write_text(_bind_line("127.0.0.1:14016") + _READY)
+    _stub_listeners(monkeypatch, ("127.0.0.1", 14016))
     runner = GymAgentTaskRunner(config=_config(startup_timeout_s=0.1))
     proc = await asyncio.create_subprocess_exec("sleep", "30")
     try:
@@ -2667,9 +3259,7 @@ async def test_two_step_waits_for_model_readiness_and_collects_on_the_bound_port
     (tmp_path / "python").symlink_to(sys.executable)
     invocations = tmp_path / "invocations.jsonl"
     # A previous startup can leave a complete readiness line without producing any rollouts.
-    (tmp_path / "gym_env.log").write_text(
-        "INFO:     Uvicorn running on http://127.0.0.1:13131 (Press CTRL+C to quit)\nAll 1 / 1 servers ready!\n"
-    )
+    (tmp_path / "gym_env.log").write_text(_bind_line("127.0.0.1:13131") + _READY)
     responses = iter([httpx.Response(503, json={"status": "starting"}), httpx.Response(200, json={"status": "ok"})])
 
     def probe(request: httpx.Request) -> httpx.Response:
@@ -2682,13 +3272,16 @@ async def test_two_step_waits_for_model_readiness_and_collects_on_the_bound_port
     )
     gym.write_text(
         "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys, time\n"
+        "import json, pathlib, socket, sys, time\n"
         f"with pathlib.Path({str(invocations)!r}).open('a') as log:\n"
         "    log.write(json.dumps(sys.argv[1:]) + '\\n')\n"
         "if sys.argv[1:3] == ['env', 'start']:\n"
-        "    print('INFO:     Uvicorn running on http://127.0.0.1:14016 (Press CTRL+C to quit)')\n"
+        "    head = socket.create_server(('127.0.0.1', 0))\n"
+        "    port = head.getsockname()[1]\n"
+        f"    pathlib.Path({str(tmp_path / 'port')!r}).write_text(str(port))\n"
+        "    print(f'INFO:     Uvicorn running on http://127.0.0.1:{port} (Press CTRL+C to quit)')\n"
         "    print('(mcqa) INFO:     Uvicorn running on http://127.0.0.1:8123 (Press CTRL+C to quit)')\n"
-        "    print('All 1 / 1 servers ready!', flush=True)\n"
+        "    print('All 1 / 1 servers ready! Polling every 60s', flush=True)\n"
         "    time.sleep(60)\n",
         encoding="utf-8",
     )
@@ -2699,7 +3292,8 @@ async def test_two_step_waits_for_model_readiness_and_collects_on_the_bound_port
 
     validate, start, first, second, collect = [json.loads(line) for line in invocations.read_text().splitlines()]
     assert not (tmp_path / "gym_verifiers.json").exists()
-    assert first == second == "http://127.0.0.1:14016/readyz"
+    port = (tmp_path / "port").read_text()
+    assert first == second == f"http://127.0.0.1:{port}/readyz"
     assert validate[:2] == ["env", "validate"]
     assert start[:2] == ["env", "start"]
     assert collect[:3] == ["eval", "run", "--no-serve"]
@@ -2708,7 +3302,7 @@ async def test_two_step_waits_for_model_readiness_and_collects_on_the_bound_port
     assert validate[2:] == start[2:] == selection
     assert "++server_shutdown_timeout_seconds=0.5" in start
     selection.remove("++head_server.port=11000")
-    assert collect[collect.index("--config") :] == [*selection, "++head_server.port=14016"]
+    assert collect[collect.index("--config") :] == [*selection, f"++head_server.port={port}"]
 
 
 @pytest.mark.asyncio
@@ -2901,6 +3495,26 @@ def test_value_only_resolver_is_refused_at_construction() -> None:
 def test_runner_info_records_secret_references_without_values() -> None:
     runner = GymAgentTaskRunner(config=_config(env_secrets={"GYM_MODEL_KEY": SecretRef("ws/key")}))
     assert runner.runner_info().config["env_secrets"] == {"GYM_MODEL_KEY": "ws/key"}
+
+
+def test_runner_info_names_the_gym_commit_of_the_latest_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from nhx_evals_sdk.agent_eval.runtimes.gym import runtime as gym_runtime
+
+    runner = GymAgentTaskRunner(config=_config())
+    assert "gym_revision" not in runner.runner_info().config
+
+    async def stop(gym, selection, subprocess_env, work_dir):
+        raise RuntimeError("stop before start")
+
+    monkeypatch.setattr(runner, "_validate_config", stop)
+    tasks = discover_gym_tasks(EXAMPLE)[:1]
+    # The second Gym comes from PyPI and has no commit, so the first one's must not stay on the runner.
+    for name, direct_url, expected in (("git", _git_install("a" * 40), "a" * 40), ("pypi", None, None)):
+        gym = _gym_environment(tmp_path / name, direct_url)
+        monkeypatch.setattr(gym_runtime, "gym_executable", lambda gym=gym: str(gym))
+        with pytest.raises(RuntimeError, match="stop before start"):
+            asyncio.run(runner.run_tasks(tasks))
+        assert runner.runner_info().config.get("gym_revision") == expected
 
 
 def test_a_secret_that_does_not_resolve_stops_the_run(monkeypatch: pytest.MonkeyPatch) -> None:

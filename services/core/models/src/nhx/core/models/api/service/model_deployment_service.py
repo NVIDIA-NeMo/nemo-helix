@@ -45,6 +45,27 @@ def _status_history_entry(
     }
 
 
+_STATUS_HISTORY_LIMIT = 100
+
+
+def _trim_status_history(history: list[dict[str, Any]], limit: int = _STATUS_HISTORY_LIMIT) -> list[dict[str, Any]]:
+    """Cap the history, dropping the oldest message-only changes before the oldest status transitions.
+
+    Dropping plain oldest-first would lose when the current status began once its message changes more than
+    `limit` times, and timeouts (see `pending_elapsed_seconds`) are measured from that moment.
+    """
+    excess = len(history) - limit
+    if excess <= 0:
+        return history
+    kept: list[dict[str, Any]] = []
+    for i, entry in enumerate(history):
+        if excess > 0 and i > 0 and entry.get("status") == history[i - 1].get("status"):
+            excess -= 1
+            continue
+        kept.append(entry)
+    return kept[excess:] if excess > 0 else kept  # Only transitions are left: drop the oldest
+
+
 def _compact_adjacent_status_history(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Merge adjacent duplicate (status, status_message) entries, keeping the first timestamp."""
     if not history:
@@ -455,9 +476,7 @@ class ModelDeploymentService:
         # Compact adjacent duplicates (same status + message), keeping first-seen timestamp
         entity.status_history = _compact_adjacent_status_history(entity.status_history)
 
-        # Keep only most recent 100 entries
-        if len(entity.status_history) > 100:
-            entity.status_history = entity.status_history[-100:]
+        entity.status_history = _trim_status_history(entity.status_history)
 
         updated = await self.entity_client.update(entity)
         logger.info(

@@ -225,6 +225,7 @@ class TestCacheAccessorsBeforeInjection:
             ("get_virtual_model", ("ws/my-model",)),
             ("list_virtual_models_for_workspace", ("ws",)),
             ("get_inference_url_and_model", ("ws/llama",)),
+            ("get_served_model", ("ws/llama",)),
             ("get_backend_format", ("ws/my-model", "ws/llama")),
             ("get_openai_compatible_inference_url_and_model", ("ws/llama",)),
         ],
@@ -250,6 +251,7 @@ class TestCacheAccessorsAfterInjection:
             ("list_virtual_models_for_workspace", ("ws",), ("ws",), {}),
             # append_v1_suffix defaults to True, so the cache is called with both args
             ("get_inference_url_and_model", ("ws/llama-70b",), ("ws/llama-70b", True), {}),
+            ("get_served_model", ("ws/llama-70b",), ("ws/llama-70b",), {}),
             (
                 "get_backend_format",
                 ("ws/smart-router", "ws/llama-70b"),

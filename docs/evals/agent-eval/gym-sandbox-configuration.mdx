@@ -11,7 +11,7 @@ The Evaluator task keeps platform and OpenSandbox credentials, starts a per-run 
 rollout requests over HTTP, and destroys the host when the run ends.
 
 This page is for platform operators. Job submitters cannot select the host provider, runtime image,
-PVC, or egress policy.
+PVC, or egress policy. They can only name one of the [Gym versions you offer](#offer-multiple-gym-versions).
 
 ## Prerequisites
 
@@ -90,6 +90,7 @@ Jobs can select an execution profile. Enable sandboxing on every profile availab
 | `gym_job_executor_profile` | `default` (`gym` with the Helm chart) | Execution profile for a colocated Gym job submitted without one. Must run Gym in the same sandbox mode as `default`: sandboxed only if `default` is. See [Size the colocated Gym job](/documentation/evaluate-models/agent-eval/gym-runner#size-the-colocated-gym-job). |
 | `sandbox_cluster_capable` | `false` | Confirm that this Evaluator deployment can provision sandbox hosts. |
 | `sandbox_runtime_image` | unset | Fully qualified `nhx-gym-host` image containing NeMo Gym and the host runtime. |
+| `gym_versions` | `{}` | Other NeMo Gym builds that jobs may choose by name, each with its commit and images. See [Offer multiple Gym versions](#offer-multiple-gym-versions). |
 | `sandbox_job_storage_pvc_claim` | unset | Shared claim for staged environments and Gym workspaces. With the direct Docker host provider, you can leave this unset to use job-local directories. The `sandbox-backend` provider doesn't use it. |
 | `sandbox_host_provider` | `opensandbox` | Host provider. `docker` is for local debugging and is not an isolation boundary. `sandbox-backend` runs the host on a registered sandbox backend. See [Sandbox backend provider](#sandbox-backend-provider). |
 | `sandbox_job_mount_root` | `/job` | Directory in the Gym host's sandbox that holds the job's `environment`, `dataset` and `work` directories, for every provider. An absolute path other than `/`. |
@@ -398,6 +399,81 @@ subprocess.run(
 
 The login is stored for the Gym host's container user, so every Gym server in the host can pull
 with it.
+
+## Offer multiple Gym versions
+
+A Helix release comes with one NeMo Gym build, and every Gym job uses it by default. To let jobs run
+on another build, such as one you patched, list it in `gym_versions`:
+
+```yaml
+platformConfig:
+  evals:
+    gym_versions:
+      "0.7.0+fix.1":
+        gym_revision: <full-commit-of-your-gym-build>
+        tasks_image: <your-registry>/nhx-gym-tasks:gym-0.7.0-fix.1
+        host_image: <your-registry>/nhx-gym-host:gym-0.7.0-fix.1
+```
+
+A job then [chooses the version by name](/documentation/evaluate-models/agent-eval/gym-runner#choose-a-gym-version).
+Jobs that name no version keep using the default images.
+
+| Field | What it is | Default image it replaces |
+|---|---|---|
+| `gym_revision` | Required. The full 40-character commit of the Gym build in the images. | |
+| `tasks_image` | Image for Gym in the job container. | `gym_tasks_image`, or the platform's `nhx-gym-tasks` |
+| `host_image` | Image for Gym in a sandbox. | `sandbox_runtime_image`, or the platform's `nhx-gym-host` |
+| `docker_host_image` | Image for sandboxed jobs that set `docker: true`. | `sandbox_docker_profile.runtime_image` |
+
+List at least one image, and one for each way your deployment runs Gym. A job that needs an image the
+version doesn't have is refused at submission. Only the image changes: the job keeps the resources,
+storage, credentials and egress rules it would have on the default Gym.
+
+Before you add a version, know that:
+
+- **The commit is checked.** A job that names a version stops before its first rollout unless the running
+  Gym reports `gym_revision`. Gym reports a commit only if the image installed it from Git, as the Helix
+  images do. An install from PyPI reports none.
+- **Tags can move.** Use image digests (`<image>@sha256:<digest>`) if you need a version to stay the same.
+- **Names need quotes.** Without them, YAML reads a name like `0.10` as the number 0.1.
+- **Submitted jobs keep their version.** A job stores its image and commit when it is submitted, so changing
+  or removing an entry affects only new jobs. Keep the images until the jobs that use them have finished.
+- **Images belong to one Helix release.** They carry Helix code as well as Gym, so rebuild them when you
+  upgrade Helix. Try a small evaluation on each new image before you tell others to use it.
+- **Some jobs depend on the default build.** Registered agents run only on the default Gym's commit. A
+  custom environment that packages its own `nemo-gym` fails when its Gym host starts, unless that copy is
+  identical to the one in the image.
+
+### Add a patched build
+
+Build the images from the source of the Helix release you run, with Gym taken from your own repository:
+
+1. In `docker/locks/nhx-gym-tasks/pyproject.toml` and `docker/locks/nhx-gym-host/pyproject.toml`, set the
+   `git` and `rev` of the `nemo-gym` source to your repository and the full commit. The image build must be
+   able to read the repository without credentials. So must jobs that run Gym in the job container, because
+   each Gym server installs Gym from there when it starts.
+2. Update both locks:
+
+   ```bash
+   uv lock --project docker/locks/nhx-gym-tasks --python 3.13.15
+   uv lock --project docker/locks/nhx-gym-host --python 3.13.15
+   ```
+
+3. Build the images for the architecture of your cluster's nodes, `linux/amd64` or `linux/arm64`, and push
+   them to a registry your cluster can pull from:
+
+   ```bash
+   BUILD_ARCH=linux/amd64 IMAGE_REGISTRY=<your-registry> BAKE_TAG=<tag> docker buildx bake \
+     nhx-gym-tasks-docker nhx-gym-host-docker \
+     --set 'nhx-gym-tasks-docker.output=type=registry' \
+     --set 'nhx-gym-host-docker.output=type=registry'
+   ```
+
+   Build `nhx-gym-host-podman-docker` the same way if your deployment runs jobs with `docker: true`. It
+   uses the `nhx-gym-host` lock.
+4. Add the version to `gym_versions`. Its `gym_revision` is the commit from step 1.
+
+You can skip the lock and image for a way of running Gym that your deployment doesn't use.
 
 ## Sandbox backend provider
 

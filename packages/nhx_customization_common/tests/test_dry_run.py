@@ -5,6 +5,7 @@ import json
 import re
 from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -142,6 +143,58 @@ def test_a_first_row_past_the_read_limit_fails(tmp_path: Path, monkeypatch: pyte
         False,
         f"The first row of {tmp_path}/train.jsonl is longer than 1 MiB, so the dry run cannot check it.",
     )
+
+
+@pytest.mark.parametrize("full", [False, True])
+async def test_a_json_array_is_checked_a_row_at_a_time(full: bool) -> None:
+    rows = [{"text": f"row {i}"} for i in range(30)]
+    check = await _check(_FakeFiles({"train.json": json.dumps(rows, indent=2).encode()}), _dataset(), full=full)
+    assert check.passed, check.message
+
+    rows[2] = {"prompt": "no text"}
+    files = _FakeFiles({"train.json": json.dumps(rows, indent=2).encode()})
+    check = await _check(files, _dataset(), full=full)
+    assert (check.passed, check.message) == (False, "ws/data#train.json line 3 has no 'text'")
+
+
+@pytest.mark.parametrize("full", [False, True])
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        (b"[]", "ws/data#train.json is empty."),
+        (b'[{"text": "ok"}', "ws/data#train.json must be a JSON array of objects"),
+        (b'[{"text": "ok"}] x', "ws/data#train.json must be a JSON array of objects"),
+        (b'[{"text": "ok"}]\xc3', "'utf-8' codec can't decode byte 0xc3"),
+    ],
+)
+async def test_a_malformed_json_array_fails(content: bytes, message: str, full: bool) -> None:
+    check = await _check(_FakeFiles({"train.json": content}), _dataset(), full=full)
+    assert not check.passed
+    assert check.message.startswith(message)
+
+
+@pytest.mark.parametrize("full", [False, True])
+async def test_a_wrapped_or_empty_json_file_beside_the_rows_is_skipped(full: bool, tmp_path: Path) -> None:
+    wrapper = b'{"corpus": {},\n"data": [{"text": "x"}]}\n'
+    files = {"train.json": wrapper, "training.json": b"", "training.jsonl": _rows(3)}
+    check = await _check(_FakeFiles(files), _dataset(), full=full)
+    assert check.passed
+    assert " of training.jsonl match" in check.message  # the wrapper and the empty file are not read
+
+    for name, content in files.items():
+        (tmp_path / name).write_bytes(content)
+    assert check_local_dataset_rows(_dataset(), tmp_path, full=full).passed
+
+
+async def test_a_wrapper_alone_in_its_split_is_still_checked(tmp_path: Path) -> None:
+    files = {"training.jsonl": _rows(3), "validation.json": b'{"corpus": {},\n"data": []}\n'}
+    dataset = replace(_dataset(), select_files=lambda paths: sorted(paths))
+    check = await _check(_FakeFiles(files), dataset)
+    assert not check.passed  # the wrapper is read and its first line is not a row
+
+    for name, content in files.items():
+        (tmp_path / name).write_bytes(content)
+    assert not check_local_dataset_rows(dataset, tmp_path).passed
 
 
 async def test_a_fileset_path_scopes_the_files() -> None:

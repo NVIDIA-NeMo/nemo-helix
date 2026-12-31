@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -13,6 +14,8 @@ import httpx
 import pytest
 from nemo_helix_plugin.client.auth import StaticToken
 from nemo_helix_plugin.client.errors import ConflictError, NemoHTTPError, NotFoundError
+from nemo_helix_plugin.models import client as models_client_module
+from nemo_helix_plugin.models.backends import BedrockRuntimeBackendConfig
 from nemo_helix_plugin.models.client import AsyncModelsClient, ModelsClient, UnroutableModelError
 from nemo_helix_plugin.models.refs import split_adapter_ref
 from nemo_helix_plugin.models.types import (
@@ -22,9 +25,36 @@ from nemo_helix_plugin.models.types import (
     ModelDeployment,
     ModelEntity,
     ModelProvider,
+    UpdateModelProviderStatusRequest,
 )
 
 BASE = "http://test:8000"
+
+
+@pytest.fixture(autouse=True)
+def polling_clock(monkeypatch, time_machine):
+    """Advance only the client polling clock; never freeze the event loop's clock."""
+    time_machine.move_to("2026-01-01T00:00:00Z", tick=False)
+    elapsed = 0.0
+
+    def sleep(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+        time_machine.shift(seconds)
+
+    async def async_sleep(seconds):
+        sleep(seconds)
+
+    monkeypatch.setattr(
+        models_client_module,
+        "time",
+        SimpleNamespace(
+            monotonic=lambda: elapsed,
+            time=lambda: elapsed,
+            sleep=sleep,
+        ),
+    )
+    monkeypatch.setattr(models_client_module, "asyncio", SimpleNamespace(sleep=async_sleep))
 
 
 def _model_json(name: str = "llama", workspace: str = "default", **extra: object) -> dict:
@@ -221,10 +251,15 @@ def test_openai_route_base_url_missing_workspace_raises() -> None:
         client.get_openai_route_base_url()
 
 
-def test_provider_route_appends_v1_conditionally() -> None:
+@pytest.mark.parametrize("nested", [False, True])
+def test_provider_route_appends_v1_conditionally(nested: bool) -> None:
     client = ModelsClient(base_url=BASE, workspace="default")
     p_openai = ModelProvider.model_validate(_model_json("p", host_url="https://api.openai.com"))
     p_nim = ModelProvider.model_validate(_model_json("p", host_url="https://nim.example.com/v1"))
+    if nested:
+        for provider in (p_openai, p_nim):
+            provider.backend_config = provider.http_config
+            provider.host_url = None
 
     assert client.get_provider_route_openai_url(p_openai).endswith("/provider/p/-/v1")
     assert client.get_provider_route_openai_url(p_nim).endswith("/provider/p/-")
@@ -595,6 +630,37 @@ def test_wait_for_provider_status_not_found_returns_false() -> None:
     assert client.wait_for_provider_status("my-provider", "READY", poll_interval=0.0) is False
 
 
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.asyncio
+async def test_provider_poll_timeout_uses_controlled_elapsed_time(asynchronous):
+    response = httpx.Response(200, request=httpx.Request("GET", BASE), json=_provider_json("PENDING"))
+    if asynchronous:
+        http = AsyncMock(spec=httpx.AsyncClient)
+        http.request.return_value = response
+        client = AsyncModelsClient(base_url=BASE, workspace="default", http_client=http)
+        assert await client.wait_for_provider_status("my-provider", timeout=5, poll_interval=2) is False
+    else:
+        http = MagicMock(spec=httpx.Client)
+        http.request.return_value = response
+        client = ModelsClient(base_url=BASE, workspace="default", http_client=http)
+        assert client.wait_for_provider_status("my-provider", timeout=5, poll_interval=2) is False
+    assert http.request.call_count == 3
+    assert models_client_module.time.time() == 6
+
+
+def test_update_provider_status_sends_discovery_revision() -> None:
+    http = MagicMock(spec=httpx.Client)
+    http.request.return_value = httpx.Response(
+        200, request=httpx.Request("PATCH", BASE), json=_provider_json("ERROR", db_version=8)
+    )
+    client = ModelsClient(base_url=BASE, workspace="default", http_client=http)
+    provider = client.update_provider_status(
+        name="my-provider", body=UpdateModelProviderStatusRequest(status="ERROR", expected_db_version=7)
+    ).data()
+    assert provider.db_version == 8
+    assert json.loads(http.request.call_args.kwargs["content"]) == {"status": "ERROR", "expected_db_version": 7}
+
+
 def test_wait_for_provider_status_timeout() -> None:
     http = MagicMock(spec=httpx.Client)
     http.request.return_value = httpx.Response(200, request=httpx.Request("GET", BASE), json=_provider_json("PENDING"))
@@ -942,3 +1008,38 @@ async def test_async_resolve_model_reference_routes_an_adapter_through_the_gatew
 
     assert result.url == OPENAI_ROUTE
     assert result.name == ADAPTER_REF
+
+
+@pytest.mark.parametrize("client_type", [ModelsClient, AsyncModelsClient])
+def test_bedrock_provider_url_uses_authenticated_gateway_without_region_resolution(client_type):
+    client = client_type(base_url=BASE, workspace="client-workspace")
+    provider = ModelProvider.model_validate(
+        _provider_json(
+            backend_type="aws_bedrock_runtime",
+            backend_config={},
+            host_url=None,
+            workspace="provider-workspace",
+        )
+    )
+    assert client.get_provider_route_openai_url(provider) == (
+        f"{BASE}/apis/inference-gateway/v2/workspaces/provider-workspace/provider/my-provider/-/openai/v1"
+    )
+    assert client.workspace == "client-workspace"
+    assert isinstance(provider.connection_config, BedrockRuntimeBackendConfig)
+    assert provider.connection_config.region is None
+
+
+@pytest.mark.parametrize("client_type", [ModelsClient, AsyncModelsClient])
+def test_mantle_provider_url_uses_explicit_v1_gateway_path_without_aws_resolution(client_type):
+    from nemo_helix_plugin.models.backends import BedrockMantleBackendConfig
+
+    client = client_type(base_url=BASE, workspace="default")
+    provider = ModelProvider.model_validate(
+        _provider_json(
+            backend_type="aws_bedrock_mantle",
+            backend_config={},
+            host_url=None,
+        )
+    )
+    assert client.get_provider_route_openai_url(provider).endswith("/provider/my-provider/-/v1")
+    assert provider.connection_config == BedrockMantleBackendConfig()

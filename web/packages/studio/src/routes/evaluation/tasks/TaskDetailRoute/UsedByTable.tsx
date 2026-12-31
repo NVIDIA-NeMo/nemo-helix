@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
-import { requestStatus } from '@nemo/common/src/components/DataView/requestStatus';
-import { StudioDataView } from '@nemo/common/src/components/DataView/StudioDataView';
 import { ErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
+import { StudioDataView } from '@nemo/common/src/components/StudioDataView';
+import { requestStatus } from '@nemo/common/src/components/StudioDataView/utils/requestStatus';
 import { useRowLinks } from '@nemo/common/src/hooks/useRowNavigation';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import type { Task } from '@nemo/sdk/generated/evals/schema';
@@ -19,7 +19,7 @@ import type { ComponentProps, FC } from 'react';
 /** Tasksets in the task's workspace that have it as a member, with the revision each pins. */
 export const UsedByTable: FC<{ task: Task }> = ({ task }) => {
   const rowLinks = useRowLinks((taskset: TaskUsageRow) =>
-    getTasksetDetailRoute(taskset.workspace, taskset.name, { task: taskset.memberRef })
+    getTasksetDetailRoute(taskset.workspace, taskset.name)
   );
   const dataViewState = useStudioDataViewState({ defaultSort: [] });
   const { rows, totalCount, isFetching, error } = useTaskUsage(task, {

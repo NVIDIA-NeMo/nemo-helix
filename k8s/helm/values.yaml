@@ -390,6 +390,10 @@ networkPolicies:
     envoyProxy:
       # -- Enable explicit ingress from the chart's Envoy proxy pods when auth and Envoy are enabled.
       enabled: true
+    # -- Allow in-cluster TLS-terminating Ingress or Gateway pods configured in networkPolicies.tlsEndpoint.peers to reach the Platform API pods directly.
+    tlsEndpoint:
+      # -- Enable ingress from networkPolicies.tlsEndpoint.peers when networkPolicies.tlsEndpoint.enabled is true and peers are configured. Null (auto) allows ingress when auth.direct_bearer_ingress is enabled and denies it otherwise (keeping traffic routed through Envoy in gateway mode); set true or false to override.
+      enabled: null
     # -- Allow managed job pods to reach the Platform API pods directly. Covers the release namespace and any namespaces in networkPolicies.jobs.extraNamespaces.
     managedJobs:
       # -- Enable direct ingress from managed job pods. Null (auto) allows ingress when workload identity auth (auth.oidc.workload) is not configured and denies it when workload identity auth is enabled; set true or false to override.
@@ -429,6 +433,10 @@ networkPolicies:
     sameReleasePods:
       # -- Enable ingress from same-release pods.
       enabled: true
+    # -- Allow in-cluster TLS-terminating Ingress or Gateway pods configured in networkPolicies.tlsEndpoint.peers to reach the Envoy proxy pods.
+    tlsEndpoint:
+      # -- Enable ingress from networkPolicies.tlsEndpoint.peers when networkPolicies.tlsEndpoint.enabled is true and peers are configured. Null (auto) allows ingress whenever Envoy is enabled (covering standard Envoy gateway mode and direct_bearer_ingress cutovers); set false when Envoy itself terminates TLS or to override.
+      enabled: null
     # -- Extra NetworkPolicy ingress rules appended to the Envoy proxy policy, for cluster-specific ingress controllers, gateways, monitoring, or debugging pods.
     extraIngress: []
 
@@ -478,6 +486,18 @@ networkPolicies:
       enabled: null
       # -- Optional NetworkPolicy port for the platform API. Empty uses api.service.port.
       port: ""
+    # -- Allow managed job pods to reach the OpenSandbox server when sandboxClusterCapable (or platformConfig.platform.sandbox_cluster_capable) is true.
+    opensandbox:
+      # -- Enable egress to the OpenSandbox server in opensandbox.namespace. Null (auto) allows egress when sandboxClusterCapable (or platformConfig.platform.sandbox_cluster_capable) is true and opensandbox.namespace is set; set true or false to override.
+      enabled: null
+      # -- Optional pod selector for OpenSandbox server pods within opensandbox.namespace. Empty falls back to opensandbox.sandboxNetworkPolicy.serverPodSelector (or all pods in opensandbox.namespace when also empty).
+      podSelector: {}
+      # -- Ports the OpenSandbox server listens on (covers both port 80 from the example manifests/managed deployments and upstream default port 8080).
+      ports:
+        - protocol: TCP
+          port: 80
+        - protocol: TCP
+          port: 8080
     # -- Allow DNS lookup from managed job pods.
     dns:
       # -- Enable egress to DNS pods.
@@ -1606,7 +1626,7 @@ platformSeedJob:
   backoffLimit: 6
   # -- Maximum time in seconds the Job can run.
   activeDeadlineSeconds: 600
-  # -- Pod-level security context for the platform seeding Job pod.
+  # -- Pod-level security context for the platform seeding Job pod. Unless explicitly set, fsGroup follows the effective runAsGroup so the seed process can read group-readable Secret volumes.
   # @default -- This object has the following default values for the pod security context.
   podSecurityContext:
     # -- UID of the `nvs` user the image files are owned by. Set to `null` (and `runAsGroup`) where the platform assigns UIDs, such as OpenShift. An explicit global `podSecurityContext.runAsUser` / `runAsGroup` takes precedence over this default.
@@ -1669,7 +1689,8 @@ core:
     # multiple job pods can write to the volume concurrently.
     accessModes:
       - ReadWriteMany
-    # -- size of the persistent volume claim used for persistent storage
+    # -- size of the persistent volume claim used for persistent storage. Some provisioners enforce a minimum
+    # size, for example Google Filestore's `standard` tier needs at least `1Ti`.
     size: 200Gi
     # -- volumePermissionsImage is the image used to set permissions on the volume
     volumePermissionsImage: "docker.io/library/busybox:stable"

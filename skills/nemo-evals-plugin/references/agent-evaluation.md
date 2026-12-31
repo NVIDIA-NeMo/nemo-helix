@@ -156,6 +156,10 @@ reported score. See
 `AgentTarget` owns its agent request configuration. Runner targets are resolved
 to an `AgentTaskRunner` inside the job runtime.
 
+For submitted Fabric, Harbor, and Gym specs, select the agent under `target.source`.
+When reusing a saved spec, remove the old top-level agent fields even if `source`
+is already present. Helix reads existing jobs in memory without rewriting them.
+
 A Fabric runner target's `source` is either an inline config or a **registered
 agent**; the two shapes share no field. With an agent, the service resolves it
 at submit: it looks the agent up, binds its models to the workspace Inference
@@ -192,7 +196,7 @@ copy. Only `nemo-agents-spec-v1` agents resolve; a legacy `nat-workflow-v1`
 agent is rejected at submit. When publishing to Intake,
 `publication.intake.agent_name` defaults to the registered agent's name.
 
-For [Fabric](https://github.com/nvidia/nemo-fabric), pass one complete `agent.yaml` as a JSON-shaped `config`; the
+For [Fabric](https://github.com/nvidia/nemo-fabric), pass one complete `agent.yaml` as a JSON-shaped `source.config`. The
 `harness.adapter_id` selects the harness:
 
 ```python
@@ -282,9 +286,14 @@ jobs reject credential-shaped plaintext environment variables.
 From a live runner, `evaluator.submit(tasks=..., target=runner,
 placement=GymPlacement(...))` builds this target without rebuilding it by hand.
 `env_secrets` lives on `GymRuntimeConfig` (it means the same locally, resolved
-from your environment); `environment` and `agent_ref_name` live on the
-`GymPlacement`, because only a deployment can honor them, and the submission
-folds them into the target's `environment` and `source.instance`.
+from your environment); `gym_version`, `environment` and `agent_ref_name` live
+on the `GymPlacement`, because only a deployment can honor them, and the
+submission folds them into the target's `gym_version`, `environment` and
+`source.instance`.
+
+Omit `gym_version` to run the deployment's default Gym. Set it only to a name
+the user gave or the operator listed in `evals.gym_versions`: names match
+exactly, and a refusal lists the ones the deployment offers.
 
 `max_concurrent_tasks` limits tasks evaluated concurrently. Target-specific
 settings such as inference parallelism or Harbor
@@ -488,9 +497,11 @@ target = HarborRunnerTarget(
 `source` names exactly one agent: `HarborBuiltinAgentSource(name=...)` or
 `HarborImportedAgentSource(import_path=...)` for a custom Harbor agent. A built-in agent takes its
 model as `model=HarborModelName(name=...)`, or as `model=HarborGatewayModel(ref=...)` for a model the
-Inference Gateway serves; an imported agent takes `model_name`. A built-in agent also takes
-`mcp_servers=[{"name": ..., "transport": ..., "url": ...}]` and `skills=[...]` for the run, with no
-agent to register; these MCP servers carry no secrets. Each skill is `{"skill": "workspace/name"}`, a
+Inference Gateway serves; an imported agent takes `model_name`. Both also take
+`mcp_servers=[{"name": ..., "transport": ..., "url": ...}]` for the run, with no agent to register;
+these MCP servers carry no secrets. They add to the servers a task declares, and one named like a
+task's replaces it. An imported agent given any must declare `AgentCapabilities(mcp_servers=True)`, or
+its trials fail. A built-in agent also takes `skills=[...]`. Each skill is `{"skill": "workspace/name"}`, a
 Skill registered with `nemo agents skills create <name> --fileset <fileset> --path <folder>`, where the
 folder holds a `SKILL.md`; its files are copied at submit. Pass the agent's constructor arguments as
 `agent_kwargs` (a JSON mapping, Harbor's `--ak key=value`). Do not put secrets

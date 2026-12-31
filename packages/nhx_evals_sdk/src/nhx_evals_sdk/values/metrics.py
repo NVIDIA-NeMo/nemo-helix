@@ -290,7 +290,7 @@ class LLMJudge(MetricBase):
         default=60.0, gt=0, allow_inf_nan=False, description="Total time to wait for the structured-output probe."
     )
     scoring_timeout_seconds: float = Field(
-        default=120.0,
+        default=240.0,
         gt=0,
         allow_inf_nan=False,
         description="Total time for one judge scoring request, including retries.",

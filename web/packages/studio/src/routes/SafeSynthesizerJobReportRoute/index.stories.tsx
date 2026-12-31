@@ -26,6 +26,7 @@ const meta = {
         <Suspense fallback={null}>
           <Routes>
             <Route path={ROUTES.workspace.safeSynthesizerJobReport} element={<Story />} />
+            <Route path={ROUTES.workspace.safeSynthesizerJobReportTab} element={<Story />} />
           </Routes>
         </Suspense>
       </BreadcrumbsProvider>
@@ -45,20 +46,20 @@ type Story = StoryObj<typeof meta>;
 export const Overview: Story = {};
 
 export const SyntheticQuality: Story = {
-  parameters: { router: { initialPath: `${REPORT_PATH}?tab=synthetic-quality` } },
+  parameters: { router: { initialPath: `${REPORT_PATH}/synthetic-quality` } },
 };
 
 export const DataPrivacy: Story = {
-  parameters: { router: { initialPath: `${REPORT_PATH}?tab=data-privacy` } },
+  parameters: { router: { initialPath: `${REPORT_PATH}/data-privacy` } },
 };
 
 export const TrainingData: Story = {
-  parameters: { router: { initialPath: `${REPORT_PATH}?tab=training-data` } },
+  parameters: { router: { initialPath: `${REPORT_PATH}/training-data` } },
 };
 
 export const TimeSeries: Story = {
   parameters: {
-    router: { initialPath: `${REPORT_PATH}?tab=synthetic-quality` },
+    router: { initialPath: `${REPORT_PATH}/synthetic-quality` },
     msw: {
       handlers: [
         http.get(SAFE_SYNTHESIZER_REPORT_DATA_URL, () => HttpResponse.json(timeSeriesReportData)),

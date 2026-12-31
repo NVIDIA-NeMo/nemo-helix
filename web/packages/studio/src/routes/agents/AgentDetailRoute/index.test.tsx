@@ -10,12 +10,8 @@ import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { ROUTES } from '@studio/constants/routes';
 import { workspace1 } from '@studio/mocks/entity-store/projects';
 import { server } from '@studio/mocks/node';
-import { AgentDetailRoute } from '@studio/routes/agents/AgentDetailRoute';
-import {
-  getAgentDetailRoute,
-  getAgentEvaluationsTabRoute,
-  getAgentRunEvaluationRoute,
-} from '@studio/routes/utils';
+import { getAgentDetailRoute, getAgentRunEvaluationRoute } from '@studio/routes/utils';
+import { agentDetailRoutes } from '@studio/tests/util/agentDetailRoutes';
 import { LOCATION_DISPLAY_TEST_ID } from '@studio/tests/util/constants';
 import { LocationDisplay } from '@studio/tests/util/LocationDisplay';
 import { renderRoute, screen, within } from '@studio/tests/util/render';
@@ -29,7 +25,7 @@ const workspace = workspace1.workspace;
 const renderDetail = () =>
   renderRoute(undefined, {
     history: getAgentDetailRoute(workspace, agentName),
-    routes: [{ path: ROUTES.workspace.agentDetail, element: <AgentDetailRoute /> }],
+    routes: agentDetailRoutes,
   });
 
 /** The agent page, plus a stand-in for the Run Agent Evaluation page that reports where it is. */
@@ -37,7 +33,7 @@ const renderWithWizardRoute = () =>
   renderRoute(undefined, {
     history: getAgentDetailRoute(workspace, agentName),
     routes: [
-      { path: ROUTES.workspace.agentDetail, element: <AgentDetailRoute /> },
+      ...agentDetailRoutes,
       { path: ROUTES.workspace.agentEvaluationNew, element: <LocationDisplay /> },
     ],
   });
@@ -284,9 +280,9 @@ describe('AgentDetailRoute', () => {
 
   it('sends an old ?action=run-evaluation link to the Run Agent Evaluation page', async () => {
     renderRoute(undefined, {
-      history: `${getAgentEvaluationsTabRoute(workspace, agentName)}&action=run-evaluation`,
+      history: `${getAgentDetailRoute(workspace, agentName)}?tab=evaluations&action=run-evaluation`,
       routes: [
-        { path: ROUTES.workspace.agentDetail, element: <AgentDetailRoute /> },
+        ...agentDetailRoutes,
         { path: ROUTES.workspace.agentEvaluationNew, element: <LocationDisplay /> },
       ],
     });

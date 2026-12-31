@@ -402,7 +402,7 @@ Omit `--name` to generate a new name. Reusing a name requires read access to the
 only the startup wait. If deletion times out, the agent stays registered. Once the deployment is gone, run the printed recovery command.
 
 Acquiring or renewing the redeploy lock requires permission to create and delete agents and to delete deployments.
-While a redeploy holds the lock, competing redeploy, delete, and undeploy requests for that agent return HTTP 409.
+While a redeploy holds the lock, competing redeploy, update, delete, and undeploy requests for that agent return HTTP 409.
 If the CLI crashes, its lock expires after 60 seconds without renewal. For failures after teardown,
 follow the recovery command the CLI prints.
 

@@ -12,14 +12,18 @@ would: ``/apis/agents``.  This means full URLs match production paths.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import asyncio
+import copy
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from nemo_agents_plugin.agent_config_formats import validate_agent_config
 from nemo_agents_plugin.api.v2 import agents as agents_router_module
 from nemo_agents_plugin.api.v2.dependencies import get_entity_client, get_files_client
 from nemo_agents_plugin.entities import (
@@ -27,9 +31,12 @@ from nemo_agents_plugin.entities import (
     NEMO_AGENTS_SPEC_CONFIG_FORMAT,
     Agent,
     AgentDeployment,
+    AgentRedeployLock,
     DeploymentStatus,
 )
+from nemo_helix_plugin.agents.types import PluginManagedAgentSpec
 from nemo_helix_plugin.client.errors import BadRequestError, InternalServerError, NotFoundError, PermissionDeniedError
+from nemo_helix_plugin.dependencies import get_request_authorizer
 from nemo_helix_plugin.entity_client import (
     NemoEntityConflictError,
     NemoEntityNotFoundError,
@@ -133,6 +140,7 @@ def test_app(mock_entity_client: AsyncMock, mock_files_client: AsyncMock, monkey
     )
     app.dependency_overrides[get_entity_client] = lambda: mock_entity_client
     app.dependency_overrides[get_files_client] = lambda: mock_files_client
+    app.dependency_overrides[get_request_authorizer] = lambda: AsyncMock()
     return app
 
 
@@ -675,6 +683,311 @@ def _make_deployment(
     status: DeploymentStatus = "running",
 ) -> AgentDeployment:
     return AgentDeployment(name=name, workspace=workspace, agent=agent, status=status)
+
+
+class TestUpdateAgent:
+    URL = "/apis/agents/v2/workspaces/default/agents/fabric-agent"
+
+    @pytest.fixture
+    def agent(self, mock_entity_client: AsyncMock) -> Agent:
+        agent = _make_agent(
+            "fabric-agent",
+            description="original",
+            config=validate_agent_config(NEMO_AGENTS_SPEC_CONFIG_FORMAT, _fabric_agent_config()),
+            config_format=NEMO_AGENTS_SPEC_CONFIG_FORMAT,
+        )
+        mock_entity_client.get = AsyncMock(return_value=agent)
+        mock_entity_client.update = AsyncMock(side_effect=lambda entity: entity)
+        return agent
+
+    def test_updates_model_and_system_prompt_only(
+        self, client: TestClient, mock_entity_client: AsyncMock, agent: Agent
+    ) -> None:
+        resp = client.patch(
+            self.URL,
+            json={
+                "config": {
+                    "models": {"default": {"model": "default/new-model"}},
+                    "instructions": {"system": {"content": "Be brief."}},
+                }
+            },
+        )
+
+        assert resp.status_code == 200
+        saved: Agent = mock_entity_client.update.call_args.args[0]
+        assert saved.id == agent.id
+        assert saved.description == "original"
+        expected = copy.deepcopy(agent.config)
+        expected["models"]["default"]["model"] = "default/new-model"
+        expected["instructions"] = {"system": {"content": "Be brief.", "mode": "replace"}}
+        assert saved.config == expected
+        assert resp.json()["config"] == expected
+
+    def test_requires_authorization_to_read_the_agent(
+        self, test_app: FastAPI, client: TestClient, mock_entity_client: AsyncMock, agent: Agent
+    ) -> None:
+        authorize = AsyncMock(side_effect=HTTPException(status_code=403, detail="Access denied"))
+        test_app.dependency_overrides[get_request_authorizer] = lambda: authorize
+
+        resp = client.patch(self.URL, json={"description": "new"})
+
+        assert resp.status_code == 403
+        authorize.assert_awaited_once_with("GET", self.URL)
+        mock_entity_client.get.assert_not_awaited()
+        mock_entity_client.update.assert_not_awaited()
+
+    def test_null_removes_a_config_key(self, client: TestClient, mock_entity_client: AsyncMock, agent: Agent) -> None:
+        agent.config["instructions"] = {"system": {"content": "Be brief.", "mode": "replace"}}
+
+        resp = client.patch(self.URL, json={"config": {"instructions": None}})
+
+        assert resp.status_code == 200
+        assert "instructions" not in mock_entity_client.update.call_args.args[0].config
+
+    def test_null_resets_a_config_key_that_has_a_default(
+        self, client: TestClient, mock_entity_client: AsyncMock, agent: Agent
+    ) -> None:
+        agent.config["environment"]["workspace"] = "./custom"
+
+        resp = client.patch(self.URL, json={"config": {"environment": {"workspace": None}}})
+
+        assert resp.status_code == 200
+        assert mock_entity_client.update.call_args.args[0].config["environment"]["workspace"] == "./workspace"
+
+    def test_checks_post_run_actions_off_the_event_loop(
+        self, client: TestClient, agent: Agent, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def validate(_: set[str]) -> None:
+            with pytest.raises(RuntimeError):
+                asyncio.get_running_loop()
+
+        validate_kinds = MagicMock(side_effect=validate)
+        monkeypatch.setattr(agents_router_module, "validate_post_run_action_kinds", validate_kinds)
+
+        assert client.patch(self.URL, json={"post_run_actions": ["agents.noop"]}).status_code == 200
+        validate_kinds.assert_called_once_with({"agents.noop"})
+
+    def test_replaces_metadata_and_clears_nullable_fields(
+        self, client: TestClient, mock_entity_client: AsyncMock, agent: Agent
+    ) -> None:
+        agent.labels = {"team": "support"}
+        agent.default_input = "hello"
+
+        resp = client.patch(self.URL, json={"description": "new", "labels": {"tier": "gold"}, "default_input": None})
+
+        assert resp.status_code == 200
+        saved: Agent = mock_entity_client.update.call_args.args[0]
+        assert (saved.description, saved.labels, saved.default_input) == ("new", {"tier": "gold"}, None)
+        assert saved.config == agent.config
+
+    @pytest.mark.parametrize(
+        ("body", "status", "detail"),
+        [
+            pytest.param({"config": {"default_harness": "missing"}}, 400, "default_harness must", id="invalid-config"),
+            pytest.param({"config": {"bogus": 1}}, 400, "Invalid agent config", id="unknown-config-key"),
+            pytest.param(
+                {"config": {"config_format": NAT_WORKFLOW_CONFIG_FORMAT}}, 400, "cannot be changed", id="format"
+            ),
+            pytest.param({"context_schema": {"type": "objekt"}}, 400, "not a valid JSON Schema", id="bad-schema"),
+            pytest.param({"context_schema": {"type": "object"}}, 400, "does not read", id="context-unaware-harness"),
+            pytest.param({"post_run_actions": ["acme.missing"]}, 400, "acme.missing", id="unknown-action"),
+            pytest.param({"name": "renamed"}, 422, "extra_forbidden", id="rename"),
+            pytest.param({"config": None}, 422, "dict_type", id="null-config"),
+        ],
+    )
+    def test_rejects_invalid_updates(
+        self,
+        client: TestClient,
+        mock_entity_client: AsyncMock,
+        agent: Agent,
+        body: dict[str, Any],
+        status: int,
+        detail: str,
+    ) -> None:
+        resp = client.patch(self.URL, json=body)
+
+        assert resp.status_code == status
+        assert detail in resp.text
+        mock_entity_client.update.assert_not_called()
+
+    def test_config_change_rechecks_the_stored_context_schema(
+        self, client: TestClient, mock_entity_client: AsyncMock, agent: Agent
+    ) -> None:
+        agent.context_schema = {"type": "object"}
+
+        resp = client.patch(self.URL, json={"config": {"harnesses": {"hermes": {"kind": "hermes"}}}})
+
+        assert resp.status_code == 400
+        assert "does not read" in resp.json()["detail"]
+        mock_entity_client.update.assert_not_called()
+
+    def test_plugin_managed_agent_rejects_derived_fields(
+        self, client: TestClient, mock_entity_client: AsyncMock, agent: Agent
+    ) -> None:
+        agent.plugin_managed_agent = PluginManagedAgentSpec(type="acme.analyst")
+
+        resp = client.patch(self.URL, json={"config": {"models": None}})
+
+        assert resp.status_code == 400
+        assert "plugin-managed" in resp.json()["detail"]
+        mock_entity_client.update.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("error", "status"),
+        [
+            pytest.param(NemoEntityNotFoundError("gone"), 404, id="deleted"),
+            pytest.param(NemoEntityConflictError("changed"), 409, id="concurrent-update"),
+            pytest.param(RuntimeError("db down"), 500, id="server-error"),
+        ],
+    )
+    def test_store_errors(
+        self, client: TestClient, mock_entity_client: AsyncMock, agent: Agent, error: Exception, status: int
+    ) -> None:
+        mock_entity_client.update = AsyncMock(side_effect=error)
+
+        assert client.patch(self.URL, json={"description": "new"}).status_code == status
+
+    def test_redeploy_in_progress_returns_409(
+        self, client: TestClient, mock_entity_client: AsyncMock, agent: Agent, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        lock = AsyncMock(side_effect=HTTPException(status_code=409, detail="A redeploy is already in progress"))
+        monkeypatch.setattr(agents_router_module, "require_redeploy_lock", lock)
+
+        assert client.patch(self.URL, json={"description": "new"}).status_code == 409
+        mock_entity_client.update.assert_not_called()
+
+    def test_redeploy_starting_during_validation_returns_409(
+        self,
+        client: TestClient,
+        mock_entity_client: AsyncMock,
+        mock_files_client: AsyncMock,
+        agent: Agent,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        lock = AsyncMock()
+        monkeypatch.setattr(agents_router_module, "require_redeploy_lock", lock)
+
+        def start_redeploy(**_: Any) -> MagicMock:
+            lock.side_effect = HTTPException(status_code=409, detail="A redeploy is already in progress")
+            return MagicMock()
+
+        mock_files_client.get_fileset.side_effect = start_redeploy
+
+        resp = client.patch(self.URL, json={"reference": {"fileset": "default/source"}})
+
+        assert resp.status_code == 409
+        mock_files_client.get_fileset.assert_awaited_once()
+        mock_entity_client.update.assert_not_called()
+
+    def test_replaces_and_clears_reference(
+        self, client: TestClient, mock_entity_client: AsyncMock, agent: Agent
+    ) -> None:
+        for reference, expected in (({"fileset": "source"}, "default/source"), (None, None)):
+            resp = client.patch(self.URL, json={"reference": reference})
+
+            assert resp.status_code == 200, resp.text
+            saved = mock_entity_client.update.call_args.args[0].reference
+            assert (saved.fileset if saved else None) == expected
+
+
+class _LockStore:
+    def __init__(self, entity_client: AsyncMock) -> None:
+        self.lock: AgentRedeployLock | None = None
+        self.agent_updates: list[Exception | None] = []
+        self.agent_attempts = 0
+        self.taken_over_by: AgentRedeployLock | None = None
+        for method in ("create", "get", "update", "delete_by_id"):
+            setattr(entity_client, method, AsyncMock(side_effect=getattr(self, method)))
+
+    async def create(self, lock: AgentRedeployLock) -> None:
+        if self.lock is not None:
+            raise NemoEntityConflictError("exists")
+        lock._id, lock._db_version = f"lock-{lock.lock_id}", 1
+        self.lock = lock
+
+    async def get(self, entity: type, **_: Any) -> Agent | AgentRedeployLock:
+        if entity is Agent:
+            return _make_agent("calc")
+        if self.lock is None:
+            raise NemoEntityNotFoundError("missing")
+        return self.lock.model_copy()
+
+    async def update(self, entity: Agent | AgentRedeployLock) -> None:
+        if isinstance(entity, AgentRedeployLock):
+            entity._db_version += 1
+            self.lock = entity
+            return
+        self.agent_attempts += 1
+        self.lock = self.taken_over_by or self.lock
+        if self.agent_updates and (error := self.agent_updates.pop(0)):
+            raise error
+
+    async def delete_by_id(self, _: type, entity_id: str, *, expected_db_version: int) -> None:
+        assert self.lock is not None
+        if (self.lock.id, self.lock.db_version) != (entity_id, expected_db_version):
+            raise NemoEntityConflictError("changed")
+        self.lock = None
+
+
+class TestAcquireRedeployLock:
+    URL = "/apis/agents/v2/workspaces/default/agents/calc/redeploy-locks"
+
+    @staticmethod
+    def _lock(expires_in: int) -> AgentRedeployLock:
+        lock = AgentRedeployLock(
+            workspace="default",
+            name="calc",
+            lock_id=uuid4(),
+            expires_at=datetime.now(timezone.utc) + timedelta(seconds=expires_in),
+        )
+        lock._id, lock._db_version = f"lock-{lock.lock_id}", 1
+        return lock
+
+    def test_agent_update_landing_first_is_reread(self, client: TestClient, mock_entity_client: AsyncMock) -> None:
+        store = _LockStore(mock_entity_client)
+        store.agent_updates = [NemoEntityConflictError("changed")]
+
+        assert client.put(f"{self.URL}/{uuid4()}").status_code == 204
+        assert store.agent_attempts == 2
+        assert store.lock is not None
+
+    @pytest.mark.parametrize("expired_lock", [False, True])
+    @pytest.mark.parametrize(
+        ("errors", "status"),
+        [
+            pytest.param([NemoEntityConflictError("changed")] * 5, 409, id="gives-up"),
+            pytest.param([RuntimeError("store down")], 500, id="unexpected-error"),
+        ],
+    )
+    def test_failed_acquisition_releases_lock(
+        self,
+        client: TestClient,
+        mock_entity_client: AsyncMock,
+        errors: list[Exception],
+        status: int,
+        expired_lock: bool,
+    ) -> None:
+        store = _LockStore(mock_entity_client)
+        store.lock = self._lock(-1) if expired_lock else None
+        store.agent_updates = list(errors)
+
+        assert client.put(f"{self.URL}/{uuid4()}").status_code == status
+        assert store.agent_attempts == len(errors)
+        assert store.lock is None
+        assert client.put(f"{self.URL}/{uuid4()}").status_code == 204
+
+    def test_failed_acquisition_keeps_lock_taken_over_by_another_redeploy(
+        self, client: TestClient, mock_entity_client: AsyncMock
+    ) -> None:
+        store = _LockStore(mock_entity_client)
+        store.agent_updates = [NemoEntityConflictError("changed")] * 5
+        store.taken_over_by = self._lock(60)
+
+        resp = client.put(f"{self.URL}/{uuid4()}")
+
+        assert resp.status_code == 409
+        assert "is being updated" in resp.json()["detail"]
+        assert store.lock is store.taken_over_by
 
 
 class TestDeleteAgent:

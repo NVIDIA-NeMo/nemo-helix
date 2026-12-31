@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { jsonFilter } from '@nemo/common/src/api/filterOperators';
-import * as DataView from '@nemo/common/src/components/DataView/internal';
-import { StudioDataView } from '@nemo/common/src/components/DataView/StudioDataView';
+import * as DataView from '@nemo/common/src/components/DataView';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import { StatusBadge } from '@nemo/common/src/components/StatusBadge';
+import { StudioDataView } from '@nemo/common/src/components/StudioDataView';
 import { useRowLinks } from '@nemo/common/src/hooks/useRowNavigation';
 import { useAnonymizerListEvaluateJobs } from '@nemo/sdk/generated/anonymizer/anonymizer';
 import {

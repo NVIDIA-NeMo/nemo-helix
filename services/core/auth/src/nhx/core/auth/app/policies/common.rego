@@ -98,6 +98,22 @@ has_specific_permission(principal, workspace, required_perm) if {
 	has_identity_permission(principal, workspace, required_perm, false)
 }
 
+# Service actor and subject IDs can use their automatic service roles.
+# Other identities, including service-shaped groups, use explicit bindings.
+permission_roles(principal, workspace, actor_side) := roles if {
+	principal == extract_principal_id
+	request_caller_kind == "service_principal"
+	service_role_context_allowed(actor_side)
+	roles := effective_roles(principal, workspace)
+} else := roles if {
+	not actor_side
+	principal == extract_on_behalf_of_principal_id
+	valid_service_principal(principal)
+	roles := effective_roles(principal, workspace)
+} else := roles if {
+	roles := object.get(object.get(data.authz.principals, principal, {}).workspaces, workspace, [])
+}
+
 has_identity_permission(principal, workspace, required_perm, actor_side) if {
 	# Check if permission has explicit workspace (format: workspace/permission)
 	contains(required_perm, "/")
@@ -106,13 +122,13 @@ has_identity_permission(principal, workspace, required_perm, actor_side) if {
 	target_workspace := parts[0]
 	base_permission := parts[1]
 
-	some role in effective_roles(principal, target_workspace)
+	some role in permission_roles(principal, target_workspace, actor_side)
 	role_permissions := get_identity_role_permissions(role, principal, actor_side)
 	permission_satisfied(role_permissions, base_permission)
 } else if {
 	# No explicit workspace - use context workspace (existing behavior)
 	not contains(required_perm, "/")
-	some role in effective_roles(principal, workspace)
+	some role in permission_roles(principal, workspace, actor_side)
 	role_permissions := get_identity_role_permissions(role, principal, actor_side)
 	permission_satisfied(role_permissions, required_perm)
 } else if {
@@ -323,6 +339,20 @@ identity_permissions_satisfied(principals, workspace, permissions, actor_side) i
 	every permission in permissions { is_string(permission) }
 	some principal in principals
 	has_identity_permissions(principal, workspace, permissions, actor_side)
+} else if {
+	count(principals) > 0
+	is_array(permissions)
+	not restricted_actor_grant_set(actor_side)
+	every permission in permissions {
+		is_string(permission)
+		some principal in principals
+		has_identity_permission(principal, workspace, permission, actor_side)
+	}
+}
+
+restricted_actor_grant_set(actor_side) if {
+	actor_side
+	data.authz.restricted_service_roles[extract_principal_id]
 }
 
 actor_permissions_satisfied(workspace, permissions) if {
@@ -365,30 +395,10 @@ get_route_principals := get_actor_principals if {
 	count(selected_route_contract.actor_perms) > 0
 } else := get_subject_principals
 
-# Verified groups named like service principals must not pick up the implicit ServiceSystem role.
-service_shaped_actor_groups := {group |
-	some group in actor_group_principals
-	valid_service_principal(group)
-	group != extract_principal_id
-}
-
-# Direct caller's route permissions in "system". Service-shaped groups count only through
-# their explicit bindings.
+# Direct wildcard-workspace requests use the caller's permissions in "system".
 direct_system_permissions_satisfied if {
 	extract_on_behalf_of_principal_id == ""
-	principals := get_actor_principals - service_shaped_actor_groups
-	identity_permissions_satisfied(principals, "system", selected_route_contract.actor_perms, true)
-}
-
-direct_system_permissions_satisfied if {
-	extract_on_behalf_of_principal_id == ""
-	some group in service_shaped_actor_groups
-	roles := object.get(object.get(data.authz.principals, group, {}).workspaces, "system", [])
-	count(roles) > 0
-	every permission in selected_route_contract.actor_perms {
-		some role in roles
-		permission_satisfied(get_identity_role_permissions(role, group, true), permission)
-	}
+	actor_permissions_satisfied("system", selected_route_contract.actor_perms)
 }
 
 # This capability is consumed only by the canonical Secret-value route. Generic

@@ -192,6 +192,23 @@ def test_adapter_plumbs_pass2_hyperparameters() -> None:
     assert spec.training.peft.use_triton is False
 
 
+def test_adapter_plumbs_the_fused_loss_flag() -> None:
+    def adapt(**training: object) -> SFTTraining:
+        spec = automodel_spec_to_compiler_output(
+            {
+                "model": "meta/llama",
+                "dataset": {"training": "default/train"},
+                "training": {"training_type": "sft", "finetuning_type": "lora", **training},
+                "output": {"name": "out", "type": "adapter", "fileset": "out-fs"},
+            },
+        )
+        assert isinstance(spec.training, SFTTraining)
+        return spec.training
+
+    assert adapt().fused_linear_cross_entropy is False, "a spec stored before the flag existed keeps the old loss"
+    assert adapt(fused_linear_cross_entropy=True).fused_linear_cross_entropy is True
+
+
 def test_adapter_pass2_defaults_when_omitted() -> None:
     """Omitting pass-2 fields preserves effective defaults through ``auto``."""
     spec = automodel_spec_to_compiler_output(

@@ -15,6 +15,7 @@ const INTENTIONAL_ALIASES: Record<string, string> = {
   insightTraces: 'telemetryTraces',
   // Every evaluation surface reads as "an evaluation".
   agentEvaluations: 'evaluationResults',
+  agentSessions: 'assistantSessions',
   evaluationSessions: 'evaluationResults',
   insightExperiments: 'experiments',
   // A config and its tests are one thing to the user.

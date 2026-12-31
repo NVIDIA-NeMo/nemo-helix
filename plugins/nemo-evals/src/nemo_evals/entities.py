@@ -200,6 +200,9 @@ class AgentEvalResultEntity(_EvalResultCommon, EntityBase):
 
     # Nullable only for records persisted before the rollup was lifted here.
     summary: AgentEvalResultSummary | None = Field(default=None, description="Run rollup from the bundle summary.")
+    gym_version: str | None = Field(
+        default=None, description="NeMo Gym version the run chose; None when it chose none or ran no Gym."
+    )
 
 
 class EvaluateResultEntity(_EvalResultCommon, EntityBase):

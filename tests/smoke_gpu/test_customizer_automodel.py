@@ -82,6 +82,16 @@ def test_bitsandbytes_importable():
 
 
 @pytest.mark.smoke_nhx_automodel_training
+def test_cut_cross_entropy_importable():
+    # training.fused_linear_cross_entropy compiles to FusedLinearCrossEntropy, which raises an
+    # ImportError at the first step when cut-cross-entropy is missing. Automodel carries it in its
+    # `dev` dependency group, which the image syncs with --all-groups.
+    from nemo_automodel.components.loss import linear_ce
+
+    assert linear_ce.HAVE_CUT_CROSS_ENTROPY
+
+
+@pytest.mark.smoke_nhx_automodel_training
 def test_nvshmem_importable():
     # magi-attention records an RPATH into this package. The training image installs
     # the same nvidia-nvshmem-cu13 the wheel was built against.

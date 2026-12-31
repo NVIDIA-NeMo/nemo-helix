@@ -29,6 +29,7 @@ from pathlib import Path
 
 from nemo_garak.entities import AuditConfig, AuditTarget
 from nemo_garak.jobs.audit import AuditInputSpec, AuditJob
+from nemo_garak.sdk_resources._parent import AsyncAuthorizedHttpClient, AuthorizedHttpClient
 from nemo_garak.sdk_resources.configs import _AsyncConfigResource, _ConfigResource
 from nemo_garak.sdk_resources.job_resources import AsyncGarakJobResource, GarakJobResource
 from nemo_garak.sdk_resources.targets import _AsyncTargetResource, _TargetResource
@@ -56,7 +57,7 @@ class GarakPluginResource:
 
     def __init__(self, platform: NemoClient) -> None:
         self._platform = platform
-        self._http_client = platform._client
+        self._http_client = AuthorizedHttpClient(platform)
         self._configs: _ConfigResource | None = None
         self._targets: _TargetResource | None = None
 
@@ -183,7 +184,7 @@ class AsyncGarakPluginResource:
 
     def __init__(self, platform: AsyncNemoClient) -> None:
         self._platform = platform
-        self._http_client = platform._client
+        self._http_client = AsyncAuthorizedHttpClient(platform)
         self._configs: _AsyncConfigResource | None = None
         self._targets: _AsyncTargetResource | None = None
 

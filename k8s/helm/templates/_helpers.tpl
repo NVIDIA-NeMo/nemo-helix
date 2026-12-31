@@ -242,6 +242,15 @@ true
 {{- end -}}
 {{- end -}}
 
+{{- define "nemo-helix.directBearerIngressEnabled" -}}
+{{- $config := include "nemo-helix.calculatedConfig" . | fromYaml -}}
+{{- $auth := default (dict) $config.auth -}}
+{{- $direct := get $auth "direct_bearer_ingress" -}}
+{{- if and (eq (get $auth "enabled") true) (kindIs "bool" $direct) $direct -}}
+true
+{{- end -}}
+{{- end -}}
+
 {{/*
 Create a default fully qualified app name.
 We truncate at 63 chars because some Kubernetes name fields are limited to this (by the DNS naming spec).
@@ -895,6 +904,9 @@ Usage:
 {{- $_ := set $merged $key (get $global $key) }}
 {{- end }}
 {{- end }}
+{{- end }}
+{{- if and .defaultFsGroupFromRunAsGroup (not (hasKey $merged "fsGroup")) (ne $merged.runAsGroup nil) }}
+{{- $_ := set $merged "fsGroup" (get $merged "runAsGroup") }}
 {{- end }}
 {{- if $merged }}
 {{- toYaml $merged }}

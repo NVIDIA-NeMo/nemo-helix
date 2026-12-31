@@ -22,6 +22,8 @@ class DeploymentStatusUpdate(BaseModel):
     status_message: str = ""
     error_details: Dict[str, Any] | None = None
     host_url: str | None = None
+    api_key_secret_name: str | None = None
+    """Secret holding the bearer token the host requires; the provider sends it as its API key."""
 
 
 class ServiceBackend(ABC):

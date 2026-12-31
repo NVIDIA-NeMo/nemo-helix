@@ -104,6 +104,22 @@ def _token_signing_mount(pod_spec: dict[str, Any]) -> dict[str, Any] | None:
     return next((m for m in mounts if m["name"] == "token-signing-key"), None)
 
 
+@pytest.mark.parametrize(
+    ("args", "expected_group"),
+    [
+        ([], 1000),
+        (["--set", "podSecurityContext.runAsGroup=2001"], 2001),
+        (["--set", "podSecurityContext.fsGroup=3001"], 3001),
+        (["--set", "podSecurityContext.fsGroup=3001,platformSeedJob.podSecurityContext.fsGroup=4001"], 4001),
+        (["-f", str(HELM_DIR / "ci" / "13-openshift.yaml")], None),
+    ],
+)
+def test_seed_volume_group(args: list[str], expected_group: int | None) -> None:
+    (job,) = _render_chart("--show-only", "templates/platform-seed-job.yaml", *args)
+    context = job["spec"]["template"]["spec"]["securityContext"] or {}
+    assert context.get("fsGroup") == expected_group
+
+
 def test_workload_auth_auto_provisions_valid_rsa_key_and_mounts_all_signing_pods(tmp_path: Path) -> None:
     documents = _render_chart("-f", str(HELM_DIR / "ci" / "35-workload-pod-reader.yaml"))
 

@@ -131,7 +131,13 @@ def test_reusing_an_id_for_a_different_batch_is_refused(host: str, helper: _Gate
     status, body = _submit(host, "r1", [{"id": 2}])
     assert status == 409
     assert body["error"]["code"] == "request_id_conflict"
-    assert len(helper.batches) == 1
+    helper.gate.set()
+    (result,) = _results(host, ["r1"], wait_s=5)["results"]
+    assert result["request_id"] == "r1"
+    assert "error" not in result["response"]
+    (row,) = result["response"]["results"]
+    assert (row["id"], row["reward"]) == (1, 1.0)
+    assert helper.batches == [[{"id": 1}]]
 
 
 def test_a_result_stays_until_it_is_acknowledged(host: str, helper: _GatedHelper) -> None:

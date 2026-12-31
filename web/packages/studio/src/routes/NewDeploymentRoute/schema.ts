@@ -10,6 +10,7 @@
  * its affiliates is strictly prohibited.
  */
 
+import { createKeyValueRow } from '@nemo/common/src/components/KeyValueRowsEditor/createKeyValueRow';
 import { resourceRefSchema } from '@nemo/common/src/types';
 import { generateDefaultName } from '@nemo/common/src/utils/generateDefaultName';
 import { Engine } from '@nemo/sdk/generated/platform/schema/Engine';
@@ -73,8 +74,9 @@ export function sourceSupportsEngineChoice(source: WizardFormValues['source']): 
 }
 
 const additionalEnvRowSchema = z.object({
+  id: z.string(),
   key: z.string(),
-  value: z.string().optional(),
+  value: z.string(),
 });
 
 /**
@@ -210,7 +212,7 @@ export const defaultWizardValues = (): WizardFormValues => ({
   gpu: 1,
   loraEnabled: true,
   diskSize: '50Gi',
-  additionalEnvs: [],
+  additionalEnvs: [createKeyValueRow()],
   repoId: '',
   hfTokenSecret: '',
   workspacePickerType: WORKSPACE_PICKER_MODEL,
@@ -220,7 +222,7 @@ export const defaultWizardValues = (): WizardFormValues => ({
 
 /** Build API `additional_envs` from form rows; omits blank keys and all-blank rows. */
 export function additionalEnvsFormToApi(
-  rows: WizardFormValues['additionalEnvs']
+  rows: readonly { key: string; value?: string }[]
 ): Record<string, string> | undefined {
   const out: Record<string, string> = {};
   for (const row of rows) {

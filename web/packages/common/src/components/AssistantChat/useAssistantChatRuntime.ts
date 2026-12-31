@@ -36,12 +36,11 @@ import {
   createTextMessage,
   getEditedMessageIndex,
   getFailedReply,
-  getOpenAIMessages,
   getUserMessageContent,
 } from '@nemo/common/src/components/AssistantChat/messageUtils';
 import type { AssistantChatProps } from '@nemo/common/src/components/AssistantChat/types';
+import { useModelRequest } from '@nemo/common/src/components/AssistantChat/useModelRequest';
 import { getStepArtifact } from '@nemo/common/src/components/AssistantChat/work/workParts';
-import { useChatCompletion } from '@nemo/common/src/hooks/useChatCompletion';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 const imageAttachmentAdapter = new SimpleImageAttachmentAdapter();
@@ -95,6 +94,7 @@ const getFinishedStatus = (
 type UseAssistantChatRuntimeOptions = Pick<
   AssistantChatProps,
   | 'baseURL'
+  | 'modelType'
   | 'broadcast'
   | 'stopCount'
   | 'disabled'
@@ -118,6 +118,7 @@ export const useAssistantChatRuntime = ({
   model,
   workspace,
   baseURL,
+  modelType = 'chat',
   promptData,
   reasoning,
   tools,
@@ -139,7 +140,7 @@ export const useAssistantChatRuntime = ({
   const messagesRef = useRef<readonly ThreadMessageLike[]>(initialMessages);
   const abortRef = useRef<AbortController | null>(null);
   useEffect(() => () => abortRef.current?.abort(), []);
-  const { mutateAsync: createChatCompletion } = useChatCompletion();
+  const sendModelRequest = useModelRequest(modelType);
 
   const setThreadMessages = useCallback((nextMessages: readonly ThreadMessageLike[]) => {
     messagesRef.current = nextMessages;
@@ -196,17 +197,14 @@ export const useAssistantChatRuntime = ({
       let finishReason: string | null | undefined;
 
       try {
-        const result = await createChatCompletion({
+        const result = await sendModelRequest({
           model,
           workspace,
           baseURL,
-          messages: getOpenAIMessages(conversationMessages, promptData?.system_prompt),
-          max_tokens: promptData?.inference_params?.max_tokens,
-          temperature: promptData?.inference_params?.temperature,
+          conversation: conversationMessages,
+          promptData,
           reasoning,
-          stream: true,
-          stream_options: { include_usage: true },
-          tools: tools?.length ? tools : undefined,
+          tools,
           extraHeaders,
           signal: runController.signal,
         });
@@ -369,17 +367,15 @@ export const useAssistantChatRuntime = ({
     },
     [
       baseURL,
-      createChatCompletion,
       describeError,
       disabled,
       extraHeaders,
       model,
       onError,
       onMessageComplete,
-      promptData?.inference_params?.max_tokens,
-      promptData?.inference_params?.temperature,
-      promptData?.system_prompt,
+      promptData,
       reasoning,
+      sendModelRequest,
       setThreadMessages,
       tools,
       updateAssistantMessage,

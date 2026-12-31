@@ -8,6 +8,7 @@ from __future__ import annotations
 import posixpath
 from typing import Any, ClassVar, Literal, Self
 
+from nemo_evals.gym_versions import ApprovedGymVersion, GymVersionName
 from nemo_evals.harbor.remote.profile import PINNED_IMAGE_REF_PATTERN, OpenSandboxClientSettings
 from nemo_evals.sandbox_quantity import quantity_bytes
 from nemo_helix_plugin.config import NemoConfig, get_platform_config
@@ -428,6 +429,27 @@ class TasksetRunsConfig(BaseModel):
 MIN_CONTAINER_STORAGE_BYTES = 2**30
 
 
+#: The end of ``min_dispatch_budget_s``, kept for reporting a rollout that never finishes before collection ends.
+#: Longer than the session waits for a host that stopped answering (``_LOST_REPLY_GRACE_S`` plus
+#: ``_RELEASE_TIMEOUT_S`` in ``sandboxed_gym``).
+ROLLOUT_REPORT_MARGIN_S = 120
+
+
+class GymSandboxLimits(BaseModel):
+    """Operator limits for an execution profile running long Gym episodes."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    host_ttl_s: int = Field(gt=0)
+    episode_ttl_s: int = Field(gt=0)
+    max_exec_timeout_s: int = Field(gt=0)
+    max_request_bytes: int = Field(gt=0)
+    # A rollout may run for this long less ROLLOUT_REPORT_MARGIN_S, so allow a full episode plus that margin.
+    min_dispatch_budget_s: int | None = Field(default=None, gt=ROLLOUT_REPORT_MARGIN_S)
+    egress_allow: tuple[str, ...] | None = None
+    restricted: bool = False
+
+
 class SandboxDockerProfile(BaseModel):
     """What a Gym job that sets ``docker: true`` runs with, on top of the deployment's sandbox settings.
 
@@ -502,6 +524,12 @@ class EvaluatorConfig(NemoConfig):
         ),
     )
 
+    gym_versions: dict[GymVersionName, ApprovedGymVersion] = Field(
+        default_factory=dict,
+        description="Approved NeMo Gym versions, by the name a job gives in `gym_version`. Each entry has the "
+        "build's commit and an image for each way this deployment runs Gym. A job that names no version uses "
+        "the default images: `gym_tasks_image`, `sandbox_runtime_image` and `sandbox_docker_profile`.",
+    )
     gym_tasks_image: str | None = Field(
         default=None,
         description=(
@@ -530,6 +558,12 @@ class EvaluatorConfig(NemoConfig):
         "These overrides select execution mode only and do not bypass sandbox capability, credential "
         "or storage checks. Provider, runtime image and sandbox policy remain deployment settings.",
     )
+    sandboxed_gym_limits: dict[str, GymSandboxLimits] = Field(
+        default_factory=dict,
+        description="Gym execution profile limits. Selected profiles refuse oversized timeout requests and "
+        "use the OpenSandbox server proxy. Optional egress lists must be subsets of the deployment allowlist.",
+    )
+
     gym_job_executor_profile: str = Field(
         default="default",
         min_length=1,

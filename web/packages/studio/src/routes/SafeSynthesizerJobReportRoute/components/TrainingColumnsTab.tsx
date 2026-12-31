@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import type { StudioDataView } from '@nemo/common/src/components/DataView/StudioDataView';
+import type { StudioDataView } from '@nemo/common/src/components/StudioDataView';
 import type { ColumnResult } from '@nemo/sdk/generated/safe-synthesizer/schema';
 import { Badge, Flex, Stack, Text } from '@nvidia/foundations-react-core';
 import { ReportTable } from '@studio/routes/SafeSynthesizerJobReportRoute/components/ReportTable';

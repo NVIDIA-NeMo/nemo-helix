@@ -18,6 +18,7 @@ from nemo_evals.jobs.agent_spec import (
     GymPlacement,
     GymRunnerTarget,
     HarborBuiltinAgentSource,
+    HarborImportedAgentSource,
     HarborModelName,
     HarborRunnerTarget,
 )
@@ -34,10 +35,10 @@ from nhx_evals_sdk.values import SecretRef
 from pydantic import ValidationError
 
 #: Target fields a runtime config cannot supply, so a round-trip cannot check them here: ``kind``
-#: discriminates the target union, and the other two come from the ``GymPlacement``.
+#: discriminates the target union. The placement supplies the environment, agent instance and Gym version.
 #: ``resolved_config`` is what submit-time resolution of a registered agent writes; a live runner never has one.
 #: ``docker`` asks the deployment for a Docker-enabled sandboxed Gym host; a local runner uses its own machine's.
-WIRE_ONLY_TARGET_FIELDS = {"kind", "environment", "agent_ref_name", "resolved_config", "docker"}
+WIRE_ONLY_TARGET_FIELDS = {"kind", "environment", "agent_ref_name", "gym_version", "resolved_config", "docker"}
 
 #: The runtime's three agent-selection fields become the target's one ``source``.
 HARBOR_AGENT_VALUES = {
@@ -71,10 +72,53 @@ HARBOR_REJECTED_VALUES = {
     # Local directories: a submitted run names a skills FileSet on its source instead.
     "skills": [Path("local-skills")],
 }
-#: Travels on a built-in agent's source, so an import-path agent can't carry it.
-HARBOR_BUILTIN_AGENT_VALUES = {
-    "mcp_servers": [{"name": "docs", "transport": "sse", "url": "https://mcp.example.com/sse"}]
-}
+#: Travels on the agent's source, whether the agent is built in or imported.
+HARBOR_SOURCE_VALUES = {"mcp_servers": [{"name": "docs", "transport": "sse", "url": "https://mcp.example.com/sse"}]}
+
+
+@pytest.mark.parametrize(
+    ("kind", "flat", "source"),
+    [
+        ("fabric", {"config": {"harness": {"adapter_id": "x"}}, "model": "p/m"}, {"agent": "calc"}),
+        ("harbor", {"agent_name": "codex", "agent_model_name": "m"}, {"name": "oracle"}),
+        ("harbor", {"agent_import_path": "x:Y"}, {"import_path": "a:B"}),
+        ("harbor", {"agent_name": None}, {"agent": "calc"}),
+        ("harbor", {"model_name": "m"}, {"name": "oracle"}),
+        (
+            "gym",
+            {"agent": "a", "agent_config": "c.yaml", "agent_ref_name": "x"},
+            {"component": "a", "config": "c.yaml"},
+        ),
+    ],
+)
+@pytest.mark.parametrize("mixed", [False, True], ids=["flat", "mixed"])
+@pytest.mark.parametrize("explicit_kind", [True, False], ids=["explicit-kind", "default-kind"])
+def test_flat_runner_fields_point_submitters_to_source(
+    kind: str, flat: dict, source: dict, mixed: bool, explicit_kind: bool
+) -> None:
+    target = dict(flat)
+    if explicit_kind:
+        target["kind"] = kind
+    if mixed:
+        target["source"] = source
+    with pytest.raises(ValidationError) as exc:
+        AgentEvalInputSpec.model_validate({"tasks": "suite", "target": target})
+    [error] = exc.value.errors()
+    assert error["loc"] == ("target", "source")
+    assert "target.source" in error["msg"]
+    assert error["input"] is None
+
+
+@pytest.mark.parametrize(
+    ("kind", "endpoint"),
+    [
+        ("model", {"name": "example", "url": "https://example.com"}),
+        ("agent", {"format": "nemo_agent_toolkit", "name": "example", "url": "https://example.com"}),
+    ],
+)
+def test_endpoint_targets_can_still_omit_kind(kind: str, endpoint: dict) -> None:
+    spec = AgentEvalInputSpec.model_validate({"tasks": "suite", "target": {kind: endpoint}})
+    assert spec.target is not None and spec.target.kind == kind
 
 
 class _OfflinePath(Path):
@@ -151,24 +195,23 @@ def test_every_harbor_runtime_field_has_a_submission_policy():
         set(HARBOR_AGENT_VALUES)
         | set(HARBOR_CARRIED_VALUES)
         | set(HARBOR_REJECTED_VALUES)
-        | set(HARBOR_BUILTIN_AGENT_VALUES)
+        | set(HARBOR_SOURCE_VALUES)
         | {"jobs_dir"}
     )
 
 
-def test_a_built_in_agents_mcp_servers_travel_on_its_source(tmp_path):
+def test_an_agents_mcp_servers_travel_on_its_source(tmp_path):
     def runner(**agent: object) -> HarborAgentTaskRunner:
         return HarborAgentTaskRunner(
-            config=HarborRuntimeConfig.model_validate({"jobs_dir": tmp_path, **agent, **HARBOR_BUILTIN_AGENT_VALUES})
+            config=HarborRuntimeConfig.model_validate({"jobs_dir": tmp_path, **agent, **HARBOR_SOURCE_VALUES})
         )
 
-    target = runner_to_target(runner(agent_name="codex"))
-    assert isinstance(target, HarborRunnerTarget)
-    assert target.model_dump(mode="json")["source"]["mcp_servers"] == [
-        {**HARBOR_BUILTIN_AGENT_VALUES["mcp_servers"][0], "command": None, "args": []}
-    ]
-    with pytest.raises(UnsubmittableRunnerError, match="mcp_servers travel with a built-in agent"):
-        runner_to_target(runner(agent_import_path="custom_agent:Agent"))
+    for agent in ({"agent_name": "codex"}, {"agent_import_path": "custom_agent:Agent"}):
+        target = runner_to_target(runner(**agent))
+        assert isinstance(target, HarborRunnerTarget)
+        assert target.model_dump(mode="json")["source"]["mcp_servers"] == [
+            {**HARBOR_SOURCE_VALUES["mcp_servers"][0], "command": None, "args": []}
+        ]
     # The submit-time refusal, here: every trial of an agent that takes no MCP servers would fail.
     with pytest.raises(UnsubmittableRunnerError, match="doesn't support MCP servers"):
         runner_to_target(runner(agent_name="oracle"))
@@ -194,15 +237,39 @@ def test_an_agent_whose_module_cannot_be_imported_is_refused(monkeypatch):
     monkeypatch.setattr("nemo_evals.jobs.agent_spec.harbor_agent_capabilities", lookup)
 
     with pytest.raises(ValidationError, match="'terminus-2' can't be loaded.*No module named 'litellm'"):
-        HarborBuiltinAgentSource.model_validate({"name": "terminus-2", **HARBOR_BUILTIN_AGENT_VALUES})
+        HarborBuiltinAgentSource.model_validate({"name": "terminus-2", **HARBOR_SOURCE_VALUES})
 
 
-def test_a_source_without_mcp_servers_serializes_as_it_did_before_the_field():
+@pytest.mark.parametrize(
+    ("source", "serialized"),
+    [
+        (HarborBuiltinAgentSource(name="codex", mcp_servers=[]), {"name": "codex", "model": None}),
+        (HarborImportedAgentSource(import_path="x:Y", mcp_servers=[]), {"import_path": "x:Y", "model_name": None}),
+    ],
+)
+def test_a_source_without_mcp_servers_serializes_as_it_did_before_the_field(source, serialized):
     """A task Job rebuilt from an older plan runs on that plan's dispatcher image, which refuses the field."""
-    source = HarborBuiltinAgentSource(name="codex", mcp_servers=[])
+    assert source.model_dump(mode="json") == serialized
+    assert type(source).model_validate(serialized) == source
 
-    assert source.model_dump(mode="json") == {"name": "codex", "model": None}
-    assert HarborBuiltinAgentSource.model_validate(source.model_dump(mode="json")) == source
+
+@pytest.mark.parametrize("source", [{"name": "codex"}, {"import_path": "x:Y"}])
+@pytest.mark.parametrize(
+    ("servers", "message"),
+    [
+        (
+            [{"name": "docs", "url": "https://a.example"}, {"name": "docs", "url": "https://b.example"}],
+            "repeated: docs",
+        ),
+        # Assembled, so the secrets scan doesn't read the source line as a URL holding a credential.
+        ([{"name": "docs", "url": "https://user:" + _FAKE_KEY + "@mcp.example.com/sse"}], "can't hold a credential"),
+    ],
+)
+def test_every_agent_source_checks_its_mcp_servers_without_echoing_them(source, servers, message):
+    model = HarborBuiltinAgentSource if "name" in source else HarborImportedAgentSource
+    with pytest.raises(ValidationError, match=message) as excinfo:
+        model.model_validate({**source, "mcp_servers": servers})
+    assert "input_value" not in str(excinfo.value)
 
 
 @pytest.mark.parametrize(
@@ -473,6 +540,7 @@ def test_a_custom_environment_run_with_a_secret_is_submittable_from_a_runner() -
         )
     )
     placement = GymPlacement(
+        gym_version="1.2.3+fix.1",
         environment=FilesetRef(root="evals/gdpval-env"),
         agent_ref_name="gdpval_simple_agent",
     )
@@ -484,7 +552,8 @@ def test_a_custom_environment_run_with_a_secret_is_submittable_from_a_runner() -
     assert target.env_secrets["NVIDIA_API_KEY"].root == "evals/nvidia-api-key"
     assert target.agent_ref_name == "gdpval_simple_agent"
     assert target.agent_config == "responses_api_agents/simple_agent/configs/simple_agent.yaml"
-    AgentEvalInputSpec(tasks=TasksetRef("gdpval"), target=target)
+    spec = AgentEvalInputSpec(tasks=TasksetRef("gdpval"), target=target)
+    assert spec.model_dump(mode="json")["target"]["gym_version"] == "1.2.3+fix.1"
 
 
 def test_a_runner_submitted_without_a_placement_keeps_its_own_agent_config() -> None:
@@ -494,6 +563,15 @@ def test_a_runner_submitted_without_a_placement_keeps_its_own_agent_config() -> 
     assert target.agent_config == "responses_api_agents/simple_agent/configs/simple_agent.yaml"
     assert target.environment is None
     assert target.agent_ref_name is None
+    assert "gym_version" not in target.model_dump()
+
+
+@pytest.mark.parametrize("version", ["", " 1", "1.*", "registry.example/gym:latest", "git+https://example.com/gym"])
+def test_gym_version_requires_a_build_name(version: str) -> None:
+    with pytest.raises(ValidationError, match="gym_version"):
+        GymPlacement(gym_version=version)
+    with pytest.raises(ValidationError, match="gym_version"):
+        GymRunnerTarget(source=GymAgentSource(component="agent", config="c"), gym_version=version)
 
 
 def test_a_placement_for_a_runner_that_cannot_be_placed_is_refused() -> None:

@@ -12,9 +12,9 @@ import {
   toModelSizeBuckets,
   type ModelFilterOption,
 } from '@nemo/common/src/api/models/modelFilters';
-import { dateTimeFilter } from '@nemo/common/src/components/DataView/dateTimeFilter';
-import type * as DataView from '@nemo/common/src/components/DataView/internal';
-import type { FilterValue } from '@nemo/common/src/components/DataView/internal';
+import type * as DataView from '@nemo/common/src/components/DataView';
+import type { FilterValue } from '@nemo/common/src/components/DataView';
+import { dateTimeFilter } from '@nemo/common/src/components/StudioDataView/utils/dateTimeFilter';
 import { FINE_TUNABLE_MODEL_FILTER } from '@nemo/common/src/utils/models';
 import type { ModelEntity } from '@nemo/sdk/generated/platform/schema';
 import { MetadataFilterField } from '@studio/components/dataViews/ModelCatalogDataView/MetadataFilterField';

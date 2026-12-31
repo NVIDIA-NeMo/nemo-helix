@@ -88,6 +88,8 @@ class ClientInferenceError(RuntimeError):
     def __init__(self, e: openai.APIStatusError, context: str | None = None):
         self.status_code: int = e.status_code
         error_detail = getattr(e.response, "text", str(e))
+        #: The provider's own error text, without the endpoint and model name that the message adds.
+        self.detail: str = error_detail or ""
         # Build the base message
         message = f"Unable to complete inference because a {e.status_code} error occurred."
         # Add context if provided

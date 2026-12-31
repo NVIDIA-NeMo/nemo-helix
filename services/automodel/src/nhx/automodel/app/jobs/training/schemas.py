@@ -312,6 +312,7 @@ class TrainingStepConfig(BaseModel):
         lora: Optional[LoRAConfig] = None
         kd: Optional[DistillationConfig] = None
         activation_checkpointing: bool = False
+        fused_linear_cross_entropy: bool = False
         mtp: Optional[MTPConfig] = None
         backend: Optional[BackendConfig] = None
         freeze_modules: Optional[list[ModuleSelectorConfig]] = None

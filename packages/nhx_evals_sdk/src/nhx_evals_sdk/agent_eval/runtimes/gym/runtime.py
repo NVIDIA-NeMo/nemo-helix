@@ -16,6 +16,7 @@ import re
 import tempfile
 from collections import deque
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -35,6 +36,8 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.process import (
     gym_executable,
     gym_invocation_env,
     head_ready,
+    installed_gym_revision,
+    is_gym_0_7,
     pending_servers,
     pump_stream,
     terminate,
@@ -46,6 +49,7 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.progress import (
 )
 from nhx_evals_sdk.agent_eval.runtimes.gym.records import ENV_LOG_NAME
 from nhx_evals_sdk.agent_eval.runtimes.gym.results import (
+    add_unrecorded_attempts,
     aggregate_scores_from_gym,
     ensure_fresh_output,
     failures_path_for,
@@ -105,6 +109,8 @@ class GymAgentTaskRunner:
         self._progress = progress
         self._run_aggregations: dict[str, Any] | None = None
         self._native_reward_keys: frozenset[str] = frozenset()
+        self._gym_0_7 = False
+        self._gym_revision: str | None = None
         self._secret_resolver = secret_resolver if secret_resolver is not None else LocalSecretResolver()
         if config.env_secrets and not isinstance(self._secret_resolver, EnvSecretSource):
             raise TypeError(
@@ -149,6 +155,9 @@ class GymAgentTaskRunner:
         are redacted by key (see :func:`redact_credentials`) rather than trusted. ``env_vars``
         needs it at least as much: environment variables are the conventional way to pass an API
         key, so a caller doing the obvious thing would otherwise write one into the run bundle.
+
+        ``gym_revision``, the commit of the Gym that ran, is there after a run whose Gym was installed from Git.
+        Scores from different Gym builds aren't always comparable.
         """
         cfg = self._config
         return RunnerInfo(
@@ -166,6 +175,7 @@ class GymAgentTaskRunner:
                 "env_vars": redact_credentials(cfg.env_vars),
                 "env_secrets": {name: ref.root for name, ref in cfg.env_secrets.items()},
                 "reward_key": cfg.reward_key,
+                **({"gym_revision": self._gym_revision} if self._gym_revision is not None else {}),
             },
         )
 
@@ -179,6 +189,7 @@ class GymAgentTaskRunner:
         reject_reward_views(tasks, cfg.scoring)
         self._run_aggregations = None  # reset per run so a reused runner never leaks a prior run's numbers
         self._native_reward_keys = frozenset()
+        self._gym_revision = None
         # don't cache the resolved env secrets in self because they may change between runs
         resolved_env = env_secret_values(cfg.env_secrets, self._secret_resolver)
         # Provenance for the log line only — the file Gym actually reads is the normalized one we
@@ -227,6 +238,7 @@ class GymAgentTaskRunner:
             reward_key=cfg.reward_key,
             capture_dir=model_call_capture_dir(work_dir),
             scoring=cfg.scoring,
+            gym_0_7=self._gym_0_7,
         )
         require_full_coverage(tasks, covered_task_ids={trial.task_id for trial in trials}, rollouts_path=rollouts_path)
         self._native_reward_keys = natively_scored_reward_keys(
@@ -305,6 +317,8 @@ class GymAgentTaskRunner:
         # hook is wrong for Gym (servers manage their own deps), so disable it for the subprocesses.
         # The output dir is set last so it always points inside the work dir, which a platform job saves.
         subprocess_env = {**gym_invocation_env(cfg, resolved_env), OUTPUT_DIR_ENV: str(output_dir)}
+        self._gym_revision = installed_gym_revision(gym, subprocess_env)
+        self._gym_0_7 = is_gym_0_7(gym, subprocess_env)
 
         selection = selection_args(cfg, work_dir)
 
@@ -388,7 +402,7 @@ class GymAgentTaskRunner:
             start_new_session=True,
         )
         follower = (
-            RolloutFileFollower([output_path, failures_path_for(output_path)], self._progress)
+            RolloutFileFollower([output_path, failures_path_for(output_path)], self._progress, gym_0_7=self._gym_0_7)
             if self._progress is not None
             else None
         )
@@ -428,6 +442,12 @@ class GymAgentTaskRunner:
                 f"see {env_log}, whose lines are prefixed with the server that emitted them.\n"
                 f"--- last {LOG_TAIL_LINES} line(s) ---\n{tail}"
             )
+        # Gym also leaves out attempts that its dispatch budget never started. Those didn't fail, so with a budget the
+        # two can't be told apart.
+        if self._gym_0_7 and cfg.hydra_params.get("dispatch_budget_s") is None:
+            add_unrecorded_attempts(output_path)
+            if follower is not None:
+                await follower.report_new()
 
     async def _wait_for_servers(
         self, env_log: Path, env_proc: asyncio.subprocess.Process, env_pump: asyncio.Task[None]
@@ -438,28 +458,39 @@ class GymAgentTaskRunner:
         deadline = loop.time() + cfg.startup_timeout_s
         text = ""
         head = None
-        while loop.time() < deadline:
+        while True:
             if env_proc.returncode is not None:
                 # Let the pump write what Gym printed last, which is usually the reason it exited.
                 await drain_pumps([env_pump], grace_s=cfg.shutdown_grace_s, what="gym env start")
                 text = env_log.read_text(encoding="utf-8", errors="replace") if env_log.exists() else ""
                 raise RuntimeError(self._early_exit_message(text, env_log, env_proc.returncode))
+            if loop.time() >= deadline:
+                break
             if head is None and env_log.exists():
                 text = env_log.read_text(encoding="utf-8", errors="replace")
                 if "required uv version" in text.lower():
                     raise RuntimeError(f"`gym env start` hit the uv required-version gate; see {env_log}")
-                head = bound_head(text)
+                try:
+                    head = bound_head(text, env_proc.pid)
+                except RuntimeError:
+                    # Gym closes its head just before it exits. Let the loop report its own message.
+                    with suppress(TimeoutError):
+                        async with asyncio.timeout_at(min(deadline, loop.time() + 1)):
+                            await env_proc.wait()
+                    if env_proc.returncode is None:
+                        raise
+                    continue
             if head is not None:
                 try:
                     async with asyncio.timeout_at(deadline):
                         if await head_ready(*head) and env_proc.returncode is None:
                             return head[1]
                 except TimeoutError:
-                    break
-            await asyncio.sleep(min(2, deadline - loop.time()))
+                    continue
+            await asyncio.sleep(max(0, min(2, deadline - loop.time())))
         if head is not None:
             raise TimeoutError(
-                f"Gym head at {head[0]}:{head[1]} did not report ready on /readyz within "
+                f"Gym head on port {head[1]} did not report ready on /readyz within "
                 f"startup_timeout_s={cfg.startup_timeout_s}s. Check model endpoint reachability and {env_log}."
             )
         raise TimeoutError(self._startup_timeout_message(text, env_log))

@@ -9,9 +9,10 @@ import os
 
 from nemo_deployments_plugin.entities import DeploymentConfig, EnvVar, SecretRef
 from nemo_helix_plugin.client.client import AsyncNemoClient
-from nemo_helix_plugin.client.errors import NemoClientError, NotFoundError
+from nemo_helix_plugin.client.errors import ConflictError, NemoClientError, NotFoundError
 from nemo_helix_plugin.config import get_platform_config
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
+from nemo_helix_plugin.secrets.types import HelixSecretCreateRequest, HelixSecretUpdateRequest
 
 
 class SecretResolutionError(RuntimeError):
@@ -39,6 +40,25 @@ async def resolve_secret_ref(client: AsyncNemoClient, secret_ref: SecretRef) -> 
     except NemoClientError as exc:
         raise SecretResolutionError("Platform secret access failed") from exc
     return None
+
+
+async def write_secret(client: AsyncNemoClient, workspace: str, name: str, value: str, description: str) -> None:
+    """Create a Platform secret, or replace its value when it already exists."""
+    secrets = AsyncSecretsClient.from_client(client)
+    try:
+        await secrets.create_secret(
+            workspace=workspace, body=HelixSecretCreateRequest(name=name, value=value, description=description)
+        )
+    except ConflictError:
+        await secrets.update_secret(workspace=workspace, name=name, body=HelixSecretUpdateRequest(value=value))
+
+
+async def delete_secret(client: AsyncNemoClient, workspace: str, name: str) -> None:
+    """Delete a Platform secret; one that is already gone is fine."""
+    try:
+        await AsyncSecretsClient.from_client(client).delete_secret(workspace=workspace, name=name)
+    except NotFoundError:
+        pass
 
 
 async def resolve_deployment_config_secrets(client: AsyncNemoClient, config: DeploymentConfig) -> DeploymentConfig:

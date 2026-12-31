@@ -1,12 +1,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { ROUTES } from '@studio/constants/routes';
 import { workspace1 } from '@studio/mocks/entity-store/projects';
 import { server } from '@studio/mocks/node';
-import { AgentDetailRoute } from '@studio/routes/agents/AgentDetailRoute';
 import { TRACES_ONLY_COPY } from '@studio/routes/agents/AgentDetailRoute/tracesOnly/tracesOnly';
 import { getAgentDetailRoute } from '@studio/routes/utils';
+import { agentDetailRoutes } from '@studio/tests/util/agentDetailRoutes';
 import { renderRoute, screen } from '@studio/tests/util/render';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
@@ -15,10 +14,10 @@ const agentName = 'traces-agent';
 const workspace = workspace1.workspace;
 const { tabReasons } = TRACES_ONLY_COPY;
 
-const renderDetail = (search = '') =>
+const renderDetail = (path = '') =>
   renderRoute(undefined, {
-    history: `${getAgentDetailRoute(workspace, agentName)}${search}`,
-    routes: [{ path: ROUTES.workspace.agentDetail, element: <AgentDetailRoute /> }],
+    history: `${getAgentDetailRoute(workspace, agentName)}${path}`,
+    routes: agentDetailRoutes,
   });
 
 const mockTracesOnlyAgent = () => {

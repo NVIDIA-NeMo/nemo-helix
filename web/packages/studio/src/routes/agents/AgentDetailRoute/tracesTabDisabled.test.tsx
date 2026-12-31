@@ -5,16 +5,15 @@ vi.hoisted(() => {
   vi.stubEnv('VITE_FF_INTAKE_ENABLED', 'false');
 });
 
-import { ROUTES } from '@studio/constants/routes';
 import { workspace1 } from '@studio/mocks/entity-store/projects';
-import { AgentDetailRoute } from '@studio/routes/agents/AgentDetailRoute';
 import { getAgentDetailRoute } from '@studio/routes/utils';
+import { agentDetailRoutes } from '@studio/tests/util/agentDetailRoutes';
 import { renderRoute, screen } from '@studio/tests/util/render';
 
 const renderDetail = (search = '') =>
   renderRoute(undefined, {
     history: `${getAgentDetailRoute(workspace1.workspace, 'react-agent')}${search}`,
-    routes: [{ path: ROUTES.workspace.agentDetail, element: <AgentDetailRoute /> }],
+    routes: agentDetailRoutes,
   });
 
 describe('AgentDetailRoute with intake disabled', () => {

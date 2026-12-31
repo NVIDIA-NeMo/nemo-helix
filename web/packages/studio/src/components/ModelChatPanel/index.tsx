@@ -8,6 +8,7 @@ import {
 } from '@nemo/common/src/components/ModelSelectV2';
 import { getPartsFromReference } from '@nemo/common/src/namedEntity';
 import { hasModelProvider, toInferenceModelName } from '@nemo/common/src/utils/models';
+import { MODEL_TYPE_TRAITS } from '@nemo/common/src/utils/modelType';
 import { Collapse, Trash } from '@nemo/icons/icons';
 import type { InferenceParams } from '@nemo/sdk/generated/platform/schema';
 import { Flex, Stack, Text } from '@nvidia/foundations-react-core';
@@ -105,6 +106,7 @@ export const ModelChatPanel: FC<ModelChatPanelProps> = ({
   const {
     modelChatStatus,
     unavailableReason,
+    modelType,
     isLoading: isChatStatusLoading,
     isAdapterUnserved,
   } = useModelChatAvailability(modelEntity, { adapter });
@@ -177,7 +179,7 @@ export const ModelChatPanel: FC<ModelChatPanelProps> = ({
           onValueChange={handleModelChange}
           fullWidth
           disabled={panel.locked}
-          showParams
+          showParams={MODEL_TYPE_TRAITS[modelType].generatesText}
           paramsIconOnly
           // A locked panel pins the model, not its sampling settings.
           paramsDisabled={false}
@@ -198,6 +200,7 @@ export const ModelChatPanel: FC<ModelChatPanelProps> = ({
           key={modelKey}
           model={chatModelName ?? ''}
           workspace={modelWorkspace}
+          modelType={modelType}
           disabled={!modelName || isLoadingChat || adapterUnresolved || undefined}
           modelChatStatus={modelChatStatus}
           unavailableReason={unavailableReason}

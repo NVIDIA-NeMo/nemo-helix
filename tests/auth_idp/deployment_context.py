@@ -128,6 +128,10 @@ def write_deployment_context(args: argparse.Namespace) -> None:
             namespace=args.namespace,
             local_port=gateway_port,
         )
+    extra_capabilities = tuple(getattr(args, "extra_capability", None) or ())
+    capabilities = tuple(
+        dict.fromkeys((*_runtime_capabilities(args.provider_manifest, args.runtime_id), *extra_capabilities))
+    )
     context = AuthIdpDeploymentContext(
         provider=args.provider,
         runtime=args.runtime,
@@ -138,7 +142,7 @@ def write_deployment_context(args: argparse.Namespace) -> None:
         provider_token_endpoint=f"{gateway_url}{token_path}",
         ca_bundle=args.ca_bundle.resolve(),
         provider_manifest=args.provider_manifest.resolve(),
-        capabilities=_runtime_capabilities(args.provider_manifest, args.runtime_id),
+        capabilities=capabilities,
         namespace=args.namespace,
         credential_env_files=tuple(path.resolve() for path in args.credential_env_file),
         unmanaged_kubernetes_token_file=(
@@ -165,6 +169,7 @@ def main() -> None:
     parser.add_argument("--provider-manifest", type=Path, required=True)
     parser.add_argument("--namespace")
     parser.add_argument("--credential-env-file", type=Path, action="append", default=[])
+    parser.add_argument("--extra-capability", action="append", default=[])
     parser.add_argument("--unmanaged-kubernetes-token-file", type=Path)
     parser.add_argument("--deployment-ca-file", required=True)
     parser.add_argument("--port-forward-pid-file", type=Path)

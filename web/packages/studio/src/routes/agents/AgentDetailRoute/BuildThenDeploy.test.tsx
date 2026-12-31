@@ -59,7 +59,7 @@ const renderFrom = (start: string, request: BuildThenDeployRequest) =>
     history: start,
     routes: [
       { path: ROUTES.workspace.agentsList, element: <Launcher request={request} /> },
-      { path: ROUTES.workspace.agentDetail, element: <AgentPage /> },
+      { path: `${ROUTES.workspace.agentDetail}/*`, element: <AgentPage /> },
     ],
   });
 

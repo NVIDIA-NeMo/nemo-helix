@@ -28,6 +28,12 @@ def _k8s_backend() -> type[DeploymentBackend]:
     return K8sDeploymentBackend
 
 
+def _runai_backend() -> type[DeploymentBackend]:
+    from nemo_deployments_plugin.backends.runai.backend import RunaiDeploymentBackend
+
+    return RunaiDeploymentBackend
+
+
 def _openshell_backend() -> type[DeploymentBackend]:
     from nemo_deployments_plugin.backends.openshell.backend import OpenShellDeploymentBackend
 
@@ -44,6 +50,7 @@ def _opensandbox_backend() -> type[DeploymentBackend]:
 BACKEND_LOADERS: dict[str, Callable[[], type[DeploymentBackend]]] = {
     "docker": _docker_backend,
     "k8s": _k8s_backend,
+    "runai": _runai_backend,
     "openshell": _openshell_backend,
     "opensandbox": _opensandbox_backend,
 }

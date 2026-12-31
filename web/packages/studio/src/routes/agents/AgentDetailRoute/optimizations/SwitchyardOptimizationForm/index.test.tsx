@@ -45,7 +45,7 @@ const SubmitForm = () => {
 const renderForm = () =>
   renderRoute(undefined, {
     history: getAgentOptimizeRoute(DEFAULT_WORKSPACE, AGENT),
-    routes: [{ path: ROUTES.workspace.agentDetail, element: <SubmitForm /> }],
+    routes: [{ path: `${ROUTES.workspace.agentDetail}/*`, element: <SubmitForm /> }],
   });
 
 const addModel = async (user: ReturnType<typeof userEvent.setup>, model: string) =>

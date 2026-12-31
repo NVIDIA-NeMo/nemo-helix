@@ -9,6 +9,8 @@ from enum import Enum
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from nemo_helix_plugin.models.backends import GenericHTTPBackendConfig
+from nemo_helix_plugin.models.types import ModelProvider
 from nhx.core.models.config import ControllerConfig
 from nhx.core.models.controllers.backends.backends import DeploymentStatusUpdate
 from nhx.core.models.controllers.backends.registry import BackendRegistry
@@ -25,6 +27,8 @@ from .conftest import (
     patch_typed_clients,
     seed_entity_cache,
 )
+
+pytestmark = pytest.mark.time_machine("2026-01-01T00:00:00Z", tick=False)
 
 
 def _entity(workspace, name, model_providers):
@@ -390,6 +394,7 @@ async def test_ensure_model_provider_creates_when_not_exists(reconciler, make_de
         "workspace": "test-ns",
         "name": "test-deployment",
         "host_url": "http://test-ns/test-deployment",
+        "api_key_secret_name": None,
         "description": "Auto-created provider for deployment test-deployment",
         "project": "test-project",
         "model_deployment_id": "test-ns/test-deployment",
@@ -426,6 +431,7 @@ async def test_ensure_model_provider_handles_name_collision(mock_uuid, reconcile
         "workspace": "test-ns",
         "name": "test-deployment_abcdef12",
         "host_url": "http://test-ns/test-deployment",
+        "api_key_secret_name": None,
         "description": "Auto-created provider for deployment test-deployment",
         "project": "test-project",
         "model_deployment_id": "test-ns/test-deployment",
@@ -439,11 +445,13 @@ async def test_ensure_model_provider_reuses_existing_when_already_set(reconciler
     # Mock provider exists (retrieve succeeds) with matching host_url
     mock_provider = MagicMock()
     mock_provider.host_url = "http://test-ns/test-deployment"
+    mock_provider.http_config.host_url = mock_provider.host_url
+    mock_provider.backend_config = None
     mock_provider.description = "Existing provider"
     mock_provider.enabled_models = None
     reconciler._models_client.get_provider = AsyncMock(return_value=_ModelResponse(mock_provider))
     reconciler._models_client.create_provider = AsyncMock()
-    reconciler._models_client.upsert_provider = AsyncMock()
+    reconciler._models_client.patch_provider = AsyncMock()
 
     deployment = make_deployment(
         workspace="test-ns", project="test-project", model_provider_id="test-ns/existing-provider"
@@ -465,7 +473,26 @@ async def test_ensure_model_provider_reuses_existing_when_already_set(reconciler
     reconciler._models_client.create_provider.assert_not_called()
 
     # Verify update was NOT called since host_url matches
-    reconciler._models_client.upsert_provider.assert_not_called()
+    reconciler._models_client.patch_provider.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_nested_provider_repoint_patches_only_host(reconciler, make_deployment):
+    provider = ModelProvider(
+        name="existing-provider",
+        workspace="test-ns",
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
+        backend_config=GenericHTTPBackendConfig(
+            host_url="https://old.example", api_key_secret_name="old-key", auth_header_format="X-Key: <auth_secret>"
+        ),
+    )
+    reconciler._models_client.patch_provider = AsyncMock()
+    deployment = make_deployment(workspace="test-ns", model_provider_id="test-ns/existing-provider")
+    await reconciler._ensure_model_provider(deployment, "https://new.example", provider)
+    body = reconciler._models_client.patch_provider.call_args.kwargs["body"]
+    # Server retains and reauthorizes stored credentials; the controller does not replay them.
+    assert body.model_dump(exclude_unset=True) == {"host_url": "https://new.example"}
 
 
 @pytest.mark.asyncio
@@ -474,11 +501,14 @@ async def test_ensure_model_provider_updates_when_host_url_changes(reconciler, m
     # Mock provider exists (retrieve succeeds) with different host_url
     mock_provider = MagicMock()
     mock_provider.host_url = "http://old-host/test-deployment"
+    mock_provider.http_config.host_url = mock_provider.host_url
+    mock_provider.http_config.api_key_secret_name = None
+    mock_provider.backend_config = None
     mock_provider.description = "Existing provider"
     mock_provider.enabled_models = ["model1", "model2"]
     reconciler._models_client.get_provider = AsyncMock(return_value=_ModelResponse(mock_provider))
     reconciler._models_client.create_provider = AsyncMock()
-    reconciler._models_client.upsert_provider = AsyncMock()
+    reconciler._models_client.patch_provider = AsyncMock()
 
     deployment = make_deployment(
         workspace="test-ns", project="test-project", model_provider_id="test-ns/existing-provider"
@@ -496,17 +526,41 @@ async def test_ensure_model_provider_updates_when_host_url_changes(reconciler, m
         workspace="test-ns",
     )
 
-    assert _request_body_call(reconciler._models_client.upsert_provider) == {
+    assert _request_body_call(reconciler._models_client.patch_provider) == {
         "name": "existing-provider",
         "workspace": "test-ns",
         "host_url": new_host_url,
-        "description": "Existing provider",
-        "enabled_models": ["model1", "model2"],
-        "status": "READY",
     }
 
     # Verify create was NOT called since we're updating existing provider
     reconciler._models_client.create_provider.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_ensure_model_provider_sets_the_backend_reported_api_key_secret(reconciler, make_deployment):
+    """A backend that fronts its host with auth reports the secret; new and existing providers both carry it."""
+    reconciler._models_client.get_provider = AsyncMock(side_effect=_status_error(404, "Not found"))
+    reconciler._models_client.create_provider = AsyncMock()
+    deployment = make_deployment(workspace="test-ns", project="test-project")
+    await reconciler._ensure_model_provider(deployment, "http://host", api_key_secret_name="token")
+    assert _request_body_call(reconciler._models_client.create_provider)["api_key_secret_name"] == "token"
+
+    existing = MagicMock()
+    existing.http_config.host_url = "http://host"
+    existing.http_config.api_key_secret_name = None
+    reconciler._models_client.get_provider = AsyncMock(return_value=_ModelResponse(existing))
+    reconciler._models_client.patch_provider = AsyncMock()
+    deployment = make_deployment(workspace="test-ns", model_provider_id="test-ns/existing")
+    await reconciler._ensure_model_provider(deployment, "http://host", api_key_secret_name="token")
+    assert _request_body_call(reconciler._models_client.patch_provider)["api_key_secret_name"] == "token"
+
+    # Same host, backend reports no secret: the provider keeps the key it has, and is not rewritten.
+    existing.http_config.api_key_secret_name = "token"
+    reconciler._models_client.patch_provider.reset_mock()
+    await reconciler._ensure_model_provider(deployment, "http://host")
+    reconciler._models_client.patch_provider.assert_not_called()
+    await reconciler._ensure_model_provider(deployment, "http://new-host")
+    assert "api_key_secret_name" not in _request_body_call(reconciler._models_client.patch_provider)  # kept as is
 
 
 @pytest.mark.asyncio
@@ -533,6 +587,7 @@ async def test_ensure_model_provider_creates_new_when_existing_not_found(reconci
         "workspace": "test-ns",
         "name": "test-deployment",
         "host_url": "http://test-ns/test-deployment",
+        "api_key_secret_name": None,
         "description": "Auto-created provider for deployment test-deployment",
         "project": "test-project",
         "model_deployment_id": "test-ns/test-deployment",
@@ -794,6 +849,7 @@ async def test_full_deployment_lifecycle_with_provider_management(reconciler, mo
         "workspace": "test-ns",
         "name": "test-deployment",
         "host_url": "http://test-ns/test-deployment",
+        "api_key_secret_name": None,
         "description": "Auto-created provider for deployment test-deployment",
         "project": "test-project",
         "model_deployment_id": "test-ns/test-deployment",

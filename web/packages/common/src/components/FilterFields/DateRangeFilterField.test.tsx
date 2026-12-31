@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { DateTimeFilterControl } from '@nemo/common/src/components/DataView/FilterPanel/DateRangeFilter';
-import type { DataViewColumn } from '@nemo/common/src/components/DataView/FilterPanel/types';
 import {
   DateRangeFilterField,
   type DatetimeFilterValue,
 } from '@nemo/common/src/components/FilterFields/DateRangeFilterField';
+import { DateTimeFilterControl } from '@nemo/common/src/components/StudioDataView/components/FilterPanel/DateRangeFilter';
+import type { DataViewColumn } from '@nemo/common/src/components/StudioDataView/components/FilterPanel/types';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';

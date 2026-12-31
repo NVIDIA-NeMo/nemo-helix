@@ -12,13 +12,17 @@ stream, from the Files service, so nothing is downloaded to job storage and noth
 from __future__ import annotations
 
 import asyncio
+import codecs
+import json
 from collections.abc import AsyncIterator, Callable, Iterable, Iterator
 from dataclasses import dataclass
+from itertools import chain, islice
 from pathlib import Path
 
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.jobs.types import JobDryRunCheck
+from nhx.customization_common.dataset_files import is_wrapped_json, json_array_rows, skip_wrapped_json, split_of
 from nhx.customization_common.schemas.file_io import FileSetRef
 
 ROWS_TO_CHECK = 10
@@ -58,6 +62,11 @@ def check_local_dataset_rows(dataset: DatasetRows, path: Path, *, full: bool = F
         else:
             listing = {f.relative_to(path).as_posix(): f for f in path.rglob("*") if f.is_file()}
         selected = {rel: listing[rel] for rel in dataset.select_files(sorted(listing))}
+        kept = []
+        for group in _by_split(list(selected)):
+            skipped = skip_wrapped_json([selected[rel] for rel in group])
+            kept += [rel for rel in group if selected[rel] in skipped]
+        selected = {rel: selected[rel] for rel in sorted(kept)}
         for file in selected.values():
             with file.open("rb") as handle:
                 if full:
@@ -84,24 +93,64 @@ async def _check_fileset(
             for file in listing
             if file.path.lstrip("/").startswith(prefix)
         }
-        selected = dataset.select_files(sorted(sizes))
+        selected = await _without_wrapped_json(
+            files, dataset.select_files(sorted(sizes)), sizes, fileset_workspace, ref.name, prefix
+        )
         for rel in selected:
             path = f"{prefix}{rel}"
             source = f"{fileset_workspace}/{ref.name}#{path}"
-            if full:
-                await _validate_whole_file(files, dataset, fileset_workspace, ref.name, path, source=source)
-                continue
-            head = await _read_head(files, fileset_workspace, ref.name, path, sizes[rel])
-            _validate_head(dataset, head, at_end=len(head) >= sizes[rel], source=source)
+            head = b"" if full else await _read_head(files, fileset_workspace, ref.name, path, sizes[rel])
+            if full or _is_array(head, path):  # an array's rows can start anywhere, so stream until enough
+                limit = None if full else ROWS_TO_CHECK
+                await _validate_whole_file(
+                    files, dataset, fileset_workspace, ref.name, path, source=source, limit=limit
+                )
+            else:
+                _validate_head(dataset, head, at_end=len(head) >= sizes[rel], source=source)
     except Exception as e:
         return JobDryRunCheck(name=dataset.name, passed=False, message=str(e))
     return _passed(dataset, selected, full=full)
 
 
+async def _without_wrapped_json(
+    files: AsyncFilesClient, selected: list[str], sizes: dict[str, int], workspace: str, name: str, prefix: str
+) -> list[str]:
+    """*selected* without the ``.json`` files that training skips as wrapped or empty."""
+    wrapped = []
+    for rel in selected:
+        if not rel.lower().endswith(".json"):
+            continue
+        if sizes[rel]:
+            ranged = files.with_headers({"Range": f"bytes=0-{min(sizes[rel], 4096) - 1}"})
+            response = await ranged.download_file(workspace=workspace, name=name, path=f"{prefix}{rel}")
+            if not is_wrapped_json((await response.read()).decode("utf-8", errors="ignore")):
+                continue
+        wrapped.append(rel)
+    kept = []
+    for group in _by_split(selected):
+        kept += [rel for rel in group if rel not in wrapped] or group
+    return sorted(kept)
+
+
+def _by_split(selected: list[str]) -> list[list[str]]:
+    """*selected* grouped by split, as training skips wrapped files within each split."""
+    groups: dict[str | None, list[str]] = {}
+    for rel in selected:
+        groups.setdefault(split_of(rel), []).append(rel)
+    return list(groups.values())
+
+
 async def _validate_whole_file(
-    files: AsyncFilesClient, dataset: DatasetRows, workspace: str, name: str, path: str, *, source: str
+    files: AsyncFilesClient,
+    dataset: DatasetRows,
+    workspace: str,
+    name: str,
+    path: str,
+    *,
+    source: str,
+    limit: int | None = None,
 ) -> None:
-    """Validate every row of a file as it streams in from the Files service.
+    """Validate the rows of a file, every one unless *limit* is set, as it streams in from the Files service.
 
     The validator runs in a worker thread and pulls the next chunk when it needs more lines,
     so memory stays flat, the service keeps answering other requests, and a bad row stops
@@ -114,7 +163,7 @@ async def _validate_whole_file(
         def next_chunk() -> bytes | None:
             return asyncio.run_coroutine_threadsafe(_next_chunk(chunks), loop).result()
 
-        await asyncio.to_thread(dataset.validate_lines, _lines(next_chunk, source), source)
+        await asyncio.to_thread(dataset.validate_lines, islice(_lines(next_chunk, source), limit), source)
 
 
 async def _next_chunk(chunks: AsyncIterator[bytes]) -> bytes | None:
@@ -122,9 +171,18 @@ async def _next_chunk(chunks: AsyncIterator[bytes]) -> bytes | None:
 
 
 def _lines(next_chunk: Callable[[], bytes | None], source: str) -> Iterator[str]:
-    """The lines of a file read chunk by chunk, decoded as the validator asks for them."""
+    """The lines of a file read chunk by chunk, decoded as the validator asks for them.
+
+    A JSON array gives one line per row, as training reads it.
+    """
+    chunks = iter(next_chunk, None)
+    first = next(chunks, None)
+    chunks = chain([] if first is None else [first], chunks)
+    if first is not None and _is_array(first, source):
+        yield from _array_lines(chunks, source)
+        return
     pending, number, rows = b"", 0, 0
-    while (chunk := next_chunk()) is not None:
+    for chunk in chunks:
         *complete, pending = (pending + chunk).split(b"\n")
         for line in complete:
             number += 1
@@ -133,6 +191,16 @@ def _lines(next_chunk: Callable[[], bytes | None], source: str) -> Iterator[str]
     if pending:
         rows += bool(pending.strip())
         yield _decode(pending, number + 1, source)
+    if rows == 0:
+        raise ValueError(f"{source} is empty.")
+
+
+def _array_lines(chunks: Iterable[bytes], source: str) -> Iterator[str]:
+    """One line per row of a JSON array streamed in *chunks*."""
+    rows = 0
+    for row in json_array_rows(codecs.iterdecode(chunks, "utf-8"), source):
+        rows += 1
+        yield json.dumps(row)
     if rows == 0:
         raise ValueError(f"{source} is empty.")
 
@@ -159,6 +227,11 @@ async def _read_head(files: AsyncFilesClient, workspace: str, name: str, path: s
 def _complete_rows(data: bytes) -> int:
     """Count the nonblank lines of *data* that end in a newline; training skips blank lines."""
     return sum(1 for line in data.split(b"\n")[:-1] if line.strip())
+
+
+def _is_array(data: bytes, source: str) -> bool:
+    """Whether *data* starts a JSON array that training reads as one: a ``.json`` file opening with ``[``."""
+    return source.lower().endswith(".json") and data.lstrip().startswith(b"[")
 
 
 def _validate_head(dataset: DatasetRows, head: bytes, *, at_end: bool, source: str) -> None:

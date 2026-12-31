@@ -8,11 +8,10 @@ vi.hoisted(() => {
 });
 
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
-import { ROUTES } from '@studio/constants/routes';
 import { workspace1 } from '@studio/mocks/entity-store/projects';
 import { server } from '@studio/mocks/node';
-import { AgentDetailRoute } from '@studio/routes/agents/AgentDetailRoute';
 import { getAgentDetailRoute, getAgentOptimizeRoute } from '@studio/routes/utils';
+import { agentDetailRoutes } from '@studio/tests/util/agentDetailRoutes';
 import { LG_SELECTOR_TIMEOUT } from '@studio/tests/util/constants';
 import { renderRoute, screen } from '@studio/tests/util/render';
 import { within } from '@testing-library/react';
@@ -25,10 +24,10 @@ const workspace = workspace1.workspace;
 const STRATEGIES_URL = `${PLATFORM_BASE_URL}/apis/agent-optimization/v2/strategies`;
 const OPTIMIZE_JOBS_URL = `${PLATFORM_BASE_URL}/apis/agent-optimization/v2/workspaces/:workspace/jobs/run-strategy`;
 
-const renderDetail = (search = '?tab=optimizations') =>
+const renderDetail = (path = '/optimizations') =>
   renderRoute(undefined, {
-    history: `${getAgentDetailRoute(workspace, agentName)}${search}`,
-    routes: [{ path: ROUTES.workspace.agentDetail, element: <AgentDetailRoute /> }],
+    history: `${getAgentDetailRoute(workspace, agentName)}${path}`,
+    routes: agentDetailRoutes,
   });
 
 describe('AgentDetailRoute optimization form', () => {
@@ -78,10 +77,10 @@ describe('AgentDetailRoute optimization form', () => {
     ).toBeInTheDocument();
   });
 
-  it('opens the strategy picker when arriving with ?action=optimize', async () => {
+  it('opens the strategy picker when arriving at /optimizations/new', async () => {
     renderRoute(undefined, {
       history: getAgentOptimizeRoute(workspace, agentName),
-      routes: [{ path: ROUTES.workspace.agentDetail, element: <AgentDetailRoute /> }],
+      routes: agentDetailRoutes,
     });
 
     expect(
@@ -91,7 +90,7 @@ describe('AgentDetailRoute optimization form', () => {
   });
 
   it('shows one tile per installed strategy, in its own words', async () => {
-    renderDetail('?tab=optimizations&view=strategy');
+    renderDetail('/optimizations/new');
 
     expect(
       await screen.findByRole('radio', { name: /Hyper-parameter and prompt optimization/ })
@@ -114,7 +113,7 @@ describe('AgentDetailRoute optimization form', () => {
         HttpResponse.json({ data: [{ name: 'switchyard', title: 'Route it' }] })
       )
     );
-    renderDetail('?tab=optimizations&view=strategy');
+    renderDetail('/optimizations/new');
 
     expect(await screen.findByRole('radio', { name: /Route it/ })).toBeEnabled();
     expect(screen.getAllByRole('radio')).toHaveLength(1);
@@ -123,7 +122,7 @@ describe('AgentDetailRoute optimization form', () => {
 
   it('says so when the strategies cannot be listed', async () => {
     server.use(http.get(STRATEGIES_URL, () => new HttpResponse(null, { status: 500 })));
-    renderDetail('?tab=optimizations&view=strategy');
+    renderDetail('/optimizations/new');
 
     expect(
       await screen.findByText(/Could not load the optimization strategies/, undefined, {
@@ -135,7 +134,7 @@ describe('AgentDetailRoute optimization form', () => {
 
   it('continues to the routing form from the switchyard strategy, and back', async () => {
     const user = userEvent.setup();
-    renderDetail('?tab=optimizations&view=strategy');
+    renderDetail('/optimizations/new');
 
     await user.click(await screen.findByRole('radio', { name: /Model routing using Switchyard/ }));
 
@@ -149,7 +148,7 @@ describe('AgentDetailRoute optimization form', () => {
 
   it('continues to the form from the config-tuning strategy', async () => {
     const user = userEvent.setup();
-    renderDetail('?tab=optimizations&view=strategy');
+    renderDetail('/optimizations/new');
 
     await user.click(
       await screen.findByRole('radio', { name: /Hyper-parameter and prompt optimization/ })
@@ -160,7 +159,7 @@ describe('AgentDetailRoute optimization form', () => {
 
   it('opens the upload modal from the upload tile, and stays on the picker when it closes', async () => {
     const user = userEvent.setup();
-    renderDetail('?tab=optimizations&view=strategy');
+    renderDetail('/optimizations/new');
 
     await user.click(await screen.findByRole('radio', { name: /Upload a config/ }));
 
@@ -180,7 +179,7 @@ describe('AgentDetailRoute optimization form', () => {
         })
       )
     );
-    renderDetail('?tab=optimizations&view=strategy');
+    renderDetail('/optimizations/new');
 
     await user.click(await screen.findByRole('radio', { name: /No form here/ }));
 
@@ -194,7 +193,7 @@ describe('AgentDetailRoute optimization form', () => {
 
   it('returns to the table from the strategy picker', async () => {
     const user = userEvent.setup();
-    renderDetail('?tab=optimizations&view=strategy');
+    renderDetail('/optimizations/new');
 
     await user.click(await screen.findByRole('button', { name: 'Optimizations' }));
 
@@ -206,7 +205,7 @@ describe('AgentDetailRoute optimization form', () => {
 
   it('returns to the strategy picker from the form', async () => {
     const user = userEvent.setup();
-    renderDetail('?tab=optimizations&view=form');
+    renderDetail('/optimizations/new/config-tuning');
 
     await user.click(await screen.findByRole('button', { name: 'Back' }));
 
@@ -218,7 +217,7 @@ describe('AgentDetailRoute optimization form', () => {
 
   it('regenerates the name when the intent changes, until the user types one', async () => {
     const user = userEvent.setup();
-    renderDetail('?tab=optimizations&view=form');
+    renderDetail('/optimizations/new/config-tuning');
 
     await screen.findByDisplayValue(new RegExp(`^${agentName}-accuracy-`));
 
@@ -234,7 +233,7 @@ describe('AgentDetailRoute optimization form', () => {
 
   it('reshapes the search space when the intent changes', async () => {
     const user = userEvent.setup();
-    renderDetail('?tab=optimizations&view=form');
+    renderDetail('/optimizations/new/config-tuning');
 
     expect(await screen.findByText(/temperature 0\.0–0\.6/)).toBeInTheDocument();
 
@@ -245,7 +244,7 @@ describe('AgentDetailRoute optimization form', () => {
 
   it('reveals the prompt options only once the user opts in, and counts their runs', async () => {
     const user = userEvent.setup();
-    renderDetail('?tab=optimizations&view=form');
+    renderDetail('/optimizations/new/config-tuning');
 
     await screen.findByText('Tune the prompt too?');
     expect(screen.queryByText('Rewrite with')).not.toBeInTheDocument();
@@ -261,7 +260,7 @@ describe('AgentDetailRoute optimization form', () => {
 
   it('swaps to the user’s own versions, which add no runs of their own', async () => {
     const user = userEvent.setup();
-    renderDetail('?tab=optimizations&view=form');
+    renderDetail('/optimizations/new/config-tuning');
 
     await user.click(await screen.findByRole('switch', { name: 'Optimize the system prompt' }));
     await user.click(await screen.findByRole('radio', { name: 'Try my own versions' }));
@@ -284,7 +283,7 @@ describe('AgentDetailRoute optimization form', () => {
   });
 
   it('holds the run closed while the form is unanswered', async () => {
-    renderDetail('?tab=optimizations&view=form');
+    renderDetail('/optimizations/new/config-tuning');
 
     expect(
       await screen.findByText('Pick an evaluation to score trials against.')

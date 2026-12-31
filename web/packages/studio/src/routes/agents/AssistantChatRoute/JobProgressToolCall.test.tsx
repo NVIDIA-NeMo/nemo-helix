@@ -73,7 +73,7 @@ describe('JobProgressToolCall', () => {
     expect(await screen.findByText('eval-job-1')).toBeInTheDocument();
     expect(await screen.findByRole('link', { name: 'View details' })).toHaveAttribute(
       'href',
-      '/workspaces/default/agents/evaluations/eval-job-1'
+      '/workspaces/default/agents/evaluations/jobs/eval-job-1'
     );
   });
 

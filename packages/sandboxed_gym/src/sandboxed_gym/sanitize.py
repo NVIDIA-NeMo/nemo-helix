@@ -184,6 +184,12 @@ def _decode_files(request: EpisodeCreateRequest) -> dict[str, bytes]:
     return files
 
 
+def _bounded_timeout(name: str, requested: float, allowed: float, config: EpisodeBrokerConfig) -> float:
+    if config.reject_excess_timeouts and requested > allowed:
+        _reject(BrokerErrorCode.QUOTA_EXCEEDED, f"requested {name}={requested} exceeds allowed {allowed}", 400)
+    return min(requested, allowed)
+
+
 def sanitize_create_request(request: EpisodeCreateRequest, config: EpisodeBrokerConfig) -> SanitizedEpisodeSpec:
     """Rebuild an episode create request as a spec the broker will forward.
 
@@ -203,12 +209,14 @@ def sanitize_create_request(request: EpisodeCreateRequest, config: EpisodeBroker
 
     ready_timeout_s = None
     if request.ready_timeout_s is not None:
-        ready_timeout_s = min(request.ready_timeout_s, config.max_ready_timeout_s)
+        ready_timeout_s = _bounded_timeout(
+            "ready_timeout_s", request.ready_timeout_s, config.max_ready_timeout_s, config
+        )
 
     return SanitizedEpisodeSpec(
         job_id=config.job_id,
         image=request.image,
-        ttl_s=min(request.ttl_s or config.default_ttl_s, config.max_ttl_s),
+        ttl_s=_bounded_timeout("ttl_s", request.ttl_s or config.default_ttl_s, config.max_ttl_s, config),
         ready_timeout_s=ready_timeout_s,
         workdir=request.workdir,
         env=_sanitize_env(request.env),
@@ -241,9 +249,11 @@ def sanitize_exec_request(request: EpisodeExecRequest, config: EpisodeBrokerConf
         command=request.command,
         cwd=request.cwd,
         env=_sanitize_env(request.env or {}),
-        timeout_s=min(
+        timeout_s=_bounded_timeout(
+            "exec_timeout_s",
             request.timeout_s or config.default_exec_timeout_s,
             config.max_exec_timeout_s,
+            config,
         ),
         user=request.user,
     )

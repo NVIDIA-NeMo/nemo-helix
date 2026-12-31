@@ -504,7 +504,7 @@ def compile_model_deployment(
         labels=server_labels,
         restartPolicy="Always",
         backendConfig=backend_config or DeploymentBackendConfig(),
-        workloadIdentity=workload_identity,
+        workloadIdentity=workload_identity if config.server_workload_identity else None,
     )
     if engine == ENGINE_NIM:
         apply_nim_override_config(
@@ -514,6 +514,12 @@ def compile_model_deployment(
             engine=engine,
             runtime=resolved.runtime,
         )
+    k8s_server = server_config.backend_config.k8s
+    if not config.server_fs_group and k8s_server is not None and k8s_server.security_context is not None:
+        # The backend config is shared with the puller, which keeps its fsGroup, so give the server its own copy.
+        server_config.backend_config = server_config.backend_config.model_copy(deep=True)
+        assert server_config.backend_config.k8s is not None and server_config.backend_config.k8s.security_context
+        server_config.backend_config.k8s.security_context.fs_group = None
     # Multi-GPU servers exchange data through /dev/shm. Size it from the GPUs the server finally
     # requests (NIM overrides can change them), the same sizing as GPU jobs; a CPU server keeps the
     # deployments plugin's 8Gi default.

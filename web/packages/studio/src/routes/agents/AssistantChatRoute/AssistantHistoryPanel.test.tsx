@@ -269,7 +269,7 @@ describe('AssistantHistoryPanel', () => {
     expect(screen.getAllByRole('separator')).toHaveLength(3);
     expect(screen.getByRole('link', { name: /agent-eval-1/ })).toHaveAttribute(
       'href',
-      '/workspaces/default/agents/evaluations/agent-eval-1'
+      '/workspaces/default/agents/evaluations/jobs/agent-eval-1'
     );
   });
 

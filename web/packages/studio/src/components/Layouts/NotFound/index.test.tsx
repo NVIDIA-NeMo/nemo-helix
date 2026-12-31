@@ -12,7 +12,7 @@ describe('NotFound', () => {
     expect(screen.getByText("Even AI can't find this page!")).toBeInTheDocument();
     expect(
       screen.getByText(
-        "If you're logged in, this might be a permissions issue. Check with your Org or Team Admin. Otherwise, you can return to your previous screen by clicking the link below."
+        "If you're logged in, this might be a permissions issue. Check with your Org or Team Admin. Otherwise, you can go back to your previous screen or return home."
       )
     ).toBeInTheDocument();
   });

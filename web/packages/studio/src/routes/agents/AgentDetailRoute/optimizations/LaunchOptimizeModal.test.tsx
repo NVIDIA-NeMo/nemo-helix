@@ -13,12 +13,13 @@ import { workspace1 } from '@studio/mocks/entity-store/projects';
 import { mockApiUrl } from '@studio/mocks/mockApiUrl';
 import { server } from '@studio/mocks/node';
 import { LaunchOptimizeModal } from '@studio/routes/agents/AgentDetailRoute/optimizations/LaunchOptimizeModal';
-import { getAgentDetailRoute } from '@studio/routes/utils';
+import { getAgentDetailRoute, getAgentOptimizationsTabRoute } from '@studio/routes/utils';
+import { LOCATION_DISPLAY_TEST_ID } from '@studio/tests/util/constants';
+import { LocationDisplay } from '@studio/tests/util/LocationDisplay';
 import { renderRoute, screen, waitFor } from '@studio/tests/util/render';
 import { fireEvent, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { useLocation } from 'react-router';
 
 /** Contents of the files in the fileset the test picks, keyed by path. */
 const filesetContents = new Map<string, string>();
@@ -102,17 +103,17 @@ const mockFileset = (files: Record<string, string>) => {
   );
 };
 
-const LocationSearch = () => <div data-testid="location-search">{useLocation().search}</div>;
-
 const jobsTable = () =>
-  screen.findByText('?tab=optimizations', { selector: '[data-testid="location-search"]' });
+  screen.findByText(getAgentOptimizationsTabRoute(workspace, agentName), {
+    selector: `[data-testid="${LOCATION_DISPLAY_TEST_ID}"]`,
+  });
 
 const renderModal = (strategy?: OptimizationStrategy) =>
   renderRoute(undefined, {
     history: getAgentDetailRoute(workspace, agentName),
     routes: [
       {
-        path: ROUTES.workspace.agentDetail,
+        path: `${ROUTES.workspace.agentDetail}/*`,
         element: (
           <>
             <LaunchOptimizeModal
@@ -122,7 +123,7 @@ const renderModal = (strategy?: OptimizationStrategy) =>
               agentName={agentName}
               strategy={strategy}
             />
-            <LocationSearch />
+            <LocationDisplay />
           </>
         ),
       },
@@ -240,7 +241,9 @@ describe('LaunchOptimizeModal', () => {
     expect(
       await within(dialog).findByText(/Profile default is not configured/)
     ).toBeInTheDocument();
-    expect(screen.getByTestId('location-search')).toBeEmptyDOMElement();
+    expect(screen.getByTestId(LOCATION_DISPLAY_TEST_ID).textContent).toBe(
+      getAgentDetailRoute(workspace, agentName)
+    );
   });
 
   describe('from a fileset', () => {

@@ -120,6 +120,16 @@ ESLint (`no-restricted-syntax` in `web/eslint.config.js`) fails on a Cancel entr
 
 ESLint (`no-restricted-syntax`) fails on a modal other than `CancelConfirmationModal` whose `title`, `slotHeading` or `submitButtonText` starts with Cancel.
 
+### Routes and query params
+
+The path says what the page shows; query params say how it is shown. If dropping the query string would land the user on a different page, that state belongs in the path.
+
+- **Path:** entities, tabs with their own content, create flows and their steps. Use `~new` for a create page that sits beside a `:name` route, so it can't shadow an entity named `new`.
+- **Query param:** filters, sort, page, search, another view of the same data (`?view=spans`), a selected or compared item (`?spanId=`), and form prefill (`?model=`).
+- **Component state:** anything not worth sharing or restoring on reload.
+- Don't add a param whose meaning depends on another param, or a one-shot param that an effect reads and strips. Open a modal from a link by giving it a route (see `agentsNew`).
+- Build URLs with the helpers in `routes/utils.ts`. When a URL changes, redirect the old one (see `legacyRedirect.ts`).
+
 ### Rows that open a page
 
 A table row that opens another page names that page, so hovering or focusing the row starts loading its code. Use `useRowLinks` from `@nemo/common/src/hooks/useRowNavigation` and spread the result onto the data view; the click also opens a new tab on Cmd, Ctrl, or middle click.

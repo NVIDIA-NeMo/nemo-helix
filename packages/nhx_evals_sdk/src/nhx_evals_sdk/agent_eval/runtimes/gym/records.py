@@ -33,6 +33,11 @@ FABRIC_RESULT_KEY = "fabric_result"
 RUNTIME_KEYS = frozenset({NG_TASK_INDEX, NG_ROLLOUT_INDEX})
 
 
+#: Marks a record that Gym 0.7 produced. ``sandboxed_gym.runtime.gym_host_runtime.GYM_0_7_RESULT_KEY``, duplicated
+#: because the SDK doesn't depend on that package.
+GYM_0_7_KEY = "_nhx_gym_0_7"
+
+
 def is_undispatched(record: Mapping[str, Any]) -> bool:
     """Gym writes this sidecar evidence when the dispatch budget expires before a row starts."""
     return record.get("_ng_omitted_rollout") is True and record.get("_ng_dispatch_drained") is True

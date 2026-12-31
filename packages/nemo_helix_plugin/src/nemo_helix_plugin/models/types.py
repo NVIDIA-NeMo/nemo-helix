@@ -28,12 +28,22 @@ the data-vs-behavior split documented in the package ``AGENTS.md``:
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from datetime import datetime
 from enum import Enum, StrEnum
 from typing import Any, Literal, NotRequired, Self, TypedDict
 
 from nemo_helix_plugin.inference_middleware import BackendFormat
-from pydantic import AnyUrl, AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
+from nemo_helix_plugin.models.backends import (
+    BedrockMantleBackendConfig,
+    BedrockRuntimeBackendConfig,
+    GenericHTTPBackendConfig,
+    ModelProviderBackendConfig,
+    ModelProviderBackendType,
+    ModelProviderConnection,
+)
+from nemo_helix_plugin.models.request_path_rewrite import RequestPathRewriteRules
+from pydantic import AnyUrl, AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
 # ---------------------------------------------------------------------------
 # Inlined constants
@@ -625,20 +635,24 @@ class ServedModelMapping(BaseModel):
     )
 
 
-class ModelProvider(ModelEntityBaseModel):
+class ModelProvider(ModelEntityBaseModel, ModelProviderConnection):
     """A reachable network endpoint that provides inference for one or more Model Entities.
 
     The unique identifier for a ModelProvider is the combination of workspace/name.
     """
 
     id: str = Field(default="", description="Unique identifier for the model provider")
+    db_version: int | None = Field(
+        default=None, description="Entity revision used to condition discovery status updates.", ge=1
+    )
     description: str | None = Field(
         default=None,
         description="Optional description of the model provider",
         max_length=1000,
     )
-    host_url: str = Field(
-        description="The network endpoint URL for the model provider",
+    host_url: str | None = Field(
+        default=None,
+        description="Legacy network endpoint URL for the model provider",
         max_length=2048,
     )
     api_key_secret_name: str | None = Field(
@@ -714,8 +728,13 @@ class ModelProviderSort(StrEnum):
     STATUS_DESC = "-status"
 
 
-class CreateModelProviderRequest(BaseModel):
+class CreateModelProviderRequest(ModelProviderConnection):
     """Request model for creating a ModelProvider."""
+
+    @model_validator(mode="after")
+    def validate_backend_connection(self) -> Self:
+        self.validate_connection()
+        return self
 
     name: str = Field(
         description=f"Name of the model provider. {_NAME_DESC}",
@@ -733,10 +752,6 @@ class CreateModelProviderRequest(BaseModel):
         default=None,
         description="Optional description of the model provider",
         max_length=1000,
-    )
-    host_url: str = Field(
-        description="The network endpoint URL for the model provider",
-        max_length=2048,
     )
     api_key_secret_name: str | None = Field(
         default=None,
@@ -790,12 +805,17 @@ class CreateModelProviderRequest(BaseModel):
     )
 
 
-class UpsertModelProviderRequest(BaseModel):
+class UpsertModelProviderRequest(ModelProviderConnection):
     """Request model for upserting a ModelProvider (PUT).
 
-    All fields must be provided - partial updates are not supported for security reasons.
-    Use PUT /status endpoint to update status-related fields only.
+    Settings you leave out go back to their defaults, except calls_back_as_caller and status, which
+    keep their current value. Use PATCH to change only some settings.
     """
+
+    @model_validator(mode="after")
+    def validate_backend_connection(self) -> Self:
+        self.validate_connection(allow_mirrors=True)
+        return self
 
     project: str | None = Field(
         default=None,
@@ -807,10 +827,6 @@ class UpsertModelProviderRequest(BaseModel):
         default=None,
         description="Optional description of the model provider",
         max_length=1000,
-    )
-    host_url: str = Field(
-        description="The network endpoint URL for the model provider",
-        max_length=2048,
     )
     api_key_secret_name: str | None = Field(
         default=None,
@@ -864,8 +880,152 @@ class UpsertModelProviderRequest(BaseModel):
     )
 
 
+def _provider_patch_schema(schema: dict[str, Any]) -> None:
+    """Keep PATCH omission distinct from null through platform OpenAPI normalization."""
+    nonnullable = {
+        "backend_type",
+        "backend_config",
+        "host_url",
+        "calls_back_as_caller",
+        "model_discovery",
+        "direct_models",
+        "geographic_profiles",
+        "global_profiles",
+        "project",
+    }
+    for name, field in schema.get("properties", {}).items():
+        alternatives = field.get("anyOf", [])
+        if {"type": "null"} not in alternatives:
+            continue
+        values = [item for item in field.pop("anyOf") if item != {"type": "null"}]
+        if name in nonnullable:
+            field.update(values[0])
+            field.pop("default", None)
+        else:
+            # The platform removes null branches from anyOf; oneOf retains explicit clearing.
+            field["oneOf"] = [*values, {"type": "null"}]
+
+
+def _reject_null_fields(model: BaseModel, names: Iterable[str]) -> None:
+    null_fields = sorted(name for name in names if name in model.model_fields_set and getattr(model, name) is None)
+    if null_fields:
+        raise ValueError(f"Fields cannot be null: {', '.join(null_fields)}")
+
+
+class BedrockRuntimeDiscoveryPatch(BaseModel):
+    """Merge supplied discovery flags; omitted flags retain their current values."""
+
+    model_config = ConfigDict(extra="forbid", json_schema_extra=_provider_patch_schema)
+
+    direct_models: StrictBool | None = None
+    geographic_profiles: StrictBool | None = None
+    global_profiles: StrictBool | None = None
+
+    @model_validator(mode="after")
+    def reject_null_flags(self) -> Self:
+        _reject_null_fields(self, type(self).model_fields)
+        return self
+
+
+class ModelProviderBackendPatch(BaseModel):
+    """Partial connection fields, validated against the effective backend on update.
+
+    HTTP accepts host_url, api_key_secret_name and auth_header_format. AWS accepts
+    region and endpoint_url; Runtime additionally accepts model_discovery. Fields
+    belonging to another backend are rejected even when their value is null.
+    """
+
+    model_config = ConfigDict(extra="forbid", json_schema_extra=_provider_patch_schema)
+
+    host_url: str | None = Field(default=None, max_length=2048)
+    api_key_secret_name: str | None = Field(default=None, max_length=255)
+    auth_header_format: str | None = Field(default=None, max_length=1024)
+    region: str | None = Field(default=None, min_length=1, max_length=255)
+    endpoint_url: str | None = Field(default=None, max_length=2048)
+    model_discovery: BedrockRuntimeDiscoveryPatch | None = None
+
+    @model_validator(mode="after")
+    def reject_null_required_fields(self) -> Self:
+        _reject_null_fields(self, ("host_url", "model_discovery"))
+        return self
+
+
+class PatchModelProviderRequest(BaseModel):
+    """Settings to change on an existing provider.
+
+    Settings you leave out keep their value, and null clears a setting that can be empty.
+    To change backend_type, send a complete backend_config for the new type. The older top-level
+    host_url, api_key_secret_name and auth_header_format still work, but the same setting cannot also
+    be in backend_config.
+    """
+
+    model_config = ConfigDict(extra="forbid", json_schema_extra=_provider_patch_schema)
+
+    backend_type: ModelProviderBackendType | None = None
+    backend_config: ModelProviderBackendPatch | None = None
+    host_url: str | None = Field(default=None, max_length=2048)
+    api_key_secret_name: str | None = Field(default=None, max_length=255)
+    auth_header_format: str | None = Field(default=None, max_length=1024)
+    request_path_rewrite_rules: RequestPathRewriteRules | None = None
+    project: str | None = Field(
+        default=None,
+        description="Omit to preserve the project association, or supply a replacement project name. Null clearing is not supported.",
+        max_length=_MAX_LEN_255,
+        pattern=_NAME_SLASH_REGEX,
+    )
+    description: str | None = Field(default=None, max_length=1000)
+    enabled_models: list[str] | None = None
+    default_extra_body: dict[str, Any] | None = None
+    default_extra_headers: dict[str, str] | None = None
+    required_extra_body: dict[str, Any] | None = None
+    required_extra_headers: dict[str, str] | None = None
+    model_deployment_id: str | None = Field(default=None, max_length=_MAX_LEN_255)
+    calls_back_as_caller: bool | None = None
+
+    @model_validator(mode="after")
+    def validate_patch(self) -> Self:
+        _reject_null_fields(self, ("backend_type", "backend_config", "host_url", "calls_back_as_caller", "project"))
+        if self.backend_config is not None:
+            duplicates = self.model_fields_set & self.backend_config.model_fields_set
+            if duplicates:
+                raise ValueError(f"Submit connection fields only once, flat or nested: {', '.join(sorted(duplicates))}")
+        return self
+
+    def resolve_connection(
+        self, previous_type: ModelProviderBackendType, previous: ModelProviderBackendConfig
+    ) -> ModelProviderBackendConfig:
+        """Resolve partial input before server-side authorization and persistence."""
+        backend_type = self.backend_type or previous_type
+        config_type = {
+            ModelProviderBackendType.GENERIC_HTTP: GenericHTTPBackendConfig,
+            ModelProviderBackendType.AWS_BEDROCK_RUNTIME: BedrockRuntimeBackendConfig,
+            ModelProviderBackendType.AWS_BEDROCK_MANTLE: BedrockMantleBackendConfig,
+        }[backend_type]
+        changes = self.backend_config.model_dump(exclude_unset=True) if self.backend_config is not None else {}
+        legacy_fields = self.model_fields_set & {"host_url", "api_key_secret_name", "auth_header_format"}
+        if legacy_fields and backend_type != ModelProviderBackendType.GENERIC_HTTP:
+            raise ValueError("AWS backends do not accept legacy HTTP fields")
+        changes.update({name: getattr(self, name) for name in legacy_fields})
+        if backend_type != previous_type:
+            if self.backend_config is None:
+                raise ValueError("Changing backend_type requires a complete backend_config")
+            # Required fields must be supplied in the new nested config itself.
+            config_type.model_validate(self.backend_config.model_dump(exclude_unset=True))
+            return config_type.model_validate(changes)
+        merged = previous.model_dump()
+        if "model_discovery" in changes and isinstance(previous, BedrockRuntimeBackendConfig):
+            changes["model_discovery"] = {**previous.model_discovery.model_dump(), **changes["model_discovery"]}
+        return config_type.model_validate({**merged, **changes})
+
+
 class UpdateModelProviderStatusRequest(BaseModel):
     """Request model for updating ModelProvider status and autodiscovery fields."""
+
+    expected_db_version: int | None = Field(
+        default=None,
+        description="Apply only if the provider still has this entity revision; otherwise return 409.",
+        ge=1,
+    )
 
     model_deployment_id: str | None = Field(
         default=None,

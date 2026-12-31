@@ -55,8 +55,8 @@ class UnsubmittableRunnerError(TypeError):
 def runner_to_target(runner: AgentTaskRunner, placement: GymPlacement | None = None) -> AgentRunnerTarget:
     """The target spec that reproduces ``runner`` as a job, placed by ``placement``.
 
-    ``placement`` carries what the deployment decides rather than what the evaluation is — a staged
-    environment FileSet, the agent instance a sandboxed host routes to. It is runner-specific, so
+    ``placement`` carries what the deployment decides rather than what the evaluation is — the Gym version,
+    a staged environment FileSet, the agent instance a sandboxed host routes to. It is runner-specific, so
     supplying one for a runner that cannot be placed is refused rather than ignored.
 
     Raises:
@@ -119,18 +119,20 @@ def _harbor_target(runner: HarborAgentTaskRunner) -> HarborRunnerTarget:
             "FileSet, register each as a Skill, and name the Skills in the target's `source.skills`."
         )
     source: HarborBuiltinAgentSource | HarborImportedAgentSource
-    if config.agent_import_path is not None:
-        if config.mcp_servers:
-            raise UnsubmittableRunnerError("Harbor mcp_servers travel with a built-in agent only, not an import path.")
-        source = HarborImportedAgentSource(import_path=config.agent_import_path, model_name=config.agent_model_name)
-    elif config.agent_name is not None:
-        model = HarborModelName(name=config.agent_model_name) if config.agent_model_name is not None else None
-        try:
+    try:
+        if config.agent_import_path is not None:
+            source = HarborImportedAgentSource(
+                import_path=config.agent_import_path,
+                model_name=config.agent_model_name,
+                mcp_servers=config.mcp_servers,
+            )
+        elif config.agent_name is not None:
+            model = HarborModelName(name=config.agent_model_name) if config.agent_model_name is not None else None
             source = HarborBuiltinAgentSource(name=config.agent_name, model=model, mcp_servers=config.mcp_servers)
-        except ValidationError as error:
-            raise UnsubmittableRunnerError(f"Harbor agent cannot be submitted: {error}") from error
-    else:
-        raise UnsubmittableRunnerError("Harbor config selects no agent: set agent_name or agent_import_path.")
+        else:
+            raise UnsubmittableRunnerError("Harbor config selects no agent: set agent_name or agent_import_path.")
+    except ValidationError as error:
+        raise UnsubmittableRunnerError(f"Harbor agent cannot be submitted: {error}") from error
     carried_fields = (
         "agent_kwargs",
         "env_secrets",
@@ -189,6 +191,7 @@ def _gym_target(runner: GymAgentTaskRunner, placement: GymPlacement) -> GymRunne
     target = GymRunnerTarget(
         **config.model_dump(exclude={"agent", "agent_config"}),
         source=GymAgentSource(component=config.agent, config=config.agent_config, instance=placement.agent_ref_name),
+        gym_version=placement.gym_version,
         environment=placement.environment,
     )
     try:

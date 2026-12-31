@@ -18,6 +18,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 
 from nemo_evals.config import config, platform_config
+from nemo_evals.gym_versions import GymVersionError, approved_gym_version, gym_version_image
 from nemo_evals.jobs.agent_spec import (
     AgentEvalSpec,
     AgentTarget,
@@ -26,6 +27,7 @@ from nemo_evals.jobs.agent_spec import (
     HarborRunnerTarget,
     ModelTarget,
     RegisteredAgentSource,
+    Target,
     agent_files,
     registered_agent_config,
 )
@@ -33,14 +35,14 @@ from nemo_evals.jobs.attempt_tasks import step_config_without_tasks
 from nemo_evals.jobs.environment_stage import EnvironmentStageSpec
 from nemo_evals.jobs.fabric_harness_packages import fabric_harness_requirements
 from nemo_evals.jobs.gateway_models import add_gateway_key_placeholder
-from nemo_evals.jobs.gym_registered_agent_package import GymRegisteredAgentPackageSpec
+from nemo_evals.jobs.gym_registered_agent_package import GymRegisteredAgentPackageSpec, host_gym_revision
 from nemo_evals.jobs.gym_sandbox import (
     SandboxPlan,
     SandboxUnavailableError,
     resolve_sandbox_plan,
     staged_environment_mount_path,
 )
-from nemo_evals.jobs.secret_env import GYM_SANDBOX_PLAN_ENVVAR, build_task_environment
+from nemo_evals.jobs.secret_env import GYM_REVISION_ENVVAR, GYM_SANDBOX_PLAN_ENVVAR, build_task_environment
 from nemo_helix_plugin.jobs.api_factory import (
     ContainerSpec,
     CPUExecutionProviderSpec,
@@ -176,8 +178,15 @@ def _secret_refs(spec: AgentEvalSpec) -> Iterator[tuple[str, str]]:
         yield endpoint.api_key_env, endpoint.api_key_secret.root
 
 
-def _agent_eval_image(*, is_colocated_gym: bool) -> str:
+def _gym_version(target: Target | None) -> str | None:
+    """The Gym version a job names, if any."""
+    return target.gym_version if isinstance(target, GymRunnerTarget) else None
+
+
+def _agent_eval_image(*, is_colocated_gym: bool, gym_version: str | None = None) -> str:
     if is_colocated_gym:
+        if gym_version is not None:
+            return gym_version_image(config.gym_versions, gym_version, "tasks_image")
         return config.gym_tasks_image or get_qualified_image(GYM_AGENT_EVAL_IMAGE)
     return config.container_image_ref or get_qualified_image(AGENT_EVAL_IMAGE)
 
@@ -195,6 +204,11 @@ def _agent_eval_step(
 
     is_gym_target = isinstance(spec.target, GymRunnerTarget)
     is_colocated_gym = is_gym_target and sandbox_plan is None
+    if is_colocated_gym and _gym_version(spec.target) is not None:
+        raise GymVersionError(
+            "`gym_version` can't be chosen on this execution profile: its jobs run as processes on the host and use "
+            "the `gym` on the host's PATH. Choose a profile that runs containers or sandboxes, or omit `gym_version`."
+        )
     image = _agent_eval_image(is_colocated_gym=is_colocated_gym)
     executor = _executor(
         profile=profile,
@@ -220,7 +234,7 @@ def _agent_eval_cpu_step(
     """Build the CPU-backed evaluation step and keep its concrete executor type."""
     is_gym_target = isinstance(spec.target, GymRunnerTarget)
     is_colocated_gym = is_gym_target and sandbox_plan is None
-    image = _agent_eval_image(is_colocated_gym=is_colocated_gym)
+    image = _agent_eval_image(is_colocated_gym=is_colocated_gym, gym_version=_gym_version(spec.target))
     executor = CPUExecutionProviderSpec(
         profile=profile or "default",
         provider="cpu",
@@ -258,7 +272,7 @@ def _sandbox_plan(spec: AgentEvalSpec, *, profile: str | None) -> SandboxPlan | 
 
 
 def _environment(spec: AgentEvalSpec, *, sandbox_plan: SandboxPlan | None) -> list[EnvironmentVariable]:
-    """The step's environment: secret refs, plus the sandbox plan when Gym runs sandboxed.
+    """The step's environment: secret refs, the chosen Gym version's commit, and the sandbox plan, where they apply.
 
     Resolving the plan here rather than in the job is what makes the operator's configuration reach
     the run at all -- see :class:`nemo_evals.jobs.gym_sandbox.SandboxPlan`. It also moves the
@@ -266,6 +280,10 @@ def _environment(spec: AgentEvalSpec, *, sandbox_plan: SandboxPlan | None) -> li
     message naming the setting instead of failing partway through an evaluation.
     """
     environment = add_gateway_key_placeholder(build_task_environment(_secret_refs(spec)), spec.target)
+    gym_version = _gym_version(spec.target)
+    if gym_version is not None:
+        approved = approved_gym_version(config.gym_versions, gym_version)
+        environment.append(EnvironmentVariable(name=GYM_REVISION_ENVVAR, value=approved.gym_revision))
     if sandbox_plan is None:
         return environment
     environment.append(EnvironmentVariable(name=GYM_SANDBOX_PLAN_ENVVAR, value=sandbox_plan.serialized()))
@@ -286,6 +304,7 @@ def _staged_fileset(spec: AgentEvalSpec, *, sandbox_plan: SandboxPlan | None = N
     target = spec.target
     if isinstance(target, GymRunnerTarget):
         if isinstance(target.source, RegisteredAgentSource):
+            _require_gym_runs_registered_agents(target.gym_version)
             agent_config = registered_agent_config(target) or {}
             return EnvironmentStageSpec(
                 environment=target.environment,
@@ -302,6 +321,24 @@ def _staged_fileset(spec: AgentEvalSpec, *, sandbox_plan: SandboxPlan | None = N
         files = agent_files(target)
         return EnvironmentStageSpec(environment=files) if files is not None else None
     return None
+
+
+def _require_gym_runs_registered_agents(gym_version: str | None) -> None:
+    """Refuse a chosen Gym that isn't the build a registered agent's package is resolved for.
+
+    The staging step resolves the agent's wheels against the default Gym host's lock, so on another build they
+    could replace packages that Gym depends on.
+    """
+    if gym_version is None:
+        return
+    approved = approved_gym_version(config.gym_versions, gym_version).gym_revision
+    default = host_gym_revision()
+    if approved != default:
+        raise GymVersionError(
+            f"`gym_version` {gym_version!r} can't run a registered agent. Registered agents are packaged for this "
+            f"release's default Gym, commit {default}, and this version is commit {approved}. Omit `gym_version`, or "
+            "select a Gym agent by `source.component`."
+        )
 
 
 def _environment_stage_step(

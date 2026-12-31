@@ -5,7 +5,7 @@ import { ROUTES } from '@studio/constants/routes';
 import { DeploymentsListRoute } from '@studio/routes/DeploymentsListRoute';
 import { NewDeploymentRoute } from '@studio/routes/NewDeploymentRoute';
 import { renderRoute } from '@studio/tests/util/render';
-import { screen, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 const renderPage = (history: string) =>
@@ -45,7 +45,7 @@ describe('NewDeploymentRoute', () => {
 
     await user.click(await screen.findByRole('radio', { name: 'HuggingFace' }));
     await user.click(await screen.findByRole('combobox', { name: /HuggingFace Secret/i }));
-    await user.click(await screen.findByRole('menuitem', { name: 'New Secret' }));
+    await user.click(await screen.findByRole('option', { name: 'New Secret' }));
 
     expect(await screen.findByText('Create Secret')).toBeInTheDocument();
     // Testing Library has no query for DOM structure, and structure is the whole point here.
@@ -59,7 +59,7 @@ describe('NewDeploymentRoute', () => {
 
     await user.click(await screen.findByRole('radio', { name: 'HuggingFace' }));
     await user.click(await screen.findByRole('combobox', { name: /HuggingFace Secret/i }));
-    await user.click(await screen.findByRole('menuitem', { name: 'New Secret' }));
+    await user.click(await screen.findByRole('option', { name: 'New Secret' }));
 
     // The page has its own "Name" field, so scope the modal's inputs to the dialog.
     const dialog = within(await screen.findByRole('dialog', { name: 'Create Secret' }));
@@ -74,6 +74,43 @@ describe('NewDeploymentRoute', () => {
     expect(await screen.findByRole('combobox', { name: /HuggingFace Secret/i })).toHaveTextContent(
       'test-secret'
     );
+  });
+
+  it('starts with a blank environment variable row and flags a duplicate name', async () => {
+    const user = userEvent.setup();
+    renderPage('/workspaces/default/deployments/~new');
+
+    await user.click(await screen.findByText('Show Advanced Settings'));
+    expect(screen.getByRole('group', { name: 'Environment Variables' })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Name 1' })).toHaveValue('');
+    expect(screen.queryByRole('textbox', { name: 'Name 2' })).not.toBeInTheDocument();
+
+    await user.type(screen.getByRole('textbox', { name: 'Name 1' }), 'LOG_LEVEL');
+    await user.click(screen.getByRole('button', { name: 'Add Variable' }));
+    await user.type(screen.getByRole('textbox', { name: 'Name 2' }), 'LOG_LEVEL');
+
+    expect(await screen.findByText('Duplicate variable name')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Remove row 2' }));
+
+    await waitFor(() => {
+      expect(screen.queryByText('Duplicate variable name')).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole('textbox', { name: 'Name 1' })).toHaveValue('LOG_LEVEL');
+  });
+
+  it('leaves a blank environment variable row after removing the last one', async () => {
+    const user = userEvent.setup();
+    renderPage('/workspaces/default/deployments/~new');
+
+    await user.click(await screen.findByText('Show Advanced Settings'));
+    await user.type(screen.getByRole('textbox', { name: 'Name 1' }), 'LOG_LEVEL');
+    await user.type(screen.getByRole('textbox', { name: 'Value 1' }), 'debug');
+    await user.click(screen.getByRole('button', { name: 'Remove row 1' }));
+
+    expect(screen.getByRole('textbox', { name: 'Name 1' })).toHaveValue('');
+    expect(screen.getByRole('textbox', { name: 'Value 1' })).toHaveValue('');
+    expect(screen.queryByRole('textbox', { name: 'Name 2' })).not.toBeInTheDocument();
   });
 
   it('returns to the deployments list on Cancel', async () => {

@@ -10,6 +10,7 @@ from nemo_helix_plugin.integrations import IntegrationsSpec
 from nhx.automodel.entities.validators import (
     require_bf16_for_param_remainders,
     require_fused_adam,
+    require_fused_linear_cross_entropy_compatible,
     validate_fileset_uri,
 )
 from nhx.automodel.entities.values import (
@@ -527,6 +528,14 @@ class _TrainingBase(BaseModel):
         description="Recompute intermediate activations in the backward pass instead of storing them. "
         "Substantially lowers memory use for a modest slowdown.",
     )
+    fused_linear_cross_entropy: bool = Field(
+        default=False,
+        description="Compute the loss from the final hidden states with a fused linear plus cross-entropy kernel, "
+        "so the full [tokens, vocab] logits tensor is never materialized. Cuts memory for large vocabularies. "
+        "Needs bf16 or fp16 weights and tensor_parallel_size 1. Not supported for distillation or the "
+        "bi_encoder and cross_encoder recipes. Under pipeline parallelism, Automodel falls back to the standard "
+        "loss for models that cannot return hidden states.",
+    )
     mtp: Optional[MTPParams] = Field(
         default=None,
         description="Multi-Token Prediction settings. Omit for checkpoints trained without MTP heads.",
@@ -649,6 +658,17 @@ class _TrainingBase(BaseModel):
     def _fused_adam_options_need_fused_adam(self) -> Self:
         require_fused_adam(self.optimizer, self.fused_adam)
         require_bf16_for_param_remainders(self.precision, self.fused_adam)
+        return self
+
+    @model_validator(mode="after")
+    def _fused_linear_cross_entropy_is_supported(self) -> Self:
+        if self.fused_linear_cross_entropy:
+            require_fused_linear_cross_entropy_compatible(
+                is_distillation=TrainingType(getattr(self, "type", TrainingType.SFT)).is_distillation,
+                recipe=self.recipe,
+                precision=self.precision,
+                tensor_parallel_size=self.parallelism.tensor_parallel_size,
+            )
         return self
 
     @model_validator(mode="after")

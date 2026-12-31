@@ -141,7 +141,7 @@ def test_signing_key_cache_maps_missing_private_key_path_to_missing_message(tmp_
         )
 
 
-def test_signing_key_cache_maps_unreadable_private_key_file_to_missing_message(
+def test_signing_key_cache_reports_unreadable_private_key_file(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -157,8 +157,28 @@ def test_signing_key_cache_maps_unreadable_private_key_file_to_missing_message(
     monkeypatch.setattr(signing_keys, "_read_private_key_bytes", unreadable_read_bytes)
     cache = RSASigningKeyCache()
 
-    with pytest.raises(RuntimeError, match="private key file is required"):
+    with pytest.raises(RuntimeError, match="Permission denied reading the configured token signing private key file"):
         cache.get_from_file(
+            kid="test-key",
+            private_key_file=str(key_path),
+            missing_private_key_message="private key file is required",
+            invalid_private_key_message="private key must be RSA",
+        )
+
+
+@pytest.mark.asyncio
+async def test_async_signing_key_cache_reports_unreadable_private_key_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key_path = tmp_path / "private.pem"
+    key_path.touch()
+
+    def deny_open(*args, **kwargs):
+        raise PermissionError("permission denied")
+
+    monkeypatch.setattr(signing_keys, "async_open", deny_open)
+    with pytest.raises(RuntimeError, match="Permission denied reading the configured token signing private key file"):
+        await RSASigningKeyCache().get_from_file_async(
             kid="test-key",
             private_key_file=str(key_path),
             missing_private_key_message="private key file is required",

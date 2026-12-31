@@ -11,12 +11,15 @@ cannot ride into user-supplied environment code.
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import threading
 from collections.abc import Callable
+from http.client import IncompleteRead
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 import sandboxed_gym.host.opensandbox as gym_host_opensandbox
@@ -1307,7 +1310,14 @@ def reaps(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, object]]
     return calls
 
 
+@pytest.fixture
+def no_gym_commit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The host reports no Gym commit, for tests whose session has no host to ask."""
+    monkeypatch.setattr("nemo_evals.jobs.gym_sandbox._reported_gym_revision", lambda host: None)
+
+
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_gym_commit")
 async def test_session_runner_records_target_provenance_before_and_after_run(
     monkeypatch: pytest.MonkeyPatch,
     armed: list[tuple[str, dict[str, object], str]],
@@ -1328,6 +1338,8 @@ async def test_session_runner_records_target_provenance_before_and_after_run(
         assert runner.runner_info().config[key] == value
 
     class Session:
+        host = None
+
         def descriptor(self):
             return SimpleNamespace(rollout_url="http://host", rollout_auth_token=None, headers={})
 
@@ -1357,6 +1369,7 @@ async def test_session_runner_records_target_provenance_before_and_after_run(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_gym_commit")
 async def test_a_platform_run_scores_each_reward_component_per_trial(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -1385,6 +1398,8 @@ async def test_a_platform_run_scores_each_reward_component_per_trial(
     components = {0: {"exact": 1.0, "answer_f1": 1.0}, 1: {"exact": 0.0, "answer_f1": 0.5}}
 
     class Session:
+        host = None
+
         def descriptor(self):
             return SimpleNamespace(rollout_url="http://host", rollout_auth_token=None, headers={})
 
@@ -1539,6 +1554,8 @@ def test_the_generated_instance_and_config_drive_the_host_composition() -> None:
 # --- Docker profile: `docker: true` jobs --------------------------------------------------------------------
 
 PODMAN_IMAGE = "registry.example.com/nhx-gym-host-podman:1.0"
+#: The commit of the patched Gym these tests approve.
+GYM_REVISION = "a" * 40
 
 
 def docker_profile(**overrides: Any) -> dict[str, Any]:
@@ -1601,6 +1618,87 @@ def test_a_job_that_does_not_ask_for_docker_keeps_the_plain_gym_host() -> None:
     )
 
     assert resolve_sandbox_plan(config, target()) == resolve_sandbox_plan(capable_config(), target())
+
+
+def gym_versions(**images: str) -> dict[str, Any]:
+    """An operator's list with one patched Gym, `0.7.1+fix.1`, in the given images."""
+    return {"0.7.1+fix.1": {"gym_revision": GYM_REVISION, **images}}
+
+
+def test_a_gym_version_changes_only_the_image_of_the_jobs_sandbox() -> None:
+    images = {"host_image": "registry.example.com/host:fix", "docker_host_image": "registry.example.com/podman:fix"}
+    config = capable_config(sandbox_docker_profile=docker_profile(), gym_versions=gym_versions(**images))
+
+    for docker, image in ((False, images["host_image"]), (True, images["docker_host_image"])):
+        default = resolve_sandbox_plan(config, target(docker=docker))
+        assert default is not None
+        chosen = resolve_sandbox_plan(config, target(docker=docker, gym_version="0.7.1+fix.1"))
+        assert chosen == default.model_copy(update={"runtime_image": image})
+
+
+def test_a_job_that_names_no_gym_version_keeps_the_same_plan() -> None:
+    config = capable_config(gym_versions=gym_versions(host_image="registry.example.com/host:fix"))
+
+    assert resolve_sandbox_plan(config, target()) == resolve_sandbox_plan(capable_config(), target())
+
+
+@pytest.mark.parametrize(
+    ("docker", "listed", "missing"),
+    [(False, "docker_host_image", "host_image"), (True, "host_image", "docker_host_image")],
+    ids=["plain-sandbox", "docker-sandbox"],
+)
+def test_a_gym_version_without_an_image_for_the_jobs_sandbox_is_refused(
+    docker: bool, listed: str, missing: str
+) -> None:
+    """One host image can't start containers and the other needs a privileged profile, so neither stands in."""
+    config = capable_config(
+        sandbox_docker_profile=docker_profile(), gym_versions=gym_versions(**{listed: "registry.example.com/host:fix"})
+    )
+
+    with pytest.raises(HelixJobCompilationError, match=f"has no `{missing}`"):
+        resolve_sandbox_plan(config, target(docker=docker, gym_version="0.7.1+fix.1"))
+
+
+def test_a_gym_version_does_not_open_docker_on_a_deployment_without_a_docker_profile() -> None:
+    config = capable_config(gym_versions=gym_versions(docker_host_image=PODMAN_IMAGE))
+
+    with pytest.raises(HelixJobCompilationError, match="sandbox_docker_profile"):
+        resolve_sandbox_plan(config, target(docker=True, gym_version="0.7.1+fix.1"))
+
+
+def test_an_opensandbox_host_is_held_to_the_commit_of_the_jobs_gym_version() -> None:
+    payload = serve_config(
+        target(gym_version="0.7.1+fix.1"),
+        capable_plan(),
+        job_id="job-1",
+        sandbox_id="job-1",
+        gym_revision=GYM_REVISION,
+    )
+
+    assert payload["sandbox"]["host_provider_options"]["required_gym_revision"] == GYM_REVISION
+
+
+@pytest.mark.parametrize("revision", [PINNED_GYM_REVISION, GYM_REVISION], ids=["default-commit", "another-commit"])
+def test_a_registered_agent_runs_only_on_the_gym_it_is_packaged_for(
+    monkeypatch: pytest.MonkeyPatch, revision: str
+) -> None:
+    """Its wheels are resolved for the default Gym, so on another build they could replace what Gym depends on."""
+    versions = {"0.7.1": {"gym_revision": revision, "host_image": "registry.example.com/host:0.7.1"}}
+    monkeypatch.setattr("nemo_evals.jobs.agent_compiler.config", capable_config(gym_versions=versions))
+    spec = AgentEvalSpec.model_validate(
+        {
+            "tasks": [{"id": "t", "spec": {"kind": "evaluator", "intent": "x", "inputs": {}, "metrics": []}}],
+            "target": _registered_target(
+                resolved_config={"harness": {"adapter_id": "nvidia.fabric.langchain.deepagents"}}, gym_version="0.7.1"
+            ).model_dump(mode="json"),
+        }
+    )
+
+    if revision == PINNED_GYM_REVISION:
+        assert _staged_fileset(spec, sandbox_plan=capable_plan()) is not None
+        return
+    with pytest.raises(HelixJobCompilationError, match=f"can't run a registered agent.*{PINNED_GYM_REVISION}"):
+        _staged_fileset(spec, sandbox_plan=capable_plan())
 
 
 def test_a_docker_job_is_refused_on_a_deployment_without_a_docker_profile() -> None:
@@ -1725,6 +1823,7 @@ def test_a_disk_request_reaches_the_built_host_spec() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_gym_commit")
 async def test_the_runner_arms_the_job_reaper_on_its_own_thread_before_starting_a_host(
     monkeypatch: pytest.MonkeyPatch,
     armed: list[tuple[str, dict[str, object], str]],
@@ -1741,6 +1840,8 @@ async def test_the_runner_arms_the_job_reaper_on_its_own_thread_before_starting_
     started_on: list[tuple[int, str]] = []
 
     class Session:
+        host = None
+
         def descriptor(self):
             return SimpleNamespace(rollout_url="http://host", rollout_auth_token=None, headers={})
 
@@ -1837,7 +1938,115 @@ def test_a_platform_job_reaches_the_runner_with_its_unique_id(
     assert runner._sandbox_id == job_uid
 
 
+def _start_gym_host(monkeypatch: pytest.MonkeyPatch, health: dict[str, Any] | Exception) -> list[str]:
+    """Stand in for a started Gym host that answers `/health` with ``health``; returns what the run did with it."""
+    import sandboxed_gym
+    from nhx_evals_sdk.agent_eval.runtimes.gym.sandboxed import SandboxedGymAgentTaskRunner
+
+    events: list[str] = []
+
+    def open_host(host: Any, url: str, *, timeout: float) -> io.BytesIO:
+        assert url == "http://host/health"
+        if isinstance(health, Exception):
+            raise health
+        return io.BytesIO(json.dumps({"status": "ready", **health}).encode())
+
+    class Session:
+        host = SimpleNamespace(health_url="http://host/health")
+
+        def descriptor(self):
+            return SimpleNamespace(rollout_url="http://host/rollouts/run", rollout_auth_token=None, headers={})
+
+        def shutdown(self):
+            events.append("shutdown")
+
+        async def arun_rollouts(self, examples):
+            return []
+
+    class Orchestrator:
+        def start(self, config):
+            return Session()
+
+    async def collect(self, tasks, config):
+        events.append("rollouts")
+        return []
+
+    monkeypatch.setattr("sandboxed_gym.host.models.open_host", open_host)
+    monkeypatch.setattr(sandboxed_gym, "SandboxedGymOrchestrator", Orchestrator)
+    monkeypatch.setattr(SandboxedGymAgentTaskRunner, "run_tasks", collect)
+    return events
+
+
+@pytest.mark.usefixtures("armed", "reaps")
+@pytest.mark.parametrize(
+    ("health", "refusal"),
+    [
+        ({"gym_revision": "b" * 40}, "No rollouts were run"),
+        ({}, "does not report a commit"),
+        (OSError("connection reset"), r"Could not check .* '0\.7\.1': connection reset"),
+    ],
+    ids=["another-commit", "no-commit", "unreachable"],
+)
+async def test_a_sandbox_that_cannot_show_the_approved_gym_runs_no_rollouts(
+    monkeypatch: pytest.MonkeyPatch, health: dict[str, Any] | OSError, refusal: str
+) -> None:
+    """The Docker provider doesn't compare commits itself, so the job has to."""
+    events = _start_gym_host(monkeypatch, health)
+    runner = SessionBackedGymRunner(
+        target=target(gym_version="0.7.1"),
+        plan=capable_plan(sandbox_host_provider="docker"),
+        job_id="job-1",
+        job_uid="job-1-uid",
+        gym_revision=GYM_REVISION,
+    )
+
+    with pytest.raises(HelixJobCompilationError, match=refusal):
+        await runner.run_tasks([])
+
+    assert events == ["shutdown"]
+
+
+@pytest.mark.usefixtures("armed", "reaps")
+@pytest.mark.parametrize("gym_version", [None, "0.7.1"])
+async def test_a_sandboxed_run_records_the_gym_commit_it_ran_on(
+    monkeypatch: pytest.MonkeyPatch, gym_version: str | None
+) -> None:
+    """A default run records it too, so its scores can be told apart from another build's."""
+    events = _start_gym_host(monkeypatch, {"gym_revision": GYM_REVISION})
+    runner = SessionBackedGymRunner(
+        target=target(gym_version=gym_version),
+        plan=capable_plan(),
+        job_id="job-1",
+        job_uid="job-1-uid",
+        gym_revision=GYM_REVISION if gym_version else None,
+    )
+
+    await runner.run_tasks([])
+
+    assert events == ["rollouts", "shutdown"]
+    assert runner.runner_info().config["gym_revision"] == GYM_REVISION
+
+
+@pytest.mark.usefixtures("armed", "reaps")
+@pytest.mark.parametrize(
+    "health",
+    [{}, OSError("connection reset"), IncompleteRead(b"{")],
+    ids=["no-commit", "unreachable", "cut-off"],
+)
+async def test_a_job_that_names_no_gym_version_runs_without_knowing_the_commit(
+    monkeypatch: pytest.MonkeyPatch, health: dict[str, Any] | Exception
+) -> None:
+    events = _start_gym_host(monkeypatch, health)
+    runner = SessionBackedGymRunner(target=target(), plan=capable_plan(), job_id="job-1", job_uid="job-1-uid")
+
+    await runner.run_tasks([])
+
+    assert events == ["rollouts", "shutdown"]
+    assert "gym_revision" not in runner.runner_info().config
+
+
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_gym_commit")
 async def test_a_sandboxed_platform_run_counts_its_rollouts_as_each_chunk_returns(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -1869,6 +2078,8 @@ async def test_a_sandboxed_platform_run_counts_its_rollouts_as_each_chunk_return
         reported.append(details[TRIAL_COUNTS_STATUS_KEY])
 
     class Session:
+        host = None
+
         def descriptor(self):
             return SimpleNamespace(rollout_url="http://host", rollout_auth_token=None, headers={})
 
@@ -1910,9 +2121,92 @@ async def test_a_sandboxed_platform_run_counts_its_rollouts_as_each_chunk_return
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_gym_commit")
+async def test_a_recorded_run_reports_progress_as_it_is_scored(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    reaps: list[tuple[str, dict[str, object]]],
+    armed: list[tuple[str, dict[str, object], str]],
+) -> None:
+    import sandboxed_gym
+    from nemo_evals.jobs import gym_sandbox
+    from nemo_evals.jobs.gym_scoring import COLLECTOR_RECORD
+    from nemo_evals.jobs.trial_counter import GymTrialCounter
+    from nemo_evals.taskset_runs.trials import TRIAL_COUNTS_STATUS_KEY
+    from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
+    from nhx_evals_sdk.agent_eval.runtimes.gym import GymRewardMetric, discover_gym_tasks
+    from nhx_evals_sdk.agent_eval.runtimes.gym.records import NG_ROLLOUT_INDEX, NG_TASK_INDEX
+    from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig
+
+    rows = tmp_path / "rows.jsonl"
+    rows.write_text(
+        "".join(json.dumps({"responses_create_params": {"input": f"q{i}"}, "id": i}) + "\n" for i in range(2)),
+        encoding="utf-8",
+    )
+    reported: list[dict[str, Any]] = []
+
+    async def publish(details: dict[str, Any]) -> None:
+        reported.append(details[TRIAL_COUNTS_STATUS_KEY])
+
+    class Session:
+        host = None
+
+        def descriptor(self):
+            return SimpleNamespace(rollout_url="http://host", rollout_auth_token=None, headers={})
+
+        def shutdown(self):
+            pass
+
+        async def arun_rollouts(self, examples, *, on_results):
+            replies = [{key: example[key] for key in (NG_TASK_INDEX, NG_ROLLOUT_INDEX)} for example in examples]
+            replies = [reply | {"reward": 1.0} for reply in replies]
+            replies[0][COLLECTOR_RECORD] = dict(replies[0])
+            for reply in replies:
+                await on_results([reply])
+            return replies
+
+    class Orchestrator:
+        def start(self, config):
+            return Session()
+
+    monkeypatch.setattr(sandboxed_gym, "SandboxedGymOrchestrator", Orchestrator)
+    monkeypatch.setattr(gym_sandbox, "_require_rollout_recording", lambda host: None)
+    limits = dict(
+        host_ttl_s=10440,
+        episode_ttl_s=9000,
+        max_exec_timeout_s=5490,
+        max_request_bytes=42000000,
+        min_dispatch_budget_s=8840,
+    )
+    job = target(collection_timeout_s=9000)
+    plan = resolve_sandbox_plan(
+        capable_config(sandboxed_gym_limits={"long": limits}), job, profile="long", sandbox_server_protocol="http"
+    )
+    assert plan is not None and plan.record_rollouts
+    runner = SessionBackedGymRunner(
+        target=job,
+        plan=plan,
+        job_id="job-1",
+        job_uid="0d4f5a6e-1c2b-4f3a-9e8d-7c6b5a4f3e2d",
+        progress=GymTrialCounter(publish, reward_key="reward"),
+    )
+
+    result = await AgentEvaluator().run(
+        tasks=discover_gym_tasks(rows, metrics=[GymRewardMetric()]),
+        target=runner,
+        config=AgentEvalRunConfig(work_dir=tmp_path / "run"),
+    )
+
+    assert reported[-1]["phases"] == {"succeeded": 1, "errored": 1}
+    assert reported[-1]["errors"] == {"unconfirmed_collection": 1}
+    assert [trial.error.type if trial.error else None for trial in result.trials] == [None, "unconfirmed_collection"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "job_id", ["job-1", SessionBackedGymRunner.LOCAL_JOB_ID], ids=["job", "job-named-like-the-local-label"]
 )
+@pytest.mark.usefixtures("no_gym_commit")
 async def test_a_run_reaps_its_jobs_leftover_sandboxes_before_starting_a_host(
     monkeypatch: pytest.MonkeyPatch,
     reaps: list[tuple[str, dict[str, object]]],
@@ -1929,6 +2223,8 @@ async def test_a_run_reaps_its_jobs_leftover_sandboxes_before_starting_a_host(
     order: list[str] = []
 
     class Session:
+        host = None
+
         def descriptor(self):
             return SimpleNamespace(rollout_url="http://host", rollout_auth_token=None, headers={})
 
@@ -1968,6 +2264,7 @@ async def test_a_run_reaps_its_jobs_leftover_sandboxes_before_starting_a_host(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("job_id", [None, ""], ids=["no-job-id", "empty-job-id"])
+@pytest.mark.usefixtures("no_gym_commit")
 async def test_a_local_run_does_not_sweep_the_label_every_local_run_shares(
     monkeypatch: pytest.MonkeyPatch,
     reaps: list[tuple[str, dict[str, object]]],
@@ -1979,6 +2276,8 @@ async def test_a_local_run_does_not_sweep_the_label_every_local_run_shares(
     from nhx_evals_sdk.agent_eval.runtimes.gym.sandboxed import SandboxedGymAgentTaskRunner
 
     class Session:
+        host = None
+
         def descriptor(self):
             return SimpleNamespace(rollout_url="http://host", rollout_auth_token=None, headers={})
 
@@ -2037,6 +2336,183 @@ def test_docker_without_a_fileset_uses_job_local_mounts_without_a_pvc() -> None:
     spec = built_host_spec(plan, sandbox_id="unique-job-id")
     assert spec.environment_mount.pvc_claim == "unique-job-id"
     assert spec.workspace_mount.pvc_claim == "unique-job-id"
+
+
+def test_gym_profile_limits_survive_serialization_and_reach_both_backends():
+    from sandboxed_gym import SandboxedGymServeConfig
+
+    limits = dict(host_ttl_s=10440, episode_ttl_s=9000, max_exec_timeout_s=5490, max_request_bytes=42000000)
+    config = capable_config(sandboxed_gym_limits={"long": limits})
+    plan = resolve_sandbox_plan(config, target(), profile="long", sandbox_server_protocol="http")
+    assert plan is not None
+    restored = SandboxPlan.model_validate_json(plan.serialized())
+    payload = serve_config(target(), restored, job_id="job-7", sandbox_id="job-7")
+    serve = SandboxedGymServeConfig.model_validate(payload)
+    assert serve.sandbox.ttl_s == 10440
+    broker = serve.broker_config()
+    assert broker.max_ttl_s == 9000
+    assert broker.max_exec_timeout_s == 5490
+    assert broker.max_request_bytes == 42000000
+    assert broker.reject_excess_timeouts and broker.derive_resource_limits
+    assert serve.sandbox.max_request_bytes == 42000000
+    connection = {"protocol": "http", "use_server_proxy": True}
+    assert serve.sandbox.host_provider_options["connection"] == connection
+    assert broker.backend_options["connection"] == connection
+    other = resolve_sandbox_plan(config, target(), profile="ordinary", sandbox_server_protocol="http")
+    assert other is not None
+    assert '"limits"' not in other.serialized()
+    assert other.host_provider_options == {"connection": {"protocol": "http"}}
+    assert "max_ttl_s" not in serve_config(target(), other, job_id="job-7", sandbox_id="job-7")["episode_broker"]
+
+
+def test_bounded_profile_can_only_narrow_deployment_egress():
+    limits = dict(host_ttl_s=10440, episode_ttl_s=9000, max_exec_timeout_s=5490, max_request_bytes=42000000)
+    config = capable_config(sandboxed_gym_limits={"long": dict(limits, egress_allow=["extra.test:443"])})
+    with pytest.raises(SandboxUnavailableError, match="widen"):
+        resolve_sandbox_plan(config, target(), profile="long", sandbox_server_protocol="https")
+    config = capable_config(
+        sandbox_egress_allow=["extra.test:443"], sandboxed_gym_limits={"long": dict(limits, egress_allow=[])}
+    )
+    plan = resolve_sandbox_plan(config, target(), profile="long", sandbox_server_protocol="https")
+    assert plan and plan.egress_allow == ()
+
+
+def test_bounded_profile_cannot_narrow_away_the_only_model_route():
+    limits = dict(host_ttl_s=10440, episode_ttl_s=9000, max_exec_timeout_s=5490, max_request_bytes=42000000)
+    options: dict[str, Any] = dict(
+        sandbox_policy_base_urls=(),
+        sandbox_egress_allow=["model.test:443"],
+        sandboxed_gym_limits={"long": dict(limits, egress_allow=[])},
+    )
+    with pytest.raises(SandboxUnavailableError, match="no route to a model"):
+        resolve_sandbox_plan(capable_config(**options), target(), profile="long", sandbox_server_protocol="http")
+
+    platform_egress = capable_config(
+        **options,
+        sandbox_host_provider="sandbox-backend",
+        sandbox_host_provider_options={"backend": "managed", "platform_egress": True},
+        sandbox_episode_backend="memory",
+        sandbox_allow_insecure_memory_backend=True,
+    )
+    assert resolve_sandbox_plan(platform_egress, target(), profile="long") is not None
+
+
+def test_long_profile_admission_uses_collection_deadline_and_one_attempt():
+    from sandboxed_gym.orchestrator import _LOST_REPLY_GRACE_S, _RELEASE_TIMEOUT_S
+
+    limits = dict(
+        host_ttl_s=10440,
+        episode_ttl_s=9000,
+        max_exec_timeout_s=5490,
+        max_request_bytes=42000000,
+        min_dispatch_budget_s=8840,
+    )
+    config = capable_config(sandboxed_gym_limits={"long": limits})
+    job = target(concurrency=3, collection_timeout_s=9000)
+    plan = resolve_sandbox_plan(config, job, profile="long", sandbox_server_protocol="http")
+    assert plan is not None
+    payload = serve_config(job, plan, job_id="job-7", sandbox_id="job-7")
+    assert plan.record_rollouts
+    assert payload["host_env"]["NHX_GYM_RECORD_ROLLOUTS"] == "1"
+    for options in ({"reward_key": "custom_score"}, {"scoring": "external"}):
+        custom = target(concurrency=3, collection_timeout_s=9000, **options)
+        with pytest.raises(SandboxUnavailableError, match="scalar Gym scoring"):
+            resolve_sandbox_plan(config, custom, profile="long", sandbox_server_protocol="http")
+        ordinary = resolve_sandbox_plan(capable_config(), custom, profile="long", sandbox_server_protocol="http")
+        assert ordinary is not None and not ordinary.record_rollouts
+    assert payload["sandbox"]["rollout_admission_window_s"] == 160
+    assert payload["sandbox"]["rollout_max_attempts"] == 1
+    # The last row starts 160s in and ends by 8880s, so its failure is reported before collection ends at 9000s.
+    assert payload["sandbox"]["rollout_timeout_s"] == 8720
+    # A host that stops answering is given up on a grace period later, then its batch is released. Both must fit.
+    assert 160 + 8720 + _LOST_REPLY_GRACE_S + _RELEASE_TIMEOUT_S < 9000
+    with pytest.raises(SandboxUnavailableError, match="8840.*8839"):
+        resolve_sandbox_plan(config, target(collection_timeout_s=8839), profile="long", sandbox_server_protocol="http")
+    with pytest.raises(ValueError, match="greater than 120"):
+        capable_config(sandboxed_gym_limits={"long": limits | {"min_dispatch_budget_s": 120}})
+
+
+@pytest.mark.parametrize("protocol", ["sync", "async"])
+async def test_one_hung_bounded_rollout_fails_alone(monkeypatch: pytest.MonkeyPatch, protocol: str) -> None:
+    """Against the real host handler: the hung row reaches its own deadline and its finished siblings are kept."""
+    from http.server import ThreadingHTTPServer
+
+    from sandboxed_gym import SandboxedGymServeConfig
+    from sandboxed_gym.config import BrokerEndpoint
+    from sandboxed_gym.host.models import GymHostHandle
+    from sandboxed_gym.orchestrator import SandboxedGymSession
+    from sandboxed_gym.runtime import gym_host_runtime as runtime
+
+    class Helper:
+        def run_examples(self, examples, *args, **kwargs):
+            async def run(row):
+                if row["_ng_task_index"] == 0:
+                    await asyncio.sleep(3600)
+                result = {**row, "reward": 1.0}
+                return row, {**result, "_nhx_collector_record": result}
+
+            return (run(row) for row in examples)
+
+    limits = dict(
+        host_ttl_s=10440,
+        episode_ttl_s=9000,
+        max_exec_timeout_s=5490,
+        max_request_bytes=42000000,
+        min_dispatch_budget_s=121,
+    )
+    config = capable_config(sandboxed_gym_limits={"long": limits}, sandbox_rollout_protocol=protocol)
+    job = target(concurrency=2, collection_timeout_s=126)
+    plan = resolve_sandbox_plan(config, job, profile="long", sandbox_server_protocol="http")
+    assert plan is not None
+    serve = SandboxedGymServeConfig.model_validate(serve_config(job, plan, job_id="job-7", sandbox_id="job-7"))
+    assert serve.sandbox.rollout_timeout_s == 1
+
+    monkeypatch.setattr(runtime, "_READY", True)
+    monkeypatch.setattr(runtime, "_HEAD_SERVER_CONFIG", object())
+    monkeypatch.setattr(runtime, "_ROLLOUT_HELPER", Helper())
+    monkeypatch.setattr(runtime, "_ASYNC_ROLLOUTS", runtime.AsyncRollouts())
+    monkeypatch.setattr(runtime.Handler, "rollout_deadline_s", serve.sandbox.rollout_timeout_s)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), runtime.Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    session = SandboxedGymSession(
+        cfg=serve,
+        broker_server=MagicMock(),
+        broker=BrokerEndpoint(url="http://broker:1", host="broker", port=1, token="t"),
+        host_provider=MagicMock(),
+        host=GymHostHandle(host_id="h", health_url=f"{url}/health", rollout_url=f"{url}/rollouts/run", headers={}),
+    )
+    examples = [{"_ng_task_index": i, "_ng_rollout_index": 0, "_ng_rollout_id": f"r{i}"} for i in range(4)]
+    try:
+        rows = await collect_within(session.arun_rollouts, examples, timeout_s=20)
+    finally:
+        await asyncio.to_thread(server.shutdown)
+        server.server_close()
+    assert {row["_ng_task_index"]: row.get("reward", row.get("_ng_failure_class")) for row in rows} == {
+        0: "unconfirmed_collection",
+        1: 1.0,
+        2: 1.0,
+        3: 1.0,
+    }
+
+
+@pytest.mark.parametrize("bounded", [True, False])
+def test_a_collection_that_can_outlast_its_host_is_refused(bounded: bool) -> None:
+    limits = dict(host_ttl_s=9600, episode_ttl_s=9000, max_exec_timeout_s=5490, max_request_bytes=42000000)
+    if bounded:
+        limits["min_dispatch_budget_s"] = 8840
+
+    def resolve(**options: Any) -> SandboxPlan | None:
+        config = capable_config(sandboxed_gym_limits={"long": limits})
+        return resolve_sandbox_plan(config, target(**options), profile="long", sandbox_server_protocol="http")
+
+    # The host's lifetime starts before Gym does, so startup uses part of it.
+    assert resolve(collection_timeout_s=9000, startup_timeout_s=600) is not None
+    with pytest.raises(SandboxUnavailableError, match="host_ttl_s=9600"):
+        resolve(collection_timeout_s=9000, startup_timeout_s=601)
+    with pytest.raises(SandboxUnavailableError, match="host_ttl_s=9600"):
+        resolve(collection_timeout_s=9601, startup_timeout_s=1)
 
 
 def test_named_codex_keeps_policy_and_literal_metadata_keys():

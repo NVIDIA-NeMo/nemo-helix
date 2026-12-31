@@ -94,8 +94,14 @@ class K8sDeploymentBackend(DeploymentBackend):
     def clients(self) -> KubernetesClients:
         return self._clients
 
+    async def _read_deployment_config(self, workspace: str, config_name: str) -> DeploymentConfig:
+        return await self._entities.get(DeploymentConfig, config_name, workspace=workspace)
+
     async def _load_deployment_config(self, workspace: str, config_name: str) -> DeploymentConfig:
-        config = await self._entities.get(DeploymentConfig, config_name, workspace=workspace)
+        config = await self._read_deployment_config(workspace, config_name)
+        return self._resolve_deployment_auth_config(config)
+
+    def _resolve_deployment_auth_config(self, config: DeploymentConfig) -> DeploymentConfig:
         return resolve_deployment_auth_config(config)
 
     async def _load_deployment_context(

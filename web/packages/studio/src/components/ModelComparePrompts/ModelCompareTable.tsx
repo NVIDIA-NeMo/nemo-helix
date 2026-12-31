@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { TableExpandableCell } from '@nemo/common/src/components/DataView/TableExpandableCell';
+import { TableExpandableCell } from '@nemo/common/src/components/StudioDataView/components/cells/TableExpandableCell';
 import { getPartsFromReference } from '@nemo/common/src/namedEntity';
 import type { FileSampleMethod } from '@nemo/common/src/utils/sampleTextLines';
 import { Trash } from '@nemo/icons/icons';

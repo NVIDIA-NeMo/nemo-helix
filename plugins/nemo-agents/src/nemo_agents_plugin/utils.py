@@ -577,6 +577,20 @@ _COMPONENT_DICT_SECTIONS = frozenset(
 )
 
 
+def apply_merge_patch(target: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
+    """Return *target* with the JSON merge patch *patch* (RFC 7396) applied; neither input is modified."""
+    merged = copy.deepcopy(target)
+    for key, value in patch.items():
+        if value is None:
+            merged.pop(key, None)
+        elif isinstance(value, dict):
+            current = merged.get(key)
+            merged[key] = apply_merge_patch(current if isinstance(current, dict) else {}, value)
+        else:
+            merged[key] = copy.deepcopy(value)
+    return merged
+
+
 def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     """Recursive dict merge with *override* winning at every leaf.
 

@@ -4,10 +4,14 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { ControlledTextArea } from '@nemo/common/src/components/form/ControlledTextArea';
 import { ControlledTextInput } from '@nemo/common/src/components/form/ControlledTextInput';
-import { Trash } from '@nemo/icons/icons';
+import { Add } from '@nemo/icons/icons';
 import {
   Button,
   Flex,
+  KeyValueEditor,
+  KeyValueEditorAddButton,
+  KeyValueEditorRemoveButton,
+  KeyValueEditorRow,
   ModalContent,
   ModalDialog,
   ModalFooter,
@@ -16,7 +20,6 @@ import {
   ModalRoot,
   SegmentedControl,
   Stack,
-  Text,
 } from '@nvidia/foundations-react-core';
 import { type FC, useEffect, useRef } from 'react';
 import { useFieldArray, useForm } from 'react-hook-form';
@@ -248,73 +251,68 @@ export const ScoreModal: FC<ScoreModalProps> = ({ open, onClose, onSave, initial
               )}
 
               {scoreType === 'rubric' && (
-                <Stack gap="density-sm">
-                  <Flex gap="density-sm">
-                    <Text className="flex-1" kind="label/bold/sm">
-                      Label
-                    </Text>
-                    <Text className="flex-1" kind="label/bold/sm">
-                      Description
-                    </Text>
-                    <Text className="w-[80px] shrink-0" kind="label/bold/sm">
-                      Value
-                    </Text>
-                    <div className="w-[36px] shrink-0" />
-                  </Flex>
+                <KeyValueEditor
+                  aria-label="Rubric items"
+                  columns={[
+                    { children: 'Label' },
+                    { children: 'Description' },
+                    { children: 'Value', size: '80px' },
+                  ]}
+                  slotFooter={
+                    <KeyValueEditorAddButton
+                      type="button"
+                      onClick={() =>
+                        rubricFields.append(
+                          {
+                            label: '',
+                            description: '',
+                            value: '' as unknown as number,
+                          },
+                          { shouldFocus: false }
+                        )
+                      }
+                    >
+                      <Add aria-hidden />
+                      Add Item
+                    </KeyValueEditorAddButton>
+                  }
+                >
                   {rubricFields.fields.map((field, index) => (
-                    <Flex key={field.id} gap="density-sm" align="start">
-                      <div className="flex-1">
-                        <ControlledTextInput
-                          useControllerProps={{
-                            control: form.control,
-                            name: `rubric.${index}.label`,
-                          }}
-                          placeholder="Label"
-                        />
-                      </div>
-                      <div className="flex-1">
-                        <ControlledTextInput
-                          useControllerProps={{
-                            control: form.control,
-                            name: `rubric.${index}.description`,
-                          }}
-                          placeholder="Description"
-                        />
-                      </div>
-                      <div className="w-[80px] shrink-0">
-                        <ControlledTextInput
-                          useControllerProps={{
-                            control: form.control,
-                            name: `rubric.${index}.value`,
-                          }}
-                          type="number"
-                        />
-                      </div>
-                      <Button
-                        kind="tertiary"
-                        aria-label="Remove rubric item"
-                        onClick={() => rubricFields.remove(index)}
-                        disabled={rubricFields.fields.length <= 2}
+                    <KeyValueEditorRow key={field.id} className="items-start">
+                      <ControlledTextInput
+                        useControllerProps={{
+                          control: form.control,
+                          name: `rubric.${index}.label`,
+                        }}
+                        placeholder="Label"
+                        attributes={{ Input: { 'aria-label': `Label ${index + 1}` } }}
+                      />
+                      <ControlledTextInput
+                        useControllerProps={{
+                          control: form.control,
+                          name: `rubric.${index}.description`,
+                        }}
+                        placeholder="Description"
+                        attributes={{ Input: { 'aria-label': `Description ${index + 1}` } }}
+                      />
+                      <ControlledTextInput
+                        useControllerProps={{
+                          control: form.control,
+                          name: `rubric.${index}.value`,
+                        }}
+                        type="number"
+                        attributes={{ Input: { 'aria-label': `Value ${index + 1}` } }}
+                      />
+                      <KeyValueEditorRemoveButton
                         type="button"
-                      >
-                        <Trash />
-                      </Button>
-                    </Flex>
+                        className="mt-1.5"
+                        aria-label={`Remove row ${index + 1}`}
+                        disabled={rubricFields.fields.length <= 2}
+                        onClick={() => rubricFields.remove(index)}
+                      />
+                    </KeyValueEditorRow>
                   ))}
-                  <Button
-                    kind="secondary"
-                    type="button"
-                    onClick={() =>
-                      rubricFields.append({
-                        label: '',
-                        description: '',
-                        value: '' as unknown as number,
-                      })
-                    }
-                  >
-                    Add Item
-                  </Button>
-                </Stack>
+                </KeyValueEditor>
               )}
             </Stack>
           </ModalMain>

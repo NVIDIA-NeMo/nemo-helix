@@ -187,9 +187,10 @@ except ConflictError:
     print(f"Updated Model Entity: {MODEL_NAME}")
 
 print("Waiting for ModelSpec...")
+# The first ModelSpec job pulls the tasks image (about 6 minutes on a node that has not run it before).
 spec_start = time.time()
 while not getattr(base_model, "spec", None):
-    if time.time() - spec_start > 180:
+    if time.time() - spec_start > 600:
         raise TimeoutError("ModelSpec not populated")
     time.sleep(3)
     base_model = client.models.get_model(name=MODEL_NAME).data()

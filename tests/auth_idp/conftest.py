@@ -348,6 +348,20 @@ def auth_idp_workspace(auth_idp_runtime: AuthIdpRuntime) -> Iterator[str]:
         workspaces.delete_workspace(name=workspace_name).data()
 
 
+@pytest.fixture
+def auth_idp_other_workspace(auth_idp_runtime: AuthIdpRuntime) -> Iterator[str]:
+    name = f"unbound-ws-{uuid.uuid4().hex[:8]}"
+    workspaces = WorkspacesClient.from_client(auth_idp_runtime.e2e_setup_client())
+    workspaces.create_workspace(
+        query_params=CreateWorkspaceQueryParams(wait_role_propagation=True),
+        body=CreateWorkspaceRequest(name=name),
+    ).data()
+    try:
+        yield name
+    finally:
+        workspaces.delete_workspace(name=name).data()
+
+
 @pytest.fixture(scope="module")
 def authentik_provider(authentik_docker_runtime: ProviderConfig) -> ProviderConfig:
     provider = authentik_docker_runtime

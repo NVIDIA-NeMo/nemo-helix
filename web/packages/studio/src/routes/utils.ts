@@ -24,8 +24,9 @@ import {
 } from '@studio/constants/environment';
 import { ROUTES } from '@studio/constants/routes';
 import {
-  ACTION_SEARCH_PARAM,
-  TAB_SEARCH_PARAM,
+  type AgentDetailTab,
+  OPTIMIZATION_VIEW_PATHS,
+  OptimizationView,
   VIEW_SEARCH_PARAM,
 } from '@studio/routes/agents/AgentDetailRoute/tabs';
 import type { NewAgentTab } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/type';
@@ -41,7 +42,7 @@ import {
 import { FilesetDetailTab } from '@studio/routes/FilesetDetailRoute/constants';
 import type { GuardrailChecksSubTab } from '@studio/routes/guardrails/GuardrailChecksTab/constants';
 import { ModelDetailTab } from '@studio/routes/ModelDetailRoute/constants';
-import { createSearchParams, generatePath, type RouteObject } from 'react-router';
+import { generatePath, type RouteObject } from 'react-router';
 
 const gateRoutes = (enabled: boolean, routes: RouteObject | RouteObject[]) => {
   if (!enabled) {
@@ -257,15 +258,18 @@ export const getWorkspaceEvaluationRoute = (workspace: string) => {
   return generatePath(ROUTES.workspace.evaluation, { workspace });
 };
 
-export const getWorkspaceInferenceProvidersRoute = (
+export const getWorkspaceInferenceProvidersRoute = (workspace: string): string => {
+  return generatePath(ROUTES.workspace.inferenceProviders, { workspace });
+};
+
+export const getWorkspaceNewInferenceProviderRoute = (
   workspace: string,
-  options?: { preset?: string }
+  options: { preset?: string } = {}
 ): string => {
-  const base = generatePath(ROUTES.workspace.inferenceProviders, { workspace });
-  if (options?.preset) {
-    return `${base}?create=true&preset=${encodeURIComponent(options.preset)}`;
-  }
-  return base;
+  const path = generatePath(ROUTES.workspace.inferenceProvidersNew, { workspace });
+  return options.preset
+    ? `${path}?${new URLSearchParams({ [QUERY_PARAMETERS.preset]: options.preset })}`
+    : path;
 };
 
 export const getWorkspaceVirtualModelsRoute = (workspace: string) => {
@@ -503,22 +507,15 @@ export const getTaskDetailRoute = (workspace: string, taskName: string, tab?: Ta
 export const getTasksetsRoute = (workspace: string) =>
   generatePath(ROUTES.workspace.tasksets, { workspace });
 
-/** A taskset's page at a tab (a tab other than the first gets its own path segment),
- *  optionally with one member task's drawer open. */
+/** A taskset's page at a tab (a tab other than the first gets its own path segment). */
 export const getTasksetDetailRoute = (
   workspace: string,
   tasksetName: string,
-  options?: { task?: string; tab?: TasksetDetailTab }
-) => {
-  const tab = options?.tab;
-  const base =
-    tab && tab !== TASKSET_DETAIL_TABS[0].value
-      ? generatePath(ROUTES.workspace.tasksetDetailTab, { workspace, tasksetName, tasksetTab: tab })
-      : generatePath(ROUTES.workspace.tasksetDetail, { workspace, tasksetName });
-  return options?.task
-    ? `${base}?${createSearchParams({ [QUERY_PARAMETERS.task]: options.task })}`
-    : base;
-};
+  tab?: TasksetDetailTab
+) =>
+  tab && tab !== TASKSET_DETAIL_TABS[0].value
+    ? generatePath(ROUTES.workspace.tasksetDetailTab, { workspace, tasksetName, tasksetTab: tab })
+    : generatePath(ROUTES.workspace.tasksetDetail, { workspace, tasksetName });
 
 export const getSecretsRoute = (workspace: string) => {
   return generatePath(ROUTES.workspace.secrets, { workspace });
@@ -529,7 +526,9 @@ export const getGuardrailsRoute = (workspace: string) => {
 };
 
 export const getOptimizerRoute = (workspace: string, options: { agentName?: string } = {}) => {
-  return getAgentTabRoute(workspace, options.agentName, 'insights');
+  return options.agentName
+    ? getAgentTabRoute(workspace, options.agentName, 'insights')
+    : getAgentsListRoute(workspace);
 };
 
 export const getOptimizerInsightRoute = (workspace: string, insightId: string) => {
@@ -650,7 +649,9 @@ export const getFilesetRoute = (
 ) => getFilesetDetailRoute(workspace, filesetRef.split('/').pop() ?? filesetRef, options);
 
 export const getIntakeTracesRoute = (workspace: string, options: { agentName?: string } = {}) => {
-  return getAgentTabRoute(workspace, options.agentName, 'traces');
+  return options.agentName
+    ? getAgentTabRoute(workspace, options.agentName, 'traces')
+    : getAgentsListRoute(workspace);
 };
 
 export const getIntakeSessionRoute = (workspace: string, sessionId: string) => {
@@ -687,6 +688,17 @@ export const getGenerateJobRoute = (workspace: string, safeSynthesizerJobName: s
     safeSynthesizerJobName,
   });
 };
+
+export const getGenerateJobReportTabRoute = (
+  workspace: string,
+  safeSynthesizerJobName: string,
+  safeSynthesizerReportTab: string
+) =>
+  generatePath(ROUTES.workspace.safeSynthesizerJobReportTab, {
+    workspace,
+    safeSynthesizerJobName,
+    safeSynthesizerReportTab,
+  });
 
 export const getGenerateJobReportRoute = (workspace: string, safeSynthesizerJobName: string) => {
   return generatePath(ROUTES.workspace.safeSynthesizerJobReport, {
@@ -750,38 +762,34 @@ export const getModelChatRoute = (model: NamedEntityRef) => {
   return generatePath(ROUTES.models.modelChat, { modelNamespace, modelName });
 };
 
-export const REGISTER_AGENT_SEARCH_PARAM = 'register';
+export const getAgentsListRoute = (workspace: string) => {
+  return generatePath(ROUTES.workspace.agentsList, { workspace });
+};
 
-export const getAgentsListRoute = (workspace: string, options?: { register?: NewAgentTab }) => {
-  const base = generatePath(ROUTES.workspace.agentsList, { workspace });
-  if (options?.register) {
-    return `${base}?${new URLSearchParams({ [REGISTER_AGENT_SEARCH_PARAM]: options.register })}`;
-  }
-  return base;
+export const getNewAgentRoute = (workspace: string, method: NewAgentTab) => {
+  const path = generatePath(ROUTES.workspace.agentsNew, { workspace });
+  return `${path}?${new URLSearchParams({ [QUERY_PARAMETERS.method]: method })}`;
 };
 
 export const getAgentDetailRoute = (workspace: string, agentName: string) => {
   return generatePath(ROUTES.workspace.agentDetail, { workspace, agentName });
 };
 
-// Traces and Insights live on the agent detail page: link to the agent's tab, or the agents list.
-const getAgentTabRoute = (workspace: string, agentName: string | undefined, tab: string) =>
-  agentName
-    ? `${getAgentDetailRoute(workspace, agentName)}?${TAB_SEARCH_PARAM}=${tab}`
-    : getAgentsListRoute(workspace);
+export const getAgentTabRoute = (workspace: string, agentName: string, tab: AgentDetailTab) =>
+  `${getAgentDetailRoute(workspace, agentName)}/${tab}`;
 
 export const getAgentSessionsTabRoute = (workspace: string, agentName: string) =>
-  `${getAgentTabRoute(workspace, agentName, 'traces')}&${VIEW_SEARCH_PARAM}=sessions`;
+  `${getAgentTabRoute(workspace, agentName, 'traces')}?${VIEW_SEARCH_PARAM}=sessions`;
 
 export const getAgentSessionRoute = (workspace: string, agentName: string, sessionId: string) =>
   generatePath(ROUTES.workspace.agentSession, { workspace, agentName, sessionId });
 
 export const getAgentEvaluationsTabRoute = (workspace: string, agentName: string) => {
-  return `${getAgentDetailRoute(workspace, agentName)}?tab=evaluations`;
+  return getAgentTabRoute(workspace, agentName, 'evaluations');
 };
 
 export const getAgentOptimizationsTabRoute = (workspace: string, agentName: string) => {
-  return `${getAgentDetailRoute(workspace, agentName)}?tab=optimizations`;
+  return getAgentTabRoute(workspace, agentName, 'optimizations');
 };
 
 /** The Run Agent Evaluation wizard, opened on its last step when re-running `sourceEvaluation`. */
@@ -794,10 +802,14 @@ export const getAgentRunEvaluationRoute = (
   return sourceEvaluation ? `${path}?${new URLSearchParams({ source: sourceEvaluation })}` : path;
 };
 
-/** The Optimizations tab with the Optimize agent modal open on arrival. */
-export const getAgentOptimizeRoute = (workspace: string, agentName: string) => {
-  return `${getAgentOptimizationsTabRoute(workspace, agentName)}&${ACTION_SEARCH_PARAM}=optimize`;
-};
+export const getAgentOptimizationViewRoute = (
+  workspace: string,
+  agentName: string,
+  view: OptimizationView
+) => `${getAgentDetailRoute(workspace, agentName)}/${OPTIMIZATION_VIEW_PATHS[view]}`;
+
+export const getAgentOptimizeRoute = (workspace: string, agentName: string) =>
+  getAgentOptimizationViewRoute(workspace, agentName, OptimizationView.Strategy);
 
 export const getAgentOptimizationDetailRoute = (workspace: string, optimizeJobName: string) => {
   return generatePath(ROUTES.workspace.agentOptimizationDetail, {

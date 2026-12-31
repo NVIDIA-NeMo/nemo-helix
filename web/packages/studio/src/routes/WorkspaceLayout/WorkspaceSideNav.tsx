@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { NavigationDrawer } from '@studio/components/Layouts/NavigationDrawer';
-import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
+import { useHomeWorkspace } from '@studio/hooks/useHomeWorkspace';
 import { useWorkspaceNavItems } from '@studio/routes/WorkspaceLayout/useWorkspaceNavItems';
 
 export const WorkspaceSideNav = ({ collapsed }: { collapsed?: boolean }) => {
-  const workspace = useWorkspaceFromPath();
+  const workspace = useHomeWorkspace();
   const items = useWorkspaceNavItems(workspace);
   return <NavigationDrawer items={items} collapsed={collapsed} />;
 };

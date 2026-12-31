@@ -20,3 +20,6 @@ export const DEFAULT_CHART_HEIGHT = 320;
 
 /** How far non-hovered series fade so a single one can be read out of a crowded chart. */
 export const FADED_SERIES_OPACITY = 0.15;
+
+export const TOOLTIP_SURFACE_CLASS =
+  'bg-surface-overlay border border-base shadow-sm rounded-lg p-3';

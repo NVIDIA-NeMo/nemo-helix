@@ -34,8 +34,9 @@ dependencies = [
   "pandas>=1.5.3",
   "openai>=1.61.0",
   "httpx>=0.27.0,<1",
-  # psutil is already in the workspace lockfile. Declare it here because the Gym runner imports it directly for teardown.
-  "psutil>=5.9.0",
+  # psutil is already in the workspace lockfile. Declare it here because the Gym runner imports it directly for teardown
+  # and to find Gym's head server. `Process.net_connections` needs 6.0.
+  "psutil>=6.0.0",
   "sacrebleu>=2.5.1",
   "rouge_score==0.1.2",
   "ragas==0.4.3",
