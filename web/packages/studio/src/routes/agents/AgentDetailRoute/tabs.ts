@@ -18,7 +18,6 @@ const DETAIL_TABS = [
   'insights',
   'optimizations',
   'deployments',
-  'logs',
 ] as const;
 
 export type AgentDetailTab = (typeof DETAIL_TABS)[number];
@@ -31,7 +30,6 @@ const TAB_LABELS: Record<AgentDetailTab, string> = {
   insights: 'Insights',
   optimizations: 'Optimizations',
   deployments: 'Deployment',
-  logs: 'Logs',
 };
 
 const TAB_ENABLED: Partial<Record<AgentDetailTab, boolean>> = {

@@ -2,24 +2,23 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { AgentDeployment } from '@nemo/sdk/generated/agents/schema/AgentDeployment';
-import { Banner, Stack } from '@nvidia/foundations-react-core';
+import { Banner, Block, Stack } from '@nvidia/foundations-react-core';
 import type { AgentSpecSource } from '@studio/api/agents/useAgentSpecFileset';
 import { DetailPanel } from '@studio/components/DetailPanel';
 import type { PendingImageBuild } from '@studio/routes/agents/AgentDetailRoute/BuildThenDeploy';
-import { DeploymentRow } from '@studio/routes/agents/AgentDetailRoute/components/DeploymentRow';
+import { DeploymentDetail } from '@studio/routes/agents/AgentDetailRoute/components/DeploymentDetail';
 import { PendingImageBuildRow } from '@studio/routes/agents/AgentDetailRoute/components/PendingImageBuildRow';
 import { NoHealthyDeploymentsBanner } from '@studio/routes/agents/AgentDetailRoute/NoHealthyDeploymentsBanner';
 import type { FC } from 'react';
 
 interface DeploymentsTabProps {
   agentName?: string;
-  deployments: AgentDeployment[];
+  selectedDeployment?: AgentDeployment;
   isDeploymentsLoading: boolean;
   isDeploying: boolean;
   onDeploy: () => void;
   onChat: (deployment: AgentDeployment) => void;
   onDelete: (deployment: AgentDeployment) => void;
-  onViewLogs: (deployment: AgentDeployment) => void;
   /** Deploying requires a Platform-managed agent config (Fabric integration). */
   canDeploy: boolean;
   isAgentPending?: boolean;
@@ -33,16 +32,15 @@ interface DeploymentsTabProps {
   onDismissBuildError?: () => void;
 }
 
-/** Deployments list with per-deployment actions. */
+/** The header's selected deployment: its metadata, actions, and live logs. */
 export const DeploymentsTab: FC<DeploymentsTabProps> = ({
   agentName,
-  deployments,
+  selectedDeployment,
   isDeploymentsLoading,
   isDeploying,
   onDeploy,
   onChat,
   onDelete,
-  onViewLogs,
   canDeploy,
   isAgentPending,
   specSource,
@@ -50,43 +48,44 @@ export const DeploymentsTab: FC<DeploymentsTabProps> = ({
   pendingBuild,
   buildError,
   onDismissBuildError,
-}) => (
-  <Stack gap="5" className="w-full">
-    {buildError ? (
-      <Banner kind="inline" status="error" onClose={onDismissBuildError}>
-        {buildError}
-      </Banner>
-    ) : null}
-    <DetailPanel title="Deployments" flush>
-      {pendingBuild ? <PendingImageBuildRow workspace={workspace} build={pendingBuild} /> : null}
-      {!isDeploymentsLoading && deployments.length === 0 ? (
-        pendingBuild ? null : (
-          <div className="p-4">
-            <NoHealthyDeploymentsBanner
-              agentName={agentName}
-              isDeploying={isDeploying}
-              onDeploy={onDeploy}
-              canDeploy={canDeploy}
-              isAgentPending={isAgentPending}
-              message="No deployments for this agent."
-            />
-          </div>
-        )
-      ) : (
-        <Stack gap="0">
-          {deployments.map((deployment, index) => (
-            <DeploymentRow
-              key={deployment.name}
-              deployment={deployment}
-              isFirst={index === 0 && !pendingBuild}
-              specSource={specSource}
-              onChat={onChat}
-              onDelete={onDelete}
-              onViewLogs={onViewLogs}
-            />
-          ))}
-        </Stack>
-      )}
-    </DetailPanel>
-  </Stack>
-);
+}) => {
+  const isEmpty = !isDeploymentsLoading && !selectedDeployment;
+
+  return (
+    <Stack gap="5" className="h-full min-h-0 w-full">
+      {buildError ? (
+        <Banner kind="inline" status="error" className="shrink-0" onClose={onDismissBuildError}>
+          {buildError}
+        </Banner>
+      ) : null}
+      {pendingBuild ? (
+        <Block className="shrink-0 rounded-xl border border-base bg-surface-raised">
+          <PendingImageBuildRow workspace={workspace} build={pendingBuild} />
+        </Block>
+      ) : null}
+      {isEmpty && !pendingBuild ? (
+        <DetailPanel title="Deployments">
+          <NoHealthyDeploymentsBanner
+            agentName={agentName}
+            isDeploying={isDeploying}
+            onDeploy={onDeploy}
+            canDeploy={canDeploy}
+            isAgentPending={isAgentPending}
+            message="No deployments yet. Deploy this agent to chat with it and see its logs here."
+          />
+        </DetailPanel>
+      ) : null}
+      {selectedDeployment ? (
+        <Block className="min-h-0 flex-1 rounded-xl border border-base bg-surface-raised">
+          <DeploymentDetail
+            workspace={workspace}
+            deployment={selectedDeployment}
+            specSource={specSource}
+            onChat={onChat}
+            onDelete={onDelete}
+          />
+        </Block>
+      ) : null}
+    </Stack>
+  );
+};

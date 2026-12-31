@@ -24,7 +24,7 @@ The Agents table shows the agents in the selected workspace, including their dep
 | Deploy an agent | Row actions > **Deploy** | Creates a deployment for the selected agent. |
 | Clone an agent | Row actions > **Clone** | Creates a copy of the agent definition with a new name. |
 | Chat with a deployment | Agent details page > **Chat** tab | Opens chat for a running deployment. |
-| Delete a deployment | Agent details page > **Deployments** > **Delete** | Removes that deployment. |
+| Delete a deployment | Agent details page > **Deployment** > **Delete** | Removes that deployment. |
 | Delete an agent | Row actions > **Delete** | Removes the stored agent definition from the workspace. |
 
 ## Register an Agent
@@ -78,8 +78,7 @@ On the upload and Git tabs, turn on **Deploy after creating** to deploy the agen
 The agent details page has the following tabs:
 
 - **Overview**, when enabled, summarizes the agent, models, and recent activity.
-- **Deployments** lists active and historical deployments for the agent. Use this tab to deploy the agent, open chat for a running deployment, view logs, or delete a deployment.
-- **Logs** shows deployment logs.
+- **Deployment** shows the deployment selected in the page header: its status, runtime details, commit, and live logs. Use this tab to deploy the agent, open a chat with the selected deployment, or delete it. A failed deployment shows its error above the logs.
 - **Chat** opens an interactive chat with a running deployment. Its side panel includes an **MCP Servers** section; see [Inspect MCP Servers](#inspect-mcp-servers).
 - **Evaluations** lists this agent's evaluations, including runs still in progress, and can group them by experiment. Start a new evaluation from this tab.
 - **Optimizations**, when enabled, lists optimization runs for the agent and lets you start a new one. See [Optimize an Agent](#optimize-an-agent).

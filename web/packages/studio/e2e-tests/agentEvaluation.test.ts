@@ -302,8 +302,8 @@ test.describe('Agent Evaluation', () => {
     await test.step('Show the agent serving one request per row', async () => {
       // The agent's deployment log is the request-side evidence: the Fabric server records an
       // access line per chat-completion it served, so the run leaves one per dataset row.
-      await page.goto(`workspaces/${WORKSPACE}/agents/${agentName}?tab=logs`);
-      const logs = page.getByRole('tabpanel', { name: 'Logs' });
+      await page.goto(`workspaces/${WORKSPACE}/agents/${agentName}?tab=deployments`);
+      const logs = page.getByRole('tabpanel', { name: 'Deployment' });
       await expect(logs.getByText(/POST \/v1\/chat\/completions/).first()).toBeVisible({
         timeout: VERY_LONG_OPERATION_TIMEOUT,
       });

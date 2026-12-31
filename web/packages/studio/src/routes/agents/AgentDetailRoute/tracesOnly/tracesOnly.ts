@@ -13,7 +13,6 @@ export const TRACES_ONLY_COPY = {
     optimizations:
       'Optimizations tune the agent’s config. Add the agent’s code or config to start tuning.',
     deployments: 'Add the agent’s code or config to deploy it from Studio.',
-    logs: 'Logs come from a running deployment. Add the agent’s code or config to deploy your agent.',
   } satisfies Partial<Record<AgentDetailTab, string>>,
 } as const;
 
