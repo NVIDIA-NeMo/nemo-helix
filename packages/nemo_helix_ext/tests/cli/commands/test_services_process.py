@@ -656,6 +656,19 @@ class TestStartBackground:
         assert call_kwargs["close_fds"] is True
         args = mock_popen.call_args.args[0]
         assert args[args.index("--keep-alive-timeout-seconds") + 1] == "12"
+        assert "--tls-cert-file" not in args
+
+    def test_forwards_tls_files(self, base_dir: Path) -> None:
+        with patch("nemo_helix_ext.local.process.Popen", return_value=MagicMock(pid=1)) as mock_popen:
+            start_background(
+                HelixAppConfig(
+                    scope="bg-tls", state_root=base_dir, tls_cert_file="/tls/tls.crt", tls_key_file="/tls/tls.key"
+                )
+            )
+
+        args = mock_popen.call_args.args[0]
+        assert args[args.index("--tls-cert-file") + 1] == "/tls/tls.crt"
+        assert args[args.index("--tls-key-file") + 1] == "/tls/tls.key"
 
     def test_injects_nhx_data_dir_when_unset(self, base_dir: Path, monkeypatch) -> None:
         monkeypatch.delenv("NHX_DATA_DIR", raising=False)

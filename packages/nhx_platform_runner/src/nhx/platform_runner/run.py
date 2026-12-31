@@ -39,6 +39,7 @@ from nhx.platform_runner.registry import (
     check_no_controller_sidecar_collision,
 )
 from nhx.platform_runner.server import run_server, run_server_with_reload
+from nhx.platform_runner.tls import check_listener_tls
 from nhx.platform_runner.version import get_platform_version
 from rich.console import Console
 from rich.panel import Panel
@@ -144,6 +145,7 @@ def run_platform(
         sidecars=list(sidecar_run_funcs),
         host=resolved.host,
         port=resolved.port,
+        scheme=resolved.scheme,
     )
 
     controller_threads: list[threading.Thread] = []
@@ -156,8 +158,12 @@ def run_platform(
                 host=resolved.host,
                 port=resolved.port,
                 keep_alive_timeout_seconds=resolved.keep_alive_timeout_seconds,
+                tls=resolved.tls,
             )
         else:
+            if resolved.tls is not None:
+                # Fail before controllers start, not after they have begun work.
+                check_listener_tls(resolved.tls)
             if controller_run_funcs:
                 started = run_controllers_in_threads(controller_run_funcs, controller_stop_signal)
                 thread_by_name.update(zip(controller_run_funcs, started))
@@ -173,6 +179,7 @@ def run_platform(
                 socket_path=resolved.socket_path,
                 keep_alive_timeout_seconds=resolved.keep_alive_timeout_seconds,
                 controllers_started=bool(controller_run_funcs),
+                tls=resolved.tls,
             )
     except ValueError as error:
         logger.error("Configuration error: %s", error)
@@ -256,9 +263,10 @@ def _display_banner(
     sidecars: list[str],
     host: str,
     port: int,
+    scheme: str = "http",
 ) -> None:
     service_names = [service.name for service in services]
-    url = f"http://{host}:{port}"
+    url = f"{scheme}://{host}:{port}"
     platform_version = get_platform_version()
     if otel_settings.log_format != "plain":
         logger.info(

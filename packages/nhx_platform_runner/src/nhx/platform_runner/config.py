@@ -30,6 +30,7 @@ from nhx.platform_runner.registry import (
     get_default_controllers,
     get_service_groups,
 )
+from nhx.platform_runner.tls import ListenerTLS, listener_tls
 
 DEFAULT_SCOPE = "default"
 DEFAULT_PLATFORM_BIND_HOST = "0.0.0.0"
@@ -67,6 +68,9 @@ class HelixAppConfig:
     runtime_root: str | Path | None = None
     log_path: str | Path | None = None
     keep_alive_timeout_seconds: int = DEFAULT_UVICORN_KEEP_ALIVE_TIMEOUT_SECONDS
+    # When both are set, the TCP listener serves only HTTPS.
+    tls_cert_file: str | Path | None = None
+    tls_key_file: str | Path | None = None
 
     def __post_init__(self) -> None:
         self.scope = validate_scope(self.scope)
@@ -75,6 +79,15 @@ class HelixAppConfig:
         self.runtime_root = _resolve_absolute_path(self.runtime_root, "runtime root")
         self.log_path = _resolve_absolute_path(self.log_path, "log path")
         self.keep_alive_timeout_seconds = validate_keep_alive_timeout_seconds(self.keep_alive_timeout_seconds)
+        tls = listener_tls(self.tls_cert_file, self.tls_key_file)
+        if tls is not None and self.socket_path is not None:
+            raise ValueError("TLS cannot be combined with a UNIX socket listener.")
+        self.tls_cert_file = tls.cert_file if tls else None
+        self.tls_key_file = tls.key_file if tls else None
+
+    @property
+    def tls(self) -> ListenerTLS | None:
+        return listener_tls(self.tls_cert_file, self.tls_key_file)
 
     @property
     def state_root_path(self) -> Path:
@@ -158,6 +171,11 @@ class ResolvedRunConfiguration:
     available_services: Mapping[str, str | Service] = field(default_factory=dict)
     available_controllers: Mapping[str, str | ControllerRunFunc] = field(default_factory=dict)
     keep_alive_timeout_seconds: int = DEFAULT_UVICORN_KEEP_ALIVE_TIMEOUT_SECONDS
+    tls: ListenerTLS | None = None
+
+    @property
+    def scheme(self) -> str:
+        return "https" if self.tls else "http"
 
 
 def default_config_path() -> str:
@@ -263,6 +281,7 @@ def resolve_run_configuration(
         available_services=available_services,
         available_controllers=available_controllers,
         keep_alive_timeout_seconds=config.keep_alive_timeout_seconds,
+        tls=config.tls,
     )
 
 
@@ -325,17 +344,21 @@ def apply_run_environment(
     connect_host = _connect_host_for_internal_clients(config.host)
     effective_host = env.setdefault("NHX_SERVICE_HOST", connect_host)
     effective_port = env.setdefault("NHX_SERVICE_PORT", str(config.port))
+    if config.tls:
+        # In-process calls to mounted services go to the same listener, which then serves only HTTPS.
+        env.setdefault("NHX_SERVICE_SCHEME", "https")
     if config.socket_path:
         default_base_url = f"unix://{config.socket_path}"
     else:
         config_base_url_parts = _config_file_base_url_parts(config.config_path)
         if config_base_url_parts is not None:
             scheme, config_host = config_base_url_parts
+            scheme = "https" if config.tls else scheme
             host_for_url = _bracket_ipv6(_connect_host_for_internal_clients(config_host))
             default_base_url = f"{scheme}://{host_for_url}:{effective_port}"
         else:
             host_for_url = _bracket_ipv6(effective_host)
-            default_base_url = f"http://{host_for_url}:{effective_port}"
+            default_base_url = f"{config.scheme}://{host_for_url}:{effective_port}"
     base_url = env.setdefault("NHX_BASE_URL", default_base_url)
     # Embedded PDP is usually served from the same platform process, so its
     # self-call origin must stay aligned with the resolved base URL. Deployed

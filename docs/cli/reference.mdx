@@ -647,6 +647,8 @@ nemo services run [OPTIONS]
 * `--host`: Host to bind to. [default: 127.0.0.1]
 * `--port <INTEGER>`: Port to bind to. [default: 8080]
 * `--keep-alive-timeout-seconds <INTEGER RANGE>`: Seconds Uvicorn keeps idle HTTP connections open. [default: 10]
+* `--tls-cert-file`: PEM certificate (chain) to serve HTTPS with. Needs `--tls-key-file`; the port then serves only HTTPS.
+* `--tls-key-file`: Unencrypted PEM private key for `--tls-cert-file`.
 * `--instance`: Instance name. Defaults to a name derived from the working directory and port.
 
 **Help:**
@@ -684,6 +686,8 @@ nemo services start [OPTIONS]
 * `--host`: Host to bind to. [default: 127.0.0.1]
 * `--port <INTEGER>`: Port to bind to. [default: 8080]
 * `--keep-alive-timeout-seconds <INTEGER RANGE>`: Seconds Uvicorn keeps idle HTTP connections open. [default: 10]
+* `--tls-cert-file`: PEM certificate (chain) to serve HTTPS with. Needs `--tls-key-file`; the port then serves only HTTPS.
+* `--tls-key-file`: Unencrypted PEM private key for `--tls-cert-file`.
 * `--instance`: Instance name. Defaults to a name derived from the working directory and port.
 * `--ready-timeout <INTEGER RANGE>`: Seconds to wait for platform readiness. [default: 240]
 
@@ -756,6 +760,8 @@ nemo services restart [OPTIONS]
 * `--host`: Host to bind to. Defaults to previous value or 127.0.0.1.
 * `--port <INTEGER>`: Port to bind to. Defaults to previous value or 8080.
 * `--keep-alive-timeout-seconds <INTEGER RANGE>`: Seconds Uvicorn keeps idle HTTP connections open. Defaults to the previous value or 10.
+* `--tls-cert-file`: PEM certificate (chain) to serve HTTPS with. Needs `--tls-key-file`; the port then serves only HTTPS.
+* `--tls-key-file`: Unencrypted PEM private key for `--tls-cert-file`.
 * `--instance`: Instance name. Defaults to a name derived from the working directory and port.
 * `--ready-timeout <INTEGER RANGE>`: Seconds to wait for platform readiness. [default: 240]
 
