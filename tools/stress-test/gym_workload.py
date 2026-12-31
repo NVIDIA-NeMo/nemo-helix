@@ -12,7 +12,6 @@ import re
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from urllib.parse import urlsplit, urlunsplit
 
 from config import ConfigError, Step, Sweep, check_job_names
 from nemo_helix_plugin.client.client import NemoClient
@@ -21,7 +20,6 @@ from nemo_helix_plugin.inference_gateway.client import InferenceGatewayClient
 from nemo_helix_plugin.inference_gateway.types import JsonBody
 from nemo_helix_plugin.inference_middleware import BackendFormat
 from nemo_helix_plugin.models.client import ModelsClient
-from nemo_helix_plugin.models.refs import model_entity_route_openai_url
 from nemo_helix_plugin.models.types import (
     CreateModelEntityRequest,
     CreateModelProviderRequest,
@@ -42,7 +40,6 @@ _SIMPLE_AGENT_CONFIG = "responses_api_agents/simple_agent/configs/simple_agent.y
 _MATH_SYSTEM_PROMPT = (
     "Your task is to solve a math problem.  Make sure to put the answer (and only the answer) inside \\boxed{}."
 )
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _TRANSIENT_ROUTE_STATUSES = frozenset({404, 408, 425, 429, 500, 502, 503, 504})
 _PAID_SCALE_JOB_LIMIT = 10
 _ROUTE_WAIT_TIMEOUT_S = 60.0
@@ -54,48 +51,14 @@ class MockModeError(RuntimeError):
     """The target platform cannot provision or serve an IGW mock provider."""
 
 
-def resolve_internal_base_url(base_url: str, override: str | None, backend: str) -> str:
-    """Resolve the platform base URL reachable from inside task pods/containers."""
-    raw = override.strip() if override is not None else ""
-    if raw:
-        parsed = urlsplit(raw)
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            raise ConfigError(f"internal_base_url {override!r} must be an http:// or https:// URL")
-        return raw.rstrip("/")
-
-    parsed = urlsplit(base_url)
-    host = (parsed.hostname or "").lower()
-    if host in _LOOPBACK_HOSTS:
-        if backend == "docker":
-            port = f":{parsed.port}" if parsed.port is not None else ""
-            return urlunsplit((parsed.scheme, f"host.docker.internal{port}", parsed.path, "", "")).rstrip("/")
-        if backend == "kubernetes_job":
-            raise ConfigError(
-                f"internal base URL is required for kubernetes_job Gym steps when base_url is loopback ({base_url!r}); "
-                "pass --internal-base-url (for example http://nemo-helix-api:8080) or set internal_base_url in the sweep"
-            )
-    return base_url.rstrip("/")
-
-
 def validate_gym_steps(
     sweep: Sweep,
     steps: Sequence[Step],
     *,
     allow_paid_scale: bool,
-    base_url: str,
-    backend: str,
-    internal_base_url: str | None,
-) -> str:
+) -> None:
     """Validate Gym step preflight checks before opening extra workspaces or submitting jobs."""
     gym_steps = [step for step in steps if step.kind == "gym"]
-    if not gym_steps:
-        return base_url.rstrip("/")
-
-    resolved_internal = resolve_internal_base_url(
-        base_url,
-        internal_base_url if internal_base_url is not None else sweep.internal_base_url,
-        backend,
-    )
     for step in gym_steps:
         check_job_names(sweep.run_key, step)
         total = step.count * step.workspaces
@@ -117,7 +80,6 @@ def validate_gym_steps(
             workspace, entity = resolve_gateway_model_ref("default", step.model_name)
             if not _ENTITY_NAME_PATTERN.fullmatch(workspace) or not _ENTITY_NAME_PATTERN.fullmatch(entity):
                 raise ConfigError(f"{step.id} gateway model reference {step.model_name!r} is not valid")
-    return resolved_internal
 
 
 def mock_model_name(run_key: str, step: Step) -> str:
@@ -284,7 +246,6 @@ def build_gym_spec(
     *,
     model_workspace: str,
     model_name: str,
-    internal_base_url: str,
 ) -> dict[str, object]:
     """Build a valid ``AgentEvalInputSpec`` JSON payload for a colocated or built-in Gym job."""
     if step.environment is None:
@@ -294,17 +255,7 @@ def build_gym_spec(
     eval_concurrency = step.eval_concurrency or 2
     startup_timeout_s = float(step.startup_timeout_s or 600)
     collection_timeout_s = float(step.collection_timeout_s or 180)
-    route_url = model_entity_route_openai_url(
-        base_url=internal_base_url,
-        workspace=model_workspace,
-        name=model_name,
-    )
-    api_key = "not-used-mock-provider" if step.model_mode == "igw_mock" else "not-used-gateway-model"
-    hydra_params: dict[str, object] = {
-        "policy_base_url": route_url,
-        "policy_api_key": api_key,
-        "policy_model_name": model_name,
-    }
+    hydra_params: dict[str, object] = {}
     if step.environment == "math_with_judge":
         hydra_params["math_with_judge"] = {
             "resources_servers": {
@@ -324,6 +275,7 @@ def build_gym_spec(
             "resources_server": step.environment,
             "model_type": "inference_provider",
             "bind_resources_server": True,
+            "gateway_model": f"{model_workspace}/{model_name}",
             "hydra_params": hydra_params,
             "num_repeats": num_repeats,
             "concurrency": eval_concurrency,

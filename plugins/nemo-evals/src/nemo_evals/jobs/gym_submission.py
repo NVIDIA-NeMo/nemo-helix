@@ -17,6 +17,7 @@ from filesets import FilesetPathError, parse_fileset_ref
 from nemo_evals.filesets import FilesetRef
 from nemo_evals.gym_versions import GymVersionError, require_approved_gym
 from nemo_evals.jobs.agent_spec import GymRunnerTarget, RegisteredAgentSource, ResolvedTask
+from nemo_evals.jobs.gym_credentials import GymGatewayAccess, gym_policy_params_for_gateway_model
 from nemo_evals.jobs.gym_environment_package import (
     ENVIRONMENT_MANIFEST_FILENAME,
     GymEnvironmentPackageError,
@@ -163,7 +164,11 @@ def _approved_gym_revision(target: GymRunnerTarget) -> str | None:
 
 
 def gym_runtime_target(
-    target: GymRunnerTarget, ctx: JobContext, *, progress: RolloutProgress | None = None
+    target: GymRunnerTarget,
+    ctx: JobContext,
+    *,
+    progress: RolloutProgress | None = None,
+    gateway: GymGatewayAccess | None = None,
 ) -> SessionBackedGymRunner | GymAgentTaskRunner:
     """The runtime a Gym target runs as inside the job: sandboxed when the compiler planned it, else colocated.
 
@@ -211,13 +216,18 @@ def gym_runtime_target(
             "The agent_config field is required for colocated Gym execution; package-supplied agents "
             "are supported only by the sandboxed Gym host"
         )
+    hydra_params = dict(target.hydra_params)
+    if target.gateway_model is not None:
+        if gateway is None:
+            raise ValueError("`gateway` access is required when `GymRunnerTarget.gateway_model` is set")
+        hydra_params.update(gym_policy_params_for_gateway_model(target.gateway_model, gateway))
     config = GymRuntimeConfig(
         agent=target.agent,
         agent_config=target.agent_config,
         resources_server=target.resources_server,
         model_type=target.model_type,
         bind_resources_server=target.bind_resources_server,
-        hydra_params=target.hydra_params,
+        hydra_params=hydra_params,
         env_vars=target.env_vars,
         env_secrets=target.env_secrets,
         num_repeats=target.num_repeats,

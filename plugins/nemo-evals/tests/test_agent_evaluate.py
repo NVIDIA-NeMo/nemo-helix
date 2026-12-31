@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext
 from importlib.metadata import version
@@ -26,8 +27,9 @@ from nemo_evals.cli import EvaluatorPluginCLI
 from nemo_evals.config import EvaluatorConfig
 from nemo_evals.filesets import FilesetRef
 from nemo_evals.gateway.policy import ModelAccess, ModelPolicy
+from nemo_evals.gateway.tokens import TrialClaims
 from nemo_evals.gym_versions import GymVersionError
-from nemo_evals.jobs import agent_evaluate, run_outcome
+from nemo_evals.jobs import agent_evaluate, gateway_models, run_outcome
 from nemo_evals.jobs.agent_compiler import _environment
 from nemo_evals.jobs.agent_evaluate import (
     AGENT_BUNDLE_DIR,
@@ -56,7 +58,8 @@ from nemo_evals.jobs.agent_spec import (
     Target,
 )
 from nemo_evals.jobs.attempt_tasks import TASKS_DIGEST_KEY, TASKS_FROM_ATTEMPT, TASKS_FROM_KEY, frozen_tasks_digest
-from nemo_evals.jobs.gateway_models import TrialRoute
+from nemo_evals.jobs.gateway_models import TrialRoute, trial_gateway
+from nemo_evals.jobs.gym_credentials import GymGatewayAccess
 from nemo_evals.jobs.gym_sandbox import (
     GYM_SANDBOX_PLAN_ENVVAR,
     SandboxPlan,
@@ -80,6 +83,7 @@ from nemo_helix_plugin.client import auth_proxy_server
 from nemo_helix_plugin.client.auth import StaticToken
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
 from nemo_helix_plugin.client.errors import InternalServerError, NemoResponseValidationError, NemoTransportError
+from nemo_helix_plugin.client.oidc import decode_jwt_claims
 from nemo_helix_plugin.commands import add_job_commands
 from nemo_helix_plugin.files.types import FilesetPurpose
 from nemo_helix_plugin.intake.client import AsyncIntakeClient
@@ -590,8 +594,18 @@ def test_cli_agent_evaluate_forwards_result_ignore_patterns(tmp_path: Path, mock
     assert submitted_spec["result_ignore_patterns"] == spec.result_ignore_patterns
 
 
-def _run_sandboxed_gym_job(ctx: JobContext, mocker: MockerFixture, *, gym_version: str | None = None) -> Path:
-    """Run a one-task sandboxed Gym job with the host call faked; return the downloaded artifact."""
+def _run_sandboxed_gym_job(
+    ctx: JobContext,
+    mocker: MockerFixture,
+    *,
+    gateway_model: ModelRef | None = None,
+    gym_version: str | None = None,
+    on_resolve: Callable[[dict[str, Any]], None] | None = None,
+) -> Path:
+    """Run a one-task sandboxed Gym job with the host call faked; return the downloaded artifact.
+
+    ``on_resolve`` sees the keyword arguments the job resolves its target with, while it resolves it.
+    """
 
     async def host(_runner: SandboxedGymAgentTaskRunner, examples: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return [
@@ -606,7 +620,13 @@ def _run_sandboxed_gym_job(ctx: JobContext, mocker: MockerFixture, *, gym_versio
 
     mocker.patch.object(SandboxedGymAgentTaskRunner, "_collect", autospec=True, side_effect=host)
     runner = SandboxedGymAgentTaskRunner(config=SandboxedGymRuntimeConfig(rollout_url="http://gym-host.example/run"))
-    mocker.patch.object(AgentEvalJob, "_resolve_target", return_value=(runner, None, None))
+
+    def resolve(*_args: object, **kwargs: Any) -> tuple[SandboxedGymAgentTaskRunner, None, None]:
+        if on_resolve is not None:
+            on_resolve(kwargs)
+        return runner, None, None
+
+    mocker.patch.object(AgentEvalJob, "_resolve_target", side_effect=resolve)
     task = ResolvedTask(
         id="task-1",
         spec=ResolvedEvaluatorTaskDefinition(
@@ -622,6 +642,7 @@ def _run_sandboxed_gym_job(ctx: JobContext, mocker: MockerFixture, *, gym_versio
         target=GymRunnerTarget(
             source=GymAgentSource(component="simple_agent", config="simple_agent.yaml"),
             resources_server="mcqa",
+            gateway_model=gateway_model,
             gym_version=gym_version,
         ),
     )
@@ -671,6 +692,34 @@ def test_a_gym_job_counts_its_rollouts_in_its_status_details(tmp_path: Path, moc
     progress = resolve.call_args.kwargs["gym_progress"]
     assert isinstance(progress, GymTrialCounter)
     assert progress._reward_key == "reward"
+    assert resolve.call_args.kwargs["gym_gateway"] is None
+
+
+def test_a_gym_gateway_model_job_resolves_its_runner_while_its_key_is_live(
+    tmp_path: Path, mocker: MockerFixture
+) -> None:
+    mocker.patch(
+        "nemo_evals.jobs.gym_credentials.discover_nhx_config", return_value=SimpleNamespace(auth_enabled=False)
+    )
+    mocker.patch.object(
+        gateway_models, "check_trial_route", return_value=TrialRoute(closed_book=False, records_calls=False)
+    )
+    seen: dict[str, Any] = {}
+
+    def on_resolve(kwargs: dict[str, Any]) -> None:
+        gateway = kwargs["gym_gateway"]
+        seen["gateway"] = gateway
+        seen["key"] = os.environ.get(gateway.api_key_env)
+
+    _run_sandboxed_gym_job(_job_context(tmp_path), mocker, gateway_model=ModelRef("ws/my-model"), on_resolve=on_resolve)
+
+    gateway = seen["gateway"]
+    assert isinstance(gateway, GymGatewayAccess)
+    claims = TrialClaims.from_token_claims(decode_jwt_claims(seen["key"]))
+    assert claims is not None
+    assert claims.models == ("ws/my-model",)
+    assert claims.model_access is ModelAccess.OPEN
+    assert gateway.api_key_env not in os.environ
 
 
 async def test_an_agent_eval_job_counts_its_harbor_trials_without_listing_them(
@@ -3450,7 +3499,7 @@ def test_a_registered_fabric_agent_on_the_gateway_gets_trial_tokens_in_its_model
         source=RegisteredAgentSource(agent="dev/codex-agent"), agent_kwargs={"fabric_config": config}
     )
 
-    assert agent_evaluate._trial_gateway(target) == (ModelRef("dev/recorded-model"), ["NEMO_AGENTS_IGW_API_KEY"])
+    assert trial_gateway(target) == (ModelRef("dev/recorded-model"), ["NEMO_AGENTS_IGW_API_KEY"])
 
 
 _IGW_WS = "http://h/apis/inference-gateway/v2/workspaces/ws"
@@ -3485,7 +3534,7 @@ def test_a_trials_policy_is_closed_exactly_when_the_run_is_labelled_closed_book(
 ) -> None:
     """Closed-book is the run's choice: the same closed-book capable models serve open runs too."""
     monkeypatch.setattr(
-        agent_evaluate, "check_trial_route", lambda _client, model: TrialRoute(closed_book=True, records_calls=True)
+        gateway_models, "check_trial_route", lambda _client, model: TrialRoute(closed_book=True, records_calls=True)
     )
 
     issuer = _issuer(_registered_target(closed_book=closed_book))
@@ -3501,7 +3550,7 @@ def test_a_closed_book_run_that_can_reach_a_model_that_cant_keep_it_closed_is_re
 ) -> None:
     capable = {"ws/cb": True, "ws/cb-harness": False}
     monkeypatch.setattr(
-        agent_evaluate,
+        gateway_models,
         "check_trial_route",
         lambda _client, model: TrialRoute(closed_book=capable[model.root], records_calls=True),
     )
@@ -3514,7 +3563,7 @@ def test_a_trial_may_also_call_the_models_its_routers_call_back(monkeypatch: pyt
     """A router behind a listed VirtualModel calls its targets as the trial, so the trial's list must include them."""
     callbacks = {"ws/cb": ("ws/strong", "ws/judge")}
     monkeypatch.setattr(
-        agent_evaluate,
+        gateway_models,
         "check_trial_route",
         lambda _client, model: TrialRoute(
             closed_book=True, records_calls=True, routes_to=callbacks.get(model.root, ())
@@ -3530,7 +3579,7 @@ def test_a_trial_may_call_what_its_routers_routers_call_back_too(monkeypatch: py
     """The submit check follows routers through any depth; the trial's list must reach as far, or its calls are refused."""
     callbacks = {"ws/cb": ("ws/router",), "ws/router": ("ws/strong", "ws/cb")}
     monkeypatch.setattr(
-        agent_evaluate,
+        gateway_models,
         "check_trial_route",
         lambda _client, model: TrialRoute(
             closed_book=True, records_calls=True, routes_to=callbacks.get(model.root, ())
@@ -3615,7 +3664,7 @@ def test_a_registered_agents_traces_are_superseded_only_when_the_gateway_records
 ) -> None:
     """A superseded trace stops counting usage the gateway reports, so a call the gateway never saw would be lost."""
     monkeypatch.setattr(
-        agent_evaluate,
+        gateway_models,
         "check_trial_route",
         lambda _client, model: TrialRoute(closed_book=False, records_calls=model.root in recording),
     )
@@ -3645,7 +3694,7 @@ def test_trials_of_an_agent_whose_models_cannot_all_be_named_get_an_open_policy_
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setattr(
-        agent_evaluate,
+        gateway_models,
         "check_trial_route",
         lambda *_: TrialRoute(closed_book=True, records_calls=True),
     )

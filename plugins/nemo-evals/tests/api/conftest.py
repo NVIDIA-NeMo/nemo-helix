@@ -15,12 +15,14 @@ from nemo_evals.api.service.taskset_run_service import TasksetRunService
 from nemo_evals.api.task_definitions.harbor import HarborTaskDefinition
 from nemo_evals.config import EvaluatorConfig
 from nemo_evals.entities import TaskEntity, TaskRevisionEntity, TasksetEntity, TasksetRevisionEntity
-from nemo_evals.jobs import agent_files_snapshot, registered_agent_resolution
+from nemo_evals.jobs import agent_files_snapshot, gateway_models, registered_agent_resolution
 from nemo_evals.revisions import publish_revision
 from nemo_evals.taskset_runs.entities import TasksetRunEntity
 from nemo_evals.taskset_runs.store import TasksetRunStore
 from nemo_helix_plugin.agents.client import AsyncAgentsClient
 from nemo_helix_plugin.client.client import AsyncNemoClient
+from nemo_helix_plugin.inference_middleware_models import VirtualModel
+from nemo_helix_plugin.virtual_models.client import AsyncVirtualModelsClient
 
 NOW = datetime(2026, 10, 14, 12, tzinfo=timezone.utc)
 
@@ -180,5 +182,19 @@ def registered_agent(monkeypatch, files_client, request_body):
 
     monkeypatch.setattr(agent_files_snapshot, "_download_fileset_ref", download)
     monkeypatch.setattr(agent_files_snapshot, "AsyncFilesetFileSystem", lambda **kwargs: object())
+    # The agent's default model calls the gateway, so submit reads the VirtualModel its key can reach; serve it pinned.
+    virtual_models = SimpleNamespace(
+        get_virtual_model=AsyncMock(
+            return_value=SimpleNamespace(
+                data=lambda: VirtualModel(name="gpt-5.4", workspace="openai", default_model_entity="openai/gpt-5.4")
+            )
+        )
+    )
+    client_from_platform = gateway_models.client_from_platform
+    monkeypatch.setattr(
+        gateway_models,
+        "client_from_platform",
+        lambda client, kind: virtual_models if kind is AsyncVirtualModelsClient else client_from_platform(client, kind),
+    )
     request_body["spec"]["target"]["source"] = {"agent": "agents/coder"}
     return agents

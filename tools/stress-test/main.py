@@ -169,11 +169,6 @@ def run(
         "--workspaces",
         help="Override every step's workspace count for this run. Omit this to use the sweep.",
     ),
-    internal_base_url: str | None = typer.Option(
-        None,
-        "--internal-base-url",
-        help="Platform base URL reachable from inside Gym jobs when --context uses a loopback address.",
-    ),
     allow_paid_scale: bool = typer.Option(
         False,
         "--allow-paid-scale",
@@ -226,14 +221,7 @@ def run(
         kept, skipped = runnable_steps(chosen, auth_enabled=auth_enabled, only=step)
         kept_steps = [item for item, _force in kept]
         validate_profile(facts, kept_steps, require_stock_image=not only_gym)
-        resolved_internal_url = validate_gym_steps(
-            sweep,
-            kept_steps,
-            allow_paid_scale=allow_paid_scale,
-            base_url=base_url,
-            backend=facts.backend,
-            internal_base_url=internal_base_url,
-        )
+        validate_gym_steps(sweep, kept_steps, allow_paid_scale=allow_paid_scale)
         spaces = union_workspace_names(sweep.run_key, [item.workspaces for item, _force in kept])
         previous = [space for item, _ in kept for space in attempt_workspaces(run_dir, sweep.run_key, item)]
         opened: dict[str, HelixCluster] = {primary_name: cluster}
@@ -287,7 +275,6 @@ def run(
                 worker_digest=worker_digest,
                 profile=facts,
                 workspace_clusters=opened,
-                internal_base_url=resolved_internal_url,
             )
     except (ConfigError, ContextError, ClusterWriteError, MockModeError, NemoClientError, OSError) as exc:
         print(redact(str(exc)), file=sys.stderr)

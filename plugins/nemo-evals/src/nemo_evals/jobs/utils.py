@@ -15,6 +15,7 @@ from httpx import AsyncClient
 from nemo_helix_plugin.client.adapter import AsyncHelixClient
 from nemo_helix_plugin.client.auth import AsyncClientTokenProvider, AsyncFromSyncTokenProvider
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
+from nemo_helix_plugin.client.tls import client_verify_from_env
 
 T = TypeVar("T")
 AsyncClientT = TypeVar("AsyncClientT", bound=AsyncNemoClient)
@@ -111,6 +112,23 @@ def async_client_from_sync_client(client: NemoClient) -> Generator[AsyncNemoClie
         run_sync(async_client.aclose)
 
 
+def loop_local_http_client(
+    client: AsyncNemoClient, *, timeout: httpx.Timeout | float | None = None
+) -> httpx.AsyncClient:
+    """A new httpx client for ``client`` to use on the current event loop, with its TLS settings and request hooks.
+
+    ``timeout`` defaults to ``client``'s own.
+    """
+    # Generated SDK auth refresh is implemented as request hooks; preserve it on the
+    # loop-local transport so isolation does not turn authenticated clients anonymous.
+    event_hooks = {event: list(hooks) for event, hooks in client._client.event_hooks.items()}
+    return AsyncClient(
+        timeout=client._client.timeout if timeout is None else timeout,
+        verify=client_verify_from_env(),
+        event_hooks=event_hooks,
+    )
+
+
 def run_with_isolated_async_client(
     async_client: AsyncClientT,
     fn: Callable[[AsyncClientT], Awaitable[T]],
@@ -123,10 +141,7 @@ def run_with_isolated_async_client(
     """
 
     async def _run() -> T:
-        event_hooks = {event: list(hooks) for event, hooks in async_client._client.event_hooks.items()}
-        # Generated SDK auth refresh is implemented as request hooks; preserve it on the
-        # loop-local transport so isolation does not turn authenticated clients anonymous.
-        async with AsyncClient(timeout=async_client._client.timeout, event_hooks=event_hooks) as http_client:
+        async with loop_local_http_client(async_client) as http_client:
             return await fn(async_client.with_http_client(http_client))
 
     from nhx_evals_sdk.execution.metric_execution import run_sync

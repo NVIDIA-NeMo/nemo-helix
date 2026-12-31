@@ -24,7 +24,6 @@ from gym_workload import (
     ensure_igw_mock_model,
     gym_reward_metric_bundle,
     mock_model_name,
-    resolve_internal_base_url,
     validate_gym_steps,
     verify_gateway_model,
 )
@@ -260,17 +259,7 @@ def test_gym_config_rejects_gateway_without_model_name(tmp_path: Path) -> None:
         load_sweep(bad)
 
 
-def test_internal_base_url_and_paid_scale_preflight() -> None:
-    with pytest.raises(ConfigError, match="--internal-base-url"):
-        resolve_internal_base_url("http://127.0.0.1:8080", None, "kubernetes_job")
-
-    assert resolve_internal_base_url("http://127.0.0.1:8080/", None, "docker") == "http://host.docker.internal:8080"
-    assert (
-        resolve_internal_base_url("http://127.0.0.1:8080", "http://nemo-helix-api:8080/", "kubernetes_job")
-        == "http://nemo-helix-api:8080"
-    )
-    assert resolve_internal_base_url("https://platform.test/", None, "kubernetes_job") == "https://platform.test"
-
+def test_paid_scale_preflight() -> None:
     paid_step = Step(
         id="paid-20",
         kind="gym",
@@ -290,25 +279,8 @@ def test_internal_base_url_and_paid_scale_preflight() -> None:
     )
     sweep = Sweep("gym", 1024, {}, (paid_step,))
     with pytest.raises(ConfigError, match="--allow-paid-scale"):
-        validate_gym_steps(
-            sweep,
-            [paid_step],
-            allow_paid_scale=False,
-            base_url="https://platform.test",
-            backend="kubernetes_job",
-            internal_base_url=None,
-        )
-    assert (
-        validate_gym_steps(
-            sweep,
-            [paid_step],
-            allow_paid_scale=True,
-            base_url="https://platform.test",
-            backend="kubernetes_job",
-            internal_base_url=None,
-        )
-        == "https://platform.test"
-    )
+        validate_gym_steps(sweep, [paid_step], allow_paid_scale=False)
+    validate_gym_steps(sweep, [paid_step], allow_paid_scale=True)
 
 
 def test_gym_profile_allows_custom_image_and_checks_cpu_and_ttl() -> None:
@@ -350,13 +322,16 @@ def test_inline_gym_specs_and_metric_bundle_match_nemo_evals() -> None:
             step,
             model_workspace="stressr-gym",
             model_name=mock_model_name("gym", step),
-            internal_base_url="http://nemo-helix-api:8080",
         )
         validated = AgentEvalInputSpec.model_validate(spec_dict)
         assert isinstance(validated.tasks, list)
         task_inputs = [item for item in validated.tasks if isinstance(item, AgentEvalTaskInput)]
         assert len(task_inputs) == (step.tasks_per_job or 0)
         assert len({task.id for task in task_inputs}) == len(task_inputs)
+        target = spec_dict["target"]
+        assert isinstance(target, dict)
+        assert target["gateway_model"] == f"stressr-gym/{mock_model_name('gym', step)}"
+        assert not {"policy_base_url", "policy_model_name", "policy_api_key"} & set(target["hydra_params"])
         request = SubmitAgentEvalJobRequest(
             name=f"gym-{step_id}-1",
             profile="default",
@@ -678,7 +653,6 @@ def test_gym_step_verifies_before_delete_tracks_phases_and_renders_report(tmp_pa
         sleep=cluster.step_sleep,
         poll_seconds=1.0,
         profile=facts,
-        internal_base_url="http://nemo-helix-api:8080",
     )
     assert code == 0
     assert len(cluster.prepare_calls) == 1
@@ -775,7 +749,6 @@ def test_gym_bad_reward_stops_sweep_after_cleanup_and_reports_failure(tmp_path: 
         sleep=cluster.step_sleep,
         poll_seconds=1.0,
         profile=facts,
-        internal_base_url="http://nemo-helix-api:8080",
     )
     assert code == 1
     assert cluster.jobs_state == {}
@@ -837,7 +810,6 @@ def test_gym_refusal_and_leftover_recovery_and_clean_jobs(tmp_path: Path) -> Non
         sleep=cluster.step_sleep,
         poll_seconds=1.0,
         profile=facts,
-        internal_base_url="http://nemo-helix-api:8080",
     )
     assert code == 1
     assert "gym-gym-03-9" not in cluster.jobs_state
@@ -862,29 +834,13 @@ def test_gym_refusal_and_leftover_recovery_and_clean_jobs(tmp_path: Path) -> Non
     assert cluster.jobs_state == {}
 
 
-def test_cli_gym_rejects_image_and_missing_internal_base_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    runner = CliRunner()
-    res = runner.invoke(
+def test_cli_gym_rejects_image() -> None:
+    res = CliRunner().invoke(
         app,
         ["run", "--context", "local", "--config", str(SWEEP_GYM), "--step", "gym-01", "--image", "custom:latest"],
     )
     assert res.exit_code == 1
     assert "--image is not supported" in res.output
-
-    class _DummyCluster:
-        def verify_run_fileset(self, *, claim: bool) -> bool:
-            del claim
-            return True
-
-    facts = ProfileFacts("default", "cpu", "kubernetes_job", None, 600, 3600)
-    monkeypatch.setattr("main._dirs", lambda _key: (tmp_path / "r", tmp_path / "o"))
-    monkeypatch.setattr("main._open_workspace", lambda *_args: (_DummyCluster(), facts, "http://127.0.0.1:8080", False))
-    res2 = runner.invoke(
-        app,
-        ["run", "--context", "local", "--config", str(SWEEP_GYM), "--step", "gym-01"],
-    )
-    assert res2.exit_code == 1
-    assert "--internal-base-url" in res2.output
 
 
 def test_gym_ambiguous_post_reconciles_and_cleans_up_landed_job(tmp_path: Path) -> None:
@@ -926,7 +882,6 @@ def test_gym_ambiguous_post_reconciles_and_cleans_up_landed_job(tmp_path: Path) 
         sleep=cluster.step_sleep,
         poll_seconds=1.0,
         profile=facts,
-        internal_base_url="http://nemo-helix-api:8080",
     )
     assert code == 1
     assert cluster.jobs_state == {}
@@ -986,7 +941,6 @@ def test_gym_records_status_timeseries_during_submit_and_wait(tmp_path: Path, mo
         sleep=cluster.step_sleep,
         poll_seconds=1.0,
         profile=facts,
-        internal_base_url="http://nemo-helix-api:8080",
     )
     assert code == 0
     ts_lines = [
@@ -1057,7 +1011,6 @@ def test_gym_aborts_early_when_error_rate_exceeds_threshold(tmp_path: Path, monk
         sleep=cluster.step_sleep,
         poll_seconds=1.0,
         profile=facts,
-        internal_base_url="http://nemo-helix-api:8080",
     )
     assert code == 1
     assert cluster.jobs_state == {}
@@ -1104,7 +1057,6 @@ def _execute_gym(sweep: Sweep, run_dir: Path, cluster: _FakeGymCluster, *, ttl_b
         sleep=cluster.step_sleep,
         poll_seconds=1.0,
         profile=facts,
-        internal_base_url="http://nemo-helix-api:8080",
     )
 
 
@@ -1225,8 +1177,6 @@ def test_cli_run_reports_config_error_without_traceback(tmp_path: Path, monkeypa
             str(SWEEP_GYM),
             "--step",
             "gym-01",
-            "--internal-base-url",
-            "http://nemo-helix-api:8080",
         ],
     )
     assert res.exit_code == 1

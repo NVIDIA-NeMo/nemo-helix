@@ -8,10 +8,11 @@ from __future__ import annotations
 import ipaddress
 import logging
 import os
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any, NamedTuple
 from urllib.parse import urlsplit, urlunsplit
 
+from fastapi import HTTPException, status
 from harbor.models.task.config import NetworkMode, NetworkPolicy, TaskConfig
 from harbor.models.trial.config import AgentConfig as TrialAgentConfig
 from harbor.trial.network_policy import resolve_agent_phase_policy
@@ -27,14 +28,28 @@ from nemo_agents_plugin.runner.deployments_backend import resolve_agent_gateway_
 from nemo_agents_plugin.utils import get_base_url, get_internal_base_url
 from nemo_evals.gateway.middleware.closed_book import MIDDLEWARE_NAME as CLOSED_BOOK_MIDDLEWARE
 from nemo_evals.gateway.middleware.closed_book import ends_closed_book
+from nemo_evals.gateway.middleware.evals_access import virtual_model_refusal
 from nemo_evals.gateway.middleware.trial_recording import MIDDLEWARE_NAME, TrialRecordingConfig
-from nemo_evals.jobs.agent_spec import HarborRunnerTarget, RegisteredAgentSource, registered_agent_config
+from nemo_evals.gateway.policy import ModelAccess, ModelPolicy
+from nemo_evals.gateway.tokens import TrialClaims
+from nemo_evals.jobs.agent_spec import (
+    GymRunnerTarget,
+    HarborRunnerTarget,
+    RegisteredAgentSource,
+    registered_agent_config,
+)
 from nemo_evals.jobs.gateway_agents import GATEWAY_PLACEHOLDER_KEY
 from nemo_evals.jobs.metric_resolution import HelixMetricModelResolver
 from nemo_evals.jobs.secret_env import SecretEnvError
 from nemo_evals.jobs.utils import run_with_isolated_async_client
 from nemo_evals.source_authorization import SourceReadAuthorizer, authorize_source_read
-from nemo_helix_plugin.auth import platform_auth_enabled
+from nemo_helix_plugin.auth import (
+    current_auth_context,
+    is_service_identity_id,
+    platform_access_keys_enabled,
+    platform_auth_enabled,
+)
+from nemo_helix_plugin.auth.access_keys.types import validate_service_attributes
 from nemo_helix_plugin.client.adapter import AsyncHelixClient, client_from_platform
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
 from nemo_helix_plugin.client.errors import NemoClientError, NotFoundError
@@ -44,6 +59,7 @@ from nemo_helix_plugin.inference_middleware_models import VirtualModel
 from nemo_helix_plugin.jobs.api_factory import EnvironmentVariable
 from nemo_helix_plugin.models.client import AsyncModelsClient
 from nemo_helix_plugin.models.refs import (
+    is_passthrough_virtual_model,
     model_entity_route_openai_url,
     parse_workspace_name_ref,
     split_adapter_ref,
@@ -57,18 +73,58 @@ from nhx_evals_sdk.values.common import SecretRef
 logger = logging.getLogger(__name__)
 
 
+async def _resolve_gateway_model(
+    model: ModelRef, *, async_sdk: AsyncHelixClient | None, authorize: SourceReadAuthorizer | None
+) -> AsyncHelixClient:
+    """Resolve ``model`` through the platform client, returning ``async_sdk`` once verified."""
+    if async_sdk is None:
+        raise ValueError("resolving a gateway model requires a platform client")
+    models_client = client_from_platform(async_sdk, AsyncModelsClient)
+    await HelixMetricModelResolver(models_client, authorize=authorize).resolve_model(model)
+    return async_sdk
+
+
+async def _check_gym_gateway_model(
+    model: ModelRef, *, async_sdk: AsyncHelixClient | None, authorize: SourceReadAuthorizer | None
+) -> None:
+    if split_adapter_ref(model.root)[1] is not None:
+        raise ValueError(
+            f"a Gym `gateway_model` can't name a LoRA adapter ({model.root}): the job's gateway key "
+            "may call only the VirtualModels it lists, and the gateway refuses an adapter requested through one. "
+            "To evaluate an adapter, set `policy_*` in `hydra_params` and the key in `env_secrets` instead"
+        )
+    if platform_auth_enabled():
+        if not platform_access_keys_enabled():
+            raise ValueError(
+                "platform auth is on, so a Gym `gateway_model` requires Scoped Access Keys: "
+                "enable `auth.access_keys.enabled` on the platform"
+            )
+        submitter = current_auth_context()
+        if submitter is not None and is_service_identity_id(submitter.principal_on_behalf_of or submitter.principal_id):
+            raise ValueError(
+                "a Gym `gateway_model` needs a per-job Scoped Access Key, which service accounts and platform "
+                "services cannot mint: submit as a user, or set `policy_*` in `hydra_params` and the key in "
+                "`env_secrets` instead"
+            )
+    await _resolve_gateway_model(model, async_sdk=async_sdk, authorize=authorize)
+
+
 async def check_gateway_model(
     target: object,
     *,
     async_sdk: AsyncHelixClient | None,
     authorize: SourceReadAuthorizer | None,
 ) -> None:
-    """Refuse a Harbor target whose gateway model is missing, unreadable by the caller, or uncallable.
+    """Refuse a Harbor or Gym target whose gateway model is missing, unreadable by the caller, or uncallable.
 
     Raises:
-        ValueError: No model or VirtualModel has the name, or platform auth is on and the agent has no key for
-            the gateway.
+        ValueError: No model or VirtualModel has the name, or platform auth is on and the target cannot
+            authenticate to the gateway. For Gym, also an adapter, which its job's key can't call.
     """
+    if isinstance(target, GymRunnerTarget):
+        if target.gateway_model is not None:
+            await _check_gym_gateway_model(target.gateway_model, async_sdk=async_sdk, authorize=authorize)
+        return
     if not isinstance(target, HarborRunnerTarget) or target.gateway_model is None:
         return
     env = target.gateway_agent_env
@@ -78,10 +134,7 @@ async def check_gateway_model(
             f"platform auth is on, so the agent needs a key to call the Inference Gateway: put a Helix access key "
             f"scoped to `inference` in env_secrets under {env.api_key_env}"
         )
-    if async_sdk is None:
-        raise ValueError("resolving a gateway model requires a platform client")
-    models_client = client_from_platform(async_sdk, AsyncModelsClient)
-    await HelixMetricModelResolver(models_client, authorize=authorize).resolve_model(target.gateway_model)
+    await _resolve_gateway_model(target.gateway_model, async_sdk=async_sdk, authorize=authorize)
 
 
 #: The sandbox environment setting (OpenSandbox or backend) that lists the hosts a no-network sandbox may still reach.
@@ -137,6 +190,23 @@ def agent_gateway_origin(*, sandboxed: bool, agent_channel: Sequence[str] = ()) 
     return urlunsplit(origin._replace(netloc=netloc))
 
 
+def colocated_gateway_origin(platform_client: NemoClient | AsyncNemoClient) -> str:
+    """The platform origin a process running inside the job, such as a colocated Gym subprocess, reaches."""
+    internal = get_internal_base_url()
+    return (internal or str(platform_client.base_url)).rstrip("/")
+
+
+def gateway_model_openai_route(model: ModelRef, *, origin: str) -> tuple[str, str]:
+    """The OpenAI-compatible gateway route serving ``model``, and the model name a request to it sends."""
+    base, adapter = split_adapter_ref(model.root)
+    workspace, name = parse_workspace_name_ref(base, label="Gateway model")
+    if adapter is not None:
+        # An adapter has no route of its own: the gateway reads the composite id from the body and serves it
+        # through its base.
+        return workspace_openai_route_url(base_url=origin, workspace=workspace), model.root
+    return model_entity_route_openai_url(base_url=origin, workspace=workspace, name=name), name
+
+
 def point_agent_at_gateway_model(
     config: HarborRuntimeConfig, target: HarborRunnerTarget, origin: str
 ) -> HarborRuntimeConfig:
@@ -148,14 +218,7 @@ def point_agent_at_gateway_model(
     env = target.gateway_agent_env
     if target.gateway_model is None or env is None:
         return config
-    base, adapter = split_adapter_ref(target.gateway_model.root)
-    workspace, name = parse_workspace_name_ref(base, label="Gateway model")
-    # An adapter has no route of its own: the gateway reads the composite id from the body and serves it through its base.
-    route = (
-        workspace_openai_route_url(base_url=origin, workspace=workspace)
-        if adapter is not None
-        else model_entity_route_openai_url(base_url=origin, workspace=workspace, name=name)
-    ).removesuffix("/v1")
+    route = gateway_model_openai_route(target.gateway_model, origin=origin)[0].removesuffix("/v1")
     env_secrets = config.env_secrets
     if env.api_key_env not in env_secrets:
         env_secrets = {**env_secrets, env.api_key_env: SecretRef(GATEWAY_PLACEHOLDER_KEY)}
@@ -302,60 +365,100 @@ def open_book_notice(target: object, tasks: Iterable[tuple[str, Mapping[str, Any
     )
 
 
-async def require_closed_book_route(
+async def require_reachable_models_callable(
     target: object,
     *,
     async_sdk: AsyncHelixClient | None,
     authorize: SourceReadAuthorizer | None,
 ) -> None:
-    """Refuse a closed-book run unless every VirtualModel its agent can reach is closed-book capable.
+    """Refuse a run whose job key would reach a VirtualModel the key's own rules refuse.
 
-    A run is closed-book when its target is labelled so (``closed_book: true``). Each of the agent's gateway models,
-    and each VirtualModel it routes to (its recording middleware's ``routes_to``), must end its request middleware with
-    the closed-book middleware.
+    The job's key may call each gateway model the agent calls and every VirtualModel those route to, through any depth,
+    and the gateway refuses each call that breaks the key's rules (see :func:`virtual_model_refusal`). A run with such a
+    VirtualModel would fail on its first call, so it is refused here, naming the VirtualModel and the router that
+    reaches it. A closed-book run is also refused unless every VirtualModel it can reach is closed-book capable, and
+    its agent's model calls all go through the gateway.
 
     Raises:
-        ValueError: The run is closed-book, and some VirtualModel its agent can reach isn't closed-book capable, or its
-            registered agent's default model doesn't call the gateway, or its agent calls a model elsewhere.
+        ValueError: A VirtualModel the run can reach refuses its key's calls, or a closed-book run can't be held
+            closed-book: its agent can reach a VirtualModel that isn't closed-book capable, its registered agent's
+            default model doesn't call the gateway, or its agent calls a model elsewhere.
     """
-    if not closed_book_run(target):
-        return
+    closed = closed_book_run(target)
     why = "closed_book runs"
     try:
         models = _gateway_models(target)
     except ValueError as exc:
+        if not closed:
+            return  # Unnameable: the job's key is issued with no model list, and the trial logs that.
         raise ValueError(f"closed_book_required: {why} need a closed-book model route: {exc}") from exc
-    if (
-        isinstance(target, HarborRunnerTarget)
-        and isinstance(target.source, RegisteredAgentSource)
-        and (config := registered_agent_config(target)) is not None
-        and fabric_gateway_route(config) is None
-    ):
-        raise ValueError(
-            f"closed_book_required: {why} need the agent's default model to call the Inference Gateway, which issues "
-            "each trial its credential"
-        )
-    if not calls_only_gateway_models(target):
-        raise ValueError(
-            f"closed_book_required: {why} need every model the agent calls to go through the Inference Gateway, and "
-            "its config calls one elsewhere"
-        )
+    if closed:
+        if (
+            isinstance(target, HarborRunnerTarget)
+            and isinstance(target.source, RegisteredAgentSource)
+            and (config := registered_agent_config(target)) is not None
+            and fabric_gateway_route(config) is None
+        ):
+            raise ValueError(
+                f"closed_book_required: {why} need the agent's default model to call the Inference Gateway, which "
+                "issues each trial its credential"
+            )
+        if not calls_only_gateway_models(target):
+            raise ValueError(
+                f"closed_book_required: {why} need every model the agent calls to go through the Inference Gateway, "
+                "and its config calls one elsewhere"
+            )
+        if not models:
+            raise ValueError(
+                f"closed_book_required: {why} need the agent's model calls to go through a closed-book VirtualModel: "
+                f'give a built-in agent one as `model: {{"ref": ...}}`, or point a registered agent\'s models at one '
+                "through the Inference Gateway"
+            )
     if not models:
-        raise ValueError(
-            f"closed_book_required: {why} need the agent's model calls to go through a closed-book VirtualModel: "
-            f'give a built-in agent one as `model: {{"ref": ...}}`, or point a registered agent\'s models at one '
-            "through the Inference Gateway"
-        )
+        return
+    if not closed and isinstance(target, HarborRunnerTarget) and trial_gateway(target) is None:
+        return  # Harbor issues no trial key without a gateway default model, so there is no key policy to enforce.
     if async_sdk is None:
-        raise ValueError("checking a closed-book model route requires a platform client")
-    checked: set[str] = set()
-    pending = [model.root for model in models]
-    while pending:
-        ref = pending.pop(0)
-        if ref in checked:
-            continue
-        checked.add(ref)
-        pending.extend(await _require_closed_book_model(ModelRef(ref), why, async_sdk=async_sdk, authorize=authorize))
+        if closed:
+            raise ValueError("checking a closed-book model route requires a platform client")
+        return  # Without a platform client no key is issued, so there is no policy to enforce.
+    reached = await _reachable_virtual_models(models, async_sdk=async_sdk, authorize=authorize)
+    policy = ModelPolicy(
+        model_access=ModelAccess.CLOSED if closed else ModelAccess.OPEN,
+        models=tuple(reached),
+    )
+    if platform_auth_enabled():
+        validate_service_attributes(
+            TrialClaims(
+                session="submit-check",
+                intake_workspace="default",
+                model_access=policy.model_access,
+                models=policy.models,
+            ).service_attributes()
+        )
+    for ref, (virtual_model, router) in reached.items():
+        if virtual_model is None:
+            if closed:
+                raise _not_closed_book(why, ref)
+            if router is not None:
+                raise ValueError(f"VirtualModel {ref}, reached through {router}'s routes_to, was not found")
+            continue  # Not found yet: the gateway refuses it on the call, as its model already resolved.
+        if closed and not ends_closed_book(virtual_model.request_middleware):
+            raise _not_closed_book(why, ref)
+        if virtual_model_refusal(policy, ref, virtual_model) is not None:
+            via = f", reached through {router}'s routes_to" if router is not None else ""
+            raise ValueError(
+                f"a run's gateway key may call only pinned VirtualModels, and {ref} sets no `default_model_entity`"
+                f"{via}, so its caller could name any model through it. Set its `default_model_entity`, or name a "
+                "model whose own route serves it"
+            )
+
+
+def _not_closed_book(why: str, ref: str) -> ValueError:
+    return ValueError(
+        f"closed_book_required: {why} need a closed-book model route, and {ref} isn't one: make "
+        f"`{CLOSED_BOOK_MIDDLEWARE}` the last entry of its VirtualModel's request_middleware"
+    )
 
 
 def calls_only_gateway_models(target: object) -> bool:
@@ -367,7 +470,14 @@ def calls_only_gateway_models(target: object) -> bool:
 
 
 def _gateway_models(target: object) -> list[ModelRef]:
-    """The gateway models an agent's calls go to: a built-in agent's one, or every one a registered agent's config names."""
+    """The gateway models a run's agent calls: a Gym run's one, a built-in agent's one, or every one a registered
+    agent's config names.
+
+    Raises:
+        ValueError: A registered agent's config names a gateway model evals can't read.
+    """
+    if isinstance(target, GymRunnerTarget):
+        return [target.gateway_model] if target.gateway_model is not None else []
     if not isinstance(target, HarborRunnerTarget):
         return []
     if target.gateway_model is not None:
@@ -377,12 +487,62 @@ def _gateway_models(target: object) -> list[ModelRef]:
     return []
 
 
-async def _require_closed_book_model(
-    model: ModelRef, why: str, *, async_sdk: AsyncHelixClient, authorize: SourceReadAuthorizer | None
-) -> list[str]:
-    """Refuse ``model`` unless it is closed-book capable; return the VirtualModels it routes to."""
-    workspace, name = parse_workspace_name_ref(model.root, label="Gateway model")
-    await authorize_source_read(authorize, "virtual_model", workspace, name)
+def trial_gateway(target: object) -> tuple[ModelRef, list[str]] | None:
+    """The gateway model a Harbor target's trials call, and every variable their agent reads a gateway key from."""
+    if not isinstance(target, HarborRunnerTarget):
+        return None
+    if target.gateway_model is not None and target.gateway_agent_env is not None:
+        return target.gateway_model, [target.gateway_agent_env.api_key_env]
+    if isinstance(target.source, RegisteredAgentSource) and (config := registered_agent_config(target)) is not None:
+        route = fabric_gateway_route(config)
+        return (route[0], fabric_gateway_key_envs(config)) if route is not None else None
+    return None
+
+
+def trial_models(target: object, primary: ModelRef) -> list[ModelRef] | None:
+    """Every gateway model a Harbor target's trials call, ``primary`` first; ``None`` when they can't all be named."""
+    try:
+        models = _gateway_models(target)
+    except ValueError:
+        return None
+    return [primary, *(model for model in models if model != primary)]
+
+
+async def _reachable_virtual_models(
+    models: list[ModelRef], *, async_sdk: AsyncHelixClient, authorize: SourceReadAuthorizer | None
+) -> dict[str, tuple[VirtualModel | None, str | None]]:
+    """Each VirtualModel a job's key may reach, breadth-first from ``models``, each read once.
+
+    Maps ``workspace/name`` to the VirtualModel (``None`` when not found) and the router that calls it back (``None``
+    for one of ``models``).
+    """
+    reached: dict[str, tuple[VirtualModel | None, str | None]] = {}
+    pending: list[tuple[ModelRef, str | None]] = [(model, None) for model in models]
+    while pending:
+        model, router = pending.pop(0)
+        ref = gateway_model_id(model)
+        if ref in reached:
+            continue
+        virtual_model = await _read_virtual_model(model, async_sdk=async_sdk, authorize=authorize)
+        reached[ref] = (virtual_model, router)
+        if virtual_model is not None:
+            pending.extend((ModelRef(routed), ref) for routed in routes_to(virtual_model))
+    return reached
+
+
+async def _read_virtual_model(
+    model: ModelRef, *, async_sdk: AsyncHelixClient, authorize: SourceReadAuthorizer | None
+) -> VirtualModel | None:
+    """The VirtualModel a gateway model names, or ``None`` when it isn't found yet."""
+    workspace, name = parse_workspace_name_ref(split_adapter_ref(model.root)[0], label="Gateway model")
+    vm_denied: HTTPException | None = None
+    try:
+        await authorize_source_read(authorize, "virtual_model", workspace, name)
+    except HTTPException as exc:
+        if exc.status_code != status.HTTP_403_FORBIDDEN:
+            raise
+        await authorize_source_read(authorize, "model", workspace, name)
+        vm_denied = exc
     try:
         virtual_model = (
             await client_from_platform(async_sdk, AsyncVirtualModelsClient).get_virtual_model(
@@ -390,13 +550,10 @@ async def _require_closed_book_model(
             )
         ).data()
     except NotFoundError:
-        virtual_model = None
-    if virtual_model is None or not ends_closed_book(virtual_model.request_middleware):
-        raise ValueError(
-            f"closed_book_required: {why} need a closed-book model route, and {model.root} isn't one: make "
-            f"`{CLOSED_BOOK_MIDDLEWARE}` the last entry of its VirtualModel's request_middleware"
-        )
-    return list(routes_to(virtual_model))
+        return None
+    if vm_denied is not None and not is_passthrough_virtual_model(virtual_model, workspace, name):
+        raise vm_denied
+    return virtual_model
 
 
 def gateway_model_id(model: ModelRef) -> str:
@@ -508,6 +665,7 @@ class TrialRoute(NamedTuple):
     closed_book: bool
     records_calls: bool
     routes_to: tuple[str, ...] = ()
+    readable: bool = True
 
 
 def check_trial_route(client: NemoClient | AsyncNemoClient, gateway_model: ModelRef) -> TrialRoute:
@@ -536,7 +694,7 @@ def check_trial_route(client: NemoClient | AsyncNemoClient, gateway_model: Model
             gateway_model.root,
             e,
         )
-        return TrialRoute(closed_book=False, records_calls=False)
+        return TrialRoute(closed_book=False, records_calls=False, readable=False)
     if (gap := trial_recording_gap(virtual_model)) is not None:
         logger.warning("Virtual model %s: %s", gateway_model.root, gap)
     return TrialRoute(
@@ -544,3 +702,88 @@ def check_trial_route(client: NemoClient | AsyncNemoClient, gateway_model: Model
         records_calls=any(call.name == MIDDLEWARE_NAME for call in virtual_model.response_middleware),
         routes_to=routes_to(virtual_model),
     )
+
+
+class GatewayModelPolicy(NamedTuple):
+    """The model policy an evals credential carries, and whether the gateway records every call it allows."""
+
+    policy: ModelPolicy
+    records_calls: bool
+
+
+def gateway_model_policy(
+    client: NemoClient | AsyncNemoClient,
+    primary: ModelRef,
+    models: list[ModelRef] | None,
+    *,
+    closed: bool,
+    calls_only_gateway: bool = True,
+    require_readable: bool = False,
+) -> GatewayModelPolicy:
+    """The policy of a credential whose caller calls ``models`` through the gateway, ``primary`` among them.
+
+    The policy allows ``models`` and every VirtualModel their routers call back through the gateway, or any model when
+    ``models`` is ``None`` because they can't all be named. ``calls_only_gateway`` is whether the caller makes no model
+    call outside the gateway, which recording every call also needs.
+
+    Raises:
+        ValueError: ``closed`` and the reachable models can't all be named or held closed-book.
+        RuntimeError: ``require_readable`` is set and a VirtualModel could not be read to discover its callbacks.
+    """
+    routes = {primary.root: check_trial_route(client, primary)}
+    if require_readable and not routes[primary.root].readable:
+        raise RuntimeError(f"Couldn't read virtual model {primary.root} to build the gateway key allow-list")
+
+    def route_of(model: ModelRef) -> TrialRoute:
+        if model.root not in routes:
+            route = check_trial_route(client, model)
+            if require_readable and not route.readable:
+                raise RuntimeError(f"Couldn't read virtual model {model.root} to build the gateway key allow-list")
+            routes[model.root] = route
+        return routes[model.root]
+
+    reachable = _with_routed_models(models, route_of) if models is not None else None
+    if closed:
+        _require_closed_book_capable(reachable, route_of)
+    return GatewayModelPolicy(
+        policy=ModelPolicy(
+            model_access=ModelAccess.CLOSED if closed else ModelAccess.OPEN,
+            models=tuple(gateway_model_id(model) for model in reachable) if reachable is not None else None,
+        ),
+        records_calls=(
+            reachable is not None and calls_only_gateway and all(route_of(model).records_calls for model in reachable)
+        ),
+    )
+
+
+def _with_routed_models(models: list[ModelRef], route_of: Callable[[ModelRef], TrialRoute]) -> list[ModelRef]:
+    """``models``, then every VirtualModel their routers call back through the gateway, through any depth, each once."""
+    reachable = list(models)
+    seen = {model.root for model in reachable}
+    pending = list(reachable)
+    while pending:
+        for routed in route_of(pending.pop(0)).routes_to:
+            if routed not in seen:
+                seen.add(routed)
+                reachable.append(ModelRef(routed))
+                pending.append(ModelRef(routed))
+    return reachable
+
+
+def _require_closed_book_capable(reachable: list[ModelRef] | None, route_of: Callable[[ModelRef], TrialRoute]) -> None:
+    """Refuse a closed-book run whose trials could reach a VirtualModel that can't keep them closed-book.
+
+    Raises:
+        ValueError: The agent's models can't all be named, or one it can reach isn't closed-book capable.
+    """
+    if reachable is None:
+        raise ValueError(
+            "closed_book: the agent's config names a gateway model evals can't read, so the run can't be held "
+            "closed-book"
+        )
+    open_models = [model.root for model in reachable if not route_of(model).closed_book]
+    if open_models:
+        raise ValueError(
+            f"closed_book: {', '.join(open_models)} can't keep trials closed-book; end each one's "
+            f"request_middleware with {CLOSED_BOOK_MIDDLEWARE}"
+        )

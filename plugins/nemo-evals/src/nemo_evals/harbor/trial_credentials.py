@@ -28,24 +28,21 @@ from harbor.models.task.task import Task
 from harbor.models.trial.config import TrialConfig
 from harbor.models.trial.result import TrialResult
 from harbor.trial.hooks import TrialHookEvent
+from nemo_evals.gateway.keys import REQUEST_TIMEOUT_SEC, issue_gateway_key, revoke_gateway_key
 from nemo_evals.gateway.policy import ModelAccess, ModelPolicy
 from nemo_evals.gateway.spans import export_request, trial_root_span
-from nemo_evals.gateway.tokens import TOKEN_LIFETIME_SEC, TrialClaims, unsigned_token
+from nemo_evals.gateway.tokens import TrialClaims
 from nemo_evals.harbor.trial_progress import will_retry
 from nemo_evals.intake.mapping import session_id_for
-from nemo_helix_plugin.auth.access_keys.client import AsyncAccessKeysClient
-from nemo_helix_plugin.auth.access_keys.types import AccessKeyCreateRequest
+from nemo_evals.jobs.utils import loop_local_http_client
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.oidc import discover_nhx_config
-from nemo_helix_plugin.client.tls import client_verify_from_env
 from nemo_helix_plugin.intake.client import AsyncIntakeClient
 from nhx_evals_sdk.agent_eval.runtimes.harbor.runtime import HarborJobScope, HarborRuntimeConfig
 
 logger = logging.getLogger(__name__)
 
-REQUEST_TIMEOUT_SEC = 10.0
 MAX_CONCURRENT_KEY_REQUESTS = 8
-ACCESS_KEY_SCOPE = "inference"
 ACCESS_KEY_NAME_PREFIX = "nemo-evals-trial "
 MODEL_FREE_AGENTS = frozenset({"oracle", "nop"})
 _OPEN = ModelPolicy(model_access=ModelAccess.OPEN)
@@ -105,8 +102,7 @@ class TrialCredentialIssuer:
                     raise
 
     def _loop_local_client(self) -> httpx.AsyncClient:
-        event_hooks = {event: list(hooks) for event, hooks in self._client._client.event_hooks.items()}
-        return httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SEC, verify=client_verify_from_env(), event_hooks=event_hooks)
+        return loop_local_http_client(self._client, timeout=REQUEST_TIMEOUT_SEC)
 
     def _claims(self, config: TrialConfig) -> TrialClaims:
         return TrialClaims(
@@ -142,21 +138,16 @@ class _JobTrials:
         async def issue_one(config: TrialConfig) -> str:
             trial = self._claims(config)
             self._trials[config.trial_name] = trial
-            if not auth_enabled:
-                return unsigned_token(trial)
             async with self._key_requests:
-                key = (
-                    await AsyncAccessKeysClient.from_client(self._client).create_access_key(
-                        body=AccessKeyCreateRequest(
-                            name=f"{ACCESS_KEY_NAME_PREFIX}{trial.session}"[:128],
-                            description="Inference Gateway key for one evaluation trial; revoked when the trial ends.",
-                            expires_in_seconds=TOKEN_LIFETIME_SEC,
-                            scope=[ACCESS_KEY_SCOPE],
-                            service_attributes=trial.service_attributes(),
-                        )
-                    )
-                ).data()
-            self._live_keys[config.trial_name] = key.jti
+                key = await issue_gateway_key(
+                    self._client,
+                    trial,
+                    name=f"{ACCESS_KEY_NAME_PREFIX}{trial.session}",
+                    description="Inference Gateway key for one evaluation trial; revoked when the trial ends.",
+                    auth_enabled=auth_enabled,
+                )
+            if key.jti is not None:
+                self._live_keys[config.trial_name] = key.jti
             return key.token
 
         results = await asyncio.gather(*(issue_one(config) for config in configs), return_exceptions=True)
@@ -249,8 +240,8 @@ class _JobTrials:
         if jti is None:
             return
         try:
-            async with self._key_requests, asyncio.timeout(REQUEST_TIMEOUT_SEC):
-                await AsyncAccessKeysClient.from_client(self._client).revoke_access_key(jti=jti)
+            async with self._key_requests:
+                await revoke_gateway_key(self._client, jti)
         except Exception:
             logger.warning("Could not revoke a trial's access key %s", jti, exc_info=True)
             return

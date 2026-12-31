@@ -83,7 +83,6 @@ def execute_steps(
     clusters: list[Cluster] | None = None,
     workspaces: list[str] | None = None,
     workspace_clusters: Mapping[str, Cluster] | None = None,
-    internal_base_url: str | None = None,
 ) -> int:
     """Run steps in order. A step that does not finalize stops the sweep."""
     total = len(steps)
@@ -111,7 +110,6 @@ def execute_steps(
             clusters=clusters,
             workspaces=workspaces,
             workspace_clusters=workspace_clusters,
-            internal_base_url=internal_base_url,
         )
         log.info("step %s: %s", step.id, step_summary(run_dir, step.id))
         if not finished:
@@ -180,7 +178,6 @@ def execute_step(
     clusters: list[Cluster] | None = None,
     workspaces: list[str] | None = None,
     workspace_clusters: Mapping[str, Cluster] | None = None,
-    internal_base_url: str | None = None,
 ) -> bool:
     """Finalize leftovers, submit the configured count once, then require an empty list."""
     owners = _owners(sweep, step, cluster, fileset, clusters, workspaces, workspace_clusters)
@@ -210,7 +207,6 @@ def execute_step(
             clock_id=_CLOCK_ID,
             image=image,
             profile=profile,
-            internal_base_url=internal_base_url or sweep.internal_base_url or "",
             reconcile_owners=cast(Mapping[str, GymCluster], reconcile),
             commit_marker_fn=_commit_marker,
             wipe_fn=_wipe_all,

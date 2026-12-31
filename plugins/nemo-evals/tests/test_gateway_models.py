@@ -47,7 +47,7 @@ from nemo_evals.jobs.gateway_models import (
     fabric_gateway_route,
     open_book_notice,
     point_agent_at_gateway_model,
-    require_closed_book_route,
+    require_reachable_models_callable,
     trust_the_gateway_ca,
 )
 from nemo_evals.jobs.secret_env import SecretEnvError
@@ -665,10 +665,13 @@ def _virtual_models(monkeypatch: pytest.MonkeyPatch, virtual_model: VirtualModel
 
 async def test_a_closed_book_virtual_model_serves_a_closed_book_run(monkeypatch: pytest.MonkeyPatch) -> None:
     get = _virtual_models(
-        monkeypatch, VirtualModel(name="cb-gpt", workspace="ws", request_middleware=[_ROUTER, _CLOSED_BOOK])
+        monkeypatch,
+        VirtualModel(
+            name="cb-gpt", workspace="ws", default_model_entity="ws/cb-gpt", request_middleware=[_ROUTER, _CLOSED_BOOK]
+        ),
     )
 
-    await require_closed_book_route(_closed(_codex()), async_sdk=AsyncMock(), authorize=None)
+    await require_reachable_models_callable(_closed(_codex()), async_sdk=AsyncMock(), authorize=None)
 
     get.assert_awaited_once_with(name="cb-gpt", workspace="ws")
 
@@ -676,9 +679,13 @@ async def test_a_closed_book_virtual_model_serves_a_closed_book_run(monkeypatch:
 @pytest.mark.parametrize(
     "virtual_model",
     [
-        VirtualModel(name="cb-gpt", workspace="ws"),
-        VirtualModel(name="cb-gpt", workspace="ws", response_middleware=[_CLOSED_BOOK]),
-        VirtualModel(name="cb-gpt", workspace="ws", request_middleware=[_CLOSED_BOOK, _ROUTER]),
+        VirtualModel(name="cb-gpt", workspace="ws", default_model_entity="ws/cb-gpt"),
+        VirtualModel(
+            name="cb-gpt", workspace="ws", default_model_entity="ws/cb-gpt", response_middleware=[_CLOSED_BOOK]
+        ),
+        VirtualModel(
+            name="cb-gpt", workspace="ws", default_model_entity="ws/cb-gpt", request_middleware=[_CLOSED_BOOK, _ROUTER]
+        ),
         NotFoundError(httpx.Response(404, request=httpx.Request("GET", "http://gw"))),
     ],
     ids=["no-middleware", "closed-book-on-the-response", "router-after-closed-book", "model-entity-only"],
@@ -690,7 +697,7 @@ async def test_a_gateway_model_that_is_not_closed_book_is_refused(
     _virtual_models(monkeypatch, virtual_model)
 
     with pytest.raises(ValueError, match=r"closed_book_required: closed_book runs need a closed-book"):
-        await require_closed_book_route(_closed(_codex()), async_sdk=AsyncMock(), authorize=None)
+        await require_reachable_models_callable(_closed(_codex()), async_sdk=AsyncMock(), authorize=None)
 
 
 async def test_a_model_a_closed_book_router_routes_to_must_be_closed_book_too(
@@ -701,14 +708,16 @@ async def test_a_model_a_closed_book_router_routes_to_must_be_closed_book_too(
         name="nemo-evals-trial-recording", config_type="trial_recording", config={"routes_to": ["ws/open-target"]}
     )
     by_name = {
-        "cb-gpt": VirtualModel(name="cb-gpt", workspace="ws", request_middleware=[routes, _CLOSED_BOOK]),
-        "open-target": VirtualModel(name="open-target", workspace="ws"),
+        "cb-gpt": VirtualModel(
+            name="cb-gpt", workspace="ws", default_model_entity="ws/cb-gpt", request_middleware=[routes, _CLOSED_BOOK]
+        ),
+        "open-target": VirtualModel(name="open-target", workspace="ws", default_model_entity="ws/open-target"),
     }
     get = AsyncMock(side_effect=lambda name, **_: SimpleNamespace(data=lambda: by_name[name]))
     monkeypatch.setattr(gateway_models, "client_from_platform", lambda *_: SimpleNamespace(get_virtual_model=get))
 
     with pytest.raises(ValueError, match=r"ws/open-target isn't one"):
-        await require_closed_book_route(_closed(_codex()), async_sdk=AsyncMock(), authorize=None)
+        await require_reachable_models_callable(_closed(_codex()), async_sdk=AsyncMock(), authorize=None)
 
 
 @pytest.mark.parametrize(
@@ -726,7 +735,7 @@ async def test_a_model_a_closed_book_router_routes_to_must_be_closed_book_too(
 )
 async def test_a_model_route_evals_cannot_check_is_refused_for_closed_book_runs(target: HarborRunnerTarget) -> None:
     with pytest.raises(ValueError, match=r"closed_book_required: closed_book runs"):
-        await require_closed_book_route(_closed(target), async_sdk=None, authorize=None)
+        await require_reachable_models_callable(_closed(target), async_sdk=None, authorize=None)
 
 
 _IGW = "http://h/apis/inference-gateway/v2/workspaces/ws"
@@ -738,11 +747,184 @@ def _registered(config: dict[str, object]) -> HarborRunnerTarget:
     )
 
 
+def _routing(name: str, *routes_to: str, pinned: bool = True) -> VirtualModel:
+    """A VirtualModel whose trial-recording router calls back ``routes_to``."""
+    routes = MiddlewareCall(
+        name="nemo-evals-trial-recording", config_type="trial_recording", config={"routes_to": list(routes_to)}
+    )
+    return VirtualModel(
+        name=name,
+        workspace="ws",
+        default_model_entity=f"ws/{name}" if pinned else None,
+        request_middleware=[routes],
+    )
+
+
+def _by_name(monkeypatch: pytest.MonkeyPatch, virtual_models: dict[str, VirtualModel]) -> AsyncMock:
+    get = AsyncMock(side_effect=lambda name, **_: SimpleNamespace(data=lambda: virtual_models[name]))
+    monkeypatch.setattr(gateway_models, "client_from_platform", lambda *_: SimpleNamespace(get_virtual_model=get))
+    return get
+
+
+async def test_a_callback_the_run_reaches_must_pin_its_model_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The job's key may call every model a router calls back, through any depth, so an unpinned one fails the run.
+
+    Refused at submit, and the message names the callback and the router that reaches it.
+    """
+    _by_name(
+        monkeypatch,
+        {
+            "gpt": _routing("gpt", "ws/mid"),
+            "mid": _routing("mid", "ws/deep"),
+            "deep": VirtualModel(name="deep", workspace="ws"),
+        },
+    )
+    target = _registered({"models": {"default": {"base_url": f"{_IGW}/openai/-/v1", "model": "gpt"}}})
+
+    with pytest.raises(ValueError, match=r"ws/deep sets no `default_model_entity`, reached through ws/mid's routes_to"):
+        await require_reachable_models_callable(target, async_sdk=AsyncMock(), authorize=None)
+
+
+async def test_routing_cycles_end_and_each_virtual_model_is_read_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    get = _by_name(
+        monkeypatch,
+        {"cyc-a": _routing("cyc-a", "ws/cyc-b"), "cyc-b": _routing("cyc-b", "ws/cyc-a", "ws/cyc-a")},
+    )
+    target = _registered({"models": {"default": {"base_url": f"{_IGW}/openai/-/v1", "model": "cyc-a"}}})
+
+    await require_reachable_models_callable(target, async_sdk=AsyncMock(), authorize=None)
+
+    assert [call.kwargs["name"] for call in get.await_args_list] == ["cyc-a", "cyc-b"]
+
+
+async def test_an_unlabelled_run_with_an_unpinned_gateway_model_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Unlabelled runs get a key too, so the same rule holds for them, not only for closed-book runs."""
+    _by_name(monkeypatch, {"open": VirtualModel(name="open", workspace="ws")})
+    target = _registered({"models": {"default": {"base_url": f"{_IGW}/openai/-/v1", "model": "open"}}})
+
+    with pytest.raises(ValueError, match=r"ws/open sets no `default_model_entity`"):
+        await require_reachable_models_callable(target, async_sdk=AsyncMock(), authorize=None)
+
+
+async def test_a_run_without_a_platform_client_gets_no_key_so_nothing_to_enforce() -> None:
+    target = _registered({"models": {"default": {"base_url": f"{_IGW}/openai/-/v1", "model": "open"}}})
+
+    await require_reachable_models_callable(target, async_sdk=None, authorize=None)
+
+
+async def test_a_registered_agent_whose_models_cannot_be_named_gets_no_pin_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its key is issued with no allow-list, so nothing is pinned to check; the trial logs that instead."""
+    get = _by_name(monkeypatch, {"open": VirtualModel(name="open", workspace="ws")})
+    target = _registered(
+        {
+            "models": {"default": {"base_url": f"{_IGW}/openai/-/v1", "model": "open"}},
+            "harnesses": {"codex": {"model": {"base_url": "${GATEWAY_URL}/v1", "model": "x"}}},
+        }
+    )
+
+    await require_reachable_models_callable(target, async_sdk=AsyncMock(), authorize=None)
+
+    get.assert_not_awaited()
+
+
+async def test_an_open_book_harbor_run_with_no_trial_gateway_skips_the_pin_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When the default model is external, Harbor issues no trial key, so harness gateway models aren't pin-checked."""
+    get = _by_name(monkeypatch, {"open": VirtualModel(name="open", workspace="ws")})
+    target = _registered(
+        {
+            "models": {"default": {"base_url": "https://api.openai.com/v1", "model": "gpt-5"}},
+            "harnesses": {"codex": {"model": {"base_url": f"{_IGW}/openai/-/v1", "model": "open"}}},
+        }
+    )
+
+    await require_reachable_models_callable(target, async_sdk=AsyncMock(), authorize=None)
+
+    get.assert_not_awaited()
+
+
+async def test_a_platform_managed_passthrough_accepts_model_read_access_without_virtual_model_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A caller who can read only the model entity may use its platform-managed passthrough, not a custom VirtualModel."""
+    from fastapi import HTTPException
+
+    async def model_only_authorize(_method: str, path: str) -> None:
+        if "/virtual-models/" in path:
+            raise HTTPException(status_code=403, detail=f"denied {path}")
+
+    _by_name(
+        monkeypatch,
+        {
+            "passthrough": VirtualModel(
+                name="passthrough", workspace="ws", default_model_entity="ws/passthrough", autoprovisioned=True
+            ),
+            "custom": VirtualModel(name="custom", workspace="ws", default_model_entity="ws/custom"),
+        },
+    )
+
+    passthrough_target = _registered(
+        {"models": {"default": {"base_url": f"{_IGW}/openai/-/v1", "model": "passthrough"}}}
+    )
+    await require_reachable_models_callable(passthrough_target, async_sdk=AsyncMock(), authorize=model_only_authorize)
+
+    custom_target = _registered({"models": {"default": {"base_url": f"{_IGW}/openai/-/v1", "model": "custom"}}})
+    with pytest.raises(HTTPException) as exc_info:
+        await require_reachable_models_callable(custom_target, async_sdk=AsyncMock(), authorize=model_only_authorize)
+    assert exc_info.value.status_code == 403
+
+
+async def test_a_missing_routes_to_callback_is_refused_at_submit_naming_callback_and_router(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A missing callback is refused at submit rather than passing and failing later if selected."""
+    import httpx
+    from nemo_helix_plugin.client.errors import NotFoundError
+
+    virtual_models = {"gpt": _routing("gpt", "ws/missing")}
+
+    async def get_vm(name: str, **_: object) -> SimpleNamespace:
+        if name not in virtual_models:
+            raise NotFoundError(httpx.Response(404))
+        return SimpleNamespace(data=lambda: virtual_models[name])
+
+    monkeypatch.setattr(gateway_models, "client_from_platform", lambda *_: SimpleNamespace(get_virtual_model=get_vm))
+    target = _registered({"models": {"default": {"base_url": f"{_IGW}/openai/-/v1", "model": "gpt"}}})
+
+    with pytest.raises(ValueError, match=r"VirtualModel ws/missing, reached through ws/gpt's routes_to, was not found"):
+        await require_reachable_models_callable(target, async_sdk=AsyncMock(), authorize=None)
+
+
+async def test_a_router_exceeding_scoped_access_key_model_limit_is_refused_at_submit_when_auth_is_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pinned router with 32 callbacks makes 33 models, exceeding the 32-item service_attributes list limit."""
+    callbacks = [f"ws/cb-{i}" for i in range(32)]
+    virtual_models: dict[str, VirtualModel] = {"router": _routing("router", *callbacks)}
+    for i in range(32):
+        virtual_models[f"cb-{i}"] = VirtualModel(name=f"cb-{i}", workspace="ws", default_model_entity=f"ws/cb-{i}")
+    _by_name(monkeypatch, virtual_models)
+    target = _registered({"models": {"default": {"base_url": f"{_IGW}/openai/-/v1", "model": "router"}}})
+
+    monkeypatch.setattr(gateway_models, "platform_auth_enabled", lambda: False)
+    await require_reachable_models_callable(target, async_sdk=AsyncMock(), authorize=None)
+
+    monkeypatch.setattr(gateway_models, "platform_auth_enabled", lambda: True)
+    with pytest.raises(ValueError, match=r"32"):
+        await require_reachable_models_callable(target, async_sdk=AsyncMock(), authorize=None)
+
+
 async def test_a_closed_book_registered_agent_whose_gateway_models_are_closed_book_is_accepted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Every model the agent calls through the gateway is checked."""
-    get = _virtual_models(monkeypatch, VirtualModel(name="cb", workspace="ws", request_middleware=[_CLOSED_BOOK]))
+    get = _virtual_models(
+        monkeypatch,
+        VirtualModel(name="cb", workspace="ws", default_model_entity="ws/cb", request_middleware=[_CLOSED_BOOK]),
+    )
     target = _registered(
         {
             "models": {"default": {"base_url": f"{_IGW}/openai/-/v1", "model": "cb"}},
@@ -750,7 +932,7 @@ async def test_a_closed_book_registered_agent_whose_gateway_models_are_closed_bo
         }
     )
 
-    await require_closed_book_route(_closed(target), async_sdk=AsyncMock(), authorize=None)
+    await require_reachable_models_callable(_closed(target), async_sdk=AsyncMock(), authorize=None)
 
     assert [call.kwargs["name"] for call in get.await_args_list] == ["cb", "cb-harness"]
 
@@ -766,14 +948,17 @@ async def test_an_open_book_registered_agent_with_a_model_elsewhere_is_not_check
         }
     )
 
-    await require_closed_book_route(target, async_sdk=None, authorize=None)
+    await require_reachable_models_callable(target, async_sdk=None, authorize=None)
 
 
 async def test_a_closed_book_registered_agent_that_calls_a_model_elsewhere_is_refused_at_submit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Labelled closed-book, the run is held to the gateway everywhere, not just where trials get their credential."""
-    _virtual_models(monkeypatch, VirtualModel(name="cb", workspace="ws", request_middleware=[_CLOSED_BOOK]))
+    _virtual_models(
+        monkeypatch,
+        VirtualModel(name="cb", workspace="ws", default_model_entity="ws/cb", request_middleware=[_CLOSED_BOOK]),
+    )
     target = _registered(
         {
             "models": {"default": {"base_url": f"{_IGW}/openai/-/v1", "model": "cb"}},
@@ -782,14 +967,17 @@ async def test_a_closed_book_registered_agent_that_calls_a_model_elsewhere_is_re
     )
 
     with pytest.raises(ValueError, match=r"closed_book_required: closed_book runs need every model"):
-        await require_closed_book_route(_closed(target), async_sdk=AsyncMock(), authorize=None)
+        await require_reachable_models_callable(_closed(target), async_sdk=AsyncMock(), authorize=None)
 
 
 async def test_a_closed_book_run_whose_agents_default_model_is_off_the_gateway_is_refused_at_submit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Its trials are issued credentials through the default model's gateway route; without one the run fails later."""
-    _virtual_models(monkeypatch, VirtualModel(name="cb", workspace="ws", request_middleware=[_CLOSED_BOOK]))
+    _virtual_models(
+        monkeypatch,
+        VirtualModel(name="cb", workspace="ws", default_model_entity="ws/cb", request_middleware=[_CLOSED_BOOK]),
+    )
     target = _registered(
         {
             "models": {"default": {"base_url": "https://integrate.api.nvidia.com/v1", "model": "x"}},
@@ -798,7 +986,7 @@ async def test_a_closed_book_run_whose_agents_default_model_is_off_the_gateway_i
     )
 
     with pytest.raises(ValueError, match=r"closed_book runs need the agent's default model"):
-        await require_closed_book_route(_closed(target), async_sdk=AsyncMock(), authorize=None)
+        await require_reachable_models_callable(_closed(target), async_sdk=AsyncMock(), authorize=None)
 
 
 def test_a_read_only_fabric_config_is_read_like_a_dict() -> None:
@@ -813,8 +1001,8 @@ async def test_a_registered_agent_with_a_harness_model_that_is_not_closed_book_i
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     by_name = {
-        "cb": VirtualModel(name="cb", workspace="ws", request_middleware=[_CLOSED_BOOK]),
-        "open": VirtualModel(name="open", workspace="ws"),
+        "cb": VirtualModel(name="cb", workspace="ws", default_model_entity="ws/cb", request_middleware=[_CLOSED_BOOK]),
+        "open": VirtualModel(name="open", workspace="ws", default_model_entity="ws/open"),
     }
     get = AsyncMock(side_effect=lambda name, **_: SimpleNamespace(data=lambda: by_name[name]))
     monkeypatch.setattr(gateway_models, "client_from_platform", lambda *_: SimpleNamespace(get_virtual_model=get))
@@ -826,7 +1014,7 @@ async def test_a_registered_agent_with_a_harness_model_that_is_not_closed_book_i
     )
 
     with pytest.raises(ValueError, match=r"ws/open isn't one"):
-        await require_closed_book_route(_closed(target), async_sdk=AsyncMock(), authorize=None)
+        await require_reachable_models_callable(_closed(target), async_sdk=AsyncMock(), authorize=None)
 
 
 @pytest.mark.parametrize(
@@ -848,15 +1036,15 @@ async def test_a_registered_agent_model_evals_cannot_check_is_refused(
 ) -> None:
     """The check reads a model's URL as the runtime does, and fails closed on a gateway route it can't resolve."""
     by_name = {
-        "cb": VirtualModel(name="cb", workspace="ws", request_middleware=[_CLOSED_BOOK]),
-        "open": VirtualModel(name="open", workspace="ws"),
+        "cb": VirtualModel(name="cb", workspace="ws", default_model_entity="ws/cb", request_middleware=[_CLOSED_BOOK]),
+        "open": VirtualModel(name="open", workspace="ws", default_model_entity="ws/open"),
     }
     get = AsyncMock(side_effect=lambda name, **_: SimpleNamespace(data=lambda: by_name[name]))
     monkeypatch.setattr(gateway_models, "client_from_platform", lambda *_: SimpleNamespace(get_virtual_model=get))
     target = _registered({"models": {"default": {"base_url": f"{_IGW}/openai/-/v1", "model": "cb"}, "other": model}})
 
     with pytest.raises(ValueError, match=match):
-        await require_closed_book_route(_closed(target), async_sdk=AsyncMock(), authorize=None)
+        await require_reachable_models_callable(_closed(target), async_sdk=AsyncMock(), authorize=None)
 
 
 @pytest.mark.parametrize("agent", ["oracle", "nop"])
@@ -864,7 +1052,7 @@ async def test_agents_that_call_no_model_are_never_closed_book(agent: str) -> No
     target = _closed(HarborRunnerTarget(source=HarborBuiltinAgentSource(name=agent)))
 
     assert not closed_book_run(target)
-    await require_closed_book_route(target, async_sdk=None, authorize=None)
+    await require_reachable_models_callable(target, async_sdk=None, authorize=None)
     assert open_book_notice(target, _NO_NETWORK_TASKS) is None
 
 
@@ -873,7 +1061,7 @@ async def test_unlabelled_runs_are_not_checked_even_with_no_network_tasks() -> N
     target = HarborRunnerTarget(source=HarborBuiltinAgentSource(name="codex", model=HarborModelName(name="gpt-5")))
 
     assert not closed_book_run(target)
-    await require_closed_book_route(target, async_sdk=None, authorize=None)
+    await require_reachable_models_callable(target, async_sdk=None, authorize=None)
 
 
 @pytest.mark.parametrize(
@@ -923,11 +1111,16 @@ def test_the_open_book_notice_is_left_out(target: HarborRunnerTarget, tasks: lis
 
 async def test_the_caller_must_be_able_to_read_the_virtual_model(monkeypatch: pytest.MonkeyPatch) -> None:
     """Otherwise the refusal would tell them what its middleware is."""
-    get = _virtual_models(monkeypatch, VirtualModel(name="cb-gpt", workspace="ws", request_middleware=[_CLOSED_BOOK]))
+    get = _virtual_models(
+        monkeypatch,
+        VirtualModel(
+            name="cb-gpt", workspace="ws", default_model_entity="ws/cb-gpt", request_middleware=[_CLOSED_BOOK]
+        ),
+    )
     authorize = AsyncMock(side_effect=PermissionError("denied"))
 
     with pytest.raises(PermissionError):
-        await require_closed_book_route(_closed(_codex()), async_sdk=AsyncMock(), authorize=authorize)
+        await require_reachable_models_callable(_closed(_codex()), async_sdk=AsyncMock(), authorize=authorize)
 
     authorize.assert_awaited_once_with("GET", "/apis/inference-gateway/v2/workspaces/ws/virtual-models/cb-gpt")
     get.assert_not_awaited()
@@ -1006,7 +1199,7 @@ _CLOSED_BOOK_CALL = {"name": "nemo-evals-closed-book", "config_type": "closed_bo
         pytest.param(
             None,
             "Couldn't read virtual model models/agent-model",
-            TrialRoute(closed_book=False, records_calls=False),
+            TrialRoute(closed_book=False, records_calls=False, readable=False),
             id="unreadable",
         ),
     ],

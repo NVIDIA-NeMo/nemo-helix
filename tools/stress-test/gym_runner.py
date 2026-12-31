@@ -63,7 +63,6 @@ def execute_gym_step(
     clock_id: str,
     image: str | None = None,
     profile: ProfileFacts | None = None,
-    internal_base_url: str,
     reconcile_owners: Mapping[str, GymCluster] | None = None,
     commit_marker_fn: Callable[[Path, Step, Sequence[Cluster], int], bool],
     wipe_fn: Callable[[Path, str, Sequence[Cluster]], None],
@@ -175,7 +174,6 @@ def execute_gym_step(
             step,
             model_workspace=model_workspace,
             model_name=model_name,
-            internal_base_url=internal_base_url,
         )
 
     submit_concurrency = step.submit_concurrency or _DEFAULT_CONCURRENCY
