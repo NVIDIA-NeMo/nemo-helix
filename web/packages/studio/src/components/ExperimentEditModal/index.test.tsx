@@ -27,7 +27,7 @@ const group: ExperimentResponse = {
 };
 
 describe('ExperimentEditModal', () => {
-  it('resends the fields it does not edit, which a full-replace update would otherwise clear', async () => {
+  it('changes settings without overwriting newer producer-owned fields or renaming the experiment', async () => {
     let body: Record<string, unknown> | undefined;
     server.use(
       http.get(mockApiUrl(getListEvaluationsQueryKey, ':workspace'), () =>
@@ -50,17 +50,21 @@ describe('ExperimentEditModal', () => {
 
     render(<ExperimentEditModal open onClose={vi.fn()} workspace={WORKSPACE} group={group} />);
 
-    await userEvent.click(await screen.findByRole('button', { name: 'Save' }));
+    const user = userEvent.setup();
+    const description = await screen.findByRole('textbox', { name: 'Description (Optional)' });
+    await user.clear(description);
+    await user.type(description, 'Updated description');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => expect(body).toBeDefined());
     expect(body).toMatchObject({
       name: group.name,
-      description: group.description,
+      description: 'Updated description',
       default_sort: group.default_sort,
-      insight_id: group.insight_id,
-      summary: group.summary,
-      metadata: group.metadata,
     });
+    // Intake preserves the server values for any omitted producer fields.
+    const PRODUCER_FIELDS = ['insight_id', 'summary', 'metadata'];
+    expect(Object.keys(body ?? {}).filter((key) => PRODUCER_FIELDS.includes(key))).toEqual([]);
   });
 
   describe('the experiment type', () => {

@@ -82,7 +82,7 @@ const mockGroup = (overrides?: Partial<ExperimentResponse>, evaluations: object[
     )
   );
 
-  renderRoute(<ExperimentDetailRoute />, {
+  const { unmount } = renderRoute(<ExperimentDetailRoute />, {
     history: `/workspaces/${WORKSPACE}/experiment/${GROUP_NAME}`,
     routes: [
       { path: ROUTES.workspace.experiment, element: <div>Experiment list destination</div> },
@@ -93,7 +93,7 @@ const mockGroup = (overrides?: Partial<ExperimentResponse>, evaluations: object[
     ],
   });
 
-  return insightRequest;
+  return { insightRequest, unmount };
 };
 
 describe('ExperimentDetailRoute', () => {
@@ -129,7 +129,7 @@ describe('ExperimentDetailRoute', () => {
   });
 
   it('renders the group description and summary without requesting Optimizer when disabled', async () => {
-    const insightRequest = mockGroup();
+    const { insightRequest } = mockGroup();
 
     expect(await screen.findByText('Editable group description')).toBeInTheDocument();
     expect(screen.getByText('Generated group summary')).toBeInTheDocument();
@@ -142,6 +142,37 @@ describe('ExperimentDetailRoute', () => {
 
     expect(await screen.findByText('Editable group description')).toBeInTheDocument();
     expect(screen.queryByText('Summary')).not.toBeInTheDocument();
+  });
+
+  it('keeps the rejected edit retryable when reconciliation also fails', async () => {
+    const DRAFT = 'Description to retry';
+    const ERROR_DETAIL = 'Experiment settings were rejected';
+    const URL = mockApiUrl(getGetExperimentQueryKey, WORKSPACE, GROUP_NAME);
+    const reconciliation = vi.fn();
+    mockGroup();
+    await screen.findByText(group.description);
+    server.use(
+      http.put(URL, () => HttpResponse.json({ detail: ERROR_DETAIL }, { status: 422 })),
+      http.get(URL, () => {
+        reconciliation();
+        return HttpResponse.json({ detail: 'Reconciliation unavailable' }, { status: 503 });
+      })
+    );
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Edit' }));
+    const description = await screen.findByRole('textbox', { name: 'Description (Optional)' });
+    await user.clear(description);
+    await user.type(description, DRAFT);
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    expect(await screen.findByTestId('mock-toast-error')).toHaveTextContent(
+      `Failed to update experiment: ${ERROR_DETAIL}`
+    );
+    expect(reconciliation).toHaveBeenCalled();
+    const editor = within(await screen.findByRole('dialog', { name: 'Edit experiment' }));
+    expect(editor.getByRole('textbox', { name: 'Description (Optional)' })).toHaveValue(DRAFT);
+    expect(editor.getByRole('button', { name: 'Save' })).toBeEnabled();
   });
 
   it('toggles the scorecard', async () => {
@@ -209,6 +240,53 @@ describe('ExperimentDetailRoute', () => {
 
       expect(await screen.findByText('Editable group description')).toBeInTheDocument();
       expect(trendToggle()).toHaveAttribute('aria-pressed', 'false');
+    });
+
+    it("keeps the viewer's chart visible when an optimistic flag edit is rejected", async () => {
+      const EDITED_DESCRIPTION = 'Optimistically edited description';
+      const ERROR_DETAIL = 'Experiment settings were rejected';
+      const { unmount } = mockGroup({ show_evaluations_over_time: false });
+      let releasePut!: () => void;
+      const putGate = new Promise<void>((resolve) => {
+        releasePut = resolve;
+      });
+      const putStarted = vi.fn();
+      server.use(
+        http.put(mockApiUrl(getGetExperimentQueryKey, WORKSPACE, GROUP_NAME), async () => {
+          putStarted();
+          await putGate;
+          return HttpResponse.json({ detail: ERROR_DETAIL }, { status: 422 });
+        })
+      );
+
+      try {
+        const description = await screen.findByText(group.description);
+        const user = userEvent.setup();
+        await user.click(trendToggle());
+        expect(trendToggle()).toHaveAttribute('aria-pressed', 'true');
+
+        await user.click(screen.getByRole('button', { name: 'Edit' }));
+        const dialog = within(await screen.findByRole('dialog'));
+        const input = dialog.getByRole('textbox', { name: 'Description (Optional)' });
+        await user.clear(input);
+        await user.type(input, EDITED_DESCRIPTION);
+        await user.click(dialog.getByRole('switch', { name: 'Evaluate over time' }));
+        await user.click(dialog.getByRole('button', { name: 'Save' }));
+
+        await waitFor(() => expect(putStarted).toHaveBeenCalledOnce());
+        await waitFor(() => expect(description).toHaveTextContent(EDITED_DESCRIPTION));
+        releasePut();
+
+        expect(
+          await screen.findByText(`Failed to update experiment: ${ERROR_DETAIL}`)
+        ).toBeVisible();
+        expect(await screen.findByText(group.description)).toBeVisible();
+        await user.click(dialog.getByRole('button', { name: 'Cancel' }));
+        expect(trendToggle()).toHaveAttribute('aria-pressed', 'true');
+      } finally {
+        unmount();
+        releasePut();
+      }
     });
 
     it("lets a viewer's stored choice override the flag it was made against", async () => {

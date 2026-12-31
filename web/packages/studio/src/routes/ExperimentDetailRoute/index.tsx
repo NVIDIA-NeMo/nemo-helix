@@ -15,6 +15,7 @@ import {
 } from '@studio/components/charts/ExperimentTrendChart/visibility';
 import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { ExperimentDataView } from '@studio/components/dataViews/ExperimentDataView';
+import { experimentSettingsMutationKey } from '@studio/components/evaluation/experimentSettings';
 import { ExperimentDeleteButton } from '@studio/components/ExperimentDeleteButton';
 import { ExperimentEditModal } from '@studio/components/ExperimentEditModal';
 import { OriginatingInsightLink } from '@studio/components/OriginatingInsightLink';
@@ -26,6 +27,7 @@ import { ExperimentMetrics } from '@studio/routes/ExperimentDetailRoute/Experime
 import { getExperimentRoute } from '@studio/routes/utils';
 import { useLocalStorage } from '@studio/util/hooks/useLocalStorage';
 import { useRequiredPathParams } from '@studio/util/hooks/useRequiredPathParams';
+import { useIsMutating } from '@tanstack/react-query';
 import { type FC, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
 
@@ -61,26 +63,32 @@ export const ExperimentDetailRoute: FC = () => {
     useLocalStorage<TrendVisibilityChoice>(trendVisibilityStorageKey(group?.id));
   const trendFlag = Boolean(group?.show_evaluations_over_time);
   const trendVisible = resolveTrendVisible(storedTrendChoice, trendFlag);
+  const settingsPending =
+    useIsMutating({
+      mutationKey: experimentSettingsMutationKey(workspace, experimentName),
+      exact: true,
+    }) > 0;
 
   // Drop a choice the flag has moved out from under, rather than leaving it suspended: the stamp
   // lines up again if the flag is turned off and back on, which would revive a choice the owner has
   // twice overruled. Gated on `group` because the flag reads false until it loads, which would
-  // otherwise look like a mismatch and delete a live choice on every mount.
+  // otherwise look like a mismatch and delete a live choice on every mount. An optimistic flag
+  // change affects visibility immediately but must not delete the choice before confirmation.
   useEffect(() => {
-    if (!group || storedTrendChoice === undefined) {
+    if (!group || settingsPending || storedTrendChoice === undefined) {
       return;
     }
     if (!isTrendChoiceCurrent(storedTrendChoice, trendFlag)) {
       clearTrendChoice();
     }
-  }, [group, storedTrendChoice, trendFlag, clearTrendChoice]);
+  }, [group, settingsPending, storedTrendChoice, trendFlag, clearTrendChoice]);
 
   const toggleTrend = () => setTrendChoice({ visible: !trendVisible, flag: trendFlag });
   const togglePareto = () => setParetoVisible(!paretoVisible);
   const toggleCompare = () => setCompareVisible(!compareVisible);
 
   // Same gates as the buttons: Edit needs the experiment, the view toggles render with its evaluations.
-  const showsEvaluations = !!group && !error;
+  const showsEvaluations = !!group;
   usePageCommands([
     {
       id: 'experiment.edit',
@@ -156,7 +164,7 @@ export const ExperimentDetailRoute: FC = () => {
             </Flex>
           }
         />
-        {error ? (
+        {error && !group ? (
           <ErrorMessage message="Failed to load experiment." />
         ) : (
           <>
