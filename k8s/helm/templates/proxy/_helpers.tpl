@@ -67,14 +67,16 @@ Create the name of the Envoy service account to use
 
 {{/*
 Whether the dedicated read-only Envoy metrics listener is enabled.
-Auto-enables when envoyProxy.serviceMonitor.enabled is true unless explicitly overridden.
+Auto-enables when envoyProxy.serviceMonitor.enabled is true for the stock bootstrap
+unless explicitly overridden. Custom configOverride bootstraps must opt in with
+envoyProxy.metrics.enabled=true (providing their own listener on envoyProxy.metrics.port).
 */}}
 {{- define "nhx-envoy.metricsEnabled" -}}
 {{- $metrics := .Values.envoyProxy.metrics | default dict -}}
 {{- $serviceMonitor := .Values.envoyProxy.serviceMonitor | default dict -}}
 {{- if kindIs "bool" $metrics.enabled -}}
 {{- if $metrics.enabled -}}true{{- end -}}
-{{- else if $serviceMonitor.enabled -}}
+{{- else if and $serviceMonitor.enabled (not .Values.envoyProxy.configOverride) -}}
 true
 {{- end -}}
 {{- end -}}
@@ -88,14 +90,44 @@ Port for the dedicated read-only Envoy metrics listener.
 {{- end -}}
 
 {{/*
-Validate Envoy dedicated read-only metrics listener settings.
+Service port name targeted by envoy-servicemonitor.yaml.
+Uses the dedicated read-only metrics port when active, or falls back to admin for
+custom configOverride bootstraps with envoyProxy.service.exposeAdminPort=true.
+*/}}
+{{- define "nhx-envoy.serviceMonitorPortName" -}}
+{{- if include "nhx-envoy.metricsEnabled" . -}}
+metrics
+{{- else -}}
+admin
+{{- end -}}
+{{- end -}}
+
+{{/*
+TCP port number corresponding to the active Envoy metrics scrape target.
+*/}}
+{{- define "nhx-envoy.serviceMonitorPortNumber" -}}
+{{- if include "nhx-envoy.metricsEnabled" . -}}
+{{ include "nhx-envoy.metricsPort" . }}
+{{- else -}}
+{{ .Values.envoyProxy.adminPort }}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Validate Envoy dedicated read-only metrics listener and ServiceMonitor settings.
 */}}
 {{- define "nhx-envoy.validateMetricsConfig" -}}
-{{- if and (include "nemo-helix.authEnabled" .) .Values.envoyProxy.enabled (not .Values.envoyProxy.configOverride) -}}
+{{- if and (include "nemo-helix.authEnabled" .) .Values.envoyProxy.enabled -}}
 {{- $metrics := .Values.envoyProxy.metrics | default dict -}}
 {{- $serviceMonitor := .Values.envoyProxy.serviceMonitor | default dict -}}
+{{- if .Values.envoyProxy.configOverride -}}
+{{- if and $serviceMonitor.enabled (not (or (include "nhx-envoy.metricsEnabled" .) .Values.envoyProxy.service.exposeAdminPort)) -}}
+{{- fail "envoyProxy.serviceMonitor.enabled with envoyProxy.configOverride requires either a metrics listener on envoyProxy.metrics.port with envoyProxy.metrics.enabled=true, or envoyProxy.service.exposeAdminPort=true to scrape the admin port" -}}
+{{- end -}}
+{{- else -}}
 {{- if and $serviceMonitor.enabled (kindIs "bool" $metrics.enabled) (not $metrics.enabled) -}}
 {{- fail "envoyProxy.serviceMonitor.enabled requires envoyProxy.metrics.enabled not to be false (ServiceMonitor scrapes the dedicated read-only metrics port)" -}}
+{{- end -}}
 {{- end -}}
 {{- if include "nhx-envoy.metricsEnabled" . -}}
 {{- $metricsPort := include "nhx-envoy.metricsPort" . | int -}}

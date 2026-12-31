@@ -1951,7 +1951,7 @@ envoyProxy:
   # -- Dedicated read-only Envoy metrics listener serving only GET /stats/prometheus.
   # @default -- Auto-enabled when envoyProxy.serviceMonitor.enabled is true on TCP port 9902.
   metrics:
-    # -- Enable the read-only Envoy metrics listener and Service port. Null (auto) enables it whenever envoyProxy.serviceMonitor.enabled is true; set true to expose read-only metrics without creating a ServiceMonitor CRD, or false to disable.
+    # -- Enable the read-only Envoy metrics listener and Service port. Null (auto) enables it whenever envoyProxy.serviceMonitor.enabled is true for the stock bootstrap; set true to expose read-only metrics without a ServiceMonitor CRD (or when your custom configOverride provides a listener on envoyProxy.metrics.port), or false to disable.
     enabled: null
     # -- Port for the dedicated read-only Envoy metrics listener.
     port: 9902
@@ -2044,7 +2044,7 @@ envoyProxy:
   # Example: ["--concurrency", "4"]
   extraArgs: []
 
-  # -- Full Envoy config override. Bootstrap ConfigMaps are retained across upgrades, rollbacks and uninstall; remove unused revisions manually when no pods or ReplicaSets need them.
+  # -- Full Envoy config override. Bootstrap ConfigMaps are retained across upgrades, rollbacks and uninstall; remove unused revisions manually when no pods or ReplicaSets need them. If envoyProxy.serviceMonitor.enabled is true with configOverride, either provide a metrics listener on envoyProxy.metrics.port (default 9902) and set envoyProxy.metrics.enabled=true, or set envoyProxy.service.exposeAdminPort=true to scrape the admin port.
   configOverride: ""
 
   # -- Additional volume mounts to add to the Envoy container.

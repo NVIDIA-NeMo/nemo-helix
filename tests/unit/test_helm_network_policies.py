@@ -1352,3 +1352,20 @@ def test_envoy_network_policy_covers_readonly_metrics_when_servicemonitor_enable
         for p in rule.get("ports", [])
     }
     assert disabled_ports == {8080}
+
+    # Custom configOverride + exposeAdminPort=true + serviceMonitor=true opens the admin scrape port (9901).
+    override_policies = network_policies(
+        render(
+            "-f",
+            str(CHART / "ci/22-envoy-config-override.yaml"),
+            "--set",
+            "networkPolicies.enabled=true",
+            "--set",
+            "envoyProxy.serviceMonitor.enabled=true",
+            "--set",
+            "envoyProxy.service.exposeAdminPort=true",
+            namespace="helix",
+        )
+    )
+    override_envoy = override_policies[(None, "customer-nemo-helix-envoy-ingress")]
+    assert {"ports": [{"protocol": "TCP", "port": 9901}]} in override_envoy["spec"]["ingress"]

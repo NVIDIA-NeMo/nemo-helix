@@ -528,7 +528,7 @@ For the complete default values, see [values.yaml](values.yaml).
 | envoyProxy.autoscaling.minReplicas | int | `1` | The minimum number of replicas for the deployment. |
 | envoyProxy.autoscaling.targetCPUUtilizationPercentage | int | `80` | The target CPU utilization percentage. Requires envoyProxy.resources.requests.cpu. |
 | envoyProxy.autoscaling.targetMemoryUtilizationPercentage | string | `nil` | The target memory utilization percentage. Requires envoyProxy.resources.requests.memory. |
-| envoyProxy.configOverride | string | `""` | Full Envoy config override. Bootstrap ConfigMaps are retained across upgrades, rollbacks and uninstall; remove unused revisions manually when no pods or ReplicaSets need them. |
+| envoyProxy.configOverride | string | `""` | Full Envoy config override. Bootstrap ConfigMaps are retained across upgrades, rollbacks and uninstall; remove unused revisions manually when no pods or ReplicaSets need them. If envoyProxy.serviceMonitor.enabled is true with configOverride, either provide a metrics listener on envoyProxy.metrics.port (default 9902) and set envoyProxy.metrics.enabled=true, or set envoyProxy.service.exposeAdminPort=true to scrape the admin port. |
 | envoyProxy.enabled | bool | `true` | Specifies whether to enable the Envoy proxy deployment. Rendered only when platform config has auth.enabled: true. |
 | envoyProxy.extraArgs | list | `[]` | Extra arguments to append to the envoy container command. Useful for passing server flags such as concurrency. Example: ["--concurrency", "4"] |
 | envoyProxy.extraVolumeMounts | list | `[]` | Additional volume mounts to add to the Envoy container. |
@@ -536,7 +536,7 @@ For the complete default values, see [values.yaml](values.yaml).
 | envoyProxy.image.digest | string | `""` | Optional image digest. When set, the Envoy image renders as repository@digest. |
 | envoyProxy.livenessProbe | object | [See values.yaml](values.yaml#L1979) | Liveness probe for the Envoy container (admin interface /ready). |
 | envoyProxy.metrics | object | [See values.yaml](values.yaml#L1953) | Dedicated read-only Envoy metrics listener serving only GET /stats/prometheus. |
-| envoyProxy.metrics.enabled | string | `nil` | Enable the read-only Envoy metrics listener and Service port. Null (auto) enables it whenever envoyProxy.serviceMonitor.enabled is true; set true to expose read-only metrics without creating a ServiceMonitor CRD, or false to disable. |
+| envoyProxy.metrics.enabled | string | `nil` | Enable the read-only Envoy metrics listener and Service port. Null (auto) enables it whenever envoyProxy.serviceMonitor.enabled is true for the stock bootstrap; set true to expose read-only metrics without a ServiceMonitor CRD (or when your custom configOverride provides a listener on envoyProxy.metrics.port), or false to disable. |
 | envoyProxy.metrics.port | int | `9902` | Port for the dedicated read-only Envoy metrics listener. |
 | envoyProxy.nodeSelector | object | `{}` | Node selector configuration for the Envoy pods. |
 | envoyProxy.podAnnotations | object | `{}` | Annotations to add to the Envoy service pod. |

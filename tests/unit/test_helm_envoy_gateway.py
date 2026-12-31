@@ -287,3 +287,63 @@ def test_envoy_metrics_validation_rejects_misconfiguration(bad_args: list[str], 
     )
     assert result.returncode != 0
     assert expected_error in result.stderr
+
+
+def test_envoy_servicemonitor_with_config_override_handles_admin_and_custom_metrics_ports() -> None:
+    override_args = ["-f", str(HELM_DIR / "ci/22-envoy-config-override.yaml")]
+
+    # With configOverride + exposeAdminPort=true, ServiceMonitor keeps scraping the admin port
+    # and does not expose an unused metrics port on the Service or Deployment.
+    admin_objects = _render_chart(
+        *override_args,
+        "--set",
+        "envoyProxy.serviceMonitor.enabled=true",
+        "--set",
+        "envoyProxy.service.exposeAdminPort=true",
+    )
+    admin_sm = next(obj for obj in admin_objects if obj["kind"] == "ServiceMonitor")
+    assert admin_sm["spec"]["endpoints"] == [
+        {"port": "admin", "path": "/stats/prometheus", "interval": "30s", "scheme": "http"}
+    ]
+    admin_svc = next(
+        obj for obj in admin_objects if obj["kind"] == "Service" and obj["metadata"]["name"].endswith("-envoy")
+    )
+    assert {port["name"] for port in admin_svc["spec"]["ports"]} == {"proxy", "admin"}
+
+    # With configOverride + explicit envoyProxy.metrics.enabled=true, ServiceMonitor targets the metrics port.
+    metrics_objects = _render_chart(
+        *override_args,
+        "--set",
+        "envoyProxy.serviceMonitor.enabled=true",
+        "--set",
+        "envoyProxy.metrics.enabled=true",
+    )
+    metrics_sm = next(obj for obj in metrics_objects if obj["kind"] == "ServiceMonitor")
+    assert metrics_sm["spec"]["endpoints"] == [
+        {"port": "metrics", "path": "/stats/prometheus", "interval": "30s", "scheme": "http"}
+    ]
+    metrics_svc = next(
+        obj for obj in metrics_objects if obj["kind"] == "Service" and obj["metadata"]["name"].endswith("-envoy")
+    )
+    assert {port["name"]: port["port"] for port in metrics_svc["spec"]["ports"]} == {"proxy": 8080, "metrics": 9902}
+
+    # With configOverride + serviceMonitor=true and neither metrics.enabled=true nor exposeAdminPort=true, fail fast.
+    if shutil.which("helm") is None:
+        pytest.skip("helm is required to render the chart")
+    result = subprocess.run(
+        [
+            "helm",
+            "template",
+            "nemo-helix",
+            str(HELM_DIR),
+            *override_args,
+            "--set",
+            "envoyProxy.serviceMonitor.enabled=true",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert result.returncode != 0
+    assert "envoyProxy.serviceMonitor.enabled with envoyProxy.configOverride requires" in result.stderr
