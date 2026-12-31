@@ -9,14 +9,17 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import nemo_deployments_plugin.entities as ent
 import pytest
-from backends.runai.runai_helpers import EXECUTOR, NS, compile_dict, make_config
+from backends.runai.runai_helpers import EXECUTOR, NS, make_config
+from kubernetes.client import V1Container, V1ObjectMeta, V1Pod, V1PodSpec
+from nemo_deployments_plugin import deployment_auth
 from nemo_deployments_plugin.backends import labels as lb
 from nemo_deployments_plugin.backends.base import BackendStatusUpdate
+from nemo_deployments_plugin.backends.k8s import backend as k8s_backend
 from nemo_deployments_plugin.backends.k8s.backend import K8sDeploymentBackend
 from nemo_deployments_plugin.backends.runai import backend as be
 from nemo_deployments_plugin.backends.runai import models as m
 from nemo_deployments_plugin.backends.runai.client import RunaiApiError
-from nemo_deployments_plugin.backends.runai.compiler import RunaiConfigError
+from nemo_helix_plugin.client.constants import WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR
 
 WORKLOAD = be.runai_workload_name("default", "dep1")
 LOCAL = f"http://{WORKLOAD}.{NS}.svc.cluster.local"
@@ -49,11 +52,30 @@ def secrets() -> Secrets:
 
 
 @pytest.fixture
-def backend(runai: AsyncMock, caller: AsyncMock, secrets: Secrets) -> Iterator[be.RunaiDeploymentBackend]:
+def stored_config() -> ent.DeploymentConfig:
+    return make_config()
+
+
+@pytest.fixture
+def backend(
+    runai: AsyncMock, caller: AsyncMock, secrets: Secrets, stored_config: ent.DeploymentConfig
+) -> Iterator[be.RunaiDeploymentBackend]:
+    deployment = ent.Deployment(name="dep1", workspace="default", deployment_config="cfg")
+
+    def get_entity(
+        entity_type: type[ent.Deployment] | type[ent.DeploymentConfig], name: str, *, workspace: str
+    ) -> ent.Deployment | ent.DeploymentConfig:
+        entity = deployment if entity_type is ent.Deployment else stored_config
+        assert (entity.name, entity.workspace) == (name, workspace)
+        return entity
+
     with (
         patch("nemo_deployments_plugin.backends.k8s.backend.KubernetesClients", return_value=MagicMock()),
         patch("nemo_deployments_plugin.backends.k8s.backend.AsyncEntitiesClient"),
-        patch("nemo_deployments_plugin.backends.k8s.backend.NemoEntitiesClient"),
+        patch(
+            "nemo_deployments_plugin.backends.k8s.backend.NemoEntitiesClient",
+            return_value=MagicMock(get=AsyncMock(side_effect=get_entity)),
+        ),
         patch.object(be, "resolve_deployment_secret_env", AsyncMock(return_value={})),
         patch.object(be, "write_secret", secrets.write),
         patch.object(be, "delete_secret", secrets.delete),
@@ -64,9 +86,6 @@ def backend(runai: AsyncMock, caller: AsyncMock, secrets: Secrets) -> Iterator[b
         backend._project = m.Project.model_validate(
             {"id": 4500001, "name": "helix", "clusterId": "c1", "status": {"namespace": NS}}
         )
-        backend._load_deployment_config = AsyncMock(return_value=make_config())  # type: ignore[method-assign]
-        deployment = ent.Deployment(name="dep1", workspace="default", deployment_config="cfg")
-        backend._load_deployment_context = AsyncMock(return_value=(deployment, make_config(), {}))  # type: ignore[method-assign]
         backend._knative = AsyncMock(return_value={"status": {"address": {"url": LOCAL}}})  # type: ignore[method-assign]
         yield backend
 
@@ -116,19 +135,77 @@ async def test_namespace_override_is_rejected(backend: be.RunaiDeploymentBackend
 
 
 @pytest.mark.asyncio
-async def test_platform_auth_overlay_does_not_block_runai(backend: be.RunaiDeploymentBackend, runai: AsyncMock) -> None:
-    backend._entities = MagicMock(get=AsyncMock(return_value=make_config()))
+@pytest.mark.parametrize("stored_auth", [False, True])
+async def test_runai_inference_creates_without_resolving_kubernetes_auth(
+    backend: be.RunaiDeploymentBackend, runai: AsyncMock, stored_auth: bool
+) -> None:
+    backend._runai_config = backend._runai_config.model_copy(update={"authorization_type": "authenticatedUsers"})
     with (
-        patch("nemo_deployments_plugin.deployment_auth.platform_auth_enabled", return_value=True),
-        patch("nemo_deployments_plugin.deployment_auth.is_workload_identity_token_exchange_enabled", return_value=True),
+        patch.object(deployment_auth, "platform_auth_enabled", return_value=True),
+        patch.object(deployment_auth, "is_workload_identity_token_exchange_enabled", return_value=True),
     ):
-        stamped = await K8sDeploymentBackend._load_deployment_config(backend, "default", "cfg")
-        assert stamped.auth_proxy_sidecar and stamped.workload_identity
-        with pytest.raises(RunaiConfigError, match="auth proxy sidecar"):
-            compile_dict(stamped)
-        backend._load_deployment_config = AsyncMock(return_value=stamped)  # type: ignore[method-assign]
-        assert (await _create(backend)).status == "STARTING"  # the stamped sidecar is not reported as unsupported
+        config = make_config()
+        if stored_auth:
+            config = deployment_auth.resolve_deployment_auth_config(config)
+            assert config.auth_proxy_sidecar and config.workload_identity
+        with (
+            patch.object(backend._entities, "get", return_value=config),
+            patch.object(
+                k8s_backend, "resolve_deployment_auth_config", wraps=deployment_auth.resolve_deployment_auth_config
+            ) as resolve_auth,
+        ):
+            assert (await _create(backend)).status == "STARTING"
+        resolve_auth.assert_not_called()
+
     runai.create_inference.assert_awaited_once()
+    (request,) = runai.create_inference.call_args.args
+    assert request.spec.serving_port.authorization_type == "authenticatedUsers"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("auth_enabled", [False, True])
+async def test_runai_inference_lifecycle_uses_the_same_config_with_platform_auth_on_or_off(
+    backend: be.RunaiDeploymentBackend,
+    runai: AsyncMock,
+    stored_config: ent.DeploymentConfig,
+    auth_enabled: bool,
+) -> None:
+    stored_config.containers[0].env.append(ent.EnvVar(name=WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR, value="/app/token"))
+    pod = V1Pod(metadata=V1ObjectMeta(name="runai-pod"), spec=V1PodSpec(containers=[V1Container(name=WORKLOAD)]))
+    core_v1 = MagicMock(
+        list_namespaced_pod=MagicMock(return_value=MagicMock(items=[pod])),
+        read_namespaced_pod_log=MagicMock(return_value=MagicMock(data=b"inference started\n")),
+    )
+    backend._clients = MagicMock(core_v1=core_v1)
+    cleanup_result = BackendStatusUpdate(status="SUCCEEDED", status_message="Kubernetes resources removed")
+
+    with (
+        patch.object(deployment_auth, "platform_auth_enabled", return_value=auth_enabled),
+        patch.object(deployment_auth, "is_workload_identity_token_exchange_enabled", return_value=True),
+        patch.object(backend._deployment_ops, "delete_deployment", return_value=cleanup_result) as k8s_delete,
+    ):
+        created = await _create(backend)
+        assert created.status == "STARTING"
+        runai.create_inference.assert_awaited_once()
+
+        runai.find_inference.return_value = _workload()
+        status = await backend.read_status(workspace="default", name="dep1")
+        logs = await backend.get_logs(workspace="default", name="dep1")
+        deleted = await backend.delete_deployment("default", "dep1")
+
+    assert status.status == "READY", status.status_message
+    assert logs.lines == ["inference started"]
+    assert deleted.status == "SUCCEEDED", deleted.status_message
+    runai.delete_inference.assert_awaited_once_with("wl")
+    k8s_delete.assert_awaited_once()
+    assert k8s_delete.call_args.kwargs["config"] is stored_config
+    assert k8s_delete.call_args.kwargs["expected_labels"] == lb.deployment_identity_labels(
+        "default",
+        "dep1",
+        stored_config.restart_policy,
+        config_name=stored_config.name,
+        backoff_limit=stored_config.backoff_limit,
+    )
 
 
 @pytest.mark.asyncio
@@ -139,8 +216,7 @@ async def test_an_explicit_workload_identity_is_rejected_not_dropped(
     config = make_config().model_copy(
         update={"workload_identity": ent.WorkloadIdentitySpec(enabled=True), "explicit_workload_identity": True}
     )
-    backend._load_deployment_config = AsyncMock(return_value=config)  # type: ignore[method-assign]
-    with patch("nemo_deployments_plugin.deployment_auth.platform_auth_enabled", return_value=True):
+    with patch.object(backend._entities, "get", return_value=config):
         update = await _create(backend)
     assert (update.status, "workload identity" in update.status_message) == ("FAILED", True)
     runai.create_inference.assert_not_awaited()
@@ -149,16 +225,23 @@ async def test_an_explicit_workload_identity_is_rejected_not_dropped(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("restart_policy", ["Never", "OnFailure"])
 async def test_jobs_keep_the_kubernetes_backend_and_its_platform_auth(
-    backend: be.RunaiDeploymentBackend, runai: AsyncMock, restart_policy: str
+    backend: be.RunaiDeploymentBackend, runai: AsyncMock, restart_policy: ent.RestartPolicy
 ) -> None:
-    backend._load_deployment_config = AsyncMock(return_value=make_config(restart_policy))  # type: ignore[method-assign]
+    result = BackendStatusUpdate(status="STARTING", status_message="job")
     with (
-        patch.object(K8sDeploymentBackend, "create_deployment", AsyncMock(return_value="k8s")) as k8s_create,
-        patch.object(be, "without_platform_auth") as strip,
+        patch.object(backend._entities, "get", return_value=make_config(restart_policy)),
+        patch.object(deployment_auth, "platform_auth_enabled", return_value=True),
+        patch.object(deployment_auth, "is_workload_identity_token_exchange_enabled", return_value=True),
+        patch.object(k8s_backend, "resolve_deployment_secret_env", return_value={}),
+        patch.object(backend._job_ops, "create_job", return_value=result) as create_job,
     ):
-        assert await _create(backend) == "k8s"
-    k8s_create.assert_awaited_once()
-    strip.assert_not_called()  # whatever the Kubernetes backend loads keeps its auth proxy and workload identity
+        assert await _create(backend) is result
+
+    create_job.assert_awaited_once()
+    config = create_job.call_args.kwargs["config"]
+    assert config.restart_policy == restart_policy
+    assert config.auth_proxy_sidecar
+    assert config.workload_identity.enabled
     runai.create_inference.assert_not_awaited()
 
 
@@ -178,16 +261,15 @@ async def test_logs_are_only_read_for_owned_workloads(
 
 @pytest.mark.asyncio
 async def test_unreadable_or_job_configs_never_reach_runai(
-    backend: be.RunaiDeploymentBackend, runai: AsyncMock
+    backend: be.RunaiDeploymentBackend, runai: AsyncMock, stored_config: ent.DeploymentConfig
 ) -> None:
-    deployment = ent.Deployment(name="dep1", workspace="default", deployment_config="cfg")
+    stored_config.restart_policy = "Never"
     result = BackendStatusUpdate(status="STARTING", status_message="job")
     k8s = {name: AsyncMock(return_value=result) for name in ("create_deployment", "read_status", "delete_deployment")}
     with patch.multiple(K8sDeploymentBackend, **k8s):
-        backend._load_deployment_config = AsyncMock(side_effect=RuntimeError("store down"))  # type: ignore[method-assign]
-        assert (await _create(backend)).status == "FAILED"  # no silent fallback to the Kubernetes backend
-        backend._load_deployment_config = AsyncMock(return_value=make_config("Never"))  # type: ignore[method-assign]
-        backend._load_deployment_context = AsyncMock(return_value=(deployment, make_config("Never"), {}))  # type: ignore[method-assign]
+        with patch.object(backend._entities, "get", side_effect=RuntimeError("store down")):
+            assert (await _create(backend)).status == "FAILED"
+        k8s["create_deployment"].assert_not_awaited()
         assert await _create(backend) is result
         assert await backend.read_status(workspace="default", name="dep1") is result
         assert await backend.delete_deployment("default", "dep1") is result

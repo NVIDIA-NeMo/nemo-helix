@@ -75,6 +75,9 @@ _IDLE_ENTRYPOINT = ["tail", "-f", "/dev/null"]
 _DEAD_STATES = frozenset({"Failed", "Terminated", "Stopping"})
 _STARTING_STATES = frozenset({"Pending", "Allocated", "Resuming"})
 _LOG_TAIL_CHARS = 2000
+_PLATFORM_AUTH_UNSUPPORTED = (
+    "Platform auth is enabled, and the opensandbox backend has no platform identity for deployments yet"
+)
 # Ingress gateway replies meaning the request never reached execd.
 _EXECD_UNREACHABLE_STATUSES = frozenset({502, 503})
 
@@ -194,6 +197,13 @@ class OpenSandboxDeploymentBackend(DeploymentBackend):
             return BackendStatusUpdate(status="UNKNOWN", status_message=f"Sandbox is {state}")
 
         metadata = sandbox.metadata or {}
+        command_id = metadata.get(SERVE_COMMAND_KEY)
+        if command_id is None and platform_auth_enabled():
+            try:
+                await client.delete_sandbox(sandbox.id)
+            except SandboxException:
+                logger.warning("Failed to delete sandbox %s blocked by platform auth", sandbox.id, exc_info=True)
+            return _failed(_PLATFORM_AUTH_UNSUPPORTED)
         config_name = metadata.get(CONFIG_NAME_LABEL)
         if not config_name:
             return _failed("Sandbox is missing its deployment-config label")
@@ -204,7 +214,6 @@ class OpenSandboxDeploymentBackend(DeploymentBackend):
         container = config.containers[0]
         execd = await client.execd(sandbox.id, self._execd_token(workspace, name))
 
-        command_id = metadata.get(SERVE_COMMAND_KEY)
         if command_id is None:
             return await self._launch(client, execd, sandbox.id, config)
 
@@ -424,13 +433,13 @@ def _volumes_unsupported() -> VolumeStatusUpdate:
 
 def _unsupported(config: DeploymentConfig, auth_context: AuthContext | None) -> str | None:
     """Why the opensandbox backend can't run ``config``, or None when it can."""
+    if platform_auth_enabled():
+        return _PLATFORM_AUTH_UNSUPPORTED
     if workload_identity_requested(config):
         return (
             workload_identity_activation_error(config=config, auth_context=auth_context)
             or "workload_identity is not supported by the opensandbox backend"
         )
-    if config.auth_proxy_sidecar and platform_auth_enabled():
-        return "Platform auth is enabled, and the opensandbox backend has no platform identity for deployments yet"
     if config.gateway_providers:
         return "Gateway providers require an OpenShell executor"
     if len(config.containers) != 1:
