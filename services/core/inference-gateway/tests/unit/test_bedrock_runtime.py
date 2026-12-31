@@ -538,19 +538,27 @@ def test_proxy_error_diagnostics_never_echo_aws_credentials(
         }
     )
 
+    if status == 302:
+        mock_proxy_response.headers["Location"] = "https://other.invalid/collect"
+
     async def echo_credentials(*args, **kwargs):
         mock_proxy_response._body = [json.dumps(dict(kwargs["headers"])).encode()]
         return mock_proxy_response
 
     mock_proxy_client.request.side_effect = echo_credentials
     result = client.post(url, json={"model": "anything"}, follow_redirects=False)
+    visible = result.text + str(result.headers) + str(logger.mock_calls)
+    assert "SYNTHETICKEY" not in visible and "synthetic-token" not in visible
+    assert "Signature=" not in visible and "x-credential-echo" not in visible
+    if status == 302:
+        assert result.status_code == 502
+        assert "location" not in result.headers
+        assert result.json()["detail"] == "Upstream provider returned a redirect."
+        return
     assert result.status_code == (424 if status in (401, 403) else status)
     assert f"HTTP {status}" in result.text
     assert "InvalidSignatureException" in result.text and request_id in result.text
     assert result.headers["retry-after"] == "30"
-    visible = result.text + str(result.headers) + str(logger.mock_calls)
-    assert "SYNTHETICKEY" not in visible and "synthetic-token" not in visible
-    assert "Signature=" not in visible and "x-credential-echo" not in visible
 
 
 @pytest.mark.parametrize("route", ["provider", "model"])

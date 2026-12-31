@@ -92,10 +92,12 @@ def test_provider_proxy_with_auth(client: TestClient, mock_proxy_client, model_c
     """Test that the cached raw secret is sent as a Bearer token by default."""
     model_info = model_cache.get_from_provider("default", "tot")
     assert model_info
-    model_info.secret_value = "my-secret-token-123"
+    model_info.model_provider.api_key_secret_name = "registered-key"
+    model_info.secret_value = "synthetic-provider-key"
 
     headers = {
-        "Authorization": "Bearer test-token",  # should be filtered out
+        "Authorization": "Bearer synthetic-inference-caller",
+        "X-Api-Key": "synthetic-other-key",
         "Content-Type": "application/json",
     }
 
@@ -104,7 +106,31 @@ def test_provider_proxy_with_auth(client: TestClient, mock_proxy_client, model_c
 
     call_args = mock_proxy_client.request.call_args
     headers = CIMultiDict(call_args.kwargs["headers"])
-    assert headers["authorization"] == "Bearer my-secret-token-123"
+    assert headers["authorization"] == "Bearer synthetic-provider-key"
+    assert "x-api-key" not in headers
+    assert call_args.kwargs["allow_redirects"] is False
+
+
+@pytest.mark.parametrize("provider", ["tot", "ollama"])
+@pytest.mark.parametrize("status_code", [307, 308])
+def test_provider_redirect_cannot_resend_the_callers_key_or_body(
+    client: TestClient, mock_proxy_client, mock_proxy_response, provider: str, status_code: int
+):
+    mock_proxy_response.status = status_code
+    mock_proxy_response.headers = CIMultiDict({"Location": "https://other.invalid/collect"})
+    response = client.post(
+        f"/v2/workspaces/default/provider/{provider}/-/v1/chat/completions",
+        headers={"x-api-key": "synthetic-caller-key"},
+        json={"messages": [{"role": "user", "content": "private prompt"}]},
+        follow_redirects=True,
+    )
+
+    assert response.history == []
+    assert response.status_code == 502
+    assert "location" not in response.headers
+    assert "other.invalid" not in response.text
+    mock_proxy_client.request.assert_awaited_once()
+    assert mock_proxy_client.request.await_args.kwargs["allow_redirects"] is False
 
 
 def test_provider_proxy_with_unresolved_provider_secret(client: TestClient, model_cache: ModelCache):

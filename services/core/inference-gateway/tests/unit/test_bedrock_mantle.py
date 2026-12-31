@@ -315,6 +315,9 @@ def test_safe_errors_preserve_authoritative_http_status(
         {"x-amzn-errortype": "ThrottlingException", "x-amzn-requestid": request_id, "retry-after": "30"}
     )
 
+    if status == 302:
+        mock_proxy_response.headers["Location"] = "https://other.invalid/collect"
+
     async def echo(*args, **kwargs):
         mock_proxy_response._body = [json.dumps(dict(kwargs["headers"])).encode()]
         return mock_proxy_response
@@ -325,6 +328,15 @@ def test_safe_errors_preserve_authoritative_http_status(
         if route == "discovery"
         else client.post(url, json={}, follow_redirects=False)
     )
+    visible = result.text + str(result.headers) + caplog.text
+    assert "SYNTHETICKEY" not in visible and "synthetic-token" not in visible and "Signature=" not in visible
+    if status == 302:
+        assert result.status_code == 502
+        assert "location" not in result.headers
+        assert result.json()["detail"] == "Upstream provider returned a redirect."
+        if route == "discovery":
+            assert_discovery_metric(upstream_counter, status, 502)
+        return
     assert result.status_code == (424 if status in (401, 403, 404) else status)
     if route == "discovery":
         assert_discovery_metric(upstream_counter, status, result.status_code)
@@ -332,8 +344,6 @@ def test_safe_errors_preserve_authoritative_http_status(
     if status in (401, 403, 404):
         assert f"[nemo_upstream_status={status}]" in result.text
     assert result.headers["retry-after"] == "30"
-    visible = result.text + str(result.headers) + caplog.text
-    assert "SYNTHETICKEY" not in visible and "synthetic-token" not in visible and "Signature=" not in visible
 
 
 @pytest.mark.parametrize("route", ["provider", "model", "discovery"])
