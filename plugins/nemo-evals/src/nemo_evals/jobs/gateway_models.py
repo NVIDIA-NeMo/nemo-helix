@@ -665,6 +665,7 @@ class TrialRoute(NamedTuple):
     closed_book: bool
     records_calls: bool
     routes_to: tuple[str, ...] = ()
+    readable: bool = True
 
 
 def check_trial_route(client: NemoClient | AsyncNemoClient, gateway_model: ModelRef) -> TrialRoute:
@@ -693,7 +694,7 @@ def check_trial_route(client: NemoClient | AsyncNemoClient, gateway_model: Model
             gateway_model.root,
             e,
         )
-        return TrialRoute(closed_book=False, records_calls=False)
+        return TrialRoute(closed_book=False, records_calls=False, readable=False)
     if (gap := trial_recording_gap(virtual_model)) is not None:
         logger.warning("Virtual model %s: %s", gateway_model.root, gap)
     return TrialRoute(
@@ -717,6 +718,7 @@ def gateway_model_policy(
     *,
     closed: bool,
     calls_only_gateway: bool = True,
+    require_readable: bool = False,
 ) -> GatewayModelPolicy:
     """The policy of a credential whose caller calls ``models`` through the gateway, ``primary`` among them.
 
@@ -726,12 +728,18 @@ def gateway_model_policy(
 
     Raises:
         ValueError: ``closed`` and the reachable models can't all be named or held closed-book.
+        RuntimeError: ``require_readable`` is set and a VirtualModel could not be read to discover its callbacks.
     """
     routes = {primary.root: check_trial_route(client, primary)}
+    if require_readable and not routes[primary.root].readable:
+        raise RuntimeError(f"Couldn't read virtual model {primary.root} to build the gateway key allow-list")
 
     def route_of(model: ModelRef) -> TrialRoute:
         if model.root not in routes:
-            routes[model.root] = check_trial_route(client, model)
+            route = check_trial_route(client, model)
+            if require_readable and not route.readable:
+                raise RuntimeError(f"Couldn't read virtual model {model.root} to build the gateway key allow-list")
+            routes[model.root] = route
         return routes[model.root]
 
     reachable = _with_routed_models(models, route_of) if models is not None else None

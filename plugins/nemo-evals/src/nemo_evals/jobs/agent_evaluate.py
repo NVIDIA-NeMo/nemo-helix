@@ -1076,7 +1076,9 @@ def _gym_gateway(
         return
     if async_client is None:
         raise ValueError("issuing a Gym job its gateway key requires a platform client")
-    access = gateway_model_policy(platform_client, target.gateway_model, [target.gateway_model], closed=False)
+    access = gateway_model_policy(
+        platform_client, target.gateway_model, [target.gateway_model], closed=False, require_readable=True
+    )
     publication = spec.publication.intake if spec.publication is not None else None
     claims = gym_job_claims(
         run_id=run_id,

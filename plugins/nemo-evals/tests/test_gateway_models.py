@@ -1199,7 +1199,7 @@ _CLOSED_BOOK_CALL = {"name": "nemo-evals-closed-book", "config_type": "closed_bo
         pytest.param(
             None,
             "Couldn't read virtual model models/agent-model",
-            TrialRoute(closed_book=False, records_calls=False),
+            TrialRoute(closed_book=False, records_calls=False, readable=False),
             id="unreadable",
         ),
     ],
