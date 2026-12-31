@@ -148,9 +148,7 @@ async def test_patch_auth_header_format_restarts_discovery(client, provider):
 
 
 @pytest.mark.parametrize("legacy", [False, True])
-async def test_patch_retained_secret_denied_before_mutation_and_auth_context_refresh(
-    clients, client, monkeypatch, legacy
-):
+async def test_patch_retained_secret_checks_access_and_preserves_creator(clients, client, monkeypatch, legacy):
     # Seed credentials without a route access check; the PATCH must perform that check itself.
     service = ModelProviderService(clients.entity_client)
     created = await service.create_model_provider(
@@ -195,7 +193,7 @@ async def test_patch_retained_secret_denied_before_mutation_and_auth_context_ref
     stored = await clients.entity_client.get(ModelProviderEntity, workspace="default", name=created.name)
     assert stored.http_config.api_key_secret_name == "retained-key"
     assert stored.http_config.auth_header_format == "X-Key: <auth_secret>"
-    assert stored.auth_context is not None and stored.auth_context.principal_id != "previous-owner"
+    assert stored.auth_context is not None and stored.auth_context.principal_id == "previous-owner"
     assert stored.host_url is None  # Legacy storage migrates only on the authorized write.
 
 

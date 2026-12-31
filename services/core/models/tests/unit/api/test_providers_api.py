@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 import pytest
 from fastapi import FastAPI, Request, Response
 from fastapi.testclient import TestClient
+from nemo_helix_plugin.secrets.types import HelixSecretResponse
 from nhx.common.api.common import Page, PaginationData
 from nhx.common.auth import AuthClient, Principal, get_auth_client
 from nhx.common.auth.dependencies import auth_client_context
@@ -635,3 +636,95 @@ def test_aws_provider_write_does_not_read_http_secrets(
     assert response.status_code in (200, 201), response.text
     assert response.json()["host_url"] is None
     mock_secrets_client.access_secret.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "method,path",
+    [
+        ("POST", "/apis/models/v2/workspaces/default/providers"),
+        ("PUT", "/apis/models/v2/workspaces/default/providers/provider"),
+    ],
+)
+def test_provider_write_rejects_caller_supplied_auth_context(client, mock_model_provider_service, method, path):
+    response = client.request(
+        method,
+        path,
+        json={
+            "name": "provider",
+            "host_url": "https://upstream.example.test",
+            "auth_context": {"principal_id": "impostor@example.test"},
+        },
+    )
+
+    assert response.status_code == 422
+    mock_model_provider_service.create_model_provider.assert_not_awaited()
+    mock_model_provider_service.upsert_model_provider.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "actor,verified_workload",
+    [("service:registration", False), ("job-step", True)],
+)
+def test_create_provider_authorizes_the_authenticated_subject(
+    actor,
+    verified_workload,
+    client,
+    mock_auth_client,
+    mock_secrets_client,
+    mock_model_provider_service,
+    sample_model_provider,
+):
+    mock_auth_client.auth_enabled = True
+    mock_auth_client.principal = Principal(
+        id=actor,
+        verified_workload_delegation=verified_workload,
+        on_behalf_of="alice@example.test",
+        on_behalf_of_account_id="alice-account",
+    )
+    mock_secrets_client.get_secret.return_value = MagicMock(
+        data=Mock(return_value=HelixSecretResponse(id="secret-id-a", name="key-a", workspace="default"))
+    )
+    mock_model_provider_service.create_model_provider.return_value = sample_model_provider
+    response = client.post(
+        "/apis/models/v2/workspaces/default/providers",
+        json={"name": "provider", "host_url": "https://upstream.example.test", "api_key_secret_name": "key-a"},
+    )
+
+    assert response.status_code == 201
+    mock_secrets_client.get_secret.assert_awaited_once_with(workspace="default", name="key-a")
+    mock_secrets_client.access_secret.assert_not_awaited()
+    authorization = mock_model_provider_service.create_model_provider.await_args.kwargs["authorization"]
+    assert authorization.secret_id == "secret-id-a"
+    assert authorization.host_url == "https://upstream.example.test"
+    assert authorization.authorizer.principal_id == "alice@example.test"
+    assert authorization.authorizer.principal_account_id == "alice-account"
+    assert authorization.authorizer.principal_on_behalf_of is None
+
+
+@pytest.mark.parametrize(
+    "principal",
+    [
+        Principal(id="job-step", on_behalf_of="alice@example.test"),
+        Principal(id="job-step", verified_workload_delegation=True),
+        Principal(id="job-step", verified_workload_delegation=True, on_behalf_of="service:models"),
+        Principal(id="service:registration", on_behalf_of="service:models"),
+    ],
+    ids=["unverified-delegation", "missing-subject", "workload-for-service", "service-for-service"],
+)
+def test_create_provider_rejects_invalid_delegation(
+    principal,
+    client,
+    mock_auth_client,
+    mock_secrets_client,
+    mock_model_provider_service,
+):
+    mock_auth_client.auth_enabled = True
+    mock_auth_client.principal = principal
+    response = client.post(
+        "/apis/models/v2/workspaces/default/providers",
+        json={"name": "provider", "host_url": "https://upstream.example.test", "api_key_secret_name": "key-a"},
+    )
+
+    assert response.status_code == 403
+    mock_secrets_client.get_secret.assert_not_awaited()
+    mock_model_provider_service.create_model_provider.assert_not_awaited()

@@ -44,11 +44,16 @@ def get_adapter_entity_service(
     return AdapterEntityService(entity_client, files=files_client)
 
 
+async def get_provider_auth_context_client() -> EntityClient:
+    raise HTTPException(status_code=503, detail="Model provider store is unavailable")
+
+
 def get_model_provider_service(
     entity_client: EntityClient = Depends(get_entity_client),
+    auth_context_client: EntityClient = Depends(get_provider_auth_context_client),
 ) -> ModelProviderService:
     """Dependency to get ModelProviderService instance."""
-    return ModelProviderService(entity_client)
+    return ModelProviderService(entity_client, auth_context_client=auth_context_client)
 
 
 def get_prompt_service(

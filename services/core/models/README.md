@@ -8,3 +8,9 @@ The Models service is the source of truth for model-related platform resources. 
 The service also owns model-controller configuration for deployment reconciliation. Controller backends are selected from platform runtime configuration, with Docker, Kubernetes NIM Operator, or no-op backends available depending on the environment.
 
 Keep endpoint details in the router modules and generated OpenAPI output, not duplicated here.
+
+## Provider Secret access
+
+Only the Models service can create, update or delete model provider records through the Entities API. Use the Models API to manage providers.
+
+When an account saves a keyed provider, Models binds its authorization to the Secret ID, endpoint and authentication header format.

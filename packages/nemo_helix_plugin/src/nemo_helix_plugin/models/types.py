@@ -33,6 +33,7 @@ from datetime import datetime
 from enum import Enum, StrEnum
 from typing import Any, Literal, NotRequired, Self, TypedDict
 
+from nemo_helix_plugin.auth import ServiceAttributes
 from nemo_helix_plugin.inference_middleware import BackendFormat
 from nemo_helix_plugin.models.backends import (
     BedrockMantleBackendConfig,
@@ -118,6 +119,7 @@ class AuthContext(BaseModel):
     fields, and the server response models re-type this field to that class.
     """
 
+    service_attributes: ServiceAttributes = Field(default_factory=dict)
     principal_id: str = Field(..., description="The principal's unique identifier")
     principal_account_id: str | None = Field(
         default=None, description="Stable NeMo account identifier for the principal"
