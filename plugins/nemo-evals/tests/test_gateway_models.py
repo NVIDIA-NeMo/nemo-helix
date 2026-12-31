@@ -829,6 +829,94 @@ async def test_a_registered_agent_whose_models_cannot_be_named_gets_no_pin_check
     get.assert_not_awaited()
 
 
+async def test_an_open_book_harbor_run_with_no_trial_gateway_skips_the_pin_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When the default model is external, Harbor issues no trial key, so harness gateway models aren't pin-checked."""
+    get = _by_name(monkeypatch, {"open": VirtualModel(name="open", workspace="ws")})
+    target = _registered(
+        {
+            "models": {"default": {"base_url": "https://api.openai.com/v1", "model": "gpt-5"}},
+            "harnesses": {"codex": {"model": {"base_url": f"{_IGW}/openai/-/v1", "model": "open"}}},
+        }
+    )
+
+    await require_reachable_models_callable(target, async_sdk=AsyncMock(), authorize=None)
+
+    get.assert_not_awaited()
+
+
+async def test_a_platform_managed_passthrough_accepts_model_read_access_without_virtual_model_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A caller who can read only the model entity may use its platform-managed passthrough, not a custom VirtualModel."""
+    from fastapi import HTTPException
+
+    async def model_only_authorize(_method: str, path: str) -> None:
+        if "/virtual-models/" in path:
+            raise HTTPException(status_code=403, detail=f"denied {path}")
+
+    _by_name(
+        monkeypatch,
+        {
+            "passthrough": VirtualModel(
+                name="passthrough", workspace="ws", default_model_entity="ws/passthrough", autoprovisioned=True
+            ),
+            "custom": VirtualModel(name="custom", workspace="ws", default_model_entity="ws/custom"),
+        },
+    )
+
+    passthrough_target = _registered(
+        {"models": {"default": {"base_url": f"{_IGW}/openai/-/v1", "model": "passthrough"}}}
+    )
+    await require_reachable_models_callable(passthrough_target, async_sdk=AsyncMock(), authorize=model_only_authorize)
+
+    custom_target = _registered({"models": {"default": {"base_url": f"{_IGW}/openai/-/v1", "model": "custom"}}})
+    with pytest.raises(HTTPException) as exc_info:
+        await require_reachable_models_callable(custom_target, async_sdk=AsyncMock(), authorize=model_only_authorize)
+    assert exc_info.value.status_code == 403
+
+
+async def test_a_missing_routes_to_callback_is_refused_at_submit_naming_callback_and_router(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A missing callback is refused at submit rather than passing and failing later if selected."""
+    import httpx
+    from nemo_helix_plugin.client.errors import NotFoundError
+
+    virtual_models = {"gpt": _routing("gpt", "ws/missing")}
+
+    async def get_vm(name: str, **_: object) -> SimpleNamespace:
+        if name not in virtual_models:
+            raise NotFoundError(httpx.Response(404))
+        return SimpleNamespace(data=lambda: virtual_models[name])
+
+    monkeypatch.setattr(gateway_models, "client_from_platform", lambda *_: SimpleNamespace(get_virtual_model=get_vm))
+    target = _registered({"models": {"default": {"base_url": f"{_IGW}/openai/-/v1", "model": "gpt"}}})
+
+    with pytest.raises(ValueError, match=r"VirtualModel ws/missing, reached through ws/gpt's routes_to, was not found"):
+        await require_reachable_models_callable(target, async_sdk=AsyncMock(), authorize=None)
+
+
+async def test_a_router_exceeding_scoped_access_key_model_limit_is_refused_at_submit_when_auth_is_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pinned router with 32 callbacks makes 33 models, exceeding the 32-item service_attributes list limit."""
+    callbacks = [f"ws/cb-{i}" for i in range(32)]
+    virtual_models: dict[str, VirtualModel] = {"router": _routing("router", *callbacks)}
+    for i in range(32):
+        virtual_models[f"cb-{i}"] = VirtualModel(name=f"cb-{i}", workspace="ws", default_model_entity=f"ws/cb-{i}")
+    _by_name(monkeypatch, virtual_models)
+    target = _registered({"models": {"default": {"base_url": f"{_IGW}/openai/-/v1", "model": "router"}}})
+
+    monkeypatch.setattr(gateway_models, "platform_auth_enabled", lambda: False)
+    await require_reachable_models_callable(target, async_sdk=AsyncMock(), authorize=None)
+
+    monkeypatch.setattr(gateway_models, "platform_auth_enabled", lambda: True)
+    with pytest.raises(ValueError, match=r"32"):
+        await require_reachable_models_callable(target, async_sdk=AsyncMock(), authorize=None)
+
+
 async def test_a_closed_book_registered_agent_whose_gateway_models_are_closed_book_is_accepted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

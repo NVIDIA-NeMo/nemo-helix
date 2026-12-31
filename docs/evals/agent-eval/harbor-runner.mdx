@@ -964,8 +964,10 @@ before any trial runs unless every virtual model the agent can reach, including 
 virtual model lists in `routes_to`, ends its `request_middleware` with `nemo-evals-closed-book`.
 Without the label, the same virtual models serve the run open.
 
-Whether or not the run is labelled, each trial's token limits its calls to the agent's gateway models
-and the virtual models their routers call back through `routes_to`, at any depth. Each of those must
+Whether the run is labelled or not, each trial's token limits its calls to the agent's gateway models
+and the virtual models their routers call back through `routes_to`, at any depth, except for unlabelled
+registered agents whose model URLs use templates that cannot be resolved at submit (those skip the pin
+check and receive a trial key with no model allow-list). Otherwise, each reachable virtual model must
 pin its model with `default_model_entity`. Submit refuses the run when one doesn't, and names it and
 the router that reaches it, since the gateway would refuse the trial's first call to it.
 

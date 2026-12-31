@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any, NamedTuple
 from urllib.parse import urlsplit, urlunsplit
 
+from fastapi import HTTPException, status
 from harbor.models.task.config import NetworkMode, NetworkPolicy, TaskConfig
 from harbor.models.trial.config import AgentConfig as TrialAgentConfig
 from harbor.trial.network_policy import resolve_agent_phase_policy
@@ -30,6 +31,7 @@ from nemo_evals.gateway.middleware.closed_book import ends_closed_book
 from nemo_evals.gateway.middleware.evals_access import virtual_model_refusal
 from nemo_evals.gateway.middleware.trial_recording import MIDDLEWARE_NAME, TrialRecordingConfig
 from nemo_evals.gateway.policy import ModelAccess, ModelPolicy
+from nemo_evals.gateway.tokens import TrialClaims
 from nemo_evals.jobs.agent_spec import (
     GymRunnerTarget,
     HarborRunnerTarget,
@@ -47,6 +49,7 @@ from nemo_helix_plugin.auth import (
     platform_access_keys_enabled,
     platform_auth_enabled,
 )
+from nemo_helix_plugin.auth.access_keys.types import validate_service_attributes
 from nemo_helix_plugin.client.adapter import AsyncHelixClient, client_from_platform
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
 from nemo_helix_plugin.client.errors import NemoClientError, NotFoundError
@@ -56,6 +59,7 @@ from nemo_helix_plugin.inference_middleware_models import VirtualModel
 from nemo_helix_plugin.jobs.api_factory import EnvironmentVariable
 from nemo_helix_plugin.models.client import AsyncModelsClient
 from nemo_helix_plugin.models.refs import (
+    is_passthrough_virtual_model,
     model_entity_route_openai_url,
     parse_workspace_name_ref,
     split_adapter_ref,
@@ -412,6 +416,8 @@ async def require_reachable_models_callable(
             )
     if not models:
         return
+    if not closed and isinstance(target, HarborRunnerTarget) and trial_gateway(target) is None:
+        return  # Harbor issues no trial key without a gateway default model, so there is no key policy to enforce.
     if async_sdk is None:
         if closed:
             raise ValueError("checking a closed-book model route requires a platform client")
@@ -421,10 +427,21 @@ async def require_reachable_models_callable(
         model_access=ModelAccess.CLOSED if closed else ModelAccess.OPEN,
         models=tuple(reached),
     )
+    if platform_auth_enabled():
+        validate_service_attributes(
+            TrialClaims(
+                session="submit-check",
+                intake_workspace="default",
+                model_access=policy.model_access,
+                models=policy.models,
+            ).service_attributes()
+        )
     for ref, (virtual_model, router) in reached.items():
         if virtual_model is None:
             if closed:
                 raise _not_closed_book(why, ref)
+            if router is not None:
+                raise ValueError(f"VirtualModel {ref}, reached through {router}'s routes_to, was not found")
             continue  # Not found yet: the gateway refuses it on the call, as its model already resolved.
         if closed and not ends_closed_book(virtual_model.request_middleware):
             raise _not_closed_book(why, ref)
@@ -518,15 +535,25 @@ async def _read_virtual_model(
 ) -> VirtualModel | None:
     """The VirtualModel a gateway model names, or ``None`` when it isn't found yet."""
     workspace, name = parse_workspace_name_ref(split_adapter_ref(model.root)[0], label="Gateway model")
-    await authorize_source_read(authorize, "virtual_model", workspace, name)
+    vm_denied: HTTPException | None = None
     try:
-        return (
+        await authorize_source_read(authorize, "virtual_model", workspace, name)
+    except HTTPException as exc:
+        if exc.status_code != status.HTTP_403_FORBIDDEN:
+            raise
+        await authorize_source_read(authorize, "model", workspace, name)
+        vm_denied = exc
+    try:
+        virtual_model = (
             await client_from_platform(async_sdk, AsyncVirtualModelsClient).get_virtual_model(
                 name=name, workspace=workspace
             )
         ).data()
     except NotFoundError:
         return None
+    if vm_denied is not None and not is_passthrough_virtual_model(virtual_model, workspace, name):
+        raise vm_denied
+    return virtual_model
 
 
 def gateway_model_id(model: ModelRef) -> str:
