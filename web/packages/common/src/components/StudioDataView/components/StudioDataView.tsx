@@ -7,6 +7,7 @@ import { FilterPanel } from '@nemo/common/src/components/StudioDataView/componen
 import '@nemo/common/src/components/StudioDataView/styles.css';
 import { StudioDataViewCard } from '@nemo/common/src/components/StudioDataView/components/StudioDataViewCard';
 import { StudioDataViewPagination } from '@nemo/common/src/components/StudioDataView/components/StudioDataViewPagination';
+import { StudioDataViewRoot } from '@nemo/common/src/components/StudioDataView/components/StudioDataViewRoot';
 import { StudioDataViewToolbar } from '@nemo/common/src/components/StudioDataView/components/StudioDataViewToolbar';
 import {
   type RowClickHandler,
@@ -224,7 +225,7 @@ export const StudioDataView = <DataType,>({
   }, [makeColumns, wrapColumns, maxTwoLines, isLoading, showCards]);
 
   return (
-    <DataView.Root
+    <StudioDataViewRoot
       dataMode="manual"
       state={rootState}
       data={data}
@@ -325,6 +326,6 @@ export const StudioDataView = <DataType,>({
           </FilterPanel>
         </Flex>
       </Stack>
-    </DataView.Root>
+    </StudioDataViewRoot>
   );
 };

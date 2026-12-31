@@ -10269,6 +10269,11 @@ type DataViewCommonProps<TData> = {
   loadingRows?: number;
 };
 type DataViewProps<TData> = DataViewCommonProps<TData> & WithDataViewDataMode;
+/**
+ * The root component for the DataView. All DataView components should be rendered within this
+ * component, which provides the context.
+ */
+declare function Root<TData>({ autoCellTooltips, className, children, data: _data, dataMode, makeColumns, reactTableOptions, renderCustomRowExpansion, requestStatus, state, totalCount, loadingRows, ...props }: DataViewProps<TData> & FlexProps): JSX$1.Element;
 //#endregion
 //#region src/components/DataView/internal/cells/RowExpansionCell.d.ts
 interface RowExpansionCellProps<TData> extends ButtonProps {
@@ -10313,6 +10318,11 @@ interface DataViewSearchBarProps extends Omit<Partial<DebouncedTextInputProps>, 
    */
   placeholder?: string;
 }
+/**
+ * A search bar for the data view. Should be rendered in `DataView.Toolbar`. Controls the
+ * DataView's "global filter" — i.e. cross-column search.
+ */
+declare function SearchBar(props: DataViewSearchBarProps): JSX$1.Element;
 //#endregion
 //#region ../../node_modules/.pnpm/@tanstack+virtual-core@3.13.6/node_modules/@tanstack/virtual-core/dist/esm/index.d.ts
 type ScrollDirection = 'forward' | 'backward';
@@ -10595,16 +10605,6 @@ type MakeTriggerCellProps<TData> = {
  * `onSelect` function or a `link` component.
  */
 declare function makeTriggerCell<TData, TValue = unknown>({ link: LinkComponent, onSelect }: MakeTriggerCellProps<TData>): (cellContext: CellContext<TData, TValue>) => JSX$1.Element;
-//#endregion
-//#region src/components/DataView/components/Root.d.ts
-/**
- * The root component for the DataView. All DataView components should be rendered within this
- * component, which provides the context.
- */
-declare function Root<TData>({ makeColumns, ...props }: DataViewProps<TData> & FlexProps): JSX$1.Element;
-//#endregion
-//#region src/components/DataView/components/SearchBar.d.ts
-declare function SearchBar(props: DataViewSearchBarProps): JSX$1.Element;
 declare namespace index_d_exports {
   export { AppliedFilters, BulkActions, ColumnFilterTag, CopyCell, CustomContent, CustomContentProps, DEFAULT_VIEW_ITEMS, DataMode, DataViewBulkActionsProps, DataViewCommonProps, DataViewContext, DataViewFilterFns, DataViewPaginationProps, DataViewProps, DataViewSearchBarProps, DataViewState, DataViewTab, DateCell, DebouncedTextInput, DebouncedTextInputProps, DefaultCell, DownloadButton, DownloadButtonFileContent, DownloadButtonProps, EditColumnsMenu, FilterItem, FilterMenu, FilterValue, IntentionalAny, LoadingCell, MakeColumns, Pagination, PaginationStatus, PrebuiltColumnIds, PrebuiltColumns, PrepareDownloadContext, QueryStatus, RefreshButton, Root, RowActionsCell, RowActionsCellProps, RowExpansionCell, RowExpansionCellProps, RowExpansionHeaderCell, RowExpansionHeaderCellProps, RowSelectionCell, RowSelectionHeaderCell, SearchBar, StatusResult, StatusResultProps, TSFixMe, TableContent, TableContentProps, Tabs, index_d_exports$1 as TanstackTable, Toolbar, ViewToggleButton, VirtualizedTableContent, VirtualizedTableContentProps, WithDataViewDataMode, filterFunctions, formatMultiCapitalize, formatSimplifiedDateTime, getCellTitle, isCellContext, makeCell, makeDateFormatter, makeTriggerCell, renderCell, useDataViewState, useInnerDataViewContext };
 }

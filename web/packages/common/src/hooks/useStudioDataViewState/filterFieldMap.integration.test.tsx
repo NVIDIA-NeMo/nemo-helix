@@ -3,6 +3,7 @@
 
 import * as DataView from '@nemo/common/src/components/DataView';
 import { NumberRangeFilterControl } from '@nemo/common/src/components/StudioDataView/components/FilterPanel/NumberRangeFilter';
+import { StudioDataViewRoot } from '@nemo/common/src/components/StudioDataView/components/StudioDataViewRoot';
 import {
   numberRangeFilter,
   numberRangeFilterFn,
@@ -17,7 +18,7 @@ import { MemoryRouter } from 'react-router';
 
 /**
  * Integration tests for the end-to-end range-filter path used by server-side (manual) data views:
- * a numeric column with a `numberRange` filter, rendered through the real `DataView.Root`, must
+ * a numeric column with a `numberRange` filter, rendered through the real `StudioDataViewRoot`, must
  * commit a `{ $gte, $lte }` value that then surfaces (remapped via `filterFieldMap`) in
  * `apiFilter.filter` — the object that keys the request.
  *
@@ -27,7 +28,7 @@ import { MemoryRouter } from 'react-router';
  * filter (the production bug this guards against).
  */
 
-type MakeColumns<TRow> = ComponentProps<typeof DataView.Root<TRow>>['makeColumns'];
+type MakeColumns<TRow> = ComponentProps<typeof StudioDataViewRoot<TRow>>['makeColumns'];
 type FilterFieldMap = UseStudioDataViewStateOptions['filterFieldMap'];
 
 interface HarnessValue {
@@ -57,7 +58,7 @@ const renderDataView = <TRow,>({
   const Harness = () => {
     const state = useStudioDataViewState({ filterFieldMap });
     return (
-      <DataView.Root
+      <StudioDataViewRoot
         data={data}
         dataMode="manual"
         makeColumns={makeColumns}
@@ -66,7 +67,7 @@ const renderDataView = <TRow,>({
       >
         <Probe apiFilter={state.apiFilter} />
         {children}
-      </DataView.Root>
+      </StudioDataViewRoot>
     );
   };
 

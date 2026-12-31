@@ -6,6 +6,7 @@ import { useInnerDataViewContext } from '@nemo/common/src/components/DataView';
 import { FilterPanelToggle } from '@nemo/common/src/components/StudioDataView/components/FilterPanelToggle';
 import { StudioAppliedFilters } from '@nemo/common/src/components/StudioDataView/components/StudioAppliedFilters';
 import { StudioDataViewLayoutToggle } from '@nemo/common/src/components/StudioDataView/components/StudioDataViewLayoutToggle';
+import { StudioDataViewSearchBar } from '@nemo/common/src/components/StudioDataView/components/StudioDataViewSearchBar';
 import type { ComponentProps, ReactNode } from 'react';
 
 export interface StudioDataViewToolbarProps<DataType = unknown> {
@@ -78,7 +79,7 @@ export function StudioDataViewToolbar<DataType = unknown>({
       >
         {slotStart}
         {searchField && (
-          <DataView.SearchBar
+          <StudioDataViewSearchBar
             placeholder={searchBarProps?.placeholder ?? 'Search...'}
             {...searchBarProps}
           />

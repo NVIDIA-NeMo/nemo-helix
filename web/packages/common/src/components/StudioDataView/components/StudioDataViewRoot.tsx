@@ -6,9 +6,9 @@ import {
   type IntentionalAny,
   type MakeColumns,
   type PrebuiltColumns,
-  Root as InternalRoot,
+  Root as KuiRoot,
   type RowActionsCellProps,
-} from '@nemo/common/src/components/DataView/internal';
+} from '@nemo/common/src/components/DataView';
 import {
   isNumberRangeFilter,
   numberRangeFilterFn,
@@ -51,7 +51,7 @@ const withNumberRangeFilterFn = <TData,>(
  * The root component for the DataView. All DataView components should be rendered within this
  * component, which provides the context.
  */
-export function Root<TData>({
+export function StudioDataViewRoot<TData>({
   makeColumns,
   ...props
 }: DataViewProps<TData> & FlexProps): JSX.Element {
@@ -62,5 +62,5 @@ export function Root<TData>({
       ),
     [makeColumns]
   );
-  return <InternalRoot {...props} makeColumns={makeStudioColumns} />;
+  return <KuiRoot {...props} makeColumns={makeStudioColumns} />;
 }

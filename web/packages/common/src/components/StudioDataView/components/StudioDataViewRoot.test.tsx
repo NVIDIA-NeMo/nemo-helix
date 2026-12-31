@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import * as DataView from '@nemo/common/src/components/DataView';
+import { StudioDataViewRoot } from '@nemo/common/src/components/StudioDataView/components/StudioDataViewRoot';
 import {
   numberRangeFilter,
   type NumberRangeFilterValue,
@@ -16,7 +17,7 @@ interface Item {
   score?: number;
 }
 
-type MakeColumns = ComponentProps<typeof DataView.Root<Item>>['makeColumns'];
+type MakeColumns = ComponentProps<typeof StudioDataViewRoot<Item>>['makeColumns'];
 type RowActions = DataView.RowActionsCellProps<Item>['rowActions'];
 
 const ITEMS: Item[] = [
@@ -37,9 +38,9 @@ const Harness = ({
     columnFilters: range ? [{ id: 'score', value: range }] : [],
   });
   return (
-    <DataView.Root data={ITEMS} makeColumns={makeColumns} state={state}>
+    <StudioDataViewRoot data={ITEMS} makeColumns={makeColumns} state={state}>
       <DataView.TableContent />
-    </DataView.Root>
+    </StudioDataViewRoot>
   );
 };
 
@@ -58,7 +59,7 @@ const makeActionColumns =
 const visibleNames = () =>
   ITEMS.map((item) => item.name).filter((name) => screen.queryByText(name) !== null);
 
-describe('DataView.Root', () => {
+describe('StudioDataViewRoot', () => {
   it.each<[string, NumberRangeFilterValue, string[]]>([
     ['a closed range', { $gte: 1, $lte: 5 }, ['low', 'middle']],
     ['a lower bound', { $gte: 5 }, ['middle', 'high']],
