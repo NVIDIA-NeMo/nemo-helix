@@ -23,6 +23,7 @@ from nhx.core.auth.config import WorkspaceRoleConfig
 from rich.console import Console
 from rich.table import Table
 from ruamel.yaml import YAML
+from starlette.routing import compile_path
 
 # Initialize YAML with settings to preserve formatting
 yaml = YAML()
@@ -136,6 +137,18 @@ def extract_auth_endpoints(auth_path: Path) -> Dict[str, Set[str]]:
             endpoints[path] = http_methods
 
     return endpoints
+
+
+def openapi_path_format(path: str) -> str:
+    """Use the same converter-free path spelling FastAPI uses for OpenAPI."""
+    return compile_path(path)[1]
+
+
+def auth_methods_by_openapi_path(auth_endpoints: dict[str, set[str]]) -> dict[str, set[str]]:
+    methods_by_path: dict[str, set[str]] = {}
+    for path, methods in auth_endpoints.items():
+        methods_by_path.setdefault(openapi_path_format(path), set()).update(methods)
+    return methods_by_path
 
 
 def extract_openapi_opt_out_endpoints(auth_path: Path) -> Dict[str, Set[str]]:
@@ -539,11 +552,12 @@ def check(
     # Extract endpoints from both sources
     openapi_endpoints = extract_openapi_endpoints(openapi_path)
     auth_endpoints = extract_auth_endpoints(auth_path)
+    auth_by_openapi_path = auth_methods_by_openapi_path(auth_endpoints)
 
     # Find missing endpoints (in openapi but not in auth config)
     missing = []
     for path, methods in openapi_endpoints.items():
-        auth_methods = auth_endpoints.get(path, set())
+        auth_methods = auth_by_openapi_path.get(path, set())
         missing_methods = methods - auth_methods
 
         if missing_methods:
@@ -554,7 +568,7 @@ def check(
     opt_out_endpoints = extract_openapi_opt_out_endpoints(auth_path)
     orphaned = []
     for path, methods in auth_endpoints.items():
-        openapi_methods = openapi_endpoints.get(path, set())
+        openapi_methods = openapi_endpoints.get(openapi_path_format(path), set())
         opted_out = opt_out_endpoints.get(path, set())
         orphaned_methods = methods - openapi_methods - opted_out
         for method in orphaned_methods:
@@ -563,7 +577,7 @@ def check(
     # Find stale opt-outs (marked x-not-in-openapi: true but the endpoint is in openapi)
     stale_opt_outs = []
     for path, methods in opt_out_endpoints.items():
-        openapi_methods = openapi_endpoints.get(path, set())
+        openapi_methods = openapi_endpoints.get(openapi_path_format(path), set())
         for method in methods & openapi_methods:
             stale_opt_outs.append((path, method))
 
@@ -826,6 +840,7 @@ def update(
     openapi_endpoints = extract_openapi_endpoints(openapi_path)
     auth_config = load_yaml(auth_path)
     auth_endpoints = extract_auth_endpoints(auth_path)
+    auth_by_openapi_path = auth_methods_by_openapi_path(auth_endpoints)
 
     # Ensure the structure exists
     if "authz" not in auth_config:
@@ -836,26 +851,28 @@ def update(
     # Find and add missing endpoints
     added = []
     for path, methods in sorted(openapi_endpoints.items()):
-        auth_methods = auth_endpoints.get(path, set())
+        auth_methods = auth_by_openapi_path.get(path, set())
         missing_methods = methods - auth_methods
 
         if missing_methods:
-            if path not in auth_config["authz"]["endpoints"]:
-                auth_config["authz"]["endpoints"][path] = {}
+            matching_paths = [candidate for candidate in auth_endpoints if openapi_path_format(candidate) == path]
+            if len(matching_paths) > 1:
+                console.print(f"[red]Multiple policy templates match {path}. Add the missing methods explicitly.[/red]")
+                raise typer.Exit(1)
+            policy_path = matching_paths[0] if matching_paths else path
+            policy_methods = auth_config["authz"]["endpoints"].setdefault(policy_path, {})
 
             for method in sorted(missing_methods):
                 permissions = infer_permissions(path, method)
                 scopes = infer_scopes(path, method)
-
-                auth_config["authz"]["endpoints"][path][method] = {"permissions": permissions, "scopes": scopes}
-
-                added.append((path, method, permissions, scopes))
+                policy_methods[method] = {"permissions": permissions, "scopes": scopes}
+                added.append((policy_path, method, permissions, scopes))
 
     # Find and remove orphaned endpoints (in auth but not in OpenAPI, excluding opt-outs)
     opt_out_endpoints = extract_openapi_opt_out_endpoints(auth_path)
     removed = []
     for path, methods in list(auth_endpoints.items()):
-        openapi_methods = openapi_endpoints.get(path, set())
+        openapi_methods = openapi_endpoints.get(openapi_path_format(path), set())
         opted_out = opt_out_endpoints.get(path, set())
         methods_to_remove = methods - openapi_methods - opted_out
 
@@ -873,7 +890,7 @@ def update(
     # Strip stale opt-out markers (endpoint is now advertised in openapi → marker lies)
     stale_opt_outs_cleared = []
     for path, methods in opt_out_endpoints.items():
-        openapi_methods = openapi_endpoints.get(path, set())
+        openapi_methods = openapi_endpoints.get(openapi_path_format(path), set())
         for method in methods & openapi_methods:
             stale_opt_outs_cleared.append((path, method))
             if not dry_run:

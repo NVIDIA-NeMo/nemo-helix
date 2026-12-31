@@ -4,6 +4,7 @@
 package common
 
 import future.keywords.if
+import future.keywords.in
 
 import data.authz.extract_actor_account_id
 import data.authz.extract_actor_aliases
@@ -451,7 +452,7 @@ route_permissions_satisfied(workspace) if {
 
 task_image_build_entity_path(workspace) := path if {
 	prefix := concat("", ["/apis/entities/v2/workspaces/", workspace, "/entities/"])
-	base_path := split(extract_path, "?")[0]
+	base_path := extract_path
 	startswith(base_path, prefix)
 	path := trim_prefix(base_path, prefix)
 }
@@ -492,129 +493,112 @@ ordinary_permissions_satisfied(workspace, permissions) if {
 #     the corresponding trailing path segment exactly (or be a placeholder).
 #
 # This distinction prevents /openai/-/v1/models from incorrectly matching
-# /openai/-/v1/chat/completions — only the catch-all /-/{trailing_uri} pattern matches.
+# /openai/-/v1/chat/completions — only the catch-all /-/{trailing_uri:path} pattern matches.
 
-# /-/ pattern with a wildcard suffix (single placeholder matches any trailing path)
-path_matches_pattern(path, pattern) if {
-	# Pattern must contain /-/ but not at the beginning
-	contains(pattern, "/-/")
-	startswith(pattern, "/-/") == false
-
-	# Split pattern at first /-/ into prefix and suffix.
-	# e.g. ".../openai/-/v1/models" → prefix=".../openai", suffix_raw="v1/models"
-	# Uses array.slice+concat (not [1]) to handle multiple /-/ occurrences.
-	pattern_prefix_with_sep := split(pattern, "/-/")[0]
-	suffix_raw := concat("/", array.slice(split(pattern, "/-/"), 1, count(split(pattern, "/-/"))))
-	suffix_parts := split(suffix_raw, "/")
-
-	# Wildcard: suffix is a single placeholder like {trailing_uri}
-	count(suffix_parts) == 1
-	startswith(suffix_parts[0], "{")
-	endswith(suffix_parts[0], "}")
-
-	# Check if path starts with the prefix pattern
-	path_parts := split(path, "/")
-	prefix_pattern_parts := split(pattern_prefix_with_sep, "/")
-
-	# Path must be at least as long as prefix + separator + 1 segment
-	count(path_parts) >= count(prefix_pattern_parts) + 2
-
-	# Match prefix segments
-	every i in numbers.range(0, count(prefix_pattern_parts) - 1) {
-		segment_matches(path_parts[i], prefix_pattern_parts[i])
-	}
-
-	# Next segment must be the separator "-"
-	path_parts[count(prefix_pattern_parts)] == "-"
-
-	# At least one trailing segment must exist after the separator
-	count(path_parts) > count(prefix_pattern_parts) + 1
-} else if {
-	# /-/ pattern with a structured suffix (specific segments after the separator).
-	# For example, the pattern .../openai/-/v1/models must NOT match the path
-	# .../openai/-/v1/chat/completions. Only the catch-all /-/{trailing_uri} should.
-	# We enforce this by matching each suffix segment against the trailing path.
-	contains(pattern, "/-/")
-	startswith(pattern, "/-/") == false
-
-	# Split pattern at first /-/ into prefix and suffix (same as wildcard branch above).
-	pattern_prefix_with_sep := split(pattern, "/-/")[0]
-	suffix_raw := concat("/", array.slice(split(pattern, "/-/"), 1, count(split(pattern, "/-/"))))
-	suffix_parts := split(suffix_raw, "/")
-
-	path_parts := split(path, "/")
-	prefix_pattern_parts := split(pattern_prefix_with_sep, "/")
-
-	# Index where trailing segments begin (right after the "-" separator)
-	trailing_start := count(prefix_pattern_parts) + 1
-
-	# Trailing path must have exactly as many segments as the suffix pattern
-	count(path_parts) - trailing_start == count(suffix_parts)
-
-	# Path must be at least as long as prefix + separator + 1 segment
-	count(path_parts) >= count(prefix_pattern_parts) + 2
-
-	# Match prefix segments
-	every i in numbers.range(0, count(prefix_pattern_parts) - 1) {
-		segment_matches(path_parts[i], prefix_pattern_parts[i])
-	}
-
-	# Next segment must be the separator "-"
-	path_parts[count(prefix_pattern_parts)] == "-"
-
-	# Match each trailing segment against the suffix pattern
-	every j in numbers.range(0, count(suffix_parts) - 1) {
-		segment_matches(path_parts[trailing_start + j], suffix_parts[j])
-	}
-} else if {
-	# An explicit FastAPI path converter consumes one or more trailing segments.
-	endswith(pattern, "/{path:path}")
-	prefix_parts := split(trim_suffix(pattern, "/{path:path}"), "/")
-	path_parts := split(path, "/")
-	count(path_parts) > count(prefix_parts)
-	every i in numbers.range(0, count(prefix_parts) - 1) {
-		segment_matches(path_parts[i], prefix_parts[i])
-	}
-} else if {
-	# Standard matching: same number of segments, each must match
-	path_parts := split(path, "/")
-	pattern_parts := split(pattern, "/")
-
-	# Must have same number of segments
-	count(path_parts) == count(pattern_parts)
-
-	# Each segment must match
-	every i in numbers.range(0, count(path_parts) - 1) {
-		segment_matches(path_parts[i], pattern_parts[i])
-	}
+path_segment_parameter(segment) := name if {
+	startswith(segment, "{")
+	endswith(segment, "}")
+	match := regex.find_all_string_submatch_n(`^\{([a-zA-Z_][a-zA-Z0-9_]*)\}$`, segment, 1)[0]
+	name := match[1]
 }
 
-# Check if a path segment matches a pattern segment
-# Handles both exact matches and placeholder patterns like {workspace}, {id}
+# Keep the common literal and single-segment routes on the cheap matcher.
+needs_route_regex(pattern) if {
+	some segment in split(pattern, "/")
+	contains(segment, "{")
+	not path_segment_parameter(segment)
+}
+
+path_matches_pattern(path, pattern) if {
+	path_parts := split(path, "/")
+	pattern_parts := split(pattern, "/")
+	count(path_parts) == count(pattern_parts)
+	every i, part in pattern_parts {
+		segment_matches(path_parts[i], part)
+	}
+	not needs_route_regex(pattern)
+} else if {
+	startswith(path, split(pattern, "{")[0])
+	needs_route_regex(pattern)
+	regex.match(route_regex(pattern), path)
+}
+
 segment_matches(path_segment, pattern_segment) if {
-	# Exact match
 	path_segment == pattern_segment
 } else if {
-	# Pattern is a placeholder like {workspace}, {id}, etc.
-	startswith(pattern_segment, "{")
-	endswith(pattern_segment, "}")
 	path_segment != ""
+	path_segment_parameter(pattern_segment)
+}
+
+# These are Starlette's converter regexes. Keep the float's inner group
+# noncapturing so each template parameter contributes exactly one capture.
+path_converter_patterns := {
+	"": "[^/]+",
+	"str": "[^/]+",
+	"path": ".*",
+	"int": "[0-9]+",
+	"float": `[0-9]+(?:\.[0-9]+)?`,
+	"uuid": "[0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{12}",
+}
+
+route_tokens(pattern) := regex.find_all_string_submatch_n(
+	`\{([a-zA-Z_][a-zA-Z0-9_]*)(?::([a-zA-Z_][a-zA-Z0-9_]*))?\}|[^{]+|\{`,
+	pattern,
+	-1,
+)
+
+route_segment_parameter(segment) := name if {
+	tokens := route_tokens(segment)
+	count(tokens) == 1
+	name := tokens[0][1]
+	name != ""
+}
+
+token_regex(token) := concat("", ["(", path_converter_patterns[token[2]], ")"]) if {
+	token[1] != ""
+} else := strings.replace_n(regex_literal_escapes, token[0]) if {
+	token[1] == ""
+}
+
+regex_literal_escapes := {
+	`\`: `\\`, ".": `\.`, "^": `\^`, "$": `\$`, "|": `\|`, "?": `\?`, "*": `\*`,
+	"+": `\+`, "(": `\(`, ")": `\)`, "[": `\[`, "]": `\]`, "{": `\{`, "}": `\}`,
+}
+
+route_regex(pattern) := expression if {
+	tokens := route_tokens(pattern)
+	pieces := [token_regex(token) | some token in tokens]
+	count(pieces) == count(tokens)
+	expression := concat("", array.concat(["^"], array.concat(pieces, ["$"])))
+}
+
+route_path_parameters(pattern, path) := parameters if {
+	not needs_route_regex(pattern)
+	path_parts := split(path, "/")
+	pattern_parts := split(pattern, "/")
+	parameters := {name: path_parts[i] |
+		some i, segment in pattern_parts
+		name := path_segment_parameter(segment)
+	}
+} else := parameters if {
+	tokens := route_tokens(pattern)
+	names := [token[1] | some token in tokens; token[1] != ""]
+	match := regex.find_all_string_submatch_n(route_regex(pattern), path, 1)[0]
+	parameters := {name: match[i + 1] | some i, name in names}
 }
 
 # Normalize endpoint path and method against defined endpoint patterns
-# Removes query parameters and matches path against configured endpoint patterns
+# Matches the decoded path against configured endpoint patterns
 # Returns the matching pattern for looking up permissions and scopes
 # If multiple patterns match, returns the most specific one (fewest placeholders)
 normalize_endpoint(path, method) := pattern if {
-	base_path := split(path, "?")[0]
-	path_patterns := patterns_for_path(base_path)
+	path_patterns := patterns_for_path(path)
 	matching_patterns := patterns_for_method(path_patterns, method)
 
-	# Find the pattern with the fewest placeholders (most specific)
-	# Count placeholders by counting segments that start with {
-	pattern_scores := {p: count([seg |
-		some seg in split(p, "/")
-		startswith(seg, "{")
+	# Count every parameter, including parameters embedded in a segment.
+	pattern_scores := {p: count([token |
+		some token in route_tokens(p)
+		token[1] != ""
 	]) |
 		some p in matching_patterns
 	}
@@ -670,6 +654,10 @@ patterns_for_method(patterns, method) := supported if {
 endpoint_scan := e if {
 	e := normalize_endpoint(extract_path, extract_method)
 } else := ""
+
+request_path_parameters := route_path_parameters(endpoint_scan, extract_path) if {
+	endpoint_scan != ""
+} else := {}
 
 req_method_lower := lower(extract_method)
 

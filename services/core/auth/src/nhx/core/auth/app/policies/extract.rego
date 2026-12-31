@@ -59,15 +59,16 @@ extract_method := method if {
 	method := input.attributes.request.http.method
 }
 
-# Extract path from either format
-extract_path := path if {
-	# Direct format
-	input.path
-	path := input.path
+# The direct caller supplies FastAPI's decoded, query-free ASGI path.
+# The embedded engine decodes Envoy request targets before evaluation.
+# Plain, unencoded Envoy paths can also be evaluated directly.
+envoy_request_target := input.attributes.request.http.path
+
+extract_path := input.path if {
+	is_string(input.path)
 } else := path if {
-	# Envoy format
-	input.attributes.request.http.path
-	path := input.attributes.request.http.path
+	path := split(envoy_request_target, "?")[0]
+	not contains(path, "%")
 }
 
 # Extract scopes from either format
@@ -242,20 +243,14 @@ extract_workspace_from_path(path) := workspace if {
 	workspace := path_parts[i]
 }
 
-# Reuse the selected endpoint instead of scanning the route table again. This
-# binds workspace and permission requirements to the same matched contract.
+# Reuse the selected route and its captures for workspace authorization.
 workspace_scan := workspace if {
-	pattern_parts := split(data.common.endpoint_scan, "/")
-	path_parts := split(split(extract_path, "?")[0], "/")
-	some i in numbers.range(0, count(pattern_parts) - 1)
-	pattern_parts[i] in ["{workspace}", "{workspace_id}"]
-	workspace := path_parts[i]
+	some key in ["workspace", "workspace_id"]
+	workspace := data.common.request_path_parameters[key]
 } else := workspace if {
 	pattern_parts := split(data.common.endpoint_scan, "/")
-	path_parts := split(split(extract_path, "?")[0], "/")
 	some i in numbers.range(1, count(pattern_parts) - 1)
 	pattern_parts[i - 1] == "workspaces"
-	startswith(pattern_parts[i], "{")
-	endswith(pattern_parts[i], "}")
-	workspace := path_parts[i]
+	name := data.common.route_segment_parameter(pattern_parts[i])
+	workspace := data.common.request_path_parameters[name]
 } else := ""

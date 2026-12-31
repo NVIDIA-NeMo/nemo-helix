@@ -496,7 +496,7 @@ async def _build_authorization_data_igw_scope_explicit(
         endpoints[pattern]["get"]["scopes"] = ["inference:read", "platform:read"]
 
     # IGW OpenAI trailing (POST/PUT/PATCH/DELETE)
-    pattern = "/apis/inference-gateway/v2/workspaces/{workspace}/openai/-/{trailing_uri}"
+    pattern = "/apis/inference-gateway/v2/workspaces/{workspace}/openai/-/{trailing_uri:path}"
     if pattern in endpoints:
         for method in ("post", "put", "patch", "delete"):
             if method in endpoints[pattern]:

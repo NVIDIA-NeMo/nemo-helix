@@ -6,9 +6,11 @@
 import hashlib
 import json
 import logging
+import re
 import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, cast
+from urllib.parse import unquote
 
 from nemo_helix_plugin.authz_format import validate_static_authz_data
 from nhx.core.auth.app.embedded_pdp.policy_wasm import ensure_embedded_policy_wasm
@@ -21,6 +23,23 @@ logger = logging.getLogger(__name__)
 ENTRYPOINT_MAP = {"allow": 0, "has_permissions": 1, "has_role": 2}
 
 DATA_LOADING_FUEL = 10_000_000_000
+
+
+def _with_decoded_request_path(input_data: dict[str, Any]) -> dict[str, Any]:
+    """Give Envoy requests the same path representation as FastAPI middleware."""
+    if isinstance(input_data.get("path"), str):
+        return input_data
+    attributes = input_data.get("attributes")
+    request = attributes.get("request") if isinstance(attributes, dict) else None
+    http = request.get("http") if isinstance(request, dict) else None
+    target = http.get("path") if isinstance(http, dict) else None
+    if not isinstance(target, str):
+        return input_data
+    raw_path = target.partition("?")[0]
+    if re.search(r"%(?![a-fA-F0-9]{2})", raw_path):
+        # The policy rejects a raw target if it still needs decoding.
+        return input_data
+    return {**input_data, "path": unquote(raw_path)}
 
 
 class PolicyEngineError(Exception):
@@ -174,6 +193,9 @@ class OPAPolicy:
         self._assert_owner_thread()
         if self._data_addr is None:
             raise PolicyEngineError("Policy data not loaded — refusing to evaluate (fail-closed)")
+
+        if entrypoint == ENTRYPOINT_MAP["allow"]:
+            input_data = _with_decoded_request_path(input_data)
 
         self.store.set_fuel(self.fuel_limit)
 

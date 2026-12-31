@@ -17,7 +17,7 @@ import httpx
 import pytest
 import respx
 import yaml
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from nemo_deployments_plugin.auth_proxy import build_auth_proxy_container
 from nemo_deployments_plugin.deployment_auth import plan_deployment_auth
@@ -298,6 +298,159 @@ async def test_encoded_hf_metadata_prefix_cannot_read_another_workspace(
     if response.status_code == 404:
         assert "regular Files API" in response.json()["detail"]
     entity_lookup.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("template", "route", "grant", "suffix", "allowed"),
+    [
+        ("{name}", "{name}", {"name": "public"}, "public?download=1", True),
+        ("{name}", "{name}", {"name": "public"}, "public%3Fother", False),
+        ("{name}", "{name}", {"name": "public?other"}, "public%3Fother", True),
+        ("-/{tail:path}", "-/{tail:path}", {"tail": "public"}, "-/public?download=1", True),
+        ("-/{tail:path}", "-/{tail:path}", {"tail": "public"}, "-/public%3F/private", False),
+        ("-/{tail:path}", "-/{tail:path}", {"tail": "public"}, "-/public/private", False),
+        ("{rest:path}", "{rest:path}", {"rest": "org/model"}, "org/model", True),
+        ("{rest:path}", "{rest:path}", {"rest": ""}, "", True),
+        ("{rest:path}", "{rest:path}", {"rest": "org/model"}, "org/model/", False),
+        (
+            "{model:path}/-/{tail:path}",
+            "{model:path}/-/{tail:path}",
+            {"model": "org/model", "tail": "v1/chat"},
+            "org/model/-/v1/chat",
+            True,
+        ),
+        (
+            "{model:path}/-/{tail:path}",
+            "{model:path}/-/{tail:path}",
+            {"model": "org/model", "tail": "v1/chat"},
+            "org/model/-/v2/chat",
+            False,
+        ),
+        ("{item:int}.json", "{item:int}.json", {"item": "007"}, "007.json", True),
+        ("{item:int}.json", "{item:int}.json", {"item": "007"}, "7.json", False),
+        ("{item:int}.json", "{item:int}.json", {"item": "007"}, "007Xjson", False),
+        ("part-{item:float}", "part-{item:float}", {"item": "1.25"}, "part-1.25", True),
+        (
+            "{id:uuid}",
+            "{id:uuid}",
+            {"id": "de305d54-75b4-431b-adb2-eb6b9e546014"},
+            "de305d54-75b4-431b-adb2-eb6b9e546014",
+            True,
+        ),
+    ],
+)
+async def test_restricted_path_constraints_match_fastapi_request(
+    static_authz_data: dict[str, Any],
+    template: str,
+    route: str,
+    grant: dict[str, str],
+    suffix: str,
+    allowed: bool,
+) -> None:
+    actor = "service:model-metadata"
+    prefix = "/apis/fixture/v2/workspaces/{workspace}/example/"
+    static_authz_data["authz"]["endpoints"][prefix + template] = {
+        "get": {
+            "direct": {"actor_perms": []},
+            "allowed_restricted_services": [actor],
+            "restricted_service_constraints": {actor: {"direct": [{"workspace": "system", **grant}]}},
+        }
+    }
+    set_policy_data(static_authz_data)
+
+    def authorize(request: httpx.Request) -> httpx.Response:
+        decision = evaluate("allow", json.loads(request.content)["input"])
+        return httpx.Response(200, json={"result": decision})
+
+    app = FastAPI()
+
+    @app.get(prefix + route)
+    async def endpoint(request: Request) -> dict[str, str]:
+        return {"path": request.scope["path"]}
+
+    config = AuthConfig(enabled=True, policy_decision_point_base_url="http://policy.test")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(authorize)) as pdp_client:
+        app.add_middleware(AuthorizationMiddleware, service_name="fixture", http_client=pdp_client)
+        with patch("nhx.common.auth.middleware.get_auth_config", return_value=config):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://app.test") as client:
+                response = await client.get(
+                    prefix.replace("{workspace}", "system") + suffix,
+                    headers={"X-NHX-Principal-Id": actor},
+                )
+
+    assert response.status_code == (200 if allowed else 403), response.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("suffix", ["7", "7%0A", "7%0D", "7%0D%0A"])
+async def test_decoded_line_break_cannot_skip_typed_route_deny(static_authz_data: dict[str, Any], suffix: str) -> None:
+    route = "/apis/fixture/items/{id:int}"
+    static_authz_data["authz"]["endpoints"][route] = {"get": {"deny": True}}
+    set_policy_data(static_authz_data)
+
+    def authorize(request: httpx.Request) -> httpx.Response:
+        decision = evaluate("allow", json.loads(request.content)["input"])
+        return httpx.Response(200, json={"result": decision})
+
+    app = FastAPI()
+
+    @app.get(route)
+    async def endpoint(id: int) -> dict[str, int]:
+        return {"id": id}
+
+    config = AuthConfig(enabled=True, policy_decision_point_base_url="http://policy.test")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(authorize)) as pdp_client:
+        app.add_middleware(AuthorizationMiddleware, service_name="fixture", http_client=pdp_client)
+        with patch("nhx.common.auth.middleware.get_auth_config", return_value=config):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://app.test") as client:
+                response = await client.get(
+                    "/apis/fixture/items/" + suffix,
+                    headers={"X-NHX-Principal-Id": "service:test"},
+                )
+
+    assert response.status_code == 403, response.text
+
+
+@pytest.mark.parametrize(
+    ("target", "allowed"),
+    [
+        ("public", True),
+        ("public?download=1", True),
+        ("public%3F/private", False),
+        ("public/private", False),
+        ("publi%63", True),
+        ("public%oops", False),
+    ],
+)
+def test_restricted_path_constraints_on_envoy_request_target(
+    static_authz_data: dict[str, Any], target: str, allowed: bool
+) -> None:
+    actor = "service:model-metadata"
+    prefix = "/apis/fixture/v2/workspaces/{workspace}/example/"
+    static_authz_data["authz"]["endpoints"][prefix + "{rest:path}"] = {
+        "get": {
+            "direct": {"actor_perms": []},
+            "allowed_restricted_services": [actor],
+            "restricted_service_constraints": {actor: {"direct": [{"workspace": "system", "rest": "public"}]}},
+        }
+    }
+    set_policy_data(static_authz_data)
+    result = evaluate(
+        "allow",
+        {
+            "attributes": {
+                "request": {
+                    "http": {
+                        "method": "GET",
+                        "path": prefix.replace("{workspace}", "system") + target,
+                        "headers": {"x-nhx-principal-id": actor},
+                    }
+                }
+            }
+        },
+    )
+    assert result["allowed"] is allowed
 
 
 @pytest.fixture(autouse=True)

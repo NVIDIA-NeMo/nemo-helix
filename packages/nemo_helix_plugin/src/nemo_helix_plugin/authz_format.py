@@ -17,6 +17,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from starlette.routing import compile_path
+
 
 class InvalidPermissionFormatError(ValueError):
     """Raised when a string is not valid NeMo Helix permission syntax (dot-separated segments)."""
@@ -105,6 +107,35 @@ def validate_nhx_scope_strings_for_config(scopes: list[str], *, context: str) ->
             )
 
 
+def _validate_service_constraints(path: str, operation: dict[str, Any], context: str) -> None:
+    constraints = operation.get("restricted_service_constraints", {})
+    label = f"{context}.restricted_service_constraints"
+    if not isinstance(constraints, dict):
+        raise ValueError(f"{label} must map allowed services to call types")
+    if not constraints:
+        return
+    try:
+        _, _, parameters = compile_path(path)
+    except (AssertionError, ValueError) as exc:
+        raise ValueError(f"{label} has an invalid route template: {exc}") from exc
+    for service, branches in constraints.items():
+        if service not in operation.get("allowed_restricted_services", []):
+            raise ValueError(f"{label} names a service outside the allowlist")
+        if not isinstance(branches, dict) or not branches:
+            raise ValueError(f"{label} requires at least one call type")
+        for branch, alternatives in branches.items():
+            if branch not in {"direct", "delegated"} or branch not in operation:
+                raise ValueError(f"{label} names an unavailable call type")
+            if not isinstance(alternatives, list) or not alternatives:
+                raise ValueError(f"{label} requires a nonempty list of alternatives")
+            for rule in alternatives:
+                if not isinstance(rule, dict) or not rule or not rule.keys() <= parameters.keys():
+                    raise ValueError(f"{label} requires parameters from the endpoint template")
+                for name, value in rule.items():
+                    if not isinstance(value, str) or re.fullmatch(parameters[name].regex, value) is None:
+                        raise ValueError(f"{label} value for {name!r} does not match the route parameter")
+
+
 def validate_static_authz_data(data: dict[str, Any]) -> None:
     """Validate permission, scope, and caller-kind string formats in loaded static authz data.
 
@@ -143,6 +174,8 @@ def validate_static_authz_data(data: dict[str, Any]) -> None:
         raise ValueError("endpoints must map paths to explicit HTTP method contracts")
     if isinstance(endpoints, dict):
         for path, methods in endpoints.items():
+            if not isinstance(path, str):
+                raise ValueError(f"endpoints[{path!r}] must use a string route template")
             if not isinstance(methods, dict):
                 raise ValueError(f"endpoints[{path!r}] must map HTTP methods to explicit contracts")
             for method_name, op in methods.items():
@@ -157,6 +190,7 @@ def validate_static_authz_data(data: dict[str, Any]) -> None:
                         f"{method_context}.allowed_restricted_services "
                         "must list principals declared in restricted_service_roles"
                     )
+                _validate_service_constraints(path, op, method_context)
                 restricted_only = op.get("restricted_services_only", False)
                 if not isinstance(restricted_only, bool) or (restricted_only and not allowed_services):
                     raise ValueError(

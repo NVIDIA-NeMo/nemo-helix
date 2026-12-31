@@ -1103,7 +1103,7 @@ authz:
         scopes:
         - files:read
         - platform:read
-    /apis/files/v2/workspaces/{workspace}/filesets/{name}/-/{path}:
+    /apis/files/v2/workspaces/{workspace}/filesets/{name}/-/{path:path}:
       delete:
         direct:
           actor_perms:
@@ -1278,7 +1278,7 @@ authz:
         scopes:
         - guardrails:write
         - platform:write
-    /apis/inference-gateway/v2/workspaces/{workspace}/model/{name}/-/{trailing_uri}:
+    /apis/inference-gateway/v2/workspaces/{workspace}/model/{name:path}/-/{trailing_uri:path}:
       delete:
         direct:
           actor_perms:
@@ -1358,7 +1358,7 @@ authz:
         scopes:
         - inference:read
         - platform:read
-    /apis/inference-gateway/v2/workspaces/{workspace}/openai/-/{trailing_uri}:
+    /apis/inference-gateway/v2/workspaces/{workspace}/openai/-/{trailing_uri:path}:
       delete:
         direct:
           actor_perms:
@@ -1414,7 +1414,7 @@ authz:
         scopes:
         - inference:write
         - platform:write
-    /apis/inference-gateway/v2/workspaces/{workspace}/provider/{name}/-/{trailing_uri}:
+    /apis/inference-gateway/v2/workspaces/{workspace}/provider/{name}/-/{trailing_uri:path}:
       delete:
         direct:
           actor_perms:
