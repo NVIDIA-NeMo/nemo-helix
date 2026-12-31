@@ -1,0 +1,31 @@
+{
+  "skip": {
+    "critpt.critpt+critpt_agent": "verification calls the Artificial Analysis service and needs its API key",
+    "gdp_pdf.gdp_pdf+gdp_pdf_simple_agent": "needs pre-rendered document manifests that Gym 0.7.0 does not ship (gym eval prepare downloads and OCRs the PDFs); without them gdp_pdf_agent raises FileNotFoundError",
+    "scicode.scicode+scicode_agent": "needs SciCode's test_data.h5, which Gym 0.7.0 does not ship (test_data_fpath is null), so /verify raises",
+    "deepsearchqa.deepsearchqa+deepsearchqa_example_agent": "its Exa search agent fails config validation (HarnessExaSearchConfig) without Exa settings, observed on Gym 0.7.0"
+  },
+  "pinned": {
+    "aalcr.aalcr+aalcr_simple_agent": "passed on Gym 0.7.0",
+    "abstention.abstention+abstention_simple_agent": "passed on Gym 0.7.0",
+    "aegis_v4_safety.aegis_v4_safety+aegis_v4_safety_simple_agent": "passed on Gym 0.7.0",
+    "arc_agi.arc_agi+arc_agi_simple_agent": "passed on Gym 0.7.0",
+    "bird_sql.bird_sql+bird_sql_simple_agent": "passed on Gym 0.7.0",
+    "blackjack.blackjack+blackjack_gymnasium_agent": "passed on Gym 0.7.0",
+    "calendar.calendar_v2+calendar_simple_agent": "passed on Gym 0.7.0",
+    "circle_click.circle_click+circle_click_simple_agent": "passed on Gym 0.7.0",
+    "citation_if.citation_if+citation_if_simple_agent": "passed on Gym 0.7.0",
+    "code_gen.code_gen+code_gen_simple_agent": "passed on Gym 0.7.0",
+    "conversational_tool_use_simulation.conversational_tool_use_simulation+conversational_tool_use_agent": "passed on Gym 0.7.0",
+    "equivalence_llm_judge.equivalence_llm_judge+equivalence_llm_judge_simple_agent": "passed on Gym 0.7.0",
+    "equivalence_llm_judge.lc_judge+lc_judge_simple_agent": "passed on Gym 0.7.0",
+    "equivalence_llm_judge.nl2bash-equivalency+equivalence_llm_judge_simple_agent": "passed on Gym 0.7.0",
+    "image_tools.image_tools_pivot+image_tools_pivot_agent": "passed on Gym 0.7.0",
+    "labbench2_vlm.labbench2_vlm+labbench2_vlm_simple_agent": "passed on Gym 0.7.0",
+    "mcqa.mcqa+mcqa_simple_agent": "passed on Gym 0.7.0; also the pair the single-pair Gym smoke test in test_evaluator_plugin.py covers",
+    "reasoning_gym.orchestrator_agent+reasoning_gym_orchestrator_agent": "passed on Gym 0.7.0",
+    "speed_bench.speed_bench+speed_bench_simple_agent": "passed on Gym 0.7.0",
+    "structured_outputs.structured_outputs_v4+structured_outputs_v4_simple_agent": "passed on Gym 0.7.0",
+    "toolsandbox.toolsandbox+toolsandbox_agent": "passed on Gym 0.7.0"
+  }
+}
