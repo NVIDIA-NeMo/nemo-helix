@@ -152,6 +152,7 @@ Call `result.persist()` and it writes these files (the same data, on disk):
 | `trials.jsonl` | one row per trial — output, evidence, status |
 | `tasks.jsonl` | the tasks that were evaluated |
 | `metadata.json` | run provenance — labels, target identity, timings, SDK version |
+| `usage.json` | tokens used by each trial and model, for NeMo Gym runs (see [Token usage](#token-usage)) |
 | `report.html` | a browsable dashboard — open it in a browser |
 
 `persist()` returns a `BundleLocation` telling you where the bundle landed:
@@ -195,6 +196,86 @@ A run with no `work_dir` and no explicit target raises rather than inventing a d
 JSON/JSONL artifacts and skips the HTML. The `.json` and `.jsonl` files are always written.
 
 </Note>
+
+### Token usage
+
+A NeMo Gym run also writes `usage.json`, which counts the tokens its agent used in the whole run, with each
+model and in each trial:
+
+```json
+{
+  "version": 1,
+  "run_id": "agent-eval-20260715T101500Z",
+  "complete": true,
+  "missing_trials": 0,
+  "incomplete_trials": 0,
+  "tokens": {
+    "input_tokens": 5200,
+    "cached_input_tokens": 3100,
+    "cache_write_input_tokens": null,
+    "output_tokens": 640,
+    "total_tokens": 5840
+  },
+  "models": {
+    "my-model": {
+      "input_tokens": 5200,
+      "cached_input_tokens": 3100,
+      "cache_write_input_tokens": null,
+      "output_tokens": 640,
+      "calls": 4,
+      "calls_missing_usage": 0,
+      "total_tokens": 5840
+    }
+  },
+  "unattributed": null,
+  "trials": [
+    {
+      "trial_id": "task-1:0",
+      "task_id": "task-1",
+      "status": "completed",
+      "source": "model_calls",
+      "complete": true,
+      "tokens": {"...": "the same counts, for this trial"},
+      "models": {"...": "the same counts, for this trial"},
+      "unattributed": null,
+      "runtime_sec": 12.4,
+      "trace": {"format": "otlp", "path": "trials.jsonl"}
+    }
+  ]
+}
+```
+
+- `total_tokens` is input plus output. Cached tokens are part of the input and reasoning tokens are part
+  of the output, so neither is added again. A count that nobody reported is `null`, not zero.
+- Failed trials and retries count too, because they also used tokens.
+- Each trial is counted by its recorded model calls or by the total its agent reported, whichever is
+  higher. The two are never added together. Input and output are compared on their own.
+- `models` holds the recorded calls. An agent's total isn't split by model, so when the agent reported more
+  than its recorded calls add up to, the difference is in `unattributed` and `source` is `agent` instead of
+  `model_calls`.
+- `complete` is `false` when a count is missing, Gym noted that it missed a call, or a planned trial left no
+  result. The totals may then be too low. `missing_trials` and `incomplete_trials` count the trials affected.
+- `runtime_sec` is the time from the start of the trial's first recorded model call to the end of its last.
+- `trace` says where the trial's trace is. The path is relative to the bundle unless the file lies outside it.
+  `trials.jsonl` means that the trace is in the trial's own row, under `evidence`.
+
+The tokens of a judge model that one of your metrics calls aren't in the file. If the Gym environment calls
+a judge model itself, Gym may record those calls with the agent's, and they are then counted in the trial. A
+run that scores saved trials again doesn't write the file, because the run that produced the trials already
+counts their tokens.
+
+To read the file in Python:
+
+```python
+from pathlib import Path
+
+from nhx_evals_sdk.agent_eval.usage import RunUsage
+
+usage = RunUsage.model_validate_json(Path("agent-eval-run/usage.json").read_bytes())
+print(usage.tokens.total_tokens, usage.complete)
+for name, model in usage.models.items():
+    print(name, model.calls, model.total_tokens)
+```
 
 ## Results from platform jobs
 

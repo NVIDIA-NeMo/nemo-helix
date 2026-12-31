@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -13,12 +14,18 @@ from typing import Any
 from nhx_evals_sdk.agent_eval.dashboard import write_dashboard
 from nhx_evals_sdk.agent_eval.results import AgentEvalResult, BundleLocation
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial
+from nhx_evals_sdk.agent_eval.usage import INLINE_TRACE_PATH, RunUsage, run_usage
 from pydantic import BaseModel, JsonValue
+
+logger = logging.getLogger(__name__)
 
 #: Filename of the rendered HTML dashboard inside a bundle.
 DASHBOARD_FILENAME = "report.html"
 #: Filename of the exact tasks file a job ran, when the caller passes one to persist.
 FROZEN_TASKS_FILENAME = "frozen_tasks.json"
+#: Filename of the run's token usage, written for the runs that :func:`~nhx_evals_sdk.agent_eval.usage.run_usage`
+#: can count.
+USAGE_FILENAME = "usage.json"
 
 
 def persist_run(
@@ -42,7 +49,7 @@ def persist_run(
     tasks file it came from.
     """
     extras = extra_artifacts or {}
-    reserved = {"metadata", "tasks", "trials", "scores", "summary", "run", "report", "frozen_tasks"}
+    reserved = {"metadata", "tasks", "trials", "scores", "summary", "run", "report", "frozen_tasks", "usage"}
     for name in extras:
         if not name or name in reserved or any(not (c.isascii() and (c.isalnum() or c in "_-")) for c in name):
             raise ValueError(f"Invalid or reserved artifact name: {name!r}")
@@ -60,9 +67,16 @@ def persist_run(
     _write_json(path / "summary.json", result.summary)
     if frozen_tasks is not None:
         (path / FROZEN_TASKS_FILENAME).write_bytes(frozen_tasks)
+    try:
+        usage = run_usage(result)
+    except Exception:  # noqa: BLE001 - the results are done, and counting tokens must not lose them
+        logger.warning("Saving run %s without %s", result.run_id, USAGE_FILENAME, exc_info=True)
+        usage = None
+    if usage is not None:
+        _write_usage(path / USAGE_FILENAME, usage, base=path)
 
     location = BundleLocation(output_dir=path, dashboard_path=dashboard_path)
-    manifest = _run_manifest(result, location, has_frozen_tasks=frozen_tasks is not None)
+    manifest = _run_manifest(result, location, has_frozen_tasks=frozen_tasks is not None, has_usage=usage is not None)
     for name, payload in extras.items():
         _write_json(path / f"{name}.json", payload)
         manifest["artifacts"][name] = f"{name}.json"
@@ -70,7 +84,9 @@ def persist_run(
     return location
 
 
-def _run_manifest(result: AgentEvalResult, location: BundleLocation, *, has_frozen_tasks: bool) -> dict[str, Any]:
+def _run_manifest(
+    result: AgentEvalResult, location: BundleLocation, *, has_frozen_tasks: bool, has_usage: bool
+) -> dict[str, Any]:
     manifest = {
         "run_id": result.run_id,
         "output_dir": str(location.output_dir),
@@ -85,6 +101,8 @@ def _run_manifest(result: AgentEvalResult, location: BundleLocation, *, has_froz
     }
     if has_frozen_tasks:
         manifest["artifacts"]["frozen_tasks"] = FROZEN_TASKS_FILENAME
+    if has_usage:
+        manifest["artifacts"]["usage"] = USAGE_FILENAME
     return manifest
 
 
@@ -120,6 +138,16 @@ def _write_trials(path: Path, trials: Sequence[AgentEvalTrial], *, base: Path) -
                 descriptor["ref"] = _relativize_ref(descriptor.get("ref"), resolved_base)
             handle.write(json.dumps(row, sort_keys=True))
             handle.write("\n")
+
+
+def _write_usage(path: Path, usage: RunUsage, *, base: Path) -> None:
+    """Write the run's token usage, with trace paths relative to the bundle like the refs in ``trials.jsonl``."""
+    resolved_base = base.resolve()
+    payload = usage.model_dump(mode="json")
+    for trace in (trial["trace"] for trial in payload["trials"]):
+        if trace is not None and trace["path"] != INLINE_TRACE_PATH:
+            trace["path"] = _relativize_ref(trace["path"], resolved_base)
+    _write_json(path, payload)
 
 
 def _relativize_ref(ref: str | None, base: Path) -> str | None:
