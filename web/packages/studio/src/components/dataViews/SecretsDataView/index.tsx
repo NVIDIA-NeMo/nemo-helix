@@ -23,13 +23,17 @@ import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import type { HelixSecretResponse } from '@nemo/sdk/generated/platform/schema';
 import {
+  getSecretsDeleteSecretMutationKey,
+  getSecretsListSecretsQueryKey,
+  type SecretsDeleteSecretMutationVariables,
   useSecretsDeleteSecret,
   useSecretsListSecrets,
 } from '@nemo/sdk/generated/platform/secrets';
 import { Stack, Text } from '@nvidia/foundations-react-core';
+import { dropFromCachedPages, usePendingVariables } from '@studio/api/optimisticRows';
 import { EditSecretModal } from '@studio/routes/SecretsListRoute/EditSecretModal';
-import { keepPreviousData } from '@tanstack/react-query';
-import { type ComponentProps, type FC, useCallback, useMemo, useState } from 'react';
+import { keepPreviousData, useQueryClient } from '@tanstack/react-query';
+import { type ComponentProps, type FC, useCallback, useEffect, useMemo, useState } from 'react';
 
 export interface SecretsDataViewProps {
   workspace: string;
@@ -44,41 +48,81 @@ type SecretWithId = HelixSecretResponse & { id: string };
 type ModalState = 'delete' | 'edit' | 'none';
 
 export const SecretsDataView: FC<SecretsDataViewProps> = ({ workspace, onCreate, attributes }) => {
+  const queryClient = useQueryClient();
   const dataViewState = useStudioDataViewState({
     defaultSort: [{ id: 'created_at', desc: true }],
   });
+  const {
+    state: { pageIndex, pageSize },
+    set: setPagination,
+  } = dataViewState.pagination;
 
   const [modalSecret, setModalSecret] = useState<HelixSecretResponse>();
   const [modalOpen, setModalOpen] = useState<ModalState>('none');
 
-  const { data, refetch, isFetching, error } = useSecretsListSecrets(
-    workspace,
-    {
-      page: dataViewState.pagination.state.pageIndex + 1,
-      page_size: dataViewState.pagination.state.pageSize,
-    },
-    {
-      query: {
-        placeholderData: keepPreviousData,
+  const { data, isPending, isPlaceholderData, isFetching, isSuccess, error } =
+    useSecretsListSecrets(
+      workspace,
+      {
+        page: pageIndex + 1,
+        page_size: pageSize,
       },
+      {
+        query: {
+          placeholderData: keepPreviousData,
+        },
+      }
+    );
+
+  const pagination = data?.pagination;
+  const totalPages = pagination?.total_pages;
+  useEffect(() => {
+    if (totalPages === undefined || !isSuccess || isPlaceholderData || isFetching) {
+      return;
     }
+    const lastPageIndex = Math.max(0, totalPages - 1);
+    if (pageIndex > lastPageIndex) {
+      setPagination({ pageIndex: lastPageIndex, pageSize });
+    }
+  }, [totalPages, isSuccess, isPlaceholderData, isFetching, pageIndex, pageSize, setPagination]);
+
+  const listQueryKey = getSecretsListSecretsQueryKey(workspace);
+  const mutationKey = [...getSecretsDeleteSecretMutationKey(), workspace];
+  const deleteSecretMutation = useSecretsDeleteSecret({
+    mutation: {
+      mutationKey,
+      onSuccess: async (_data, { name }) => {
+        await queryClient.cancelQueries({ queryKey: listQueryKey });
+        dropFromCachedPages<HelixSecretResponse>(
+          queryClient,
+          listQueryKey,
+          (row) => row.name === name
+        );
+      },
+      onSettled: () => {
+        void queryClient.invalidateQueries({ queryKey: listQueryKey });
+      },
+    },
+  });
+
+  const pendingDeletes = usePendingVariables<SecretsDeleteSecretMutationVariables>(mutationKey);
+  const pendingNames = useMemo(
+    () => new Set(pendingDeletes.map(({ name }) => name)),
+    [pendingDeletes]
   );
 
-  const deleteSecretMutation = useSecretsDeleteSecret();
-
-  const secrets = useMemo(() => data?.data || [], [data?.data]);
-  const pagination = data?.pagination;
-
-  // Filter secrets by search text (API does not support server-side search)
+  // The API does not support server-side search.
   const searchBar = dataViewState.searchBar.state;
   const filteredSecrets = useMemo(() => {
-    if (!searchBar) {
+    const secrets = data?.data ?? [];
+    if (!searchBar && pendingNames.size === 0) {
       return secrets;
     }
-    return secrets.filter((secret: HelixSecretResponse) =>
-      secret.name?.toLowerCase().includes(searchBar.toLowerCase())
+    const search = searchBar.toLowerCase();
+    return secrets.filter(
+      ({ name }) => !pendingNames.has(name) && (!search || name.toLowerCase().includes(search))
     );
-  }, [secrets, searchBar]);
+  }, [data?.data, pendingNames, searchBar]);
 
   // Add id to each secret for DataView
   const secretsWithId = useMemo<SecretWithId[]>(
@@ -90,22 +134,28 @@ export const SecretsDataView: FC<SecretsDataViewProps> = ({ workspace, onCreate,
     [filteredSecrets]
   );
 
+  const handleModalClose = () => {
+    setModalOpen('none');
+  };
+
   const handleDeleteSecret = async () => {
-    if (!modalSecret) {
+    const name = modalSecret?.name;
+    if (!name) {
       return false;
     }
 
-    await deleteSecretMutation.mutateAsync({
-      workspace,
-      name: modalSecret.name!,
-    });
-    refetch();
+    handleModalClose();
+    if (
+      !isPlaceholderData &&
+      pageIndex > 0 &&
+      pageIndex + 1 === totalPages &&
+      data?.data.some((row) => row.name === name) &&
+      data.data.every((row) => row.name === name || pendingNames.has(row.name))
+    ) {
+      setPagination({ pageIndex: pageIndex - 1, pageSize });
+    }
+    await deleteSecretMutation.mutateAsync({ workspace, name });
     return true;
-  };
-
-  const handleModalClose = () => {
-    setModalOpen('none');
-    setModalSecret(undefined);
   };
 
   // Column definitions
@@ -180,7 +230,8 @@ export const SecretsDataView: FC<SecretsDataViewProps> = ({ workspace, onCreate,
           DataViewRoot: {
             data: secretsWithId,
             totalCount: pagination?.total_results,
-            requestStatus: error ? 'error' : isFetching ? 'loading' : undefined,
+            requestStatus:
+              !data && error ? 'error' : isPending || isPlaceholderData ? 'loading' : undefined,
           },
           DataViewTableContent: {
             renderEmptyState: ({ hasFiltersApplied, hasSearchApplied }) =>
@@ -202,16 +253,14 @@ export const SecretsDataView: FC<SecretsDataViewProps> = ({ workspace, onCreate,
         }}
       />
 
-      {modalOpen === 'delete' && modalSecret && (
-        <DeleteConfirmationModal
-          open
-          entity="secret"
-          ids={[modalSecret.name ?? 'unnamed']}
-          description="Anything that uses this secret loses access to its value."
-          onDelete={handleDeleteSecret}
-          onClose={handleModalClose}
-        />
-      )}
+      <DeleteConfirmationModal
+        open={modalOpen === 'delete'}
+        entity="secret"
+        ids={modalSecret ? [modalSecret.name] : []}
+        description="Anything that uses this secret loses access to its value."
+        onDelete={handleDeleteSecret}
+        onClose={handleModalClose}
+      />
 
       {modalOpen === 'edit' && modalSecret && (
         <EditSecretModal
