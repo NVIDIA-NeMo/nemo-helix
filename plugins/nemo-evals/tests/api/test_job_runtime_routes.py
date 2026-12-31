@@ -221,8 +221,18 @@ async def test_slow_reads_before_a_revision_read_that_hangs_count_toward_the_lay
     await _create(entity_store, _LAYER, digest)
     budget = 0.25
     read_layer = job_runtime_routes._layer
+    loop = asyncio.get_running_loop()
+    started = 0.0
+    deadlines: list[float] = []
+    timeout_at = asyncio.timeout_at
+
+    def record_deadline(when: float) -> asyncio.Timeout:
+        deadlines.append(when)
+        return timeout_at(when)
 
     async def slow_layer(*args, **kwargs):
+        nonlocal started
+        started = loop.time()
         await asyncio.sleep(budget)  # uses up the whole budget
         return await read_layer(*args, **kwargs)
 
@@ -232,12 +242,12 @@ async def test_slow_reads_before_a_revision_read_that_hangs_count_toward_the_lay
     monkeypatch.setattr(job_runtime_routes, "_layer", slow_layer)
     monkeypatch.setattr(job_runtime_routes, "get_revision", hangs)
     monkeypatch.setattr(job_runtime_routes, "LAYER_LOAD_SECONDS", budget)
-    loop = asyncio.get_running_loop()
-    start = loop.time()
+    monkeypatch.setattr(job_runtime_routes.asyncio, "timeout_at", record_deadline)
 
     response = await job_runtime.http.get(_LAYER.path(digest, 1))
 
-    assert loop.time() - start < 2 * budget  # a fresh budget for the revision read would answer at 2 * budget or later
+    assert len(deadlines) == 1
+    assert deadlines[0] <= started + budget  # the deadline must be set before the slow layer read
     assert response.status_code == 200
     assert response.json()["revision"] == f"the task revision wasn't read within {budget:g} s of the request"
 
