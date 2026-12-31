@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from nhx_evals_sdk.agent_eval.progress import tell
+from nhx_evals_sdk.agent_eval.runtimes.gym.records import GYM_0_7_KEY
 
 logger = logging.getLogger(__name__)
 
@@ -44,9 +45,10 @@ class RolloutProgress(Protocol):
 class RolloutFileFollower:
     """Hands ``progress`` the records Gym appends to its rollout files, as they are written."""
 
-    def __init__(self, paths: Sequence[Path], progress: RolloutProgress) -> None:
+    def __init__(self, paths: Sequence[Path], progress: RolloutProgress, *, gym_0_7: bool = False) -> None:
         self._offsets = dict.fromkeys(paths, 0)
         self._progress = progress
+        self._gym_0_7 = gym_0_7
 
     async def follow(self, interval_s: float = FOLLOW_INTERVAL_S) -> None:
         """Report new records every ``interval_s`` until cancelled."""
@@ -85,5 +87,5 @@ class RolloutFileFollower:
                 logger.debug("Skipping a rollout line in %s that isn't JSON", path)
                 continue
             if isinstance(record, dict):
-                records.append(record)
+                records.append({**record, GYM_0_7_KEY: True} if self._gym_0_7 else record)
         return records

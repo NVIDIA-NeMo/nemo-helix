@@ -18,6 +18,7 @@ import logging
 import math
 import os
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -29,7 +30,7 @@ from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import psutil
@@ -61,10 +62,11 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.process import (
     gym_executable,
     gym_invocation_env,
     installed_gym_revision,
+    is_gym_0_7,
     pending_servers,
     pump_stream,
 )
-from nhx_evals_sdk.agent_eval.runtimes.gym.records import NG_ATTEMPT_INDEX, NG_ROLLOUT_INDEX, NG_TASK_INDEX
+from nhx_evals_sdk.agent_eval.runtimes.gym.records import GYM_0_7_KEY, NG_ATTEMPT_INDEX, NG_ROLLOUT_INDEX, NG_TASK_INDEX
 from nhx_evals_sdk.agent_eval.runtimes.gym.results import (
     _INPUT_TOKEN_KEYS,
     _TOKEN_USAGE_KEYS,
@@ -80,6 +82,7 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.results import (
     read_run_aggregations,
     require_full_coverage,
     rollout_failure,
+    selected_reward,
     trials_from_rollouts,
 )
 from nhx_evals_sdk.agent_eval.runtimes.gym.runtime import FIRST_ERROR_CONTEXT_LINES, FIRST_ERROR_LINE_MAX_CHARS
@@ -1831,6 +1834,157 @@ def test_env_vars_can_restore_rays_uv_hook() -> None:
     # needs a way to put it back, so an explicit value has to outrank it.
     env = gym_invocation_env(_config(env_vars={"RAY_ENABLE_UV_RUN_RUNTIME_ENV": "1"}))
     assert env["RAY_ENABLE_UV_RUN_RUNTIME_ENV"] == "1"
+
+
+def _gym_with_packages(root: Path, *packages: str) -> str:
+    """Create a fake Gym install under ``root`` and return the path of its ``gym`` command.
+
+    It has the three things ``is_gym_0_7`` looks at:
+
+    - ``site/nemo_gym``: a Gym package holding ``cli`` and each of ``packages``. Pass ``"rollouts"`` for the Gym
+      after 0.7, or nothing for 0.7.
+    - ``venv/bin/python``: a script that starts this test's Python with ``site`` on its import path, then runs the
+      file it is given.
+    - ``gym``: the returned path, a symlink to ``venv/bin/gym``, as a tool installer creates.
+    """
+    gym_package = root / "site" / "nemo_gym"
+    for package in ("cli", *packages):
+        (gym_package / package).mkdir(parents=True)
+    # Found, never imported: Gym's own import is slow and has side effects.
+    (gym_package / "__init__.py").write_text("raise RuntimeError('imported')\n")
+    bin_dir = root / "venv" / "bin"
+    bin_dir.mkdir(parents=True)
+    python = bin_dir / "python"
+    code = (
+        f"import runpy, sys; sys.path.append({str(gym_package.parent)!r}); "
+        "runpy.run_path(sys.argv[1], run_name='__main__')"
+    )
+    # Called as `python -P <file>`, so $2 is the file.
+    python.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -P -c {shlex.quote(code)} "$2"\n')
+    python.chmod(0o755)
+    (bin_dir / "gym").write_text("")
+    link = root / "gym"
+    link.symlink_to(bin_dir / "gym")
+    return str(link)
+
+
+@pytest.mark.parametrize(("packages", "expected"), [((), True), (("rollouts",), False)])
+def test_gym_0_7_is_told_from_the_next_gym_by_its_files(
+    tmp_path: Path, packages: tuple[str, ...], expected: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        assert is_gym_0_7(_gym_with_packages(tmp_path, *packages), {}) is expected
+
+    # A failed check is also False, but it warns.
+    assert "Could not tell which Gym" not in caplog.text
+
+
+@pytest.mark.parametrize(("installed", "supplied"), [((), ("rollouts",)), (("rollouts",), ())])
+def test_the_gym_that_pythonpath_supplies_decides_whether_it_is_0_7(
+    tmp_path: Path, installed: tuple[str, ...], supplied: tuple[str, ...], caplog: pytest.LogCaptureFixture
+) -> None:
+    gym = _gym_with_packages(tmp_path / "installed", *installed)
+    _gym_with_packages(tmp_path / "supplied", *supplied)
+
+    with caplog.at_level(logging.WARNING):
+        assert is_gym_0_7(gym, {"PYTHONPATH": str(tmp_path / "supplied" / "site")}) is (supplied == ())
+
+    assert "Could not tell which Gym" not in caplog.text
+
+
+def test_a_gym_that_cannot_be_inspected_keeps_the_current_rules_and_says_so(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        assert is_gym_0_7(str(tmp_path / "gym"), {}) is False
+
+    assert "Could not tell which Gym" in caplog.text
+
+
+def test_a_failed_version_check_is_not_read_as_an_answer(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    gym = _gym_with_packages(tmp_path)
+    shutil.rmtree(tmp_path / "site")
+
+    with caplog.at_level(logging.WARNING):
+        assert is_gym_0_7(gym, {}) is False
+
+    assert "Could not tell which Gym" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("value", "current", "gym_0_7"),
+    [
+        (0.5, 0.5, 0.5),
+        (True, None, 1.0),
+        ("0.8", None, 0.8),
+        ("high", None, None),
+        (None, None, None),
+        ([1], None, None),
+        (float("nan"), None, None),
+        ("inf", None, None),
+    ],
+)
+def test_only_gym_0_7_rewards_are_read_from_strings_and_booleans(
+    value: Any, current: float | None, gym_0_7: float | None
+) -> None:
+    record = {"response": {}, "reward": value}
+
+    assert selected_reward(record, "reward") == current
+    assert selected_reward({**record, GYM_0_7_KEY: True}, "reward") == gym_0_7
+
+
+@pytest.mark.parametrize(("gym_0_7", "scored"), [(True, True), (False, False)])
+def test_trials_read_rewards_by_the_gym_that_wrote_them(tmp_path: Path, gym_0_7: bool, scored: bool) -> None:
+    tasks, index_map = _two_tasks_and_map(tmp_path)
+    rollouts = tmp_path / "rollouts.jsonl"
+    line = json.dumps({NG_TASK_INDEX: 0, NG_ROLLOUT_INDEX: 0, "response": {}, "reward": True}) + "\n"
+    rollouts.write_text(line)
+
+    (trial,) = trials_from_rollouts(rollouts, tasks, index_map, run_id="run", gym_0_7=gym_0_7)
+
+    assert (trial.status is AgentEvalTrialStatus.COMPLETED) is scored
+    # The mark is for reading only; Gym's file stays as Gym wrote it.
+    assert rollouts.read_text() == line
+
+
+@pytest.mark.parametrize(
+    ("gym_0_7", "hydra_params", "added"),
+    [(True, {}, True), (True, {"dispatch_budget_s": 60}, False), (False, {}, False)],
+)
+async def test_an_attempt_that_gym_0_7_did_not_record_is_a_failed_trial(
+    tmp_path: Path, gym_0_7: bool, hydra_params: dict[str, Any], added: bool
+) -> None:
+    tasks, index_map = _two_tasks_and_map(tmp_path)
+    rollouts = tmp_path / "rollouts.jsonl"
+    attempts = [{NG_TASK_INDEX: task, NG_ROLLOUT_INDEX: rollout} for task in (0, 1) for rollout in (0, 1)]
+    written = {
+        "rollouts_materialized_inputs": attempts,
+        "rollouts": [{**attempts[0], "response": {}, "reward": 1.0}, {**attempts[2], "response": {}, "reward": 0.5}],
+        "rollouts_failures": [{**attempts[1], "_ng_failure_class": "agent_run_error"}],
+    }
+    for name, rows in written.items():
+        (tmp_path / f"{name}.jsonl").write_text("".join(f"{json.dumps(row)}\n" for row in rows))
+    gym = tmp_path / "gym"
+    gym.write_text("#!/bin/sh\n")
+    gym.chmod(0o755)
+    progress = AsyncMock()
+    runner = GymAgentTaskRunner(config=_config(hydra_params=hydra_params), progress=progress)
+    runner._gym_0_7 = gym_0_7
+
+    await runner._collect_rollouts(str(gym), [], tmp_path / "gym_input.jsonl", rollouts, tmp_path, {})
+
+    trials = trials_from_rollouts(rollouts, tasks, index_map, run_id="run", gym_0_7=gym_0_7)
+    assert [trial.metadata["reward"] for trial in trials] == [1.0, 0.5, None] + [None] * added
+    types = [trial.error.type for trial in trials if trial.error is not None]
+    assert types == ["agent_run_error"] + ["not_recorded"] * added
+    # The live counts see it too, so they agree with the results.
+    assert sum(len(call.args[0]) for call in progress.finished.await_args_list) == len(trials)
+
+
+def test_the_gym_0_7_mark_matches_the_sandboxed_hosts() -> None:
+    host = Path(__file__).parents[3] / "sandboxed_gym/src/sandboxed_gym/runtime/gym_host_runtime.py"
+
+    assert f'GYM_0_7_RESULT_KEY = "{GYM_0_7_KEY}"' in host.read_text(encoding="utf-8")
 
 
 def test_gym_executable_reports_how_to_install_when_absent(monkeypatch: pytest.MonkeyPatch) -> None:
