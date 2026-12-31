@@ -195,6 +195,8 @@ def scenarios(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> ScenarioFactor
             @app.patch(UPDATE_PATH)
             @app.get(UPDATE_PATH)
             @app.get(MODEL_PATH)
+            @app.post(PROVIDER_PATH)
+            @app.get("/apis/secrets/v2/workspaces/{workspace}/secrets/{name}")
             @app.get(PROVIDER_PATH)
             async def business(workspace: str) -> dict[str, str | None]:
                 calls.append(workspace)
@@ -223,6 +225,32 @@ async def credentials(cfg: AuthServiceConfig, mode: Mode, actor: str = "jobs") -
         "X-NHX-Principal-On-Behalf-Of": creator.id,
         "X-NHX-Principal-On-Behalf-Of-Groups": ",".join(creator.groups),
     }
+
+
+@pytest.mark.parametrize("mode", ["headers", "token"])
+async def test_platform_seed_is_direct_and_scoped(scenarios: ScenarioFactory, mode: Mode):
+    async with scenarios(mode, "none") as case:
+        path = PROVIDER_PATH.format(workspace="system")
+        secret = "/apis/secrets/v2/workspaces/system/secrets/ngc-api-key"
+        if mode == "token":
+            token = await issue_service_workload_access_token_async(case.config, service_name="platform-seed")
+            headers = {"Authorization": f"Bearer {token}"}
+        else:
+            headers = {"X-NHX-Principal-Id": "service:platform-seed"}
+        for method, url, expected in [
+            ("POST", path, 200),
+            ("GET", secret, 200),
+            ("GET", secret + "/access", 403),
+            ("GET", secret + "-other", 403),
+            ("POST", PROVIDER_PATH.format(workspace="allowed"), 403),
+            ("GET", path, 403),
+            ("GET", UNREGISTERED_PATH.format(workspace="system"), 403),
+        ]:
+            response = await case.caller.request(method, url, headers=headers)
+            assert response.status_code == expected, (method, url, response.text)
+        delegated = await credentials(case.config, mode, "platform-seed")
+        assert (await case.caller.post(path, headers=delegated)).status_code == 403
+        assert case.handler_calls == ["system", "system"]
 
 
 @pytest.mark.parametrize("mode", ["no-auth", "headers", "token"])

@@ -38,6 +38,7 @@ class GarakSeedJob(NemoSeedJob):
     name: ClassVar[str] = "garak"
     description: ClassVar[str] = "Create the default garak config."
     dependencies: ClassVar[list[str]] = ["entities"]
+    seeded_entities = (AuditConfig,)
 
     async def run(self) -> None:
         config = AuditConfig(

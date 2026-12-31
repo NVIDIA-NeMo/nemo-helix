@@ -257,3 +257,82 @@ async def test_bundle_rejects_endpoint_shorthand_instead_of_converting_it(monkey
     with pytest.raises(ValueError, match="shorthand"):
         await _build_authorization_data_internal(None)
     assert shorthand["authz"]["endpoints"]["/apis/example/v2/items"]["get"] == {"permissions": []}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("toggle", "enabled"), [("true", True), ("false", False), ("maybe", False)])
+async def test_plugin_seed_grants(monkeypatch: pytest.MonkeyPatch, toggle: str, enabled: bool) -> None:
+    from nemo_helix_plugin.entity import NemoEntity
+    from nemo_helix_plugin.seed import NemoSeedJob
+    from nhx.core.auth.app.bundle import _build_authorization_data_internal
+
+    class Widget(NemoEntity, entity_type="my_plugin_widget"):
+        pass
+
+    class Seed(NemoSeedJob):
+        name = "my-plugin"
+        seeded_entities = (Widget, Widget)
+
+        async def run(self) -> None:
+            raise AssertionError("Bundle construction must never run seed jobs")
+
+    class OtherWidget(NemoEntity, entity_type="other_plugin_widget"):
+        pass
+
+    class OtherSeed(Seed):
+        name = "other-plugin"
+        seeded_entities = (OtherWidget,)
+
+    monkeypatch.setattr(
+        "nemo_helix_plugin.discovery.discover_seed_jobs", lambda: {"my-plugin": Seed, "other-plugin": OtherSeed}
+    )
+    monkeypatch.setenv("NHX_PLATFORM_SEED_OTHER_PLUGIN_ENABLED", "true")
+    monkeypatch.setattr("nemo_helix_plugin.authz_discovery.discover_plugin_authz", lambda: [])
+    monkeypatch.setenv("NHX_PLATFORM_SEED_MY_PLUGIN_ENABLED", toggle)
+    data = await _build_authorization_data_internal(entities_client=None)
+    endpoints = data["authz"]["endpoints"]
+    collection = "/apis/entities/v2/workspaces/{workspace}/entities/{entity_type}"
+    grant = {"workspace": "system", "entity_type": "my_plugin_widget"}
+    for path, method in ((collection, "post"), (collection + "/{name}", "get")):
+        constraints = endpoints[path][method]["restricted_service_constraints"]["service:platform-seed"]
+        assert constraints["direct"].count(grant) == int(enabled)
+        assert {"workspace": "system", "entity_type": "other_plugin_widget"} in constraints["direct"]
+        assert "delegated" not in constraints
+        assert {"workspace": "system", "entity_type": "auditor_audit_config"} not in constraints["direct"]
+    assert (
+        grant not in endpoints[collection]["get"]["restricted_service_constraints"]["service:platform-seed"]["direct"]
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("key", "kind"),
+    [
+        ("my-plugin", "other_widget"),
+        ("model", "model_provider"),
+        ("access", "access_key"),
+        ("role", "role_binding"),
+        ("platform", "platform_secret"),
+        ("workload", "workload_delegation"),
+        ("auditor", "auditor_audit_config"),
+    ],
+)
+async def test_seed_cannot_claim_other_types(monkeypatch, key, kind):
+    from nemo_helix_plugin.entity import NemoEntity
+    from nemo_helix_plugin.seed import NemoSeedJob
+    from nhx.core.auth.app.bundle import _build_authorization_data_internal
+
+    class Other(NemoEntity, entity_type=kind):
+        pass
+
+    class Seed(NemoSeedJob):
+        name = key
+        seeded_entities = (Other,)
+
+        async def run(self):
+            pass
+
+    monkeypatch.setattr("nemo_helix_plugin.discovery.discover_seed_jobs", lambda: {key: Seed})
+    monkeypatch.setattr("nemo_helix_plugin.authz_discovery.discover_plugin_authz", lambda: [])
+    with pytest.raises(ValueError, match="cannot grant access"):
+        await _build_authorization_data_internal(entities_client=None)

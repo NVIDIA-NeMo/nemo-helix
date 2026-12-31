@@ -9,6 +9,7 @@ import hashlib
 import io
 import json
 import logging
+import re
 import tarfile
 import time
 from pathlib import Path
@@ -23,6 +24,7 @@ from nhx.core.auth.app.roles import apply_configured_workspace_roles
 from nhx.core.auth.app.scope_families import with_scope_families
 from nhx.core.auth.config import AuthServiceConfig
 from nhx.core.auth.entities import RoleBindingEntity
+from pydantic import ValidationError
 
 logger = logging.getLogger(__name__)
 
@@ -105,6 +107,76 @@ def _quarantine_contribution(contribution_dict: dict) -> dict:
         },
         "role_permissions": {},
     }
+
+
+# A matching entry-point prefix alone would let a job named "model" claim model_provider.
+_RESERVED_SEED_TYPES = frozenset(
+    {
+        "access_key",
+        "file_lock",
+        "guardrail_config",
+        "model_deployment",
+        "model_deployment_config",
+        "model_provider",
+        "role_binding",
+        "secret",
+        "virtual_model",
+        "workload_delegation",
+    }
+)
+
+
+def _merge_seed_grants(authz: dict, degraded: dict[str, list[str]]) -> None:
+    """Grant the shared seed identity only system create and get-by-name for declared types."""
+    from nemo_helix_plugin.discovery import discover_seed_jobs
+    from nemo_helix_plugin.entity import NemoEntity
+    from nemo_helix_plugin.seed import NemoSeedJob, is_plugin_seed_enabled, plugin_seed_enabled_env_var
+
+    collection = "/apis/entities/v2/workspaces/{workspace}/entities/{entity_type}"
+    endpoints = authz.get("endpoints", {})
+    if collection not in endpoints:
+        return
+
+    granted: set[str] = set()
+    for key, job in discover_seed_jobs().items():
+        if key in degraded:
+            continue
+        try:
+            if not is_plugin_seed_enabled(key):
+                continue
+        except ValidationError:
+            logger.error(
+                "Skipping seed grants for plugin %r because %s must be a boolean",
+                key,
+                plugin_seed_enabled_env_var(key),
+            )
+            continue
+        if not isinstance(job, type) or not issubclass(job, NemoSeedJob) or job.name != key:
+            logger.error("Skipping invalid seed entry point %r", key)
+            continue
+        # Garak stored its entities under auditor before seed grants existed.
+        prefixes = ("garak_", "auditor_") if key == "garak" else (key.replace("-", "_") + "_",)
+        for entity in job.seeded_entities:
+            if not isinstance(entity, type) or not issubclass(entity, NemoEntity):
+                raise ValueError(f"Seed job {key!r} must declare NemoEntity classes")
+            name = entity.__entity_type__
+            if (
+                not re.fullmatch(r"[a-z][a-z0-9_]*", name)
+                or not name.startswith(prefixes)
+                or name.startswith("platform_")
+                or name in _RESERVED_SEED_TYPES
+                or (name.startswith("auditor_") and key != "garak")
+                or entity.__module__.partition(".")[0] != job.__module__.partition(".")[0]
+            ):
+                raise ValueError(f"Seed job {key!r} cannot grant access to entity type {name!r}")
+            granted.add(name)
+
+    for path, method in ((collection, "post"), (collection + "/{name}", "get")):
+        direct = endpoints[path][method]["restricted_service_constraints"]["service:platform-seed"]["direct"]
+        for name in sorted(granted):
+            grant = {"workspace": "system", "entity_type": name}
+            if grant not in direct:
+                direct.append(grant)
 
 
 def _merge_plugin_authz_contributions(static_data: dict) -> tuple[dict, set[str]]:
@@ -193,6 +265,7 @@ def _merge_plugin_authz_contributions(static_data: dict) -> tuple[dict, set[str]
         existing = config.get("denied_plugin_prefixes") or []
         existing_prefixes = existing if isinstance(existing, list) else []
         config["denied_plugin_prefixes"] = sorted(set(existing_prefixes) | set(denied_prefixes))
+    _merge_seed_grants(merged["authz"], degraded)
     return merged, quarantined_permissions
 
 
