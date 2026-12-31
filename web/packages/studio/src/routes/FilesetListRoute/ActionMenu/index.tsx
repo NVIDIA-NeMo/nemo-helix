@@ -62,11 +62,6 @@ export const ActionMenu: FC<ActionMenuProps> = ({
     setModalOpen(undefined);
   };
 
-  const handleDatasetUpdated = (updatedDataset: FilesetOutput) => {
-    onDatasetUpdated?.(updatedDataset);
-    handleModalClose();
-  };
-
   return (
     <>
       <QuickActionsMenuRoot
@@ -85,7 +80,7 @@ export const ActionMenu: FC<ActionMenuProps> = ({
           dataset={dataset}
           mode={DatasetCreateModalMode.Edit}
           onClose={handleModalClose}
-          onDatasetUpdated={handleDatasetUpdated}
+          onDatasetUpdated={onDatasetUpdated}
           open={modalOpen === 'edit'}
         />
       )}
