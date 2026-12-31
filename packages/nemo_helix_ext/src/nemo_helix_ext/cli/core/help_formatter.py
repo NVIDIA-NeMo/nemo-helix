@@ -452,6 +452,25 @@ class NhxContext(click.Context):
         )
 
 
+GLOBAL_OPTIONS_PANEL = "Global Options"
+
+
+def _write_global_options_section(ctx: click.Context, formatter: click.HelpFormatter) -> None:
+    """Write a one-line pointer to the root command's global options on a non-root help page."""
+    if ctx.parent is None:
+        return
+    root_ctx = ctx.find_root()
+    has_global_options = any(
+        isinstance(root_param, click.Option)
+        and getattr(root_param, "rich_help_panel", None) == GLOBAL_OPTIONS_PANEL
+        and not root_param.hidden
+        for root_param in root_ctx.command.get_params(root_ctx)
+    )
+    if has_global_options:
+        formatter.write_paragraph()
+        formatter.write_text(f"Run '{root_ctx.info_name} --help' to see global options.")
+
+
 class NhxCommand(NhxErrorHandlingMixin, TyperCommand):
     """Command with NeMo Helix-style help formatting."""
 
@@ -530,6 +549,9 @@ class NhxCommand(NhxErrorHandlingMixin, TyperCommand):
         for panel_name in sorted_panels:
             with formatter.section(panel_name):
                 formatter.write_dl(groups[panel_name])
+
+        # One-line global options pointer right before the Help section on non-root pages
+        _write_global_options_section(ctx, formatter)
 
         # Write Help section last
         if "Help" in groups:
@@ -762,6 +784,9 @@ class NhxGroup(NhxErrorHandlingMixin, TyperGroup):
         for panel_name in sorted_panels:
             with formatter.section(panel_name):
                 formatter.write_dl(groups[panel_name])
+
+        # One-line global options pointer right before the Help section on non-root pages
+        _write_global_options_section(ctx, formatter)
 
         # Write Help section last
         if "Help" in groups:
