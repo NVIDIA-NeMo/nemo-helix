@@ -9,10 +9,21 @@ from enum import Enum
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
-from nemo_helix_plugin.models.backends import GenericHTTPBackendConfig
-from nemo_helix_plugin.models.types import ModelProvider, ServedModelMapping
+from nemo_helix_plugin.deployments.types import Deployment, Endpoint
+from nemo_helix_plugin.models.backends import BedrockRuntimeBackendConfig, GenericHTTPBackendConfig
+from nemo_helix_plugin.models.types import (
+    AuthContext,
+    ModelDeploymentStatus,
+    ModelDeploymentStatusHistoryItem,
+    ModelProvider,
+    ServedModelMapping,
+)
+from nemo_helix_plugin.models.types import ModelDeployment as ModelDeploymentDTO
+from nhx.common.auth import Principal
 from nhx.core.models.config import ControllerConfig
 from nhx.core.models.controllers.backends.backends import DeploymentStatusUpdate
+from nhx.core.models.controllers.backends.deployments_plugin.backend import DeploymentsPluginServiceBackend
+from nhx.core.models.controllers.backends.deployments_plugin.naming import entity_names
 from nhx.core.models.controllers.backends.registry import BackendRegistry
 from nhx.core.models.controllers.context import ModelContext
 from nhx.core.models.controllers.deployment_reconciler import ModelDeploymentReconciler
@@ -526,6 +537,422 @@ async def test_missing_legacy_provider_never_patches_another_version(reconciler,
     assert provider.id == "created-id"
     client.list_providers.assert_not_called()
     client.patch_provider.assert_not_called()
+
+
+@pytest.fixture
+def delegated_provider_client():
+    module = "nhx.core.models.controllers.deployment_reconciler"
+    with patch(f"{module}.get_auth_config") as config, patch(f"{module}.get_async_nemo_client") as factory:
+        config.return_value.enabled = True
+        factory.return_value = make_mock_platform_client()
+        factory.return_value.models_client.patch_provider = AsyncMock()
+        factory.return_value.models_client.create_provider = AsyncMock(side_effect=_created_provider)
+        yield factory
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["create", "rotate", "repoint"])
+async def test_provider_write_uses_deployment_account(
+    reconciler, mock_client, make_deployment, delegated_provider_client, operation
+):
+    context = AuthContext(principal_id="alice", principal_account_id="account-a")
+    if operation != "create":
+        context = AuthContext(
+            principal_id="service:jobs", principal_on_behalf_of="alice", principal_on_behalf_of_account_id="account-a"
+        )
+    deployment = make_deployment(
+        workspace="ws",
+        project=None,
+        auth_context=context,
+        model_provider_id=None if operation == "create" else "ws/provider",
+        model_provider_uid=None if operation == "create" else "provider-id",
+    )
+    existing = ModelProvider(
+        id="provider-id",
+        db_version=7,
+        name="provider",
+        workspace="ws",
+        model_deployment_id="ws/test-deployment",
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
+        backend_config=GenericHTTPBackendConfig(host_url="https://old.example", api_key_secret_name="old"),
+    )
+    service = mock_client.models_client
+    service.get_provider.side_effect = _status_error(404, "Not found")
+    service.patch_provider = AsyncMock()
+    await reconciler._ensure_model_provider(
+        deployment,
+        "https://new.example" if operation == "repoint" else "https://old.example",
+        existing if operation != "create" else None,
+        api_key_secret_name=None if operation == "repoint" else "new",
+    )
+    delegated_provider_client.assert_called_once_with(
+        as_service="models",
+        internal=True,
+        on_behalf_of=Principal(id="alice", account_id="account-a"),
+        http_client=mock_client.http_client,
+    )
+    delegated = delegated_provider_client.return_value.models_client
+    if operation == "create":
+        body = _request_body_call(delegated.create_provider)
+        assert body["model_deployment_id"] == "ws/test-deployment"
+        assert body["workspace"] == "ws"
+        assert body["host_url"] == "https://old.example"
+        assert body["api_key_secret_name"] == "new"
+    else:
+        body = _request_body_call(delegated.patch_provider)
+        assert body["provider_id"] == "provider-id"
+        assert body["expected_db_version"] == 7
+        assert body["workspace"] == "ws"
+        assert body["host_url"] == ("https://new.example" if operation == "repoint" else "https://old.example")
+        if operation == "rotate":
+            assert body["api_key_secret_name"] == "new"
+        else:
+            assert "api_key_secret_name" not in body
+    service.create_provider.assert_not_called()
+    service.patch_provider.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "context",
+    [
+        None,
+        AuthContext(principal_id=""),
+        AuthContext(principal_id="service:models"),
+        AuthContext(principal_id="service:jobs", principal_on_behalf_of="service:models"),
+        AuthContext(principal_id="alice", principal_on_behalf_of="bob"),
+    ],
+)
+async def test_secret_provider_rejects_invalid_identity(
+    reconciler, make_deployment, delegated_provider_client, context
+):
+    deployment = make_deployment(model_provider_id=None, auth_context=context, project=None)
+    reconciler._models_client.get_provider.side_effect = _status_error(404, "Not found")
+    update = DeploymentStatusUpdate(status="READY", host_url="https://host", api_key_secret_name="key")
+    await reconciler._reconcile_individual_deployment(deployment, AsyncMock(), "monitor", status_update=update)
+    assert _deployment_status_call(reconciler._models_client.update_deployment_status)["status"] == "PENDING"
+    delegated_provider_client.assert_not_called()
+    reconciler._models_client.create_provider.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [403, 404, 409])
+async def test_provider_patch_cannot_fall_back_to_creation(
+    reconciler, make_deployment, delegated_provider_client, failure
+):
+    deployment = make_deployment(
+        workspace="ws", model_provider_id="ws/provider", auth_context=AuthContext(principal_id="alice")
+    )
+    provider = ModelProvider(
+        id="provider-id",
+        db_version=7,
+        name="provider",
+        workspace="ws",
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
+        model_deployment_id="ws/test-deployment",
+        backend_config=GenericHTTPBackendConfig(host_url="https://host"),
+    )
+    delegated = delegated_provider_client.return_value.models_client
+    delegated.patch_provider.side_effect = _status_error(failure, "PATCH failed")
+    update = DeploymentStatusUpdate(status="READY", host_url="https://host", api_key_secret_name="key")
+    status_client = reconciler._models_client.update_deployment_status
+    await reconciler._reconcile_individual_deployment(
+        deployment, AsyncMock(), "monitor", existing_provider=provider, status_update=update
+    )
+    status_client.assert_awaited_once()
+    call = _deployment_status_call(status_client)
+    assert call["status"] == "PENDING"
+    assert call["status_message"] == "Could not register the deployment's model provider. Will retry."
+    assert call["model_provider_id"] is None
+    delegated.patch_provider.assert_awaited_once()
+    delegated.create_provider.assert_not_called()
+    reconciler._models_client.create_provider.assert_not_called()
+    reconciler._models_client.get_provider.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("foreign_host", ["https://host", "https://foreign"])
+@pytest.mark.parametrize("foreign_workspace", ["ws", "other"])
+async def test_secret_provider_repairs_link_without_modifying_foreign_provider(
+    reconciler, make_deployment, delegated_provider_client, foreign_host, foreign_workspace
+):
+    deployment = make_deployment(
+        workspace="ws",
+        project=None,
+        model_provider_id=f"{foreign_workspace}/test-deployment",
+        auth_context=AuthContext(principal_id="alice"),
+    )
+    provider = ModelProvider(
+        id="foreign-id",
+        name="test-deployment",
+        workspace=foreign_workspace,
+        model_deployment_id=f"{foreign_workspace}/other-deployment",
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
+        backend_config=GenericHTTPBackendConfig(host_url=foreign_host, api_key_secret_name="foreign-key"),
+    )
+    service = reconciler._models_client
+    service.get_provider.return_value = _ModelResponse(provider)
+    delegated = delegated_provider_client.return_value.models_client
+
+    update = DeploymentStatusUpdate(status="READY", host_url="https://host", api_key_secret_name="foreign-key")
+    await reconciler._reconcile_individual_deployment(
+        deployment, AsyncMock(), "monitor", existing_provider=provider, status_update=update
+    )
+
+    delegated.patch_provider.assert_not_called()
+    service.patch_provider.assert_not_called()
+    delegated.create_provider.assert_awaited_once()
+    request = _request_body_call(delegated.create_provider)
+    assert request["workspace"] == "ws"
+    assert request["model_deployment_id"] == "ws/test-deployment"
+    assert request["api_key_secret_name"] == update.api_key_secret_name
+    assert request["name"] != provider.name
+    status = _deployment_status_call(service.update_deployment_status)
+    assert status["status"] == "READY"
+    assert status["model_provider_id"] == f"ws/{request['name']}"
+    assert status["model_provider_uid"] == "created-id"
+
+
+@pytest.mark.asyncio
+async def test_secret_provider_does_not_copy_secret_from_foreign_provider(
+    reconciler, make_deployment, delegated_provider_client
+):
+    deployment = make_deployment(
+        workspace="ws", model_provider_id="ws/provider", auth_context=AuthContext(principal_id="alice")
+    )
+    provider = ModelProvider(
+        id="foreign-id",
+        name="provider",
+        workspace="ws",
+        model_deployment_id="ws/other",
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
+        backend_config=GenericHTTPBackendConfig(host_url="https://old", api_key_secret_name="foreign-key"),
+    )
+    reconciler._models_client.get_provider.return_value = _ModelResponse(provider)
+    update = DeploymentStatusUpdate(status="READY", host_url="https://host")
+    await reconciler._reconcile_individual_deployment(deployment, AsyncMock(), "monitor", status_update=update)
+
+    reconciler._models_client.list_providers.assert_not_called()
+    assert reconciler._models_client.get_provider.await_args_list == [call(name="provider", workspace="ws")] * 2
+    delegated_provider_client.assert_not_called()
+    reconciler._models_client.create_provider.assert_not_called()
+    assert _deployment_status_call(reconciler._models_client.update_deployment_status)["status"] == "PENDING"
+
+
+@pytest.mark.asyncio
+async def test_non_http_provider_is_replaced(reconciler, make_deployment):
+    deployment = make_deployment(workspace="ws", project=None, model_provider_id="ws/provider")
+    provider = ModelProvider(
+        id="provider-id",
+        name="provider",
+        workspace="ws",
+        model_deployment_id="ws/test-deployment",
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
+        backend_type="aws_bedrock_runtime",
+        backend_config=BedrockRuntimeBackendConfig(),
+    )
+    service = reconciler._models_client
+    service.get_provider.side_effect = _status_error(404, "Not found")
+    service.create_provider = AsyncMock(side_effect=_created_provider)
+
+    replacement = await reconciler._ensure_model_provider(deployment, "https://host", provider)
+
+    assert replacement is not None and replacement.id == "created-id"
+    service.patch_provider.assert_not_called()
+    service.create_provider.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status_write_fails", [False, True])
+async def test_secret_provider_lookup_failure_remains_retryable(
+    reconciler, make_deployment, delegated_provider_client, status_write_fails
+):
+    deployment = make_deployment(
+        workspace="ws",
+        status="PENDING",
+        model_provider_id="ws/provider",
+        model_provider_uid="provider-id",
+        auth_context=AuthContext(principal_id="alice"),
+    )
+    service = reconciler._models_client
+    service.get_provider_by_id.side_effect = _status_error(503, "Unavailable")
+    if status_write_fails:
+        service.update_deployment_status.side_effect = _status_error(503, "Unavailable")
+    update = DeploymentStatusUpdate(status="READY", host_url="https://host", api_key_secret_name="key")
+
+    await reconciler._reconcile_individual_deployment(deployment, AsyncMock(), "check status of", status_update=update)
+
+    delegated_provider_client.assert_not_called()
+    service.update_deployment_status.assert_awaited_once()
+    assert _deployment_status_call(service.update_deployment_status)["status"] == "PENDING"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["create", "repoint"])
+async def test_secret_provider_write_retries_before_reporting_ready(
+    reconciler, make_deployment, delegated_provider_client, operation
+):
+    provider_id = "ws/test-deployment"
+    deployment = make_deployment(
+        workspace="ws",
+        project=None,
+        model_provider_id=None if operation == "create" else provider_id,
+        model_provider_uid=None if operation == "create" else "provider-id",
+        auth_context=AuthContext(principal_id="alice"),
+    )
+    service = reconciler._models_client
+    service.get_provider.side_effect = _status_error(404, "Not found")
+    delegated = delegated_provider_client.return_value.models_client
+    provider = None
+    if operation == "create":
+        write = delegated.create_provider
+        update = DeploymentStatusUpdate(status="READY", host_url="https://new.example", api_key_secret_name="key")
+    else:
+        provider = ModelProvider(
+            id="provider-id",
+            db_version=7,
+            name="test-deployment",
+            workspace="ws",
+            model_deployment_id=provider_id,
+            created_at=datetime.now(timezone.utc),
+            updated_at=datetime.now(timezone.utc),
+            backend_config=GenericHTTPBackendConfig(host_url="https://old.example", api_key_secret_name="key"),
+        )
+        write = delegated.patch_provider
+        update = DeploymentStatusUpdate(status="READY", host_url="https://new.example")
+
+    if operation == "create":
+
+        async def create_after_retry(**kwargs):
+            if write.await_count == 1:
+                raise _status_error(503, "Retry")
+            return _created_provider(**kwargs)
+
+        write.side_effect = create_after_retry
+    else:
+        write.side_effect = [_status_error(409, "Retry"), None]
+    await reconciler._reconcile_individual_deployment(
+        deployment, AsyncMock(), "monitor", existing_provider=provider, status_update=update
+    )
+    service.update_deployment_status.assert_awaited_once()
+    assert _deployment_status_call(service.update_deployment_status)["status"] == "PENDING"
+
+    deployment.status = "PENDING"
+    if operation == "repoint":
+        service.get_provider_by_id.side_effect = _status_error(503, "Lookup failed")
+        await reconciler._reconcile_individual_deployment(
+            deployment, AsyncMock(), "check status of", status_update=update
+        )
+        assert _deployment_status_call(service.update_deployment_status)["status"] == "PENDING"
+        write.assert_awaited_once()
+        service.get_provider_by_id.side_effect = None
+        assert provider is not None
+        service.get_provider_by_id.return_value = _ModelResponse(provider.model_copy(update={"db_version": 8}))
+    await reconciler._reconcile_individual_deployment(deployment, AsyncMock(), "check status of", status_update=update)
+    assert write.await_count == 2
+    if operation == "repoint":
+        assert _request_body_call(write)["expected_db_version"] == 8
+    call = _deployment_status_call(service.update_deployment_status)
+    assert call["status"] == "READY"
+    assert call["model_provider_id"] == provider_id
+    assert call["model_provider_uid"] == ("created-id" if operation == "create" else "provider-id")
+
+
+@pytest.mark.asyncio
+async def test_server_disappearing_before_first_registration_uses_pending_timeout(
+    reconciler, mock_client, mock_backend_registry, delegated_provider_client, time_machine
+):
+    now = datetime.now(timezone.utc)
+    deployment = ModelDeploymentDTO(
+        name="test-deployment",
+        workspace="ws",
+        config="test-config",
+        config_version=1,
+        entity_version=1,
+        status=ModelDeploymentStatus.PENDING,
+        status_history=[ModelDeploymentStatusHistoryItem(timestamp=now, status=ModelDeploymentStatus.PENDING)],
+        created_at=now,
+        updated_at=now,
+        auth_context=AuthContext(principal_id="alice"),
+    )
+    server_name = entity_names(deployment.name).server
+    servers = {
+        server_name: Deployment(
+            name=server_name,
+            workspace=deployment.workspace,
+            deployment_config=server_name,
+            status="READY",
+            endpoints=[Endpoint(name="http", protocol="http", url="https://host", auth_secret="key")],
+        )
+    }
+    backend = DeploymentsPluginServiceBackend(mock_client, {"pending_timeout_seconds": 60}, "puller:latest")
+    mock_backend_registry.get_backend.return_value = backend
+    client = mock_client.models_client
+    client.get_provider.side_effect = _status_error(404, "Not found")
+    write = delegated_provider_client.return_value.models_client.create_provider
+    write.side_effect = _status_error(503, "Unavailable")
+    ctx = ModelContext(model_deployment=deployment)
+
+    with (
+        patch.object(backend, "_get_optional_deployment", new_callable=AsyncMock) as read_server,
+        patch.object(backend, "_get_optional_volume", new_callable=AsyncMock, return_value=None),
+    ):
+        read_server.side_effect = lambda workspace, name: servers.get(name)
+        await reconciler.reconcile_deployments([ctx])
+        client.update_deployment_status.assert_awaited_once()
+        assert _deployment_status_call(client.update_deployment_status)["status"] == "PENDING"
+        write.assert_awaited_once()
+
+        servers.clear()
+        time_machine.shift(10)
+        await reconciler.reconcile_deployments([ctx])
+        assert client.update_deployment_status.await_count == 2
+        missing = _deployment_status_call(client.update_deployment_status)
+        assert missing["status"] == "PENDING"
+        assert missing["status_message"] == "Waiting for deployments-plugin substrate resources."
+
+        time_machine.shift(60)
+        await reconciler.reconcile_deployments([ctx])
+
+    assert client.update_deployment_status.await_count == 3
+    final = client.update_deployment_status.await_args.kwargs["body"]
+    assert final.status == ModelDeploymentStatus.ERROR
+    assert "timed out" in final.status_message
+    write.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("registration_succeeds", [False, True])
+async def test_ready_report_at_pending_timeout_depends_on_provider_registration(
+    reconciler, make_deployment, delegated_provider_client, registration_succeeds
+):
+    deployment = make_deployment(
+        workspace="ws", status="PENDING", auth_context=AuthContext(principal_id="alice"), project=None
+    )
+    client = reconciler._models_client
+    client.get_provider.side_effect = _status_error(404, "Not found")
+    write = delegated_provider_client.return_value.models_client.create_provider
+    if not registration_succeeds:
+        write.side_effect = _status_error(503, "Unavailable")
+    update = DeploymentStatusUpdate(
+        status="READY", host_url="https://host", api_key_secret_name="key", pending_timeout_reached=True
+    )
+
+    await reconciler._reconcile_individual_deployment(deployment, AsyncMock(), "check status of", status_update=update)
+
+    call = _deployment_status_call(client.update_deployment_status)
+    if registration_succeeds:
+        assert call["status"] == "READY"
+        assert call["model_provider_uid"] == "created-id"
+    else:
+        assert call["status"] == "ERROR"
+        assert call["model_provider_uid"] is None
+        assert call["status_message"] == "Deployment timed out waiting for provider registration."
 
 
 @pytest.mark.asyncio

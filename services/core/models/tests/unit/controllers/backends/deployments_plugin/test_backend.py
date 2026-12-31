@@ -127,7 +127,8 @@ def _get_router(deployments: dict[str, object], volumes: dict[str, object]):
 
 
 @pytest.mark.asyncio
-async def test_get_status_projects_ready_endpoint() -> None:
+@pytest.mark.parametrize("elapsed", [10, 90])
+async def test_get_status_projects_ready_endpoint(elapsed: int) -> None:
     client = _client_mock()
     get_dep, get_vol = _get_router(
         {
@@ -143,7 +144,7 @@ async def test_get_status_projects_ready_endpoint() -> None:
     )
     client.get_deployment = AsyncMock(side_effect=get_dep)
     client.get_volume = AsyncMock(side_effect=get_vol)
-    backend = _backend_with_client(client)
+    backend = _backend_with_client(client, config=DeploymentsPluginConfig(pending_timeout_seconds=60))
 
     result = await backend.get_model_deployment_status(
         SimpleNamespace(
@@ -152,12 +153,13 @@ async def test_get_status_projects_ready_endpoint() -> None:
                 workspace="default",
                 status="PENDING",
                 status_history=[],
-                created_at=datetime.now(timezone.utc),
+                created_at=datetime.now(timezone.utc) - timedelta(seconds=elapsed),
             )
         )
     )
     assert result.status == "READY"
     assert result.host_url == "http://server"
+    assert result.pending_timeout_reached == (elapsed >= 60)
 
 
 @pytest.mark.asyncio

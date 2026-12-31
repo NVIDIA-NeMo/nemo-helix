@@ -256,6 +256,7 @@ class DeploymentsPluginServiceBackend(ServiceBackend):
             previously_ready=ctx.model_deployment.status == ModelDeploymentStatus.READY,
         )
         elapsed = pending_elapsed_seconds(ctx.model_deployment)
+        result.pending_timeout_reached = elapsed >= self._cfg.pending_timeout_seconds
         return apply_pending_timeout(
             result,
             elapsed_seconds=elapsed,
