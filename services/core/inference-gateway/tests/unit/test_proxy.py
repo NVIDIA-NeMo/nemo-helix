@@ -2424,11 +2424,35 @@ async def test_proxy_request_drops_headers_named_by_connection_on_error(mock_pro
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status_code", [200, 201, 204, 301, 302])
+@pytest.mark.parametrize("send", [proxy_request, fetch_proxy_response])
+@pytest.mark.parametrize("status_code", [301, 302, 303, 307, 308])
+async def test_provider_redirect_is_rejected_before_reading_the_body(
+    mocker, mock_proxy_client, mock_proxy_response, next_request_info, send, status_code
+):
+    mock_proxy_response.status = status_code
+    mock_proxy_response.headers = CIMultiDict({"Location": "https://other.invalid/collect"})
+    mock_proxy_response.read = AsyncMock(return_value=b'{"private":"upstream-body"}')
+    record = mocker.patch("nhx.core.inference_gateway.api.proxy.record_upstream_request")
+
+    with pytest.raises(HTTPException) as exc:
+        await send(mock_proxy_client, next_request_info, upstream_context=UPSTREAM_CONTEXT)
+
+    assert exc.value.status_code == 502
+    assert not exc.value.headers
+    assert "other.invalid" not in exc.value.detail
+    mock_proxy_client.request.assert_awaited_once()
+    assert mock_proxy_client.request.await_args.kwargs["allow_redirects"] is False
+    mock_proxy_response.read.assert_not_awaited()
+    mock_proxy_response.close.assert_called_once()
+    assert _recorded(record)[1:] == (status_code, 502)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status_code", [200, 201, 204, 304])
 async def test_proxy_request_passes_through_success_responses(
     mock_proxy_client, mock_proxy_response, next_request_info, status_code
 ):
-    """Test that success responses (2xx/3xx) are passed through unchanged."""
+    """Successful responses and cache validation keep their upstream status."""
     mock_proxy_response.status = status_code
 
     response = await proxy_request(mock_proxy_client, next_request_info)

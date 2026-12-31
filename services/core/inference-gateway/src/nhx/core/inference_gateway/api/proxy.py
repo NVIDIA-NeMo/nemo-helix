@@ -156,6 +156,16 @@ def _close_response(response: aiohttp.ClientResponse | None):
         response.close()
 
 
+def _reject_provider_redirect(response: aiohttp.ClientResponse, labels: UpstreamRequestLabels) -> None:
+    """A client following an upstream redirect could resend its own API key and request body."""
+    if 300 <= response.status < 400 and response.status != http_status.HTTP_304_NOT_MODIFIED:
+        _close_response(response)
+        record_upstream_request(labels, response.status, http_status.HTTP_502_BAD_GATEWAY)
+        raise HTTPException(
+            status_code=http_status.HTTP_502_BAD_GATEWAY, detail="Upstream provider returned a redirect."
+        )
+
+
 _MAX_ERROR_BODY_LEN = 2048
 
 
@@ -358,7 +368,7 @@ async def proxy_request(
         StreamingResponse containing the proxied response
 
     Raises:
-        HTTPException: 424 for backend rejections (401/403/404), 502 for network errors,
+        HTTPException: 424 for backend rejections (401/403/404), 502 for redirects or network errors,
             original status for other backend errors, 500 for internal errors
     """
     response: aiohttp.ClientResponse | None = None
@@ -377,9 +387,10 @@ async def proxy_request(
             params=next_request_info.query_params,
             data=next_request_info.body,
             timeout=None,
-            allow_redirects=not next_request_info.signed,
+            allow_redirects=False,
         )
         upstream_status_seen = response.status
+        _reject_provider_redirect(response, metric_labels)
 
         if response.status >= 400 or (next_request_info.signed and not 200 <= response.status < 300):
             error_body, error_headers = sanitize_error_response(
@@ -550,7 +561,7 @@ async def fetch_proxy_response(
 
     Metrics:
         Records the upstream-requests counter for every PROXY-STAGE failure
-        (an upstream 4xx/5xx, a 424-wrapped rejection, a network 502, an
+        (an upstream 4xx/5xx, a 424-wrapped rejection, a redirect or network 502, an
         internal 500, or a 2xx-with-unusable-body 502) — these never reach the
         caller's response middleware, so the proxy-stage status IS the client
         status. The SUCCESS path is deliberately NOT recorded here: the caller
@@ -572,10 +583,11 @@ async def fetch_proxy_response(
             params=next_request_info.query_params,
             data=next_request_info.body,
             timeout=None,
-            allow_redirects=not next_request_info.signed,
+            allow_redirects=False,
             auto_decompress=True,
         )
         upstream_status_seen = response.status
+        _reject_provider_redirect(response, metric_labels)
 
         if response.status >= 400 or (next_request_info.signed and not 200 <= response.status < 300):
             error_body, error_headers = sanitize_error_response(
