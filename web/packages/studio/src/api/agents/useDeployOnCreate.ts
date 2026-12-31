@@ -40,7 +40,8 @@ export interface DeployOnCreate {
   openCreatedAgent: (
     workspace: string,
     agentName: string,
-    plan: DeploymentPlan | null
+    plan: DeploymentPlan | null,
+    beforeOpen?: () => void
   ) => Promise<void>;
 }
 
@@ -82,9 +83,15 @@ export const useDeployOnCreate = (
   );
 
   const openCreatedAgent = useCallback(
-    async (agentWorkspace: string, agentName: string, deployment: DeploymentPlan | null) => {
+    async (
+      agentWorkspace: string,
+      agentName: string,
+      deployment: DeploymentPlan | null,
+      beforeOpen?: () => void
+    ) => {
       if (deployment?.buildImage) {
         // The build outlives the caller, so the agent's page runs it and deploys the tag.
+        beforeOpen?.();
         navigate(
           ...buildThenDeployNavigation(agentWorkspace, agentName, {
             mode: deployment.mode,
@@ -104,6 +111,7 @@ export const useDeployOnCreate = (
           },
         }).catch(() => undefined);
       }
+      beforeOpen?.();
       navigate(getAgentDetailRoute(agentWorkspace, agentName));
     },
     [navigate, deployAgent]

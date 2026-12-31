@@ -151,7 +151,7 @@ describe('QuickstartSamplePanel', () => {
 
       expect(within(stepAt(0)).getByRole('link', { name: 'Open and Chat' })).toHaveAttribute(
         'href',
-        `${getAgentDetailRoute(WS, AGENT_NAME)}?tab=chat`
+        `${getAgentDetailRoute(WS, AGENT_NAME)}/chat`
       );
       expect(within(stepAt(1)).getByRole('link', { name: 'View Traces' })).toHaveAttribute(
         'href',
@@ -195,12 +195,10 @@ describe('QuickstartSamplePanel', () => {
     it('drops the optimize step when the Optimizations tab is disabled', () => {
       renderPanel({ agentOptimizationsEnabled: false });
 
-      // `isAgentDetailTab` rejects `?tab=optimizations` under this flag, so the link
-      // would land on Overview rather than anywhere it claims to go.
       expect(stepTitles()).toEqual(['Try the agent', 'Inspect a trace', 'Evaluate the agent']);
       expect(
         screen.queryByRole('link', { name: 'View results' })?.getAttribute('href')
-      ).not.toContain('tab=optimizations');
+      ).not.toContain('/optimizations');
     });
 
     it('keeps the evaluate step, whose tab is not behind a flag', () => {

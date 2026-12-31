@@ -5,7 +5,8 @@ import { ROUTES } from '@studio/constants/routes';
 import { workspace1 } from '@studio/mocks/entity-store/projects';
 import { PluginContext } from '@studio/plugins/PluginContext';
 import { AgentsListRoute } from '@studio/routes/agents/AgentsListRoute';
-import { getAgentsListRoute } from '@studio/routes/utils';
+import type { NewAgentTab } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/type';
+import { getAgentsListRoute, getNewAgentRoute } from '@studio/routes/utils';
 import { LOCATION_DISPLAY_TEST_ID } from '@studio/tests/util/constants';
 import { LocationDisplay } from '@studio/tests/util/LocationDisplay';
 import { mockFeatureFlags } from '@studio/tests/util/mockFeatureFlags';
@@ -24,35 +25,39 @@ const renderAgentsList = (history: string) =>
   renderRoute(undefined, {
     history,
     routes: [
-      {
-        path: ROUTES.workspace.agentsList,
-        element: (
-          <PluginContext.Provider
-            value={{
-              plugins: [],
-              installedNames: new Set(['agents']),
-              isLoaded: true,
-              isError: false,
-            }}
-          >
-            <AgentsListRoute />
-            <LocationDisplay />
-            <Link to={getAgentsListRoute(workspace, { register: 'git' })}>Import link</Link>
-          </PluginContext.Provider>
-        ),
-      },
-    ],
+      { path: ROUTES.workspace.agentsList, element: <AgentsListRoute /> },
+      { path: ROUTES.workspace.agentsNew, element: <AgentsListRoute isNew /> },
+    ].map(({ path, element }) => ({
+      path,
+      element: (
+        <PluginContext.Provider
+          value={{
+            plugins: [],
+            installedNames: new Set(['agents']),
+            isLoaded: true,
+            isError: false,
+          }}
+        >
+          {element}
+          <LocationDisplay />
+          <Link to={getNewAgentRoute(workspace, 'git')}>Import link</Link>
+        </PluginContext.Provider>
+      ),
+    })),
   });
 
 describe('AgentsListRoute register deep link', () => {
-  it('opens the register modal on the requested tab, then drops the param', async () => {
-    renderAgentsList(getAgentsListRoute(workspace, { register: 'git' }));
+  it('opens the register modal on the requested tab, and closes back to the list', async () => {
+    const user = userEvent.setup();
+    renderAgentsList(getNewAgentRoute(workspace, 'git'));
 
     const dialog = await screen.findByRole('dialog', { name: /Register an agent/ });
 
     expect(
       within(dialog).getByRole('tab', { name: 'Register from Git', selected: true })
     ).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     await waitFor(() =>
       expect(screen.getByTestId(LOCATION_DISPLAY_TEST_ID)).toHaveTextContent(
         new RegExp(`^${getAgentsListRoute(workspace)}$`)
@@ -62,7 +67,7 @@ describe('AgentsListRoute register deep link', () => {
 
   it('opens Register Agent on the upload tab after a deep-linked open is closed', async () => {
     const user = userEvent.setup();
-    renderAgentsList(getAgentsListRoute(workspace, { register: 'git' }));
+    renderAgentsList(getNewAgentRoute(workspace, 'git'));
 
     const dialog = await screen.findByRole('dialog', { name: /Register an agent/ });
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
@@ -78,10 +83,15 @@ describe('AgentsListRoute register deep link', () => {
     ).toBeInTheDocument();
   });
 
-  it('keeps other search params when it drops its own', async () => {
-    renderAgentsList(`${getAgentsListRoute(workspace)}?register=git&view=grid`);
+  it.each([
+    ['a new link', `${getNewAgentRoute(workspace, 'git')}&view=grid`],
+    ['an old ?register= link', `${getAgentsListRoute(workspace)}?register=git&view=grid`],
+  ])('keeps other search params when it closes after %s', async (_, url) => {
+    const user = userEvent.setup();
+    renderAgentsList(url);
 
-    await screen.findByRole('dialog', { name: /Register an agent/ });
+    const dialog = await screen.findByRole('dialog', { name: /Register an agent/ });
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     await waitFor(() =>
       expect(screen.getByTestId(LOCATION_DISPLAY_TEST_ID)).toHaveTextContent(
         `${getAgentsListRoute(workspace)}?view=grid`
@@ -101,7 +111,28 @@ describe('AgentsListRoute register deep link', () => {
     ).toBeInTheDocument();
   });
 
-  it('ignores a tab it does not know', async () => {
+  it('falls back to the upload tab for a method it does not know', async () => {
+    renderAgentsList(getNewAgentRoute(workspace, 'nonsense' as NewAgentTab));
+
+    const dialog = await screen.findByRole('dialog', { name: /Register an agent/ });
+    expect(
+      within(dialog).getByRole('tab', { name: 'Register with code upload', selected: true })
+    ).toBeInTheDocument();
+  });
+
+  it('opens the register modal from an old ?register= link', async () => {
+    renderAgentsList(`${getAgentsListRoute(workspace)}?register=git`);
+
+    const dialog = await screen.findByRole('dialog', { name: /Register an agent/ });
+    expect(
+      within(dialog).getByRole('tab', { name: 'Register from Git', selected: true })
+    ).toBeInTheDocument();
+    expect(screen.getByTestId(LOCATION_DISPLAY_TEST_ID)).toHaveTextContent(
+      getNewAgentRoute(workspace, 'git')
+    );
+  });
+
+  it('ignores an old ?register= link with a method it does not know', async () => {
     renderAgentsList(`${getAgentsListRoute(workspace)}?register=nonsense`);
 
     expect(await screen.findByRole('button', { name: 'Register Agent' })).toBeInTheDocument();

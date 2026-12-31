@@ -5,10 +5,9 @@ vi.hoisted(() => {
   vi.stubEnv('VITE_FF_AGENT_OPTIMIZATIONS_ENABLED', 'false');
 });
 
-import { ROUTES } from '@studio/constants/routes';
 import { workspace1 } from '@studio/mocks/entity-store/projects';
-import { AgentDetailRoute } from '@studio/routes/agents/AgentDetailRoute';
 import { getAgentDetailRoute } from '@studio/routes/utils';
+import { agentDetailRoutes } from '@studio/tests/util/agentDetailRoutes';
 import { renderRoute, screen } from '@studio/tests/util/render';
 
 const agentName = 'react-agent';
@@ -17,7 +16,7 @@ const workspace = workspace1.workspace;
 const renderDetail = (search = '') =>
   renderRoute(undefined, {
     history: `${getAgentDetailRoute(workspace, agentName)}${search}`,
-    routes: [{ path: ROUTES.workspace.agentDetail, element: <AgentDetailRoute /> }],
+    routes: agentDetailRoutes,
   });
 
 describe('AgentDetailRoute with the optimizations flag off', () => {

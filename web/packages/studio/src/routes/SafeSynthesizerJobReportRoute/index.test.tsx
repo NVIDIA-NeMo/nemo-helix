@@ -5,6 +5,8 @@ import { usePageCommands } from '@studio/components/CommandPalette/pageCommands'
 import { ROUTES } from '@studio/constants/routes';
 import { GenerateJobReportRoute } from '@studio/routes/SafeSynthesizerJobReportRoute';
 import { REPORT_TABS } from '@studio/routes/SafeSynthesizerJobReportRoute/reportTabs';
+import { LOCATION_DISPLAY_TEST_ID } from '@studio/tests/util/constants';
+import { LocationDisplay } from '@studio/tests/util/LocationDisplay';
 import {
   mockReportData,
   mockReportDataMissing,
@@ -34,12 +36,21 @@ const enabledIds = () =>
 
 const REPORT_PATH = '/workspaces/default/safe-synthesizer/job/customers-job/report';
 
-const renderReport = (search = '') =>
+const renderReport = (path = '') =>
   renderRoute(undefined, {
-    history: `${REPORT_PATH}${search}`,
+    history: `${REPORT_PATH}${path}`,
     routes: [
-      { path: ROUTES.workspace.safeSynthesizerJobReport, element: <GenerateJobReportRoute /> },
-    ],
+      ROUTES.workspace.safeSynthesizerJobReport,
+      ROUTES.workspace.safeSynthesizerJobReportTab,
+    ].map((path) => ({
+      path,
+      element: (
+        <>
+          <GenerateJobReportRoute />
+          <LocationDisplay />
+        </>
+      ),
+    })),
   });
 
 const REPORT_TAB_LABELS = Object.values(REPORT_TABS).map((tab) => tab.label);
@@ -76,18 +87,30 @@ describe('GenerateJobReportRoute', () => {
 
     await user.click(screen.getByRole('tab', { name: 'Training Data' }));
     expect(await screen.findByTestId('training-columns-tab')).toBeInTheDocument();
+    expect(screen.getByTestId(LOCATION_DISPLAY_TEST_ID).textContent).toBe(
+      `${REPORT_PATH}/training-data`
+    );
   });
 
   it('opens the tab named in the URL', async () => {
-    renderReport('?tab=data-privacy');
+    renderReport('/data-privacy');
 
     expect(await screen.findByText('Protection Metrics')).toBeInTheDocument();
     expect(screen.getByTestId('metric-card-pii-replay')).toHaveTextContent('3 columns replaced');
   });
 
+  it('redirects an old ?tab= link to the tab page', async () => {
+    renderReport('?tab=data-privacy');
+
+    expect(await screen.findByText('Protection Metrics')).toBeInTheDocument();
+    expect(screen.getByTestId(LOCATION_DISPLAY_TEST_ID).textContent).toBe(
+      `${REPORT_PATH}/data-privacy`
+    );
+  });
+
   it('expands a metric card to draw its chart', async () => {
     const user = userEvent.setup();
-    renderReport('?tab=synthetic-quality');
+    renderReport('/synthetic-quality');
 
     const card = await screen.findByTestId('metric-card-correlation-stability');
     expect(within(card).queryAllByTestId('correlation-heatmap')).toHaveLength(0);
@@ -101,7 +124,7 @@ describe('GenerateJobReportRoute', () => {
 
   it('falls back to the summary scores when the job has no report data', async () => {
     mockReportDataMissing();
-    renderReport('?tab=data-privacy');
+    renderReport('/data-privacy');
 
     expect(await screen.findByTestId('score-table')).toHaveTextContent(
       'Membership Inference Protection'

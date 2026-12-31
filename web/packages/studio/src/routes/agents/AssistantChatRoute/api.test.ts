@@ -245,7 +245,7 @@ describe('Assistant API helpers', () => {
                 name: 'agent-eval-1',
                 job_type: 'agent_evaluation',
                 source: 'evaluator',
-                href: '/workspaces/default/agents/evaluations/agent-eval-1',
+                href: '/workspaces/default/agents/evaluations/jobs/agent-eval-1',
               },
             ],
             tools: [],
@@ -270,7 +270,7 @@ describe('Assistant API helpers', () => {
         name: 'agent-eval-1',
         job_type: 'agent_evaluation',
         source: 'evaluator',
-        href: '/workspaces/default/agents/evaluations/agent-eval-1',
+        href: '/workspaces/default/agents/evaluations/jobs/agent-eval-1',
       },
     ]);
   });

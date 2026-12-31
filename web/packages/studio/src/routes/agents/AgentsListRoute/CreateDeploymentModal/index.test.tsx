@@ -539,7 +539,7 @@ describe('CreateDeploymentModal', () => {
               <CreateDeploymentModal open onClose={vi.fn()} workspace={workspace} agent={agent} />
             ),
           },
-          { path: ROUTES.workspace.agentDetail, element: <AgentDetailStub /> },
+          { path: `${ROUTES.workspace.agentDetail}/*`, element: <AgentDetailStub /> },
         ],
       });
 

@@ -44,7 +44,7 @@ STUDIO_LINK_DESTINATIONS: dict[str, StudioLinkDestination] = {
     ),
     "agent_chat": StudioLinkDestination(
         "Chat with agent {name}",
-        "/workspaces/{workspace}/agents/{name}?tab=chat-playground",
+        "/workspaces/{workspace}/agents/{name}/chat",
         aliases=("agent_playground", "agent_chat_playground", "chat_with_agent"),
         requires_name=True,
     ),
@@ -66,7 +66,7 @@ STUDIO_LINK_DESTINATIONS: dict[str, StudioLinkDestination] = {
     ),
     "agent_evaluation": StudioLinkDestination(
         "Agent evaluation {name}",
-        "/workspaces/{workspace}/agents/evaluations/{name}",
+        "/workspaces/{workspace}/agents/evaluations/jobs/{name}",
         aliases=("agent_evaluation_detail",),
         requires_name=True,
     ),
@@ -226,7 +226,7 @@ STUDIO_LINK_DESTINATIONS: dict[str, StudioLinkDestination] = {
     ),
     "virtual_model_chat": StudioLinkDestination(
         "Chat with VirtualModel {name}",
-        "/workspaces/{workspace}/virtual-models?virtualModel={name}&tab=chat",
+        "/workspaces/{workspace}/virtual-models/{name}/chat",
         aliases=("chat_with_virtual_model", "virtual_model_playground"),
         requires_name=True,
     ),

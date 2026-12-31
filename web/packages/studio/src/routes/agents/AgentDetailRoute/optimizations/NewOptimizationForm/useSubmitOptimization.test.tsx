@@ -12,11 +12,12 @@ import { DEFAULT_PROMPT_OPTIONS } from '@studio/routes/agents/AgentDetailRoute/o
 import { useSubmitOptimization } from '@studio/routes/agents/AgentDetailRoute/optimizations/NewOptimizationForm/useSubmitOptimization';
 import { intentById } from '@studio/routes/agents/AgentDetailRoute/optimizations/optimizationCatalog';
 import type { AgentEvaluationRow } from '@studio/routes/agents/AgentDetailRoute/useAgentDetails';
-import { getAgentOptimizeRoute } from '@studio/routes/utils';
+import { getAgentOptimizationsTabRoute, getAgentOptimizeRoute } from '@studio/routes/utils';
+import { LOCATION_DISPLAY_TEST_ID } from '@studio/tests/util/constants';
+import { LocationDisplay } from '@studio/tests/util/LocationDisplay';
 import { renderRoute, screen, waitFor } from '@studio/tests/util/render';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { useLocation } from 'react-router';
 import { parse } from 'yaml';
 
 const AGENT = 'react-agent';
@@ -69,8 +70,6 @@ const EVAL_CONFIG = {
     },
   ],
 };
-
-const LocationSearch = () => <div data-testid="location-search">{useLocation().search}</div>;
 
 const SubmitForm = ({ evaluation = EVALUATION }: { evaluation?: AgentEvaluationRow }) => {
   const onSubmit = useSubmitOptimization({
@@ -133,11 +132,11 @@ describe('optimization form submission', () => {
       history: getAgentOptimizeRoute(DEFAULT_WORKSPACE, AGENT),
       routes: [
         {
-          path: ROUTES.workspace.agentDetail,
+          path: `${ROUTES.workspace.agentDetail}/*`,
           element: (
             <>
               <SubmitForm />
-              <LocationSearch />
+              <LocationDisplay />
             </>
           ),
         },
@@ -149,7 +148,9 @@ describe('optimization form submission', () => {
     await user.click(screen.getByRole('button', { name: 'Run optimization' }));
 
     await waitFor(() =>
-      expect(screen.getByTestId('location-search')).toHaveTextContent(/^\?tab=optimizations$/)
+      expect(screen.getByTestId(LOCATION_DISPLAY_TEST_ID).textContent).toBe(
+        getAgentOptimizationsTabRoute(DEFAULT_WORKSPACE, AGENT)
+      )
     );
     expect(submitted).toHaveLength(1);
     expect(submitted[0]).toMatchObject({
@@ -221,7 +222,7 @@ describe('optimization form submission', () => {
     };
     renderRoute(undefined, {
       history: getAgentOptimizeRoute(DEFAULT_WORKSPACE, AGENT),
-      routes: [{ path: ROUTES.workspace.agentDetail, element: <Capture /> }],
+      routes: [{ path: `${ROUTES.workspace.agentDetail}/*`, element: <Capture /> }],
     });
     await waitFor(() => expect(submit).toBeDefined());
 
@@ -248,7 +249,7 @@ describe('optimization form submission', () => {
       history: getAgentOptimizeRoute(DEFAULT_WORKSPACE, AGENT),
       routes: [
         {
-          path: ROUTES.workspace.agentDetail,
+          path: `${ROUTES.workspace.agentDetail}/*`,
           element: <SubmitForm evaluation={{ ...EVALUATION, metadata: {} }} />,
         },
       ],

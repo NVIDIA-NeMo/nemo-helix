@@ -18,14 +18,14 @@ const ws = 'test-workspace';
 describe('Traces and Insights link helpers', () => {
   it('links Traces to the agent Traces tab, or the agents list without an agent', () => {
     expect(getIntakeTracesRoute(ws, { agentName: 'a' })).toBe(
-      `${getAgentDetailRoute(ws, 'a')}?tab=traces`
+      `${getAgentDetailRoute(ws, 'a')}/traces`
     );
     expect(getIntakeTracesRoute(ws)).toBe(getAgentsListRoute(ws));
   });
 
   it('links Insights to the agent Insights tab, or the agents list without an agent', () => {
     expect(getOptimizerRoute(ws, { agentName: 'a' })).toBe(
-      `${getAgentDetailRoute(ws, 'a')}?tab=insights`
+      `${getAgentDetailRoute(ws, 'a')}/insights`
     );
     expect(getOptimizerRoute(ws)).toBe(getAgentsListRoute(ws));
   });

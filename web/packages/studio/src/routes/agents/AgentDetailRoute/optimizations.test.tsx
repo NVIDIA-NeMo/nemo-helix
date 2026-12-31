@@ -8,19 +8,24 @@ vi.hoisted(() => {
 });
 
 import type { RunStrategyJob } from '@nemo/sdk/generated/agent-optimization/schema';
+import { useAgentsGetAgent } from '@nemo/sdk/generated/agents/agents';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
-import { ROUTES } from '@studio/constants/routes';
 import { workspace1 } from '@studio/mocks/entity-store/projects';
 import { mockOptimizeJobs } from '@studio/mocks/handlers/agentOptimizeJobs';
 import { server } from '@studio/mocks/node';
-import { AgentDetailRoute } from '@studio/routes/agents/AgentDetailRoute';
-import { getAgentDetailRoute, getAgentOptimizeRoute } from '@studio/routes/utils';
+import {
+  getAgentDetailRoute,
+  getAgentOptimizationsTabRoute,
+  getAgentOptimizeRoute,
+} from '@studio/routes/utils';
+import { agentDetailRoutes } from '@studio/tests/util/agentDetailRoutes';
 import { LG_SELECTOR_TIMEOUT, LOCATION_DISPLAY_TEST_ID } from '@studio/tests/util/constants';
 import { LocationDisplay } from '@studio/tests/util/LocationDisplay';
 import { renderRoute, screen, waitFor } from '@studio/tests/util/render';
 import { fireEvent, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
+import { Outlet } from 'react-router';
 
 const agentName = 'react-agent';
 const workspace = workspace1.workspace;
@@ -60,10 +65,10 @@ const openRowActions = async (user: ReturnType<typeof userEvent.setup>, studyNam
   return screen.findByRole('menuitem', { name: 'Delete' });
 };
 
-const renderDetail = (search = '?tab=optimizations') =>
+const renderDetail = (path = '/optimizations') =>
   renderRoute(undefined, {
-    history: `${getAgentDetailRoute(workspace, agentName)}${search}`,
-    routes: [{ path: ROUTES.workspace.agentDetail, element: <AgentDetailRoute /> }],
+    history: `${getAgentDetailRoute(workspace, agentName)}${path}`,
+    routes: agentDetailRoutes,
   });
 
 describe('AgentDetailRoute optimizations tab', () => {
@@ -92,18 +97,6 @@ describe('AgentDetailRoute optimizations tab', () => {
     fireEvent.click(optimize);
 
     expect(await screen.findByRole('dialog', { name: 'Optimize agent' })).toBeInTheDocument();
-  });
-
-  it('shows the studies table for a create view while the in-tab flow is flagged off', async () => {
-    renderDetail('?tab=optimizations&view=strategy');
-
-    expect(
-      await screen.findByText('brevity-sweep-3', undefined, { timeout: LG_SELECTOR_TIMEOUT })
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByRole('radio', { name: /Hyper-parameter and prompt optimization/ })
-    ).not.toBeInTheDocument();
-    expect(screen.queryByText('New optimization')).not.toBeInTheDocument();
   });
 
   it('scopes the list server-side with a spec.agent filter', async () => {
@@ -262,19 +255,24 @@ describe('AgentDetailRoute optimizations tab', () => {
     expect(await screen.findByRole('dialog', { name: 'Optimize agent' })).toBeInTheDocument();
   });
 
-  describe('arriving with ?action=optimize', () => {
+  describe('arriving at /optimizations/new', () => {
+    const AgentLookupStatus = () => (
+      <output aria-label="Agent lookup">{useAgentsGetAgent(workspace, agentName).status}</output>
+    );
+
     const renderArrivingToOptimize = () =>
       renderRoute(undefined, {
         history: getAgentOptimizeRoute(workspace, agentName),
         routes: [
           {
-            path: ROUTES.workspace.agentDetail,
             element: (
               <>
-                <AgentDetailRoute />
+                <Outlet />
                 <LocationDisplay />
+                <AgentLookupStatus />
               </>
             ),
+            children: agentDetailRoutes,
           },
         ],
       });
@@ -289,6 +287,21 @@ describe('AgentDetailRoute optimizations tab', () => {
       );
     });
 
+    it('returns to the Optimizations tab when the modal is closed', async () => {
+      const user = userEvent.setup();
+      renderArrivingToOptimize();
+
+      const dialog = await screen.findByRole('dialog', { name: 'Optimize agent' });
+      await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+
+      await waitFor(() =>
+        expect(screen.getByTestId(LOCATION_DISPLAY_TEST_ID).textContent).toBe(
+          getAgentOptimizationsTabRoute(workspace, agentName)
+        )
+      );
+      expect(screen.queryByRole('dialog', { name: 'Optimize agent' })).not.toBeInTheDocument();
+    });
+
     it('does not open it for an agent that does not exist', async () => {
       server.use(
         http.get(`${PLATFORM_BASE_URL}/apis/agents/v2/workspaces/:workspace/agents/:name`, () =>
@@ -297,11 +310,8 @@ describe('AgentDetailRoute optimizations tab', () => {
       );
       renderArrivingToOptimize();
 
-      // The param is stripped only once the agent query settles, so this is the effect's verdict.
       await waitFor(() =>
-        expect(screen.getByTestId(LOCATION_DISPLAY_TEST_ID).textContent).toBe(
-          `${getAgentDetailRoute(workspace, agentName)}?tab=optimizations`
-        )
+        expect(screen.getByRole('status', { name: 'Agent lookup' })).toHaveTextContent('error')
       );
       expect(screen.queryByRole('dialog', { name: 'Optimize agent' })).not.toBeInTheDocument();
     });

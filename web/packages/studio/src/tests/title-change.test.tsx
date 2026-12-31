@@ -27,6 +27,7 @@ const pathParams = {
   [RP.evalConfigNamespace]: '',
   [RP.evalConfigName]: '',
   [RP.safeSynthesizerJobName]: '',
+  [RP.safeSynthesizerReportTab]: 'overview',
   [RP.dataDesignerJobName]: '',
   [RP.sessionId]: 'session-1',
   [RP.anonymizerJobName]: 'test-anonymizer-job',

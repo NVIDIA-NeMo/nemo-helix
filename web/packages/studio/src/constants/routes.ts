@@ -28,6 +28,7 @@ export const ROUTE_PARAMS = {
   evalConfigNamespace: 'configNamespace',
   evalConfigName: 'configName',
   safeSynthesizerJobName: 'safeSynthesizerJobName',
+  safeSynthesizerReportTab: 'safeSynthesizerReportTab',
   dataDesignerJobName: 'dataDesignerJobName',
   sessionId: 'sessionId',
   anonymizerJobName: 'anonymizerJobName',
@@ -135,6 +136,7 @@ export const ROUTES = {
     /** A tab of the fileset detail page; `filesetTab` is a `FilesetDetailTab`. */
     filesetDetailTab: `/workspaces/:${P.workspace}/filesets/:${P.filesetName}/:${P.filesetTab}`,
     inferenceProviders: `/workspaces/:${P.workspace}/inference-providers`,
+    inferenceProvidersNew: `/workspaces/:${P.workspace}/inference-providers/~new`,
     virtualModels: `/workspaces/:${P.workspace}/virtual-models`,
     virtualModelDetail: `/workspaces/:${P.workspace}/virtual-models/:${P.virtualModelName}`,
     virtualModelDetails: `/workspaces/:${P.workspace}/virtual-models/:${P.virtualModelName}/details`,
@@ -156,6 +158,7 @@ export const ROUTES = {
     safeSynthesizerNew: `/workspaces/:${P.workspace}/safe-synthesizer/new`,
     safeSynthesizerJob: `/workspaces/:${P.workspace}/safe-synthesizer/job/:${P.safeSynthesizerJobName}`,
     safeSynthesizerJobReport: `/workspaces/:${P.workspace}/safe-synthesizer/job/:${P.safeSynthesizerJobName}/report`,
+    safeSynthesizerJobReportTab: `/workspaces/:${P.workspace}/safe-synthesizer/job/:${P.safeSynthesizerJobName}/report/:${P.safeSynthesizerReportTab}`,
     dataDesigner: `/workspaces/:${P.workspace}/data-designer`,
     dataDesignerJobList: `/workspaces/:${P.workspace}/data-designer/jobs`,
     dataDesignerJobDetails: `/workspaces/:${P.workspace}/data-designer/jobs/:${P.dataDesignerJobName}`,
@@ -179,14 +182,17 @@ export const ROUTES = {
     /** Workspace members and role-based access (Entities role bindings) */
     members: `/workspaces/:${P.workspace}/members`,
     agentsList: `/workspaces/:${P.workspace}/agents`,
+    agentsNew: `/workspaces/:${P.workspace}/agents/~new`,
     agentDetail: `/workspaces/:${P.workspace}/agents/:${P.agentName}`,
     agentSession: `/workspaces/:${P.workspace}/agents/:${P.agentName}/sessions/:${P.sessionId}`,
     agentEvaluationNew: `/workspaces/:${P.workspace}/agents/:${P.agentName}/evaluations/new`,
     agentDeploymentsList: `/workspaces/:${P.workspace}/agent-deployments`,
     agentDeploymentDetail: `/workspaces/:${P.workspace}/agent-deployments/:${P.agentDeploymentName}`,
     /** Detail view for a single agent-evaluation job. */
-    agentEvaluationDetail: `/workspaces/:${P.workspace}/agents/evaluations/:${P.agentEvalJobName}`,
-    agentOptimizationDetail: `/workspaces/:${P.workspace}/agents/optimizations/:${P.optimizeJobName}`,
+    agentEvaluationDetail: `/workspaces/:${P.workspace}/agents/evaluations/jobs/:${P.agentEvalJobName}`,
+    agentEvaluationDetailLegacy: `/workspaces/:${P.workspace}/agents/evaluations/:${P.agentEvalJobName}`,
+    agentOptimizationDetail: `/workspaces/:${P.workspace}/agents/optimizations/jobs/:${P.optimizeJobName}`,
+    agentOptimizationDetailLegacy: `/workspaces/:${P.workspace}/agents/optimizations/:${P.optimizeJobName}`,
     modelCompare: `/workspaces/:${P.workspace}/playground`,
     agentMonitor: `/workspaces/:${P.workspace}/agents/monitor`,
     /** Plugin-owned page; the plugin's internal router owns sub-paths via a `/*` suffix. */

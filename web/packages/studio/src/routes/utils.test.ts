@@ -19,6 +19,7 @@ import {
   getWorkspaceBaseModelsRoute,
   getWorkspaceCustomizationJobListRoute,
   getWorkspaceInferenceProvidersRoute,
+  getWorkspaceNewInferenceProviderRoute,
   getBaseModelDetailRoute,
   getModelDetailRoute,
   getNewFilesetRoute,
@@ -111,9 +112,9 @@ describe('getWorkspaceInferenceProvidersRoute', () => {
     );
   });
 
-  it('appends create=true and preset query params when a preset is provided', () => {
-    expect(getWorkspaceInferenceProvidersRoute(workspace, { preset: 'build' })).toBe(
-      '/workspaces/test-workspace/inference-providers?create=true&preset=build'
+  it('opens the create page with the preset filled in', () => {
+    expect(getWorkspaceNewInferenceProviderRoute(workspace, { preset: 'build' })).toBe(
+      '/workspaces/test-workspace/inference-providers/~new?preset=build'
     );
   });
 });

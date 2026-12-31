@@ -65,10 +65,11 @@ export const useRecents = (workspace: string | undefined) => {
 };
 
 /** Remember the current page under Recent so the palette can reopen it. */
-export const useRecordRecentVisit = (title: string | undefined) => {
+export const useRecordRecentVisit = (title: string | undefined, path?: string) => {
   const actions = useCommandRegistryActions();
   const workspace = useWorkspaceFromPathIfExists();
-  const { pathname } = useLocation();
+  const location = useLocation();
+  const pathname = path ?? location.pathname;
   const { addRecent } = useRecents(workspace);
   const addRecentRef = useRef(addRecent);
   addRecentRef.current = addRecent;

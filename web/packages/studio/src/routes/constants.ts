@@ -14,6 +14,10 @@ export const QUERY_PARAMETERS = {
   spanId: 'spanId',
   compareWith: 'compareWith',
   tab: 'tab',
+  method: 'method',
+  register: 'register',
+  create: 'create',
+  preset: 'preset',
 } as const;
 
 export const iconColorClass = 'text-subtle';
