@@ -20,6 +20,8 @@ class DeploymentStatusUpdate(BaseModel):
 
     status: ModelDeploymentStatus
     status_message: str = ""
+    pending_timeout_reached: bool = False
+    """Whether the deployment has exhausted the backend's pending timeout."""
     error_details: Dict[str, Any] | None = None
     host_url: str | None = None
     api_key_secret_name: str | None = None

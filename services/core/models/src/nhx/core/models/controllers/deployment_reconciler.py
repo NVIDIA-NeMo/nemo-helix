@@ -22,6 +22,9 @@ from nemo_helix_plugin.models.types import (
     PatchModelProviderRequest,
     UpdateModelDeploymentStatusRequest,
 )
+from nhx.common.auth import AuthContext
+from nhx.common.client_factory import get_async_nemo_client
+from nhx.common.config import get_auth_config
 from nhx.common.entities.utils import parse_entity_ref
 from nhx.core.models.config import ControllerConfig
 from nhx.core.models.controllers.backends.backends import DeploymentStatusUpdate, ServiceBackend
@@ -170,6 +173,7 @@ class ModelDeploymentReconciler:
             emit_heartbeat: Called as each unit of work finishes so a long pass is
                 distinguishable from a stalled one
         """
+        self._client = client
         self._models_client = AsyncModelsClient.from_client(client)
         self._backend_registry = backend_registry
         self._controller_config = controller_config
@@ -479,6 +483,24 @@ class ModelDeploymentReconciler:
 
             provider = await self._reconcile_model_provider(deployment, status_update, existing_provider)
 
+            if status_update.status == ModelDeploymentStatus.READY and provider is None:
+                timed_out = status_update.pending_timeout_reached
+                try:
+                    await self._update_deployment_status(
+                        deployment,
+                        status=ModelDeploymentStatus.ERROR if timed_out else ModelDeploymentStatus.PENDING,
+                        status_message=(
+                            "Deployment timed out waiting for provider registration."
+                            if timed_out
+                            else "Could not register the deployment's model provider. Will retry."
+                        ),
+                    )
+                except ConflictError as e:
+                    logger.debug(f"Deployment status conflict: {e}")
+                except Exception:
+                    logger.exception("Failed to record provider registration status for %s", model_deployment_id)
+                return
+
             await self._update_deployment_status(
                 deployment,
                 status=status_update.status,
@@ -697,9 +719,31 @@ class ModelDeploymentReconciler:
                     api_key_secret_name=status_update.api_key_secret_name,
                 )
             return None
-        except Exception as e:
-            logger.warning(f"Failed to manage ModelProvider lifecycle for {model_deployment_id}: {e}")
+        except Exception:
+            logger.warning("Failed to register model provider for %s", model_deployment_id, exc_info=True)
             return None
+
+    def _provider_write_client(self, deployment: ModelDeployment, secret_name: str | None) -> AsyncModelsClient:
+        """Authorize Secret-backed provider writes as the account that requested the deployment."""
+        if not secret_name or not get_auth_config().enabled:
+            return self._models_client
+
+        context = deployment.auth_context
+        if context is None or not context.principal_id:
+            raise PermissionError("Secret-backed provider registration requires a deployment identity")
+        principal = AuthContext.model_validate(context.model_dump()).to_principal()
+        subject = principal.effective_principal
+        if (
+            not subject.id
+            or subject.caller_kind == "service_principal"
+            or (principal.is_delegated and principal.caller_kind != "service_principal")
+        ):
+            raise PermissionError("Invalid deployment identity for Secret-backed provider registration")
+
+        client = get_async_nemo_client(
+            as_service="models", internal=True, on_behalf_of=subject, http_client=self._client.http_client
+        )
+        return AsyncModelsClient.from_client(client)
 
     @staticmethod
     def _provider_matches_deployment(deployment: ModelDeployment, provider: ModelProvider) -> bool:
@@ -769,6 +813,28 @@ class ModelDeploymentReconciler:
         if existing_provider is None or not self._provider_matches_deployment(deployment, existing_provider):
             existing_provider = await self.find_deployment_provider(deployment)
 
+        if existing_provider is None and not api_key_secret_name and get_auth_config().enabled:
+            # Look for a retained Secret on the stale link before creating a keyless provider.
+            try:
+                stale_provider = None
+                if deployment.model_provider_uid:
+                    stale_provider = (
+                        await self._models_client.get_provider_by_id(
+                            workspace=deployment.workspace, provider_id=deployment.model_provider_uid
+                        )
+                    ).data()
+                elif deployment.model_provider_id:
+                    ref = parse_entity_ref(deployment.model_provider_id)
+                    if ref.workspace == deployment.workspace:
+                        stale_provider = (
+                            await self._models_client.get_provider(name=ref.name, workspace=ref.workspace)
+                        ).data()
+                retained_secret = stale_provider.http_config.api_key_secret_name if stale_provider else None
+            except (NotFoundError, ValueError):
+                retained_secret = None
+            if retained_secret:
+                raise ProviderRegistrationError("Cannot retain a Secret without a provider linked to the deployment")
+
         if existing_provider is not None:
             if not existing_provider.id:
                 raise ProviderRegistrationError("Deployment provider is missing its ID")
@@ -790,7 +856,8 @@ class ModelDeploymentReconciler:
                         if secret_name != current.api_key_secret_name
                         else PatchModelProviderRequest(host_url=host_url)
                     )
-                    await self._models_client.patch_provider(
+                    client = self._provider_write_client(deployment, secret_name)
+                    await client.patch_provider(
                         provider_id=existing_provider.id,
                         workspace=deployment.workspace,
                         query_params={"expected_db_version": existing_provider.db_version},
@@ -814,8 +881,9 @@ class ModelDeploymentReconciler:
         except NotFoundError:
             logger.debug(f"Creating ModelProvider {provider_workspace}/{provider_name} for deployment")
 
+        client = self._provider_write_client(deployment, api_key_secret_name)
         created = (
-            await self._models_client.create_provider(
+            await client.create_provider(
                 workspace=provider_workspace,
                 body=CreateModelProviderRequest(
                     name=provider_name,
