@@ -1301,11 +1301,17 @@ def test_init_removes_task_token_files_left_by_a_previous_run(mock_nemo_client, 
     assert kept.exists()
 
 
-def test_failed_secret_injection_leaves_no_task_token_file(
+def test_failed_secret_injection_preserves_job_storage_without_creating_task_files(
     mock_nemo_client, tmp_path, mock_platform_config, test_step_pending
 ):
     backend = _subprocess_backend(mock_nemo_client, tmp_path, mock_platform_config)
     step = _step_with_command(test_step_pending, ["/bin/sh", "-c", "true"])
+
+    job_dir = tmp_path / step.workspace / step.job
+    storage = job_dir / "job-storage"
+    storage.mkdir(parents=True)
+    checkpoint = storage / "checkpoint"
+    checkpoint.write_text("saved", encoding="utf-8")
 
     with (
         patch("nhx.core.jobs.controllers.backends.subprocess.inject_secret_env_vars", side_effect=RuntimeError("boom")),
@@ -1315,6 +1321,8 @@ def test_failed_secret_injection_leaves_no_task_token_file(
         backend._prepare_runtime(step, {})
 
     inject_auth.assert_not_called()
+    assert list(job_dir.iterdir()) == [storage]
+    assert checkpoint.read_text(encoding="utf-8") == "saved"
 
 
 def test_task_token_file_removal_is_retried_after_a_failure(mock_nemo_client, tmp_path, mock_platform_config):

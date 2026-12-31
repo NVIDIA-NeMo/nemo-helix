@@ -266,15 +266,6 @@ def _decode_reference_segment(segment: str) -> str | None:
     return decoded
 
 
-def _mint_secret_fetch_access_token(principal: Principal | None) -> str | None:
-    """Mint the controller credential for secret retrieval."""
-    auth_config = get_auth_config()
-    if not (auth_config.enabled and auth_config.oidc.workload is not None):
-        return None
-    on_behalf_of = principal.effective_principal if principal is not None and principal.id else None
-    return ServiceWorkloadAccessTokenProvider(auth_config, "jobs", on_behalf_of).get_access_token()
-
-
 def _mint_task_access_token(
     env: dict[str, str],
     task_id: str,
@@ -369,17 +360,9 @@ def refresh_subprocess_task_auth(
     return True
 
 
-def _access_token_from_env(env: dict[str, str]) -> str | None:
-    token_file = env.get(ACCESS_TOKEN_FILE_ENVVAR)
-    if not token_file:
-        return None
-    try:
-        return Path(token_file).read_text(encoding="utf-8").strip() or None
-    except OSError:
-        return None
-
-
-def inject_secret_env_vars(env: dict[str, str], *, secrets_url: str | None = None) -> dict[str, str]:
+def inject_secret_env_vars(
+    env: dict[str, str], *, principal: Principal | None, secrets_url: str | None = None
+) -> dict[str, str]:
     secrets_env = env.get(NEMO_JOB_SECRETS_ENVVAR, "")
     references = parse_secret_references(secrets_env)
     if not references:
@@ -390,16 +373,17 @@ def inject_secret_env_vars(env: dict[str, str], *, secrets_url: str | None = Non
         raise ValueError("NHX_SECRETS_URL is required when NEMO_JOB_SECRETS is set")
     _validate_http_url(api_base_url, "NHX_SECRETS_URL")
 
-    principal = _principal_from_env(env)
+    headers = _secret_request_headers(principal)
+    resolved = {}
     for reference in references:
-        env[reference.env_var_name] = _fetch_secret(
+        resolved[reference.env_var_name] = _fetch_secret(
             api_base_url=api_base_url,
-            principal=principal,
-            access_token=_access_token_from_env(env),
+            headers=headers,
             workspace=reference.workspace,
             secret_name=reference.secret_name,
             secret_id=reference.secret_id,
         )
+    env.update(resolved)
     return env
 
 
@@ -590,8 +574,7 @@ def _principal_from_env(env: dict[str, str]) -> Principal | None:
 def _fetch_secret(
     *,
     api_base_url: str,
-    principal: Principal | None,
-    access_token: str | None,
+    headers: dict[str, str],
     workspace: str,
     secret_name: str,
     secret_id: str | None,
@@ -600,7 +583,7 @@ def _fetch_secret(
         url=f"{api_base_url}/apis/secrets/v2/workspaces/{quote(workspace, safe='')}/secrets/{quote(secret_name, safe='')}/access",
         method="GET",
     )
-    for name, value in _secret_request_headers(principal, access_token=access_token).items():
+    for name, value in headers.items():
         request.add_header(name, value)
 
     try:
@@ -637,23 +620,24 @@ def _validate_http_url(url: str, field_name: str) -> None:
         raise ValueError(f"{field_name} must be an absolute http or https URL")
 
 
-def _secret_request_headers(principal: Principal | None, *, access_token: str | None = None) -> dict[str, str]:
-    if access_token:
-        return {"Authorization": f"Bearer {access_token}"}
-
-    if token := _mint_secret_fetch_access_token(principal):
-        return {"Authorization": f"Bearer {token}"}
-
-    if principal is None or not principal.id:
+def _secret_request_headers(principal: Principal | None) -> dict[str, str]:
+    auth_config = get_auth_config()
+    creator = principal.effective_principal if principal is not None and principal.id else None
+    if auth_config.enabled:
+        if creator is None or not creator.id or creator.caller_kind == "service_principal":
+            raise RuntimeError("Platform secret access requires a captured user or service-account creator.")
+        if auth_config.oidc.workload is not None:
+            token = ServiceWorkloadAccessTokenProvider(auth_config, "jobs", creator).get_access_token()
+            return {"Authorization": f"Bearer {token}"}
+    if creator is None:
         return Principal(id="service:jobs", authz_aliases=["service:jobs"]).get_headers()
-    effective_principal = principal.effective_principal
     service_principal = Principal(
         id="service:jobs",
         authz_aliases=["service:jobs"],
-        on_behalf_of=effective_principal.id,
-        on_behalf_of_email=effective_principal.email,
-        on_behalf_of_groups=effective_principal.groups,
-        on_behalf_of_account_id=effective_principal.account_id,
-        on_behalf_of_authz_aliases=effective_principal.authz_aliases,
+        on_behalf_of=creator.id,
+        on_behalf_of_email=creator.email,
+        on_behalf_of_groups=creator.groups,
+        on_behalf_of_account_id=creator.account_id,
+        on_behalf_of_authz_aliases=creator.authz_aliases,
     )
     return service_principal.get_headers()

@@ -6,11 +6,13 @@ import json
 import re
 import threading
 import traceback
+from email.message import Message
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import ANY, MagicMock, patch
+from urllib.error import HTTPError
 
 import httpx
 import pytest
@@ -82,12 +84,12 @@ def test_inject_secret_env_vars():
     response.__enter__.return_value = response
     response.__exit__.return_value = None
 
-    auth_config = SimpleNamespace(enabled=False, oidc=SimpleNamespace(workload=None))
+    auth_config = SimpleNamespace(enabled=True, oidc=SimpleNamespace(workload=None))
     with (
         patch("nhx.core.jobs.controllers.backends.subprocess_runtime.get_auth_config", return_value=auth_config),
         patch("nhx.core.jobs.controllers.backends.subprocess_runtime.urlopen", return_value=response) as mock_urlopen,
     ):
-        updated_env = inject_secret_env_vars(env.copy())
+        updated_env = inject_secret_env_vars(env.copy(), principal=principal)
 
     assert updated_env["HF_TOKEN"] == "secret-value"
     request = mock_urlopen.call_args.args[0]
@@ -132,7 +134,7 @@ def test_controller_secret_fetch_and_child_get_distinct_tokens(tmp_path):
     ):
         provider_cls.return_value.get_access_token.return_value = "jobs-workload-token"
         # Production order (SubprocessBackend._prepare_runtime): secrets first, then the child's token file.
-        updated_env = inject_secret_env_vars(env)
+        updated_env = inject_secret_env_vars(env, principal=principal)
         inject_subprocess_task_auth(
             updated_env, token_file, grant, task_id="task-123", job_id="job-id", attempt_id="att-2"
         )
@@ -156,6 +158,87 @@ def test_controller_secret_fetch_and_child_get_distinct_tokens(tmp_path):
     assert request.get_header("Authorization") == "Bearer jobs-workload-token"
     assert request.get_header("X-nhx-principal-id") is None
     assert request.get_header("X-nhx-principal-on-behalf-of") is None
+
+
+@pytest.mark.parametrize("workload_exchange", [False, True], ids=["trusted-headers", "workload-exchange"])
+@pytest.mark.parametrize("creator_id", [None, "", "service:other"])
+def test_secret_fetch_requires_creator_before_credentials(workload_exchange, creator_id, tmp_path):
+    token_file = tmp_path / "child-token"
+    token_file.write_text("must-not-be-forwarded")
+    env = {
+        NEMO_JOB_SECRETS_ENVVAR: "HF_TOKEN=default/hf-token#secret-1",
+        "NHX_SECRETS_URL": "http://secrets.example",
+        NHX_PRINCIPAL_ENVVAR: '{"id": "env-creator-must-not-be-used"}',
+        "NHX_ACCESS_TOKEN_FILE": str(token_file),
+    }
+    auth_config = SimpleNamespace(enabled=True, oidc=SimpleNamespace(workload=object() if workload_exchange else None))
+    creator = Principal(id=creator_id) if creator_id is not None else None
+
+    with (
+        patch("nhx.core.jobs.controllers.backends.subprocess_runtime.get_auth_config", return_value=auth_config),
+        patch("nhx.core.jobs.controllers.backends.subprocess_runtime.ServiceWorkloadAccessTokenProvider") as provider,
+        patch("nhx.core.jobs.controllers.backends.subprocess_runtime.urlopen") as urlopen,
+        pytest.raises(RuntimeError, match="requires a captured user or service-account creator"),
+    ):
+        inject_secret_env_vars(env, principal=creator)
+
+    provider.assert_not_called()
+    urlopen.assert_not_called()
+    assert "HF_TOKEN" not in env
+
+
+@pytest.mark.parametrize("workload_exchange", [False, True], ids=["trusted-headers", "workload-exchange"])
+def test_secret_fetch_rechecks_access_on_retry(workload_exchange):
+    principal = Principal(
+        id="service:submitter",
+        on_behalf_of="service-account:creator",
+        on_behalf_of_account_id="account-creator",
+        on_behalf_of_groups=["readers"],
+    )
+    env = {
+        NEMO_JOB_SECRETS_ENVVAR: "HF_TOKEN=default/hf-token#secret-1",
+        "NHX_SECRETS_URL": "http://secrets.example",
+    }
+    auth_config = SimpleNamespace(enabled=True, oidc=SimpleNamespace(workload=object() if workload_exchange else None))
+    response = _access_response({"id": "secret-1", "value": "synthetic-value"})
+    denied = HTTPError("http://secrets.example", 403, "Forbidden", Message(), None)
+    with (
+        patch("nhx.core.jobs.controllers.backends.subprocess_runtime.get_auth_config", return_value=auth_config),
+        patch("nhx.core.jobs.controllers.backends.subprocess_runtime.ServiceWorkloadAccessTokenProvider") as provider,
+        patch(
+            "nhx.core.jobs.controllers.backends.subprocess_runtime.urlopen", side_effect=[response, denied]
+        ) as urlopen,
+    ):
+        provider.return_value.get_access_token.return_value = "synthetic-service-token"
+        assert inject_secret_env_vars(env.copy(), principal=principal)["HF_TOKEN"] == "synthetic-value"
+        with pytest.raises(RuntimeError, match="status code 403"):
+            inject_secret_env_vars(env, principal=principal)
+
+    assert "HF_TOKEN" not in env
+    assert urlopen.call_count == 2
+    for call in urlopen.call_args_list:
+        request = call.args[0]
+        if workload_exchange:
+            assert request.get_header("Authorization") == "Bearer synthetic-service-token"
+            assert request.get_header("X-nhx-principal-id") is None
+        else:
+            assert request.get_header("X-nhx-principal-id") == "service:jobs"
+            assert request.get_header("X-nhx-principal-on-behalf-of") == "service-account:creator"
+            assert request.get_header("X-nhx-principal-on-behalf-of-groups") == "readers"
+    if workload_exchange:
+        assert provider.call_count == 2
+        assert all(
+            call.args == (auth_config, "jobs", principal.effective_principal) for call in provider.call_args_list
+        )
+    else:
+        provider.assert_not_called()
+
+
+def test_job_without_secret_references_does_not_need_creator():
+    env = {"EXAMPLE": "ordinary-value"}
+    with patch("nhx.core.jobs.controllers.backends.subprocess_runtime.get_auth_config") as get_auth_config:
+        assert inject_secret_env_vars(env, principal=None) == env
+    get_auth_config.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -273,7 +356,7 @@ def test_inject_secret_env_vars_rejects_missing_value_field():
 
     with patch("nhx.core.jobs.controllers.backends.subprocess_runtime.urlopen", return_value=response):
         with pytest.raises(RuntimeError, match="malformed access response"):
-            inject_secret_env_vars(env.copy())
+            inject_secret_env_vars(env.copy(), principal=None)
 
 
 def _access_response(payload: dict[str, object]) -> MagicMock:
@@ -291,7 +374,7 @@ def _inject(secrets_env: str, payload: dict[str, object]) -> dict[str, str]:
         patch("nhx.core.jobs.controllers.backends.subprocess_runtime.get_auth_config", return_value=auth_config),
         patch("nhx.core.jobs.controllers.backends.subprocess_runtime.urlopen", return_value=_access_response(payload)),
     ):
-        return inject_secret_env_vars(env)
+        return inject_secret_env_vars(env, principal=None)
 
 
 def test_inject_secret_env_vars_refuses_a_secret_recreated_after_submission():
@@ -346,7 +429,7 @@ def _inject_with_raw_body(body: bytes) -> dict[str, str]:
         patch("nhx.core.jobs.controllers.backends.subprocess_runtime.get_auth_config", return_value=auth_config),
         patch("nhx.core.jobs.controllers.backends.subprocess_runtime.urlopen", return_value=response),
     ):
-        inject_secret_env_vars(env)
+        inject_secret_env_vars(env, principal=None)
     return env
 
 
@@ -378,7 +461,7 @@ def test_inject_secret_env_vars_keeps_a_body_read_error_out_of_its_error(error: 
         patch("nhx.core.jobs.controllers.backends.subprocess_runtime.urlopen", return_value=response),
         pytest.raises(RuntimeError) as caught,
     ):
-        inject_secret_env_vars(env)
+        inject_secret_env_vars(env, principal=None)
 
     assert "CREDENTIAL-MARKER" not in "".join(traceback.format_exception(caught.value))
 
@@ -410,7 +493,7 @@ def test_inject_secret_env_vars_rejects_non_http_secrets_url():
     }
 
     with pytest.raises(ValueError, match="absolute http or https URL"):
-        inject_secret_env_vars(env)
+        inject_secret_env_vars(env, principal=None)
 
 
 def test_start_log_capture_writes_file_and_streams_to_otel(tmp_path):

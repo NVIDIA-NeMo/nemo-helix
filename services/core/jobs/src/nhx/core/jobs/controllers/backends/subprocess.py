@@ -592,14 +592,8 @@ class SubprocessJobBackend(JobBackend[SubprocessExecutionProvider, SubprocessJob
         ephemeral_dir = work_dir / "scratch"
         # Persistent storage is per job so a resume or rerun finds the checkpoint.
         persistent_dir = job_dir / "job-storage"
-        config_dir.mkdir(parents=True, exist_ok=True)
-        ephemeral_dir.mkdir(parents=True, exist_ok=True)
-        persistent_dir.mkdir(parents=True, exist_ok=True)
-
         config_path = config_dir / NEMO_JOB_STEP_CONFIG_FILE_NAME
-        config_path.write_text(json.dumps(spec.config if spec else {}), encoding="utf-8")
         log_path = work_dir / "task.log.jsonl"
-        log_path.touch()
 
         platform_config = get_platform_config()
         otlp_logs_endpoint = get_logs_endpoint_config_from_fileset(
@@ -650,15 +644,23 @@ class SubprocessJobBackend(JobBackend[SubprocessExecutionProvider, SubprocessJob
 
         env.update(platform_config.to_shared_envvars(loopback_address="localhost"))
 
+        principal = None
         if step.auth_context:
             auth_context = AuthContext.model_validate(step.auth_context.model_dump(mode="python", exclude_none=True))
             principal = auth_context.to_principal()
             env.update(principal.get_env_var())
 
-        # The token file goes last: nothing after it can fail and leave it behind on a step that never registers.
-        inject_secret_env_vars(env)
+        inject_secret_env_vars(env, principal=principal)
         # The controller sends authenticated log batches here. Step env and secrets must not select the destination.
         env.update(otlp_logs_endpoint.to_env())
+
+        config_dir.mkdir(parents=True, exist_ok=True)
+        ephemeral_dir.mkdir(parents=True, exist_ok=True)
+        persistent_dir.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(json.dumps(spec.config if spec else {}), encoding="utf-8")
+        log_path.touch()
+
+        # The token file goes last: nothing after it can fail and leave it behind on a step that never registers.
         # The Job and attempt come from the step: its environment, applied above, can set NEMO_JOB_UID.
         inject_subprocess_task_auth(
             env,

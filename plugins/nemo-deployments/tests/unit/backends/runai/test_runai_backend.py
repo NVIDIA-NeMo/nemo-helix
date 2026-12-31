@@ -19,7 +19,9 @@ from nemo_deployments_plugin.backends.k8s.backend import K8sDeploymentBackend
 from nemo_deployments_plugin.backends.runai import backend as be
 from nemo_deployments_plugin.backends.runai import models as m
 from nemo_deployments_plugin.backends.runai.client import RunaiApiError
+from nemo_helix_plugin.auth import AuthContext
 from nemo_helix_plugin.client.constants import WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR
+from nemo_helix_plugin.client.errors import NemoClientError
 
 WORKLOAD = be.runai_workload_name("default", "dep1")
 LOCAL = f"http://{WORKLOAD}.{NS}.svc.cluster.local"
@@ -76,7 +78,6 @@ def backend(
             "nemo_deployments_plugin.backends.k8s.backend.NemoEntitiesClient",
             return_value=MagicMock(get=AsyncMock(side_effect=get_entity)),
         ),
-        patch.object(be, "resolve_deployment_secret_env", AsyncMock(return_value={})),
         patch.object(be, "write_secret", secrets.write),
         patch.object(be, "delete_secret", secrets.delete),
     ):
@@ -123,6 +124,51 @@ async def test_create(
     runai.create_inference.side_effect = error
     assert (await _create(backend)).status == status
     assert runai.create_inference.await_count == created
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["allowed", "denied", "no-reference"])
+async def test_inference_secret_reads_use_the_deployment_creator(
+    backend: be.RunaiDeploymentBackend, runai: AsyncMock, stored_config: ent.DeploymentConfig, outcome: str
+) -> None:
+    creator = AuthContext(principal_id="alice@example.com")
+    if outcome != "no-reference":
+        stored_config.containers[0].env = [
+            ent.EnvVar(name="API_TOKEN", secretRef=ent.SecretRef(workspace="default", name="token"))
+        ]
+    access = AsyncMock(return_value=MagicMock())
+    access.return_value.data.return_value.value = "synthetic-token"
+    if outcome == "denied":
+        access.side_effect = NemoClientError("denied")
+    with (
+        patch("nemo_deployments_plugin.secrets.platform_auth_enabled", return_value=True),
+        patch("nemo_deployments_plugin.secrets.get_async_nemo_client") as delegated,
+        patch("nemo_deployments_plugin.secrets.AsyncSecretsClient.from_client") as client,
+        patch.object(be.k8s_compiler, "create_secret") as create_secret,
+    ):
+        client.return_value.access_secret = access
+        result = await backend.create_deployment(
+            workspace="default", name="dep1", config_name="cfg", labels={}, backend_config={}, auth_context=creator
+        )
+
+    if outcome == "no-reference":
+        delegated.assert_not_called()
+        access.assert_not_awaited()
+    else:
+        delegated.assert_called_once_with(as_service="deployments", internal=True, on_behalf_of=creator.to_principal())
+        client.assert_called_once_with(delegated.return_value.__aenter__.return_value)
+        access.assert_awaited_once_with(workspace="default", name="token")
+    if outcome == "denied":
+        assert result.status == "FAILED"
+        runai.create_inference.assert_not_awaited()
+    else:
+        assert result.status == "STARTING"
+        runai.create_inference.assert_awaited_once()
+    if outcome == "allowed":
+        create_secret.assert_called_once()
+        assert create_secret.call_args.kwargs["body"].string_data == {"API_TOKEN": "synthetic-token"}
+    else:
+        create_secret.assert_not_called()
 
 
 @pytest.mark.asyncio
