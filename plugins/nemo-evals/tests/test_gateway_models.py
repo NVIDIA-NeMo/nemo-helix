@@ -244,16 +244,17 @@ def test_a_sandbox_is_given_no_ca_it_does_not_need(
 
 
 @pytest.mark.parametrize(
-    ("agent", "base_url", "base_url_env", "api_key_env", "model_name"),
+    ("agent", "base_url", "base_url_env", "api_key_envs", "model_name"),
     [
-        ("codex", f"{ROUTE}/v1", "OPENAI_BASE_URL", "OPENAI_API_KEY", "cb-gpt"),
-        ("claude-code", ROUTE, "ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "cb-gpt"),
-        ("mini-swe-agent", f"{ROUTE}/v1", "OPENAI_BASE_URL", "MSWEA_API_KEY", "openai/cb-gpt"),
+        ("codex", f"{ROUTE}/v1", "OPENAI_BASE_URL", ("OPENAI_API_KEY",), "cb-gpt"),
+        ("claude-code", ROUTE, "ANTHROPIC_BASE_URL", ("ANTHROPIC_API_KEY",), "cb-gpt"),
+        ("mini-swe-agent", f"{ROUTE}/v1", "OPENAI_BASE_URL", ("MSWEA_API_KEY", "OPENAI_API_KEY"), "openai/cb-gpt"),
+        ("opencode", f"{ROUTE}/v1", "OPENAI_BASE_URL", ("OPENAI_API_KEY",), "openai/cb-gpt"),
     ],
-    ids=["openai-provider", "anthropic-provider", "provider-from-model-name"],
+    ids=["openai-provider", "anthropic-provider", "passthrough-own-key", "passthrough-provider-key"],
 )
 def test_each_agent_gets_the_route_on_the_variables_its_model_connection_declares(
-    agent: str, base_url: str, base_url_env: str, api_key_env: str, model_name: str
+    agent: str, base_url: str, base_url_env: str, api_key_envs: tuple[str, ...], model_name: str
 ) -> None:
     """Harbor's declared model connection decides the variables and the API style.
 
@@ -266,10 +267,90 @@ def test_each_agent_gets_the_route_on_the_variables_its_model_connection_declare
     config = point_agent_at_gateway_model(HarborRuntimeConfig(agent_name="codex"), target, "http://gw:8080")
 
     assert config.env_vars == {base_url_env: f"http://gw:8080{base_url}"}
-    assert config.env_secrets == {api_key_env: SecretRef(GATEWAY_PLACEHOLDER_KEY)}
+    env = gateway_agents.gateway_agent_env(agent)
+    assert env is not None
+    assert env.api_key_envs == api_key_envs
+    assert config.env_secrets == {name: SecretRef(GATEWAY_PLACEHOLDER_KEY) for name in api_key_envs}
     assert add_gateway_key_placeholder([], target) == [
-        EnvironmentVariable(name=api_key_env, value=GATEWAY_PLACEHOLDER_KEY)
+        EnvironmentVariable(name=name, value=GATEWAY_PLACEHOLDER_KEY) for name in api_key_envs
     ]
+
+
+def test_a_passthrough_agents_key_is_copied_to_the_providers_variable() -> None:
+    """mini-swe-agent's LiteLLM reads OPENAI_API_KEY, not the MSWEA_API_KEY the target names."""
+    key = SecretRef("ws/agent-access-key")
+    target = HarborRunnerTarget(source=_gateway_source("mini-swe-agent"), env_secrets={"MSWEA_API_KEY": key})
+
+    config = point_agent_at_gateway_model(
+        HarborRuntimeConfig(agent_name="codex", env_secrets=target.env_secrets), target, "http://gw:8080"
+    )
+
+    assert config.env_secrets == {"MSWEA_API_KEY": key, "OPENAI_API_KEY": key}
+    assert add_gateway_key_placeholder([], target) == []
+
+
+def test_a_credential_under_the_providers_variable_is_never_sent_to_the_gateway() -> None:
+    """Every variable the agent reads takes the agent's own key, even over a secret the target names for itself."""
+    own, other = SecretRef("ws/own"), SecretRef("ws/real-openai-key")
+    secrets = {"MSWEA_API_KEY": own, "OPENAI_API_KEY": other}
+    target = HarborRunnerTarget(source=_gateway_source("mini-swe-agent"), env_secrets=secrets)
+
+    config = point_agent_at_gateway_model(
+        HarborRuntimeConfig(agent_name="codex", env_secrets=secrets), target, "http://gw:8080"
+    )
+
+    assert config.env_secrets == {"MSWEA_API_KEY": own, "OPENAI_API_KEY": own}
+
+    only_provider = {"OPENAI_API_KEY": other}
+    target = HarborRunnerTarget(source=_gateway_source("mini-swe-agent"), env_secrets=only_provider)
+    config = point_agent_at_gateway_model(
+        HarborRuntimeConfig(agent_name="codex", env_secrets=only_provider), target, "http://gw:8080"
+    )
+    placeholder = SecretRef(GATEWAY_PLACEHOLDER_KEY)
+    assert config.env_secrets == {"MSWEA_API_KEY": placeholder, "OPENAI_API_KEY": placeholder}
+
+
+def test_only_the_providers_variable_in_env_secrets_is_refused_with_the_agents_own_name() -> None:
+    """The job environment sources OPENAI_API_KEY from that secret; the error names MSWEA_API_KEY as the one to set."""
+    target = HarborRunnerTarget(
+        source=_gateway_source("mini-swe-agent"), env_secrets={"OPENAI_API_KEY": SecretRef("ws/k")}
+    )
+    environment = [EnvironmentVariable(name="OPENAI_API_KEY", from_secret=EnvironmentVariableFromSecret(name="ws/k"))]
+
+    with pytest.raises(SecretEnvError, match=r"under MSWEA_API_KEY.*also reads OPENAI_API_KEY"):
+        add_gateway_key_placeholder(environment, target)
+
+
+def test_a_passthrough_agent_refuses_the_providers_key_variable_in_env_vars() -> None:
+    env = gateway_agents.gateway_agent_env("mini-swe-agent")
+    assert env is not None
+    assert env.api_key_env == "MSWEA_API_KEY"
+
+    for name in ("MSWEA_API_KEY", "OPENAI_API_KEY"):
+        with pytest.raises(ValueError, match=f"{name} for a gateway model belongs in env_secrets"):
+            gateway_agents.validate_gateway_env(env, {name: "x"}, {})
+    gateway_agents.validate_gateway_env(env, {}, {"MSWEA_API_KEY": SecretRef("ws/k")})
+
+
+def test_trial_credentials_are_issued_for_every_key_variable_the_agent_reads() -> None:
+    from nemo_evals.jobs import agent_evaluate
+
+    target = HarborRunnerTarget(source=_gateway_source("mini-swe-agent"))
+
+    assert agent_evaluate._trial_gateway(target) == (target.gateway_model, ["MSWEA_API_KEY", "OPENAI_API_KEY"])
+    codex = agent_evaluate._trial_gateway(_codex())
+    assert codex is not None
+    assert codex[1] == ["OPENAI_API_KEY"]
+
+
+def test_a_placeholder_whose_providers_variable_another_secret_fills_is_refused() -> None:
+    judge_key = EnvironmentVariable(
+        name="OPENAI_API_KEY", from_secret=EnvironmentVariableFromSecret(name="ws/OPENAI_API_KEY")
+    )
+    target = HarborRunnerTarget(source=_gateway_source("mini-swe-agent"))
+
+    with pytest.raises(SecretEnvError, match="OPENAI_API_KEY is already sourced from a secret"):
+        add_gateway_key_placeholder([judge_key], target)
 
 
 def test_a_platform_key_in_env_secrets_replaces_the_placeholder() -> None:
