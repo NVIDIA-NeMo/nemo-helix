@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable
 from secrets import token_hex
-from typing import cast
+from typing import Any, cast
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from nemo_agents_plugin.api.v2._perms import SessionPerms
@@ -26,6 +26,7 @@ from nemo_agents_plugin.schema import CreateSessionRequest, SessionFilter, Sessi
 from nemo_agents_plugin.session_lifecycle import cleanup_fabric_runtime as _cleanup_fabric_runtime
 from nemo_helix_plugin.api.filters import make_filter_obj_dep
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
+from nemo_helix_plugin.api.parsed_filter import ENTITY_BASE_FIELDS
 from nemo_helix_plugin.authz import CallerKind, path_rule
 from nemo_helix_plugin.dependencies import get_effective_principal_id
 from nemo_helix_plugin.entities import CLIENT_ERRORS
@@ -35,12 +36,15 @@ from nemo_helix_plugin.entity_client import (
     NemoEntityNotFoundError,
     NemoEntityValidationError,
 )
+from nemo_helix_plugin.filter_ops import ComparisonOperation, FilterOperation, FilterOperator, LogicalOperation
 from nemo_helix_plugin.jobs.openapi_utils import generate_openapi_extra_params
 from nemo_helix_plugin.schema import PaginationData
 from pydantic import ValidationError
 from starlette.requests import Request
 
 logger = logging.getLogger(__name__)
+
+_DEPLOYMENT_LIST_PAGE_SIZE = 100
 
 router = APIRouter()
 
@@ -120,12 +124,14 @@ async def list_sessions(
     if effective_principal_id:
         filter_dict["created_by"] = effective_principal_id
     try:
+        filter_operation = await _agent_filter_operation(entity_client, workspace=workspace, filter_dict=filter_dict)
         result = await entity_client.list(
             AgentSession,
             workspace=workspace,
             page=page_params.page,
             page_size=page_params.page_size,
             sort=sort,
+            filter_operation=filter_operation,
             filter_obj=filter_dict or None,
         )
     except CLIENT_ERRORS:
@@ -267,6 +273,61 @@ async def delete_session(
         raise HTTPException(status_code=500, detail="Failed to delete session.") from exc
 
     background_tasks.add_task(_cleanup_fabric_runtime, entity_client, session)
+
+
+async def _agent_filter_operation(
+    entity_client: NemoEntitiesClient,
+    *,
+    workspace: str,
+    filter_dict: dict[str, Any],
+) -> FilterOperation | None:
+    """Widen an agent filter to sessions stored before ``agent`` existed, matched by deployment ID.
+
+    Returns ``None`` when the plain filter is sufficient. All conditions sit under one ``$and``
+    because the entity store ignores keys beside a top-level ``$or``, including ``created_by``.
+    """
+    agent = filter_dict.get("agent")
+    if not isinstance(agent, str):
+        return None
+    deployment_ids = await _list_deployment_ids(entity_client, workspace=workspace, agent=agent)
+    if not deployment_ids:
+        return None
+
+    matches_agent = LogicalOperation(
+        operator=FilterOperator.OR,
+        operations=[
+            ComparisonOperation(operator=FilterOperator.EQ, field="data.agent", value=agent),
+            ComparisonOperation(operator=FilterOperator.IN, field="data.deployment_id", value=deployment_ids),
+        ],
+    )
+    others = [
+        ComparisonOperation(
+            operator=FilterOperator.EQ,
+            field=field if field in ENTITY_BASE_FIELDS else f"data.{field}",
+            value=value,
+        )
+        for field, value in filter_dict.items()
+        if field != "agent"
+    ]
+    return LogicalOperation(operator=FilterOperator.AND, operations=[matches_agent, *others])
+
+
+async def _list_deployment_ids(entity_client: NemoEntitiesClient, *, workspace: str, agent: str) -> list[str]:
+    """List the IDs of every deployment of an agent, following pagination."""
+    deployment_ids: list[str] = []
+    page = 1
+    while True:
+        result = await entity_client.list(
+            AgentDeployment,
+            workspace=workspace,
+            filter_obj={"agent": agent},
+            page=page,
+            page_size=_DEPLOYMENT_LIST_PAGE_SIZE,
+        )
+        deployment_ids.extend(deployment.id for deployment in result.data)
+        if result.pagination is None or page >= result.pagination.total_pages:
+            return deployment_ids
+        page += 1
 
 
 async def _get_deployment_for_session(
