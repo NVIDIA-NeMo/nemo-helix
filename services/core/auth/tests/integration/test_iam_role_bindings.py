@@ -38,6 +38,27 @@ class TestIAMRoleBindings:
         assert isinstance(data["data"], list)
 
     @pytest.mark.parametrize(
+        ("params", "expected_status"),
+        [
+            ({"filter[principal][$nin]": ""}, 400),
+            ({"filter": '{"principal":{"$nin":null}}'}, 400),
+            ({"filter": '{"principal":{"$nin":42}}'}, 400),
+            ({"filter[principal][$nin]": '["normal"]'}, 200),
+            ({"filter[principal][$nin]": "[]"}, 200),
+            ({"filter[principal][$nin]": "normal,other"}, 200),
+        ],
+    )
+    def test_principal_nin_filter(self, http_client: TestClient, params: dict[str, str], expected_status: int) -> None:
+        response = http_client.get(
+            IAM_ROLE_BINDINGS_PATH,
+            params=params,
+            headers={"X-NHX-Principal-Id": SERVICE_PRINCIPAL},
+        )
+        assert response.status_code == expected_status, response.text
+        if expected_status == 400:
+            assert "$nin requires a list" in response.json()["detail"]
+
+    @pytest.mark.parametrize(
         "principal",
         ["a" * 257, "user:" + "a" * 70000, "é" * 12000],
         ids=["above-limit", "oversized-ascii", "oversized-unicode"],

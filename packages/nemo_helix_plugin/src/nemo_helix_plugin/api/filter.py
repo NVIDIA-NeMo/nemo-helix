@@ -27,8 +27,11 @@ from nemo_helix_plugin.filter_ops import parse_elem_match_criteria, validate_str
 
 def _normalize_value(operator: FilterOperator, value: Any) -> Any:
     """Normalize value based on operator (e.g., split comma-separated strings for $in/$nin)."""
-    if operator in (FilterOperator.IN, FilterOperator.NIN) and isinstance(value, str):
-        return value.split(",")
+    if operator in (FilterOperator.IN, FilterOperator.NIN):
+        if isinstance(value, str):
+            return value.split(",")
+        if not isinstance(value, list):
+            raise ValueError(f"{operator.value} requires a list or a comma-separated string")
     if operator == FilterOperator.ELEM_MATCH:
         parse_elem_match_criteria(value)
     elif operator == FilterOperator.HAS_KEY:
