@@ -32,45 +32,77 @@ uv run nemo-mcp
 # Or with custom configuration
 uv run nemo-mcp --base-url https://your-nhx-instance.com
 
-# With HTTP transport: a bearer token is required
-NHX_MCP_AUTH_TOKEN="$(openssl rand -hex 32)" uv run nemo-mcp --transport streamable-http --port 8080
+# With HTTP transport: each caller sends their own platform access key
+uv run nemo-mcp --transport streamable-http --port 8000 --per-caller-auth
 
-# Local debugging without a token (loopback hosts only)
-uv run nemo-mcp --transport streamable-http --port 8080 --allow-unauthenticated
+# Local debugging without authentication (loopback hosts only)
+uv run nemo-mcp --transport streamable-http --port 8000 --allow-unauthenticated
 ```
 
 ### Security
 
-The HTTP transport acts on the platform with the server's own credentials, so it is locked down by default:
+The HTTP transport refuses to start without an authentication mode, and `--per-caller-auth` is the one to use:
 
-- **Authentication:** `--transport streamable-http` refuses to start unless `NHX_MCP_AUTH_TOKEN` is set (at least 16
-  printable ASCII characters, no leading or trailing whitespace). Clients send it as `Authorization: Bearer <token>`. The token is read from the environment, not a
-  flag, so it does not appear in the process list. Use a long random value.
-- **Transport encryption:** the server serves plain HTTP, so the bearer token is sent unencrypted. For any non-loopback
-  `--host`, terminate TLS in front of the server (reverse proxy) or use an encrypted tunnel (SSH, VPN).
-- **No anonymous non-loopback binds:** `--allow-unauthenticated` is accepted only when `--host` is a loopback address.
+- **Per-caller authentication (`--per-caller-auth`):** each caller sends their own platform credential as
+  `Authorization: Bearer <credential>`, an access key or an OIDC access token. The server asks the platform to
+  authenticate it (`/apis/auth/authenticate`). A missing or invalid credential gets `401`. A platform outage gets a
+  `5xx`, not a `401`. A successful check is cached for 30 seconds, so a revoked credential can still reach the server
+  for up to 30 seconds; the platform rejects it on every tool call, which then returns an error result. Rejected
+  credentials are not cached, so each one costs the platform a check: for a non-loopback `--host`, rate-limit in front
+  of the server.
+- **Tools act as the caller:** each tool call sends the caller's credential to the platform, so the caller's own
+  workspace permissions apply. A workspace the caller cannot access returns a `PermissionDeniedError` result, and
+  workspaces the caller creates are attributed to them.
+  A tool call without an authenticated caller fails; it never falls back to the server's identity.
+- **Credentials accepted:** access keys, OIDC access tokens and the platform's own user tokens. Workload tokens are
+  refused. Clients paste an access
+  key; the server does not run an OAuth flow, so short-lived OIDC tokens must be refreshed by the client.
+- **Not the MCP authorization spec:** the caller's credential is forwarded to the platform without an audience check
+  for the MCP server. Create access keys for MCP clients with only the access they need.
+- **Platform address:** per-caller mode sends credentials to the platform, so the platform URL must be `https://`,
+  a unix socket or loopback HTTP. The server refuses to start with a cleartext remote platform URL. A cleartext remote
+  per-service URL override (`NHX_<SERVICE>_URL`) is refused on the first request instead.
+- **Transport encryption:** the server itself serves plain HTTP, so the credential is sent unencrypted to it. For any
+  non-loopback `--host`, terminate TLS in front of the server (reverse proxy) or use an encrypted tunnel (SSH, VPN).
 - **Host and Origin checks:** the HTTP transport rejects requests whose `Host` or `Origin` header is not trusted
   (FastMCP `host_origin_protection="auto"`), which blocks DNS rebinding against a loopback-bound server. When a TLS
   proxy forwards to the server over loopback and keeps the public `Host`, requests are rejected with 421 unless that
   hostname is allowed: set `FASTMCP_HTTP_ALLOWED_HOSTS='["mcp.example.com"]'` on the server.
   With a non-loopback `--host`, `"auto"` checks `Host` and `Origin` only when `FASTMCP_HTTP_ALLOWED_HOSTS` is set:
-  set it to the hostnames clients use, and requests for any other host are rejected with 421. Without it, the bearer
-  token is the only access control there. Keep the token secret and rotate it if it leaks. For a non-loopback
+  set it to the hostnames clients use, and requests for any other host are rejected with 421. For a non-loopback
   `--host`, also restrict who can reach the port (firewall or private network).
+- **Sessions:** an MCP session belongs to the caller who opened it. Another caller using its session ID gets `404`.
+- **Shared token (deprecated):** `NHX_MCP_AUTH_TOKEN` (at least 16 printable ASCII characters, no leading or trailing
+  whitespace) still works, sent as `Authorization: Bearer <token>`, and logs a warning at startup. It only controls who
+  can reach the server: every tool call uses the server's own platform identity, so everyone with the token has the
+  server's full access, and the platform records the server, not the person. Use it only for a platform with
+  authentication off, where `--per-caller-auth` has nothing to check. It cannot be combined with `--per-caller-auth`.
+- **No anonymous non-loopback binds:** `--allow-unauthenticated` is accepted only when `--host` is a loopback address.
 - **Unauthenticated loopback is still reachable by local processes.** Use `--allow-unauthenticated` only for short
   debugging sessions, and it cannot be combined with `--enable-destructive-tools`.
 - **Destructive tools are off by default:** `delete_workspace` is registered only with `--enable-destructive-tools`,
   on every transport. Deleting a workspace cascades to everything in it, and an LLM client can be steered into calling
   it by injected content.
-- **Identity:** the token controls who can reach the server. Calls to the platform still use the server's own
-  identity, not the caller's. Do not expose the server to users who should not have that level of access.
+- **stdio:** the transport has no inbound authentication. It is a local pipe, and platform calls use the server
+  process's own credentials.
+- **Audit:** the platform has no built-in audit log. In per-caller mode it records the caller on what they create
+  (`created_by`), and the server logs the caller for each tool call (`MCP tool <name> called by <principal>`).
 
 ### Upgrade notes
 
+- `--per-caller-auth` is new. With it, each caller authenticates with their own platform credential, and the tools
+  act as that caller. The platform must have authentication enabled with access keys or OIDC; with it off, callers
+  are refused. Workspaces created through the shared token were created by the server's own identity, so callers
+  may need access granted before they can use them.
+- `NHX_MCP_AUTH_TOKEN` is deprecated and will be removed in a later release. On a platform with authentication
+  enabled, move HTTP clients to `--per-caller-auth` and per-user access keys. A platform with authentication off will
+  then be limited to `--allow-unauthenticated` on a loopback host.
+- Tool errors from platform calls now carry the platform's error message, not the exception text. Connection failures
+  return "Could not reach the platform".
 - `delete_workspace` is no longer registered by default, on every transport (including stdio, e.g. via `.mcp.json`).
   Clients that relied on it must start the server with `--enable-destructive-tools`.
-- `--transport streamable-http` now refuses to start without `NHX_MCP_AUTH_TOKEN`. Set the token and send it as
-  `Authorization: Bearer <token>`, or use `--allow-unauthenticated` on a loopback host for local debugging.
+- `--transport streamable-http` refuses to start without `--per-caller-auth` or `NHX_MCP_AUTH_TOKEN`. Use
+  `--allow-unauthenticated` on a loopback host for local debugging.
 - `--allow-unauthenticated` is rejected on stdio and when `NHX_MCP_AUTH_TOKEN` is set, instead of being ignored.
 
 ### Manually Interact with Server
@@ -95,7 +127,7 @@ Try `list_workspaces` as a starting point.
 The server uses NeMo SDK configuration:
 
 - **`NHX_BASE_URL`**: URL of your NeMo Helix instance (e.g., `http://localhost:8080`)
-- Other environment variables (`NHX_ACCESS_TOKEN`, etc.) as needed
+- Other environment variables as needed
 - Config file (`~/.config/nhx/config.yaml`)
 - Command-line flags
 

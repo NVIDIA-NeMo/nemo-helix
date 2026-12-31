@@ -10,12 +10,12 @@ Creates and tests an MCP server instance that is connected to a running NeMo Hel
 from __future__ import annotations
 
 import os
-from typing import Any, Generator
+from typing import Any, Generator, cast
 
 import pytest
 from fastmcp import FastMCP
 from mcp.types import TextContent
-from nemo_helix_plugin.workspaces.client import WorkspacesClient
+from nemo_helix_plugin.workspaces.client import AsyncWorkspacesClient, WorkspacesClient
 from nhx.core.entities.mcp.server import create_server
 
 
@@ -116,14 +116,13 @@ class TestEntitiesMCPServerSmoke:
         import json
 
         class FailingWorkspacesClient:
-            def list_workspaces(self, *args: object, **kwargs: object) -> object:
+            async def list_workspaces(self, *args: object, **kwargs: object) -> object:
                 raise RuntimeError("platform unavailable")
 
-        monkeypatch.setattr(
-            "nhx.core.entities.mcp.server.WorkspacesClient.from_client",
-            lambda client: FailingWorkspacesClient(),
+        bad_server = create_server(
+            "http://unused.example.com",
+            workspaces_client_for=lambda _tool_name: cast(AsyncWorkspacesClient, FailingWorkspacesClient()),
         )
-        bad_server = create_server("http://unused.example.com")
         tool_result = await bad_server.call_tool("list_workspaces", {})
 
         result = json.loads(_text_content(tool_result))

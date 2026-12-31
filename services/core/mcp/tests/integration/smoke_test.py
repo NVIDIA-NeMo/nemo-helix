@@ -111,7 +111,9 @@ class TestMCPServerSmoke:
         from nhx.common.mcp import format_error_response
 
         def create_failing_entities_mcp(
-            _base_url: str | None = None, enable_destructive_tools: bool = False
+            _base_url: str | None = None,
+            enable_destructive_tools: bool = False,
+            workspaces_client_for: object = None,
         ) -> FastMCP:
             server = FastMCP("Failing Entities Service")
 

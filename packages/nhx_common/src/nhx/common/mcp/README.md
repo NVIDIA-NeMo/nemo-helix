@@ -46,7 +46,7 @@ Converts exceptions into standardized error responses with automatic logging.
     "success": False,
     "error": {
         "code": "ConnectionError",
-        "message": "Connection refused to localhost:8080",
+        "message": "Could not reach the platform",
         "hint": "Check the MCP server logs for details, then retry after fixing the request or platform state.",
         "retryable": True
     }
@@ -79,6 +79,30 @@ async def deploy_model(model_id: str) -> dict[str, Any]:
 - Automatic error logging with stack traces
 - Easy to add richer retry hints or sanitization
 - Success responses manually constructed with explicit fields
+
+Platform 4xx errors return the platform's own message (`error.message`, up to 500 characters). Other platform errors
+return "Platform request failed (HTTP <status>)", so gateway error pages are not passed on. Connection failures return
+"Could not reach the platform".
+
+### `caller_client.py`
+
+#### `as_caller(client: AsyncNemoClient, token: str, *, retry=DEFAULT_RETRY_POLICY) -> AsyncNemoClient`
+
+Returns a client that shares `client`'s transport and authenticates only with `token`. Identity headers and credentials
+on `client` (`X-NHX-Principal-*`, `X-NHX-Actor-*`, `X-NHX-Subject-*`, `X-NHX-Scopes`, `Authorization`) are dropped, so
+the platform sees the caller, not the server. It raises `ValueError` if the shared HTTP client carries identity headers
+itself, and the client's `workspace` and `timeout` are not carried over.
+
+An MCP server mounted on `nemo-mcp` must take a per-call client provider built with `as_caller`, like
+`workspaces_client_for` in `services/core/entities/src/nhx/core/entities/mcp/server.py`. One that builds its own client
+from `get_async_nemo_client` acts as the MCP server, even under `--per-caller-auth`.
+
+```python
+from nemo_helix_plugin.workspaces.client import AsyncWorkspacesClient
+from nhx.common.mcp.caller_client import as_caller
+
+workspaces = AsyncWorkspacesClient.from_client(as_caller(server_client, caller_token))
+```
 
 ---
 
@@ -211,7 +235,7 @@ def format_error_response(error: Exception) -> dict[str, Any]:
         "success": False,
         "error": {
             "code": type(error).__name__,
-            "message": str(error),
+            "message": str(error),  # for non-platform errors only; see format_error_response
             "hint": "Check the MCP server logs for details, then retry after fixing the request or platform state.",
             "retryable": isinstance(error, (ConnectionError, TimeoutError)),
         }

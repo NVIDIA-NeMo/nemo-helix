@@ -1,24 +1,41 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Bearer-token authentication for the MCP streamable-http transport.
+"""Authentication for the MCP streamable-http transport.
 
-The HTTP transport exposes tools that act on the platform with the server's own
-credentials, so it must not accept anonymous callers. A single shared bearer
-token, read from ``NHX_MCP_AUTH_TOKEN``, gates every request. The stdio
-transport is a local pipe to the parent process and is not affected.
+The HTTP transport must not accept anonymous callers. Two modes:
+
+- Per caller (``--per-caller-auth``): each caller sends their own platform credential. The platform
+  checks it, and the tools call the platform with it, so the caller's own permissions apply.
+- Shared token (deprecated): one bearer token from ``NHX_MCP_AUTH_TOKEN`` gates every request, and
+  the tools act as the server.
+
+The stdio transport is a local pipe to the parent process and is not affected.
 """
 
 from __future__ import annotations
 
 import hmac
 import ipaddress
+import logging
 import os
 
 from fastmcp.server.auth import AccessToken, TokenVerifier
+from fastmcp.utilities.token_cache import TokenCache
+from nemo_helix_plugin.auth.client import AsyncAuthenticationClient
+from nemo_helix_plugin.client.client import AsyncNemoClient
+from nemo_helix_plugin.client.errors import AuthenticationError
+from nhx.common.mcp.caller_client import as_caller
+
+logger = logging.getLogger(__name__)
 
 AUTH_TOKEN_ENV_VAR = "NHX_MCP_AUTH_TOKEN"
 MIN_AUTH_TOKEN_LENGTH = 16
+
+# Workload tokens belong to platform services, not to people using an MCP client
+CALLER_TOKEN_KINDS = frozenset({"access_key", "oidc_access_token"})
+# The platform re-checks the forwarded token on every call, so a stale hit only delays the 401 here
+VERIFIED_TOKEN_CACHE_SECONDS = 30
 
 
 class MCPAuthConfigError(ValueError):
@@ -36,6 +53,53 @@ class SharedBearerTokenVerifier(TokenVerifier):
         if not hmac.compare_digest(token.encode(), self._token):
             return None
         return AccessToken(token=token, client_id="nemo-mcp-shared-token", scopes=[])
+
+
+class PlatformTokenVerifier(TokenVerifier):
+    """Accept a bearer token only if the platform authenticates it.
+
+    The platform's ``/apis/auth/authenticate`` is the one place that validates every credential kind,
+    including access key revocation. A platform outage raises, so clients see a 5xx and not a 401.
+    """
+
+    def __init__(self, platform_client: AsyncNemoClient) -> None:
+        super().__init__()
+        self._platform_client = platform_client
+        self._cache = TokenCache(ttl_seconds=VERIFIED_TOKEN_CACHE_SECONDS)
+
+    async def verify_token(self, token: str) -> AccessToken | None:
+        is_cached, cached = self._cache.get(token)
+        if is_cached:
+            return cached
+        auth_client = AsyncAuthenticationClient.from_client(as_caller(self._platform_client, token, retry=None))
+        try:
+            result = (await auth_client.authenticate_bearer_token_get()).data()
+        except AuthenticationError:
+            return None
+        if result.token_kind not in CALLER_TOKEN_KINDS:
+            logger.debug("Rejected a %s token: not a caller credential", result.token_kind)
+            return None
+        access_token = AccessToken(
+            token=token,
+            client_id=result.principal,
+            scopes=[],
+            subject=result.principal,
+            claims={"token_kind": result.token_kind, "jti": result.jti},
+        )
+        self._cache.set(token, access_token)
+        return access_token
+
+
+def require_authorization_endpoint(platform_client: AsyncNemoClient) -> None:
+    """Raise MCPAuthConfigError if the client cannot send ``Authorization`` to the platform (cleartext remote)."""
+    runtime = platform_client.nemo_client_runtime
+    url = platform_client.base_url
+    try:
+        runtime.require_authorization_endpoint(
+            raw_url=url, resolved_url=runtime.resolve_url(url), purpose="Per-caller authentication"
+        )
+    except ValueError as e:
+        raise MCPAuthConfigError(str(e)) from e
 
 
 def is_loopback_host(host: str) -> bool:
@@ -67,7 +131,8 @@ def resolve_http_auth(host: str, *, allow_unauthenticated: bool) -> SharedBearer
         return SharedBearerTokenVerifier(token)
     if not allow_unauthenticated:
         raise MCPAuthConfigError(
-            f"The HTTP transport requires authentication: set {AUTH_TOKEN_ENV_VAR}, "
+            "The HTTP transport requires authentication: pass --per-caller-auth, "
+            f"or set {AUTH_TOKEN_ENV_VAR} (deprecated), "
             "or pass --allow-unauthenticated for local debugging on a loopback host."
         )
     if not is_loopback_host(host):
