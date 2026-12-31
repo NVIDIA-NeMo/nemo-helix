@@ -1151,6 +1151,18 @@ def test_jobs_reconciler_defaults_keep_serial_sync_and_bounded_concurrency_knob(
         JobsServiceConfig(max_concurrent_step_syncs=17)
 
 
+@pytest.mark.parametrize(("value", "expected"), [(None, 8), (1, 1), (32, 32)])
+def test_scheduler_dispatch_concurrency_accepts_default_and_bounds(value: int | None, expected: int):
+    kwargs = {} if value is None else {"max_concurrent_step_schedules": value}
+    assert JobsServiceConfig(**kwargs).max_concurrent_step_schedules == expected
+
+
+@pytest.mark.parametrize("value", [0, 33])
+def test_scheduler_dispatch_concurrency_rejects_values_outside_bounds(value: int):
+    with pytest.raises(ValidationError):
+        JobsServiceConfig(max_concurrent_step_schedules=value)
+
+
 def test_a_configured_profile_keeps_its_ephemeral_storage_through_the_default_merge():
     global_settings = {
         "jobs": {

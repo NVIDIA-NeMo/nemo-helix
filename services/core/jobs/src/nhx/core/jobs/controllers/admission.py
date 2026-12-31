@@ -30,8 +30,9 @@ class AdmissionDecision:
 class AdmissionController(Protocol):
     """Decides whether a ready job step may be dispatched to a backend now.
 
-    Called by the scheduler once per ready step, in FIFO (``created_at``) order. A step that is
-    not admitted is queued and reconsidered on a later scheduling pass.
+    Called by the scheduler in round-robin user order; steps deferred by capacity may be checked again
+    within the same pass if a JobGroup deferral frees a slot. A step that is not admitted is queued
+    and reconsidered on a later scheduling pass.
 
     Implementations should return ``AdmissionDecision.defer(...)`` on transient errors rather than
     raising. If ``check`` does raise, the scheduler logs it and defers the step instead of failing it.
@@ -40,7 +41,7 @@ class AdmissionController(Protocol):
     def check(self, step: HelixJobStepWithContext) -> AdmissionDecision: ...
 
     def release(self, step: HelixJobStepWithContext) -> None:
-        """Undo an admitted check when group admission defers dispatch."""
+        """Undo an admitted check when group admission defers dispatch; may run on a worker thread."""
         ...
 
 

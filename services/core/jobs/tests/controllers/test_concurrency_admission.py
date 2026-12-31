@@ -331,7 +331,7 @@ def test_scheduler_shares_scarce_capacity_across_users(
     ) as schedule_step:
         scheduler.step()
 
-    assert [c.args[0].name for c in schedule_step.call_args_list] == ["a1", "b1"]
+    assert sorted(c.args[0].name for c in schedule_step.call_args_list) == ["a1", "b1"]
     statuses = {
         c.kwargs["name"]: c.kwargs["body"].status for c in mock_jobs_client.update_job_step_status.call_args_list
     }
