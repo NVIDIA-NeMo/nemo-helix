@@ -1837,7 +1837,16 @@ def test_env_vars_can_restore_rays_uv_hook() -> None:
 
 
 def _gym_with_packages(root: Path, *packages: str) -> str:
-    """A ``gym`` on PATH, linked to an environment whose interpreter finds a Gym with these packages."""
+    """Create a fake Gym install under ``root`` and return the path of its ``gym`` command.
+
+    It has the three things ``is_gym_0_7`` looks at:
+
+    - ``site/nemo_gym``: a Gym package holding ``cli`` and each of ``packages``. Pass ``"rollouts"`` for the Gym
+      after 0.7, or nothing for 0.7.
+    - ``venv/bin/python``: a script that starts this test's Python with ``site`` on its import path, then runs the
+      file it is given.
+    - ``gym``: the returned path, a symlink to ``venv/bin/gym``, as a tool installer creates.
+    """
     gym_package = root / "site" / "nemo_gym"
     for package in ("cli", *packages):
         (gym_package / package).mkdir(parents=True)
@@ -1850,6 +1859,7 @@ def _gym_with_packages(root: Path, *packages: str) -> str:
         f"import runpy, sys; sys.path.append({str(gym_package.parent)!r}); "
         "runpy.run_path(sys.argv[1], run_name='__main__')"
     )
+    # Called as `python -P <file>`, so $2 is the file.
     python.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -P -c {shlex.quote(code)} "$2"\n')
     python.chmod(0o755)
     (bin_dir / "gym").write_text("")
