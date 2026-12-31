@@ -761,6 +761,7 @@ components:
           title: Name
         deployment_config:
           type: string
+          minLength: 1
           title: Deployment Config
           description: DeploymentConfig name in this workspace, or workspace/name
             for cross-workspace refs.

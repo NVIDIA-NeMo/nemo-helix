@@ -4190,6 +4190,7 @@ components:
       properties:
         agent:
           type: string
+          minLength: 1
           title: Agent
           description: Name of the Agent to deploy.
         gateway_read_timeout_seconds:

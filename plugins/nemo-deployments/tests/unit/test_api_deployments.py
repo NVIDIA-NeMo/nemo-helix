@@ -6,6 +6,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -15,6 +16,7 @@ from nemo_deployments_plugin.api.v2.dependencies import get_entity_client
 from nemo_deployments_plugin.entities import Deployment, DeploymentConfig, Prerequisite
 from nemo_helix_plugin.api import response_policy
 from nemo_helix_plugin.auth import AuthContext
+from nemo_helix_plugin.client.errors import NemoResponseValidationError
 from nemo_helix_plugin.entity_client import (
     NemoEntityConflictError,
     NemoEntityNotFoundError,
@@ -51,6 +53,21 @@ def test_create_deployment_validates_config(client: TestClient, mock_entity_clie
         json={"name": "dep1", "deployment_config": "missing"},
     )
     assert resp.status_code == 404
+    assert resp.json()["detail"] == "DeploymentConfig 'missing' not found in workspace 'default'."
+    mock_entity_client.get.assert_awaited_once_with(DeploymentConfig, name="missing", workspace="default")
+
+
+def test_create_deployment_rejects_empty_config(client: TestClient, mock_entity_client: AsyncMock) -> None:
+    mock_entity_client.get.side_effect = NemoResponseValidationError(
+        httpx.Response(200, json={"data": []}), ValueError("Expected a single entity")
+    )
+    resp = client.post(
+        "/apis/deployments/v2/workspaces/default/deployments",
+        json={"name": "dep1", "deployment_config": ""},
+    )
+    assert resp.status_code == 422
+    assert resp.json()["detail"][0]["loc"] == ["body", "deployment_config"]
+    mock_entity_client.get.assert_not_awaited()
 
 
 def test_create_deployment_201(client: TestClient, mock_entity_client: AsyncMock) -> None:

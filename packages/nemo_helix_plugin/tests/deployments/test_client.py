@@ -26,9 +26,16 @@ from nemo_helix_plugin.deployments.types import (
     RequestContainer,
     Volume,
 )
+from pydantic import ValidationError
 
 BASE = "http://test:8000"
 WS = "default"
+
+
+def test_create_deployment_request_rejects_empty_config() -> None:
+    with pytest.raises(ValidationError) as exc_info:
+        CreateDeploymentRequest(name="dep1", deployment_config="")
+    assert exc_info.value.errors()[0]["loc"] == ("deployment_config",)
 
 
 def _page(data: list[dict]) -> dict:
