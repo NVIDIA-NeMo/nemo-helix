@@ -7,7 +7,8 @@ import { agentsCreateSession } from '@nemo/sdk/generated/agents/agent-sessions';
 import type { AgentDeployment } from '@nemo/sdk/generated/agents/schema/AgentDeployment';
 import { useAgentChatSession } from '@studio/api/agents/useAgentChatSession';
 import { mockAgentSessions } from '@studio/tests/util/mockAgentSessions';
-import { act, renderHook, waitFor } from '@testing-library/react';
+import { renderHook, waitFor } from '@testing-library/react';
+import { StrictMode } from 'react';
 
 vi.mock('@nemo/common/src/utils/logger', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@nemo/common/src/utils/logger')>()),
@@ -41,7 +42,10 @@ const gatewayError = (status: number, detail: string) =>
 const renderSession = (initial: AgentDeployment = deployment()) =>
   renderHook(({ target }: { target?: AgentDeployment }) => useAgentChatSession('ws', target), {
     initialProps: { target: initial },
+    wrapper: StrictMode,
   });
+
+const header = (uuid: string) => ({ 'X-Nemo-Session-Id': uuid });
 
 const stallCreateUntilTimeout = () => {
   const deadline = new AbortController();
@@ -57,72 +61,83 @@ afterEach(() => {
 });
 
 describe('useAgentChatSession', () => {
-  it('stays pending until the session opens, then sends its UUID as a header', async () => {
+  it('opens no session until the first send, then reuses it', async () => {
     const requests = mockAgentSessions();
-    const { result } = renderSession();
+    const { result, unmount } = renderSession();
+    expect(agentsCreateSession).not.toHaveBeenCalled();
 
-    expect(result.current.isPending).toBe(true);
-    expect(result.current.extraHeaders).toBeUndefined();
-
-    await waitFor(() =>
-      expect(result.current.extraHeaders).toEqual({ 'X-Nemo-Session-Id': 'uuid-1' })
-    );
-    expect(result.current.isPending).toBe(false);
+    const sends = [result.current.getSessionHeaders(), result.current.getSessionHeaders()];
+    expect(await Promise.all(sends)).toEqual([header('uuid-1'), header('uuid-1')]);
+    expect(await result.current.getSessionHeaders()).toEqual(header('uuid-1'));
     expect(requests.created).toEqual(['deployment-1']);
+
+    unmount();
+    await waitFor(() => expect(requests.closed).toEqual(['session-1']));
+  });
+
+  it('creates and closes nothing for a chat that is never used', () => {
+    const requests = mockAgentSessions();
+    const { result, unmount } = renderSession();
+
+    result.current.resetSession();
+    unmount();
+
+    expect(agentsCreateSession).not.toHaveBeenCalled();
+    expect(requests.closed).toEqual([]);
   });
 
   it('sends no header for a NAT deployment', async () => {
-    vi.useFakeTimers();
-    const requests = mockAgentSessions();
+    mockAgentSessions();
     const { result } = renderSession(deployment('deployment-1', 'nat-workflow-v1'));
 
-    expect(result.current.isPending).toBe(false);
-    expect(result.current.extraHeaders).toBeUndefined();
-    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(await result.current.getSessionHeaders()).toBeUndefined();
     expect(agentsCreateSession).not.toHaveBeenCalled();
-    expect(requests.attempts).toEqual([]);
   });
 
   it("never pairs a new deployment with the previous deployment's session", async () => {
     const requests = mockAgentSessions();
     const { rerender, result } = renderSession();
-    await waitFor(() => expect(result.current.extraHeaders).toBeDefined());
+    await result.current.getSessionHeaders();
 
     rerender({ target: deployment('deployment-2') });
 
-    expect(result.current.extraHeaders).toBeUndefined();
-    expect(result.current.isPending).toBe(true);
     await waitFor(() => expect(requests.closed).toEqual(['session-1']));
-    await waitFor(() =>
-      expect(result.current.extraHeaders).toEqual({ 'X-Nemo-Session-Id': 'uuid-2' })
-    );
+    expect(requests.created).toEqual(['deployment-1']);
+    expect(await result.current.getSessionHeaders()).toEqual(header('uuid-2'));
     expect(requests.created).toEqual(['deployment-1', 'deployment-2']);
   });
 
-  it('closes the session and opens a new one on reset', async () => {
-    const requests = mockAgentSessions();
-    const { result } = renderSession();
-    await waitFor(() => expect(result.current.extraHeaders).toBeDefined());
-
-    act(() => {
-      result.current.resetSession();
+  it('stops a send whose deployment changes while its session is opening', async () => {
+    let release = () => {};
+    const requests = mockAgentSessions({
+      createGate: new Promise<void>((resolve) => {
+        release = resolve;
+      }),
     });
-
-    expect(result.current.extraHeaders).toBeUndefined();
-    await waitFor(() => expect(requests.closed).toEqual(['session-1']));
-    await waitFor(() =>
-      expect(result.current.extraHeaders).toEqual({ 'X-Nemo-Session-Id': 'uuid-2' })
+    const { rerender, result } = renderSession();
+    const headers = expect(result.current.getSessionHeaders()).rejects.toThrow(
+      expect.objectContaining({ name: 'AbortError' })
     );
+    await waitFor(() => expect(requests.attempts).toEqual(['deployment-1']));
+
+    rerender({ target: deployment('deployment-2') });
+    release();
+
+    await headers;
+    await waitFor(() => expect(requests.closed).toEqual(['session-1']));
+    expect(await result.current.getSessionHeaders()).toEqual(header('uuid-2'));
   });
 
-  it('closes the session on unmount', async () => {
+  it('closes the session on reset and opens a new one on the next send', async () => {
     const requests = mockAgentSessions();
-    const { result, unmount } = renderSession();
-    await waitFor(() => expect(result.current.extraHeaders).toBeDefined());
+    const { result } = renderSession();
+    await result.current.getSessionHeaders();
 
-    unmount();
+    result.current.resetSession();
 
     await waitFor(() => expect(requests.closed).toEqual(['session-1']));
+    expect(requests.created).toHaveLength(1);
+    expect(await result.current.getSessionHeaders()).toEqual(header('uuid-2'));
   });
 
   it('closes a session that opens after the chat already left', async () => {
@@ -132,12 +147,16 @@ describe('useAgentChatSession', () => {
         release = resolve;
       }),
     });
-    const { unmount } = renderSession();
+    const { result, unmount } = renderSession();
+    const headers = expect(result.current.getSessionHeaders()).rejects.toThrow(
+      expect.objectContaining({ name: 'AbortError' })
+    );
     await waitFor(() => expect(requests.attempts).toHaveLength(1));
 
     unmount();
     release();
 
+    await headers;
     await waitFor(() => expect(requests.closed).toEqual(['session-1']));
   });
 
@@ -154,42 +173,30 @@ describe('useAgentChatSession', () => {
       "Deployment ID 'deployment-9' for session ID 'agent-session-1' was not found in workspace 'ws'.",
       404,
     ],
-  ])('opens a new session when the gateway says "%s"', async (detail, status) => {
+  ])('replaces the session when the gateway says "%s"', async (detail, status) => {
     mockAgentSessions();
     const { result } = renderSession();
-    await waitFor(() => expect(result.current.extraHeaders).toBeDefined());
+    await result.current.getSessionHeaders();
 
-    let recovered = false;
-    act(() => {
-      recovered = result.current.recoverFromError(gatewayError(status, detail));
-    });
-
-    expect(recovered).toBe(true);
-    await waitFor(() =>
-      expect(result.current.extraHeaders).toEqual({ 'X-Nemo-Session-Id': 'uuid-2' })
-    );
+    expect(result.current.recoverFromError(gatewayError(status, detail))).toBe(true);
+    expect(await result.current.getSessionHeaders()).toEqual(header('uuid-2'));
   });
 
   it("ignores a late ended-session error from the previous deployment's session", async () => {
     const requests = mockAgentSessions();
     const { rerender, result } = renderSession();
-    await waitFor(() => expect(result.current.extraHeaders).toBeDefined());
+    await result.current.getSessionHeaders();
     const { recoverFromError: recoverFromPreviousSession } = result.current;
 
     rerender({ target: deployment('deployment-2') });
-    await waitFor(() =>
-      expect(result.current.extraHeaders).toEqual({ 'X-Nemo-Session-Id': 'uuid-2' })
-    );
+    await result.current.getSessionHeaders();
 
-    let recovered = true;
-    act(() => {
-      recovered = recoverFromPreviousSession(
+    expect(
+      recoverFromPreviousSession(
         gatewayError(404, "Session ID 'agent-session-1' not found in workspace 'ws'.")
-      );
-    });
-
-    expect(recovered).toBe(false);
-    expect(result.current.extraHeaders).toEqual({ 'X-Nemo-Session-Id': 'uuid-2' });
+      )
+    ).toBe(false);
+    expect(await result.current.getSessionHeaders()).toEqual(header('uuid-2'));
     expect(requests.attempts).toHaveLength(2);
   });
 
@@ -204,15 +211,10 @@ describe('useAgentChatSession', () => {
   ])('keeps the session for "%s"', async (error) => {
     const requests = mockAgentSessions();
     const { result } = renderSession();
-    await waitFor(() => expect(result.current.extraHeaders).toBeDefined());
+    await result.current.getSessionHeaders();
 
-    let recovered = true;
-    act(() => {
-      recovered = result.current.recoverFromError(error);
-    });
-
-    expect(recovered).toBe(false);
-    expect(result.current.extraHeaders).toEqual({ 'X-Nemo-Session-Id': 'uuid-1' });
+    expect(result.current.recoverFromError(error)).toBe(false);
+    expect(await result.current.getSessionHeaders()).toEqual(header('uuid-1'));
     expect(requests.attempts).toHaveLength(1);
   });
 
@@ -222,10 +224,7 @@ describe('useAgentChatSession', () => {
       const requests = mockAgentSessions({ failCreateWith: [failure] });
       const { result } = renderSession();
 
-      await waitFor(
-        () => expect(result.current.extraHeaders).toEqual({ 'X-Nemo-Session-Id': 'uuid-1' }),
-        { timeout: 3000 }
-      );
+      expect(await result.current.getSessionHeaders()).toEqual(header('uuid-1'));
       expect(requests.attempts).toHaveLength(2);
       expect(handleGenericError).not.toHaveBeenCalled();
     }
@@ -235,38 +234,36 @@ describe('useAgentChatSession', () => {
     const requests = mockAgentSessions({ failCreateWith: [503, 503] });
     const { result } = renderSession();
 
-    await waitFor(() => expect(result.current.isPending).toBe(false), { timeout: 3000 });
-    expect(result.current.extraHeaders).toBeUndefined();
+    expect(await result.current.getSessionHeaders()).toBeUndefined();
+    expect(await result.current.getSessionHeaders()).toBeUndefined();
     expect(requests.attempts).toHaveLength(2);
     expect(handleGenericError).toHaveBeenCalledTimes(1);
   });
 
-  it('does not retry or report a forbidden create', async () => {
+  it('does not report a forbidden create, and tries again on reset', async () => {
     const requests = mockAgentSessions({ failCreateWith: [403] });
     const { result } = renderSession();
 
-    await waitFor(() => expect(result.current.isPending).toBe(false));
-    expect(result.current.extraHeaders).toBeUndefined();
+    expect(await result.current.getSessionHeaders()).toBeUndefined();
     expect(requests.attempts).toHaveLength(1);
     expect(handleGenericError).not.toHaveBeenCalled();
     expect(logger.warn).toHaveBeenCalledTimes(1);
+
+    result.current.resetSession();
+    expect(await result.current.getSessionHeaders()).toEqual(header('uuid-1'));
   });
 
-  it('stops waiting for a create that never answers and keeps the chat usable', async () => {
+  it('stops waiting for a create that never answers', async () => {
     const requests = mockAgentSessions({ createGate: new Promise<void>(() => {}) });
     const { expire, timeout } = stallCreateUntilTimeout();
     const { result } = renderSession();
+    const headers = result.current.getSessionHeaders();
     await waitFor(() => expect(requests.attempts).toHaveLength(1));
-    expect(result.current.isPending).toBe(true);
 
-    act(() => {
-      expire();
-    });
+    expire();
 
-    await waitFor(() => expect(result.current.isPending).toBe(false));
-    expect(result.current.extraHeaders).toBeUndefined();
+    expect(await headers).toBeUndefined();
     expect(timeout).toHaveBeenCalledWith(10_000);
-    expect(requests.attempts).toHaveLength(1);
     expect(handleGenericError).toHaveBeenCalledTimes(1);
   });
 
@@ -274,49 +271,13 @@ describe('useAgentChatSession', () => {
     const requests = mockAgentSessions({ failCreateWith: [503] });
     const { expire, timeout } = stallCreateUntilTimeout();
     const { result } = renderSession();
+    const headers = result.current.getSessionHeaders();
     await waitFor(() => expect(requests.attempts).toHaveLength(1));
 
-    act(() => {
-      expire();
-    });
+    expire();
 
-    await waitFor(() => expect(result.current.isPending).toBe(false), { timeout: 3000 });
-    expect(result.current.extraHeaders).toBeUndefined();
+    expect(await headers).toBeUndefined();
     expect(timeout).toHaveBeenCalledTimes(1);
     expect(requests.attempts).toHaveLength(1);
-  });
-
-  it('tries again on reset after a create timed out', async () => {
-    const requests = mockAgentSessions({ createGate: new Promise<void>(() => {}) });
-    const { expire, timeout } = stallCreateUntilTimeout();
-    const { result } = renderSession();
-    await waitFor(() => expect(requests.attempts).toHaveLength(1));
-    act(() => {
-      expire();
-    });
-    await waitFor(() => expect(result.current.isPending).toBe(false));
-
-    timeout.mockRestore();
-    act(() => {
-      result.current.resetSession();
-    });
-
-    expect(result.current.isPending).toBe(true);
-    await waitFor(() => expect(requests.attempts).toHaveLength(2));
-  });
-
-  it('tries again on reset after a failed create', async () => {
-    const requests = mockAgentSessions({ failCreateWith: [403] });
-    const { result } = renderSession();
-    await waitFor(() => expect(result.current.isPending).toBe(false));
-
-    act(() => {
-      result.current.resetSession();
-    });
-
-    await waitFor(() =>
-      expect(result.current.extraHeaders).toEqual({ 'X-Nemo-Session-Id': 'uuid-1' })
-    );
-    expect(requests.attempts).toHaveLength(2);
   });
 });

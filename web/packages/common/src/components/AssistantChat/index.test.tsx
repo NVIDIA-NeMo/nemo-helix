@@ -485,6 +485,39 @@ describe('AssistantChat', { timeout: interactionTimeoutMs }, () => {
     expect(screen.queryByTestId('assistant-chat-stopped-early-banner')).not.toBeInTheDocument();
   });
 
+  it('leaves the wait for extra headers out of the reported timing', async () => {
+    const headerWaitMs = 60_000;
+    const realNow = performance.now.bind(performance);
+    let waitedMs = 0;
+    const now = vi.spyOn(performance, 'now').mockImplementation(() => realNow() + waitedMs);
+    const extraHeaders = async () => {
+      waitedMs = headerWaitMs;
+      return { 'X-Nemo-Session-Id': 'session-1' };
+    };
+    mocks.createChatCompletion.mockResolvedValueOnce(createStream(createCompletionChunk('Hi.')));
+    const onMessageComplete = vi.fn();
+
+    try {
+      renderAssistantChat(
+        <AssistantChat
+          model="test-model"
+          workspace="default"
+          extraHeaders={extraHeaders}
+          onMessageComplete={onMessageComplete}
+        />
+      );
+      await userEvent.type(screen.getByRole('textbox', { name: /Task prompt/i }), 'Hello');
+      await userEvent.click(screen.getByRole('button', { name: /Submit/i }));
+      await waitFor(() => expect(onMessageComplete).toHaveBeenCalled());
+    } finally {
+      now.mockRestore();
+    }
+
+    const { ttftMs, totalMs } = onMessageComplete.mock.calls[0][0];
+    expect(ttftMs).toBeLessThan(headerWaitMs);
+    expect(totalMs).toBeLessThan(headerWaitMs);
+  });
+
   it('counts reasoning-only chunks when the server reports no usage', async () => {
     const stream = {
       controller: new AbortController(),

@@ -7,7 +7,10 @@ import {
   getMessageText,
   getOpenAIMessages,
 } from '@nemo/common/src/components/AssistantChat/messageUtils';
-import type { AssistantChatProps } from '@nemo/common/src/components/AssistantChat/types';
+import type {
+  AssistantChatProps,
+  ExtraHeaders,
+} from '@nemo/common/src/components/AssistantChat/types';
 import { useChatCompletion } from '@nemo/common/src/hooks/useChatCompletion';
 import { useEmbedding } from '@nemo/common/src/hooks/useEmbedding';
 import type { ChatCompletionRequestReturn } from '@nemo/common/src/types/chat';
@@ -16,8 +19,9 @@ import { useCallback } from 'react';
 
 interface ModelRequest extends Pick<
   AssistantChatProps,
-  'model' | 'workspace' | 'baseURL' | 'promptData' | 'reasoning' | 'tools' | 'extraHeaders'
+  'model' | 'workspace' | 'baseURL' | 'promptData' | 'reasoning' | 'tools'
 > {
+  extraHeaders?: ExtraHeaders;
   conversation: readonly ThreadMessageLike[];
   signal: AbortSignal;
 }

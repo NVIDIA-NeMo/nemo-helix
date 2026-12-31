@@ -63,12 +63,10 @@ export const ChatPlaygroundContent: FC<ChatPlaygroundContentProps> = ({
   const downServers = mcpStatus?.servers.filter(
     ({ state }) => state === 'failed' || state === 'unresolved'
   );
-  const {
-    extraHeaders,
-    isPending: isSessionPending,
-    resetSession,
-    recoverFromError,
-  } = useAgentChatSession(workspace, modelUnavailableMessage ? undefined : chatDeployment);
+  const { getSessionHeaders, resetSession, recoverFromError } = useAgentChatSession(
+    workspace,
+    modelUnavailableMessage ? undefined : chatDeployment
+  );
   const [isRunning, setIsRunning] = useState(false);
 
   const handleChatError = useCallback(
@@ -111,16 +109,11 @@ export const ChatPlaygroundContent: FC<ChatPlaygroundContentProps> = ({
               ? `${PLATFORM_BASE_URL}/apis/agents/v2/workspaces/${workspace}/deployments/${chatDeployment.name}/-/v1`
               : undefined
           }
-          extraHeaders={extraHeaders}
+          extraHeaders={getSessionHeaders}
           onError={handleChatError}
           onReset={resetSession}
           onRunningChange={setIsRunning}
-          disabled={
-            isDeploymentsLoading ||
-            !chatDeployment ||
-            isSessionPending ||
-            Boolean(modelUnavailableMessage)
-          }
+          disabled={isDeploymentsLoading || !chatDeployment || Boolean(modelUnavailableMessage)}
           emptyState={chatEmptyState(showBanner ? unavailableMessage : modelUnavailableMessage)}
           unavailableReason={modelUnavailableMessage}
           describeError={describeChatError}
