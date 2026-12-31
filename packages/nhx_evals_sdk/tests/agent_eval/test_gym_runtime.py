@@ -1860,19 +1860,26 @@ def _gym_with_packages(root: Path, *packages: str) -> str:
 
 @pytest.mark.parametrize(("packages", "expected"), [((), True), (("rollouts",), False)])
 def test_gym_0_7_is_told_from_the_next_gym_by_its_files(
-    tmp_path: Path, packages: tuple[str, ...], expected: bool
+    tmp_path: Path, packages: tuple[str, ...], expected: bool, caplog: pytest.LogCaptureFixture
 ) -> None:
-    assert is_gym_0_7(_gym_with_packages(tmp_path, *packages), {}) is expected
+    with caplog.at_level(logging.WARNING):
+        assert is_gym_0_7(_gym_with_packages(tmp_path, *packages), {}) is expected
+
+    # A failed check is also False, but it warns.
+    assert "Could not tell which Gym" not in caplog.text
 
 
 @pytest.mark.parametrize(("installed", "supplied"), [((), ("rollouts",)), (("rollouts",), ())])
 def test_the_gym_that_pythonpath_supplies_decides_whether_it_is_0_7(
-    tmp_path: Path, installed: tuple[str, ...], supplied: tuple[str, ...]
+    tmp_path: Path, installed: tuple[str, ...], supplied: tuple[str, ...], caplog: pytest.LogCaptureFixture
 ) -> None:
     gym = _gym_with_packages(tmp_path / "installed", *installed)
     _gym_with_packages(tmp_path / "supplied", *supplied)
 
-    assert is_gym_0_7(gym, {"PYTHONPATH": str(tmp_path / "supplied" / "site")}) is (supplied == ())
+    with caplog.at_level(logging.WARNING):
+        assert is_gym_0_7(gym, {"PYTHONPATH": str(tmp_path / "supplied" / "site")}) is (supplied == ())
+
+    assert "Could not tell which Gym" not in caplog.text
 
 
 def test_a_gym_that_cannot_be_inspected_keeps_the_current_rules_and_says_so(
