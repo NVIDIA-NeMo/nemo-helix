@@ -50,6 +50,7 @@ export const SecretsListRoute: FC = () => {
           }
         />
         <SecretsDataView
+          key={workspace}
           workspace={workspace}
           onCreate={() => setIsCreateModalOpen(true)}
           attributes={{
