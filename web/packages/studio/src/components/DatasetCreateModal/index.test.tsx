@@ -188,6 +188,8 @@ describe('DatasetCreateModal', () => {
       { outcome: 'reconciles to the server description', succeeds: true },
       { outcome: 'restores the previous description and shows one error', succeeds: false },
     ])('optimistically updates all three views and $outcome', async ({ succeeds }) => {
+      // Exercise draft recovery even when inactive queries are collected immediately.
+      queryClient.setDefaultOptions({ queries: { retry: false, gcTime: 0 } });
       const { patch, refetch } = mockDescriptionUpdate(succeeds);
       function Editor() {
         const [open, setOpen] = useState(true);
@@ -250,6 +252,14 @@ describe('DatasetCreateModal', () => {
           expect(
             screen.getByPlaceholderText('Provide a useful description for this dataset')
           ).toHaveValue(edited);
+          await user.click(screen.getByRole('button', { name: /cancel/i }));
+          await user.click(screen.getByRole('button', { name: 'Reopen editor' }));
+          const retryInput = screen.getByPlaceholderText(
+            'Provide a useful description for this dataset'
+          );
+          expect(retryInput).toHaveValue(original.description);
+          await user.clear(retryInput);
+          await user.type(retryInput, edited);
           await user.click(screen.getByRole('button', { name: /save/i }));
           await waitFor(() =>
             expect(patch.started).toHaveBeenNthCalledWith(2, { description: edited })

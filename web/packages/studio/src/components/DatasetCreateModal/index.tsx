@@ -35,6 +35,8 @@ import { type FC, useState } from 'react';
 import { Controller, type SubmitHandler, useForm } from 'react-hook-form';
 import { useNavigate } from 'react-router';
 
+const DESCRIPTION_DRAFT_KEY = 'fileset-description-draft';
+
 interface FilesetListPage {
   data: FilesetOutput[];
 }
@@ -66,7 +68,7 @@ export const DatasetCreateModal: FC<DatasetCreateModalProps> = ({
   const [existingDataset, setExistingDataset] = useState<FilesetOutput | undefined>(dataset);
   const isEditMode = mode === DatasetCreateModalMode.Edit;
   const editKey = ['fileset-description-edit', dataset?.workspace, dataset?.name];
-  const draftKey = ['fileset-description-draft', dataset?.workspace, dataset?.name];
+  const draftKey = [DESCRIPTION_DRAFT_KEY, dataset?.workspace, dataset?.name];
   const isUpdatePending = useIsMutating({ mutationKey: editKey, exact: true }) > 0;
 
   const defaultValues: DatasetCreateFormData = {
@@ -155,6 +157,8 @@ export const DatasetCreateModal: FC<DatasetCreateModalProps> = ({
                 : row
           );
         }
+        // The editor unmounts on save; keep failed drafts through navigation until retry or cancel.
+        queryClient.setQueryDefaults([DESCRIPTION_DRAFT_KEY], { gcTime: Infinity });
         queryClient.setQueryData(draftKey, description);
         toast.error(getErrorMessage(error, 'Failed to update dataset description.'));
       },
@@ -200,6 +204,9 @@ export const DatasetCreateModal: FC<DatasetCreateModalProps> = ({
   const { title, instruction, action, successToast } = DATASET_CREATE_MODAL_CONTENT[mode];
 
   const resetAndClose = () => {
+    if (isEditMode) {
+      queryClient.removeQueries({ queryKey: draftKey, exact: true });
+    }
     reset();
     onClose();
   };
