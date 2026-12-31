@@ -13,6 +13,7 @@ from nemo_evals.jobs.gym_sandbox import collect_reporting
 from nemo_evals.jobs.trial_counter import GymTrialCounter, TrialCounter
 from nemo_evals.taskset_runs.trials import TRIAL_COUNTS_STATUS_KEY
 from nhx_evals_sdk.agent_eval.runtimes.gym.records import (
+    GYM_0_7_KEY,
     NG_ATTEMPT_INDEX,
     NG_FAILURE_CLASS,
     NG_ROLLOUT_INDEX,
@@ -69,6 +70,18 @@ async def test_finished_rollouts_count_as_succeeded_or_errored_with_their_reward
         "reward": 0.5,
         "errors": {"agent_error": 1},
     }
+
+
+async def test_a_gym_0_7_reward_counts_live_as_it_will_in_the_results() -> None:
+    reports = Reports()
+    counter = GymTrialCounter(reports, reward_key="reward")
+
+    await counter.planned(2)
+    await counter.finished([_rollout(0, 0, reward=True, **{GYM_0_7_KEY: True}), _rollout(1, 0, reward=True)])
+
+    report = await reports.last()
+    assert report["rewarded"] == 1
+    assert report["reward"] == 1.0
 
 
 async def test_masked_rollout_is_excluded_from_live_rewards() -> None:
