@@ -45,8 +45,8 @@ describe('FileSamplingSnippet', () => {
   it('keeps CSV column headers when sampling from the tail', () => {
     const { onSampledContentChange } = renderSnippet('tail', { recordFormat: 'csv' });
 
-    expect(screen.getByRole('columnheader', { name: 'id' })).toBeInTheDocument();
-    expect(screen.getByRole('columnheader', { name: 'review' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /^id/ })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /^review/ })).toBeInTheDocument();
     expect(screen.getByText('last one')).toBeInTheDocument();
     expect(onSampledContentChange).toHaveBeenLastCalledWith('{"id":"3","review":"last one"}');
   });
@@ -62,7 +62,7 @@ describe('FileSamplingSnippet', () => {
     mockContent = JSON.stringify([{ name: 'first' }, { name: 'second' }], null, 2);
     renderSnippet('tail', { filePath: 'data.json', recordFormat: 'json' });
 
-    expect(screen.getByRole('columnheader', { name: 'name' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /^name/ })).toBeInTheDocument();
     expect(screen.getByText('second')).toBeInTheDocument();
   });
 

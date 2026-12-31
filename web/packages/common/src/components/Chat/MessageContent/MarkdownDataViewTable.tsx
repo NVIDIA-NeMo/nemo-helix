@@ -11,6 +11,7 @@ import type {
   MarkdownTableRow,
 } from '@nemo/common/src/components/Chat/MessageContent/types';
 import * as DataView from '@nemo/common/src/components/DataView';
+import { StudioDataViewRoot } from '@nemo/common/src/components/StudioDataView/components/StudioDataViewRoot';
 import { type FC, type MouseEvent, useCallback, useMemo, useState } from 'react';
 
 export const MarkdownDataViewTable: FC<MarkdownDataViewTableProps> = ({ children, options }) => {
@@ -78,7 +79,7 @@ export const MarkdownDataViewTable: FC<MarkdownDataViewTableProps> = ({ children
   }
 
   return (
-    <DataView.Root
+    <StudioDataViewRoot
       autoCellTooltips={false}
       className="my-density-md min-w-0 max-w-full overflow-hidden [&>div]:min-h-0"
       data={data}
@@ -97,6 +98,6 @@ export const MarkdownDataViewTable: FC<MarkdownDataViewTableProps> = ({ children
         onClick={handleTableClick}
         stickyTableHeader={false}
       />
-    </DataView.Root>
+    </StudioDataViewRoot>
   );
 };

@@ -1,53 +1,88 @@
-// SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { useInnerDataViewContext } from '@nemo/common/src/components/DataView/internal/state/context';
-import { IconError, Filter, Refresh } from '@nemo/icons/icons';
+import type React from 'react';
+
 import {
   Button,
   Flex,
   StatusMessage,
   type StatusMessageProps,
 } from '@nvidia/foundations-react-core';
-import type { JSX } from 'react';
+import { Filter, IconError } from '@nemo/icons/icons';
 
-export type TableStatusState = Pick<
+import { useInnerDataViewContext } from '../state/context';
+
+interface TableStatusState extends Pick<
   ReturnType<typeof useInnerDataViewContext>,
   'isDataViewEmptyState' | 'isDataViewErrorState' | 'table' | 'state'
->;
+> {}
 
 export interface StatusResultProps extends Partial<StatusMessageProps> {
-  /** Render a custom error state. */
-  renderErrorState?: (tableState: TableStatusState) => JSX.Element;
-  /** Render a custom empty state. */
+  /**
+   * @remarks
+   * If you need to render a custom error state, you can use this render function.
+   *
+   * @example
+   * ```tsx
+   * renderErrorState={({ isDataViewEmptyState, isDataViewErrorState, table, state }) => (
+   *   <StatusResult
+   *     slotHeading="Something went wrong"
+   *     slotSubheading="There was an error loading the data. If the problem persists, please contact support."
+   *     slotFooter={<Button onClick={() => table.resetColumnFilters(true)}>Reset Filters</Button>}
+   *   />
+   * )}
+   * ```
+   */
+  renderErrorState?: (tableState: TableStatusState) => React.JSX.Element;
+  /**
+   * @remarks
+   * If you need to render a custom empty state, you can use this render function.
+   *
+   * @example
+   * ```tsx
+   * renderEmptyState={({ hasFiltersApplied, hasSearchApplied }) => (
+   *   <StatusResult
+   *     slotHeading={hasFiltersApplied || hasSearchApplied ? "No results" : "No jobs created"}
+   *     slotSubheading={hasFiltersApplied || hasSearchApplied ? "No results match your filters" : "Create a job to get started."}
+   *   />
+   * )}
+   * ```
+   */
   renderEmptyState?: (
     tableState: TableStatusState & {
       hasFiltersApplied: boolean;
       hasSearchApplied: boolean;
     }
-  ) => JSX.Element | null;
+  ) => React.JSX.Element;
 }
 
-export function StatusResult({
-  renderErrorState,
-  renderEmptyState,
-  ...props
-}: StatusResultProps): JSX.Element | null {
+export function StatusResult({ renderErrorState, renderEmptyState, ...props }: StatusResultProps) {
   const { isDataViewEmptyState, isDataViewErrorState, table, state } = useInnerDataViewContext();
+
   if (isDataViewErrorState) {
     if (renderErrorState) {
-      return renderErrorState({ isDataViewEmptyState, isDataViewErrorState, table, state });
+      return renderErrorState({
+        isDataViewEmptyState,
+        isDataViewErrorState,
+        table,
+        state,
+      });
     }
     return (
       <Flex justify="center" className="p-density-md">
         <StatusMessage
-          attributes={{ StatusMessageMedia: { className: '!text-feedback-danger' } }}
+          attributes={{
+            StatusMessageMedia: {
+              className: '!text-feedback-danger',
+            },
+          }}
           slotMedia={<IconError variant="fill" />}
           slotHeading="Something went wrong"
           slotSubheading="There was an error loading the data. If the problem persists, please contact support."
           slotFooter={
             <Button onClick={() => window.location.reload()} kind="secondary" size="small">
-              <Refresh />
+              Refresh
             </Button>
           }
           {...props}
@@ -55,13 +90,11 @@ export function StatusResult({
       </Flex>
     );
   }
+
   if (isDataViewEmptyState) {
     const tableState = table.getState();
     const hasFiltersApplied = tableState.columnFilters.length > 0;
-    const hasSearchApplied =
-      typeof tableState.globalFilter === 'string'
-        ? tableState.globalFilter.trim().length > 0
-        : Boolean(tableState.globalFilter);
+    const hasSearchApplied = tableState.globalFilter !== '';
     const action =
       hasFiltersApplied || hasSearchApplied ? (
         <Button
@@ -76,9 +109,10 @@ export function StatusResult({
           kind="secondary"
           size="small"
         >
-          Clear Filters
+          Clear filters
         </Button>
       ) : undefined;
+
     return renderEmptyState ? (
       renderEmptyState({
         isDataViewEmptyState,
@@ -104,5 +138,6 @@ export function StatusResult({
       </Flex>
     );
   }
+
   return null;
 }

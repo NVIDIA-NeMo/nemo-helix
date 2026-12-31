@@ -1,10 +1,15 @@
-// SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { DefaultCell } from '@nemo/common/src/components/DataView/internal/components/cells/DefaultCell';
-import type { DataViewState } from '@nemo/common/src/components/DataView/internal/state/useDataViewState';
-import type { DataMode, IntentionalAny } from '@nemo/common/src/components/DataView/internal/types';
-import { filterFunctions } from '@nemo/common/src/components/DataView/internal/utils/filterFunctions';
+import React from 'react';
+
+import type {
+  ColumnDef,
+  ColumnFiltersState,
+  Row,
+  TableOptions,
+  Updater,
+} from '@tanstack/react-table';
 import {
   getCoreRowModel,
   getExpandedRowModel,
@@ -14,34 +19,38 @@ import {
   getPaginationRowModel,
   getSortedRowModel,
   useReactTable,
-  type ColumnDef,
-  type Row,
-  type Table,
-  type TableOptions,
 } from '@tanstack/react-table';
-import { useCallback, type JSX } from 'react';
 
-interface RowWithMaybeId {
-  id?: string;
-  uuid?: string;
-  subRows?: unknown[];
-}
+import { DefaultCell } from '../components/cells/DefaultCell';
+import type { DataMode, DataViewState, IntentionalAny } from '../types';
+import { filterFunctions } from '../utils';
 
-const _getRowCanExpand = (row: Row<IntentionalAny>): boolean =>
+const _getRowCanExpand = (row: Row<IntentionalAny>) =>
   row.subRows ? row.subRows.length > 0 : false;
-const _getRowCanExpandAlways = (): boolean => true;
-const _getRowId = (data: RowWithMaybeId, index: number): string =>
-  (data && (data.id ?? data.uuid)) ?? String(index);
-const _getSubRows = (data: RowWithMaybeId | undefined): unknown[] | undefined => data?.subRows;
 
-const defaultColumn: Partial<ColumnDef<IntentionalAny>> = {
+const _getRowCanExpandAlways = () => true;
+
+const _getRowId = (data: IntentionalAny, index?: number) =>
+  (data && (data.id ?? data.uuid)) ?? String(index);
+
+const _getSubRows = (data: IntentionalAny) => data?.subRows;
+
+const coreRowModel = getCoreRowModel<IntentionalAny>();
+const expandedRowModel = getExpandedRowModel<IntentionalAny>();
+const filteredRowModel = getFilteredRowModel<IntentionalAny>();
+const sortedRowModel = getSortedRowModel<IntentionalAny>();
+const paginationRowModel = getPaginationRowModel<IntentionalAny>();
+const facetedRowModel = getFacetedRowModel<IntentionalAny>();
+const facetedUniqueValues = getFacetedUniqueValues<IntentionalAny>();
+
+export const DEFAULT_COLUMN = {
   cell: DefaultCell,
   enableColumnFilter: false,
   enableSorting: false,
   enablePinning: true,
   minSize: 50,
   maxSize: 600,
-};
+} as const satisfies Partial<ColumnDef<unknown, unknown>>;
 
 export function useCustomReactTable<TData>({
   columns,
@@ -55,39 +64,49 @@ export function useCustomReactTable<TData>({
   columns: ColumnDef<TData, IntentionalAny>[];
   data: TData[];
   dataMode: DataMode;
+  /**
+   * Override the inner `useReactTable` options
+   */
   reactTableOptions?: Partial<TableOptions<TData>>;
-  renderCustomRowExpansion?: (data: { row: Row<TData> }) => JSX.Element;
+  renderCustomRowExpansion: ((data: { row: Row<TData> }) => React.ReactNode) | undefined;
   state: DataViewState;
   totalCount: number | undefined;
-}): Table<TData> {
-  const onControlledColumnFiltersChange = useCallback(
-    (updaterOrValue: Parameters<DataViewState['columnFiltering']['set']>[0]) => {
+}) {
+  const onControlledColumnFiltersChange = React.useCallback(
+    (updaterOrValue: Updater<ColumnFiltersState>) => {
+      /**
+       * ensure page index gets reset when filter changes, to ensure API doesnt accidentally
+       * fetch a page with no data
+       */
       state.pagination.goToFirstPage();
       state.columnFiltering.set(updaterOrValue);
     },
     [state.columnFiltering, state.pagination]
   );
 
-  return useReactTable({
+  return useReactTable<TData>({
     columns,
     columnResizeMode: 'onChange',
     data,
-    defaultColumn,
-    getCoreRowModel: getCoreRowModel(),
-    getExpandedRowModel: getExpandedRowModel(),
-    getRowId: _getRowId as TableOptions<TData>['getRowId'],
-    getSubRows: _getSubRows as TableOptions<TData>['getSubRows'],
+    defaultColumn: DEFAULT_COLUMN,
+    getCoreRowModel: coreRowModel,
+    getExpandedRowModel: expandedRowModel,
+    getRowId: _getRowId,
+    getSubRows: _getSubRows,
     getRowCanExpand: renderCustomRowExpansion ? _getRowCanExpandAlways : _getRowCanExpand,
     filterFns: filterFunctions,
-    getFilteredRowModel: getFilteredRowModel(),
-    getSortedRowModel: getSortedRowModel(),
-    getPaginationRowModel: getPaginationRowModel(),
-    getFacetedRowModel: getFacetedRowModel(),
-    getFacetedUniqueValues: getFacetedUniqueValues(),
-    globalFilterFn: filterFunctions.fuzzy,
+    getFilteredRowModel: filteredRowModel,
+    getSortedRowModel: sortedRowModel,
+    getPaginationRowModel: paginationRowModel,
+    getFacetedRowModel: facetedRowModel,
+    getFacetedUniqueValues: facetedUniqueValues,
+    globalFilterFn: 'fuzzy',
+
+    // controlled data-view will defer filtering, sorting, and pagination to the consumer
     manualFiltering: dataMode === 'manual',
     manualSorting: dataMode === 'manual',
     manualPagination: dataMode === 'manual' || dataMode === 'sort-filter-only',
+
     onColumnFiltersChange:
       dataMode === 'manual' ? onControlledColumnFiltersChange : state.columnFiltering.set,
     onColumnPinningChange: state.columnPinning.set,
@@ -97,7 +116,8 @@ export function useCustomReactTable<TData>({
     onExpandedChange: state.expansion.set,
     onRowSelectionChange: state.rowSelection.set,
     onSortingChange: state.sorting.set,
-    onPaginationChange: state.pagination.set as TableOptions<TData>['onPaginationChange'],
+    onPaginationChange: state.pagination.set,
+
     rowCount: totalCount,
     state: {
       columnFilters: state.columnFiltering.state,
@@ -110,6 +130,8 @@ export function useCustomReactTable<TData>({
       sorting: state.sorting.state,
       pagination: state.pagination.state,
     },
+
+    // custom options
     ...reactTableOptions,
   });
 }

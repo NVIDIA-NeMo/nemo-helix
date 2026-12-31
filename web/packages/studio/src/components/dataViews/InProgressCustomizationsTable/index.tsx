@@ -3,6 +3,7 @@
 
 import * as DataView from '@nemo/common/src/components/DataView';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
+import { StudioDataViewRoot } from '@nemo/common/src/components/StudioDataView/components/StudioDataViewRoot';
 import { useRowClick } from '@nemo/common/src/components/StudioDataView/hooks/useRowClick';
 import { Stack, Tag, Text } from '@nvidia/foundations-react-core';
 import {
@@ -88,7 +89,7 @@ export const InProgressCustomizationsTable: FC<InProgressCustomizationsTableProp
   return (
     <Stack gap="density-md" className="min-w-0 shrink-0">
       <Text kind="label/bold/lg">In Progress</Text>
-      <DataView.Root
+      <StudioDataViewRoot
         dataMode="auto"
         state={dataViewState}
         data={runs}
@@ -102,7 +103,7 @@ export const InProgressCustomizationsTable: FC<InProgressCustomizationsTableProp
             className={`studio-data-view-table min-w-0 ${className}`}
           />
         </div>
-      </DataView.Root>
+      </StudioDataViewRoot>
     </Stack>
   );
 };

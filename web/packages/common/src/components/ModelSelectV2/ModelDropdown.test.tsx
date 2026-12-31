@@ -58,10 +58,8 @@ const stubViewport = () => {
 
   vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => height);
   // Rows measure themselves; jsdom would report every one as zero-height, collapsing the window.
-  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
-    width: 360,
-    height: 36,
-  } as DOMRect);
+  vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(360);
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(36);
   vi.stubGlobal(
     'ResizeObserver',
     class {

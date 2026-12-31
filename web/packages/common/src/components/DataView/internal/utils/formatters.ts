@@ -1,20 +1,15 @@
-// SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { format as formatDate } from 'date-fns';
+import moment from 'moment';
 
-/**
- * Returns a function that formats a date string using the given date-fns format pattern.
- * @see https://date-fns.org/docs/format
- */
-export function makeDateFormatter(format: string): (date: string) => string {
-  return (date) => formatDate(new Date(date), format);
+export function makeDateFormatter(format: string) {
+  return (date: string) => moment(date).format(format);
 }
 
-export const formatSimplifiedDateTime: (date: string) => string =
-  makeDateFormatter('MM/dd/yyyy hh:mm a');
+export const formatSimplifiedDateTime = makeDateFormatter('MM/DD/YYYY hh:mm A'); // 08/09/2017 03:43 PM
 
-export function formatMultiCapitalize(str: string): string {
+export function formatMultiCapitalize(str: string) {
   return str
     .toLowerCase()
     .replace(/[-_]/g, ' ')

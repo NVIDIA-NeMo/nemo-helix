@@ -31,10 +31,8 @@ describe('VirtualDropdownList paging', () => {
   // jsdom has no layout; give the list a viewport and rows a height so the virtualizer windows.
   beforeEach(() => {
     vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(300);
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
-      width: 360,
-      height: 36,
-    } as DOMRect);
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(360);
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(36);
   });
 
   it('keeps paging when a loaded page adds no rows', async () => {

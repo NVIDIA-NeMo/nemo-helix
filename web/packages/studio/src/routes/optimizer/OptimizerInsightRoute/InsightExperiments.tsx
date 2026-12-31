@@ -5,6 +5,7 @@ import * as DataView from '@nemo/common/src/components/DataView';
 import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
+import { StudioDataViewRoot } from '@nemo/common/src/components/StudioDataView/components/StudioDataViewRoot';
 import { useRowClick } from '@nemo/common/src/components/StudioDataView/hooks/useRowClick';
 import { DEFAULT_PAGE_SIZE_OPTIONS } from '@nemo/common/src/constants/pagination';
 import { useListExperiments } from '@nemo/sdk/generated/platform/experiments';
@@ -76,7 +77,7 @@ export const InsightExperiments: FC<InsightExperimentsProps> = ({ workspace, ins
   );
 
   return (
-    <DataView.Root
+    <StudioDataViewRoot
       className="min-h-[160px]"
       dataMode="manual"
       state={dataViewState}
@@ -115,6 +116,6 @@ export const InsightExperiments: FC<InsightExperimentsProps> = ({ workspace, ins
           pageSizeOptions={DEFAULT_PAGE_SIZE_OPTIONS}
         />
       </div>
-    </DataView.Root>
+    </StudioDataViewRoot>
   );
 };

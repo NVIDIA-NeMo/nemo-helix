@@ -4,6 +4,7 @@
 import * as DataView from '@nemo/common/src/components/DataView';
 import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
 import { KVPair } from '@nemo/common/src/components/KVPair';
+import { StudioDataViewRoot } from '@nemo/common/src/components/StudioDataView/components/StudioDataViewRoot';
 import { formatFileSize } from '@nemo/common/src/components/UploadModal/utils';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { Db, Eye } from '@nemo/icons/icons';
@@ -111,7 +112,7 @@ export const CustomizationFilesetDetailsPanel = ({ filesetUri }: Props) => {
             />
           </Grid>
 
-          <DataView.Root
+          <StudioDataViewRoot
             data={rows}
             state={dataViewState}
             makeColumns={makeColumns}
@@ -124,7 +125,7 @@ export const CustomizationFilesetDetailsPanel = ({ filesetUri }: Props) => {
               )}
             />
             <DataView.Pagination />
-          </DataView.Root>
+          </StudioDataViewRoot>
         </Stack>
       </Panel>
       <SidePanel

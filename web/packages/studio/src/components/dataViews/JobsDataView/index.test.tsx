@@ -80,7 +80,7 @@ describe('JobsDataView', () => {
 
     expect(await screen.findByText('alice@example.com')).toBeInTheDocument();
     expect(screen.getByText('Unknown')).toBeInTheDocument();
-    expect(screen.getByRole('columnheader', { name: 'Created by' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /^Created by/ })).toBeInTheDocument();
   });
 
   it('shows empty state when there are no jobs', async () => {
@@ -141,7 +141,9 @@ describe('JobsDataView', () => {
     renderComponent();
 
     for (const header of ['Name', 'Source', 'Status', 'Created']) {
-      expect(await screen.findByRole('columnheader', { name: header })).toBeInTheDocument();
+      expect(
+        await screen.findByRole('columnheader', { name: new RegExp(`^${header}( Resize|$)`) })
+      ).toBeInTheDocument();
     }
   });
 
@@ -395,7 +397,8 @@ describe('JobsDataView', () => {
       );
       renderComponent();
 
-      fireEvent.click(await screen.findByRole('button', { name: /^Source/ }));
+      await screen.findByText('my-training-job');
+      fireEvent.click(screen.getByRole('button', { name: /^Source/ }));
 
       await waitFor(() =>
         expect(requestUrls.some((u) => new URL(u).searchParams.get('sort') === 'source')).toBe(true)

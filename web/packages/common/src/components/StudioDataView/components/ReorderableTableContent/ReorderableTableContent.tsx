@@ -33,7 +33,7 @@ import { type CSSProperties, forwardRef, useCallback, useMemo } from 'react';
 
 type ReorderableTableContentProps = Omit<
   KuiTableContentProps,
-  'enableColumnReordering' | 'virtualizer'
+  'enableColumnReordering' | 'showColumnHeaderFilters' | 'virtualizerConfig'
 >;
 
 const TABLE_VARIABLES = {

@@ -1,44 +1,77 @@
-// SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { useInnerDataViewContext } from '@nemo/common/src/components/DataView/internal/state/context';
-import { Tabs as KuiTabs, type TabItem, type TabsProps } from '@nvidia/foundations-react-core';
-import { Fragment, useCallback, useMemo, type JSX, type ReactNode } from 'react';
+import { useCallback, useMemo } from 'react';
 
-export interface DeprecatedDataViewTab {
+import { type TabItem, Tabs as KuiTabs, type TabsProps } from '@nvidia/foundations-react-core';
+
+import { useInnerDataViewContext } from '../state/context';
+
+interface DeprecatedDataViewTab {
   children?: never;
   /**
-   * An optional count value to append to the label in parenthesis.
-   * @example { label: 'All', count: 10, value: 'all' } => 'All (10)'
+   * An optional count value to append to the label in parenthesis
+   * @example
+   * ```ts
+   * { label: 'All', count: 10, value: 'all' } => 'All (10)'
+   * { label: 'Ready', count: undefined, value: 'ready' } => 'Ready'
+   * ```
    */
   count?: number;
   /**
-   * The label to display in the tab. Must be unique.
-   * @deprecated Use `children` instead. Will be removed in the next major version.
+   * The label to display in the tab. This must be a unique string.
+   * @deprecated Use `children` instead. This will be removed in the next major version.
    */
   label: string;
-  /** The value to return when the tab is selected. */
+  /**
+   * The value to return when the tab is selected.
+   */
   value: string;
 }
 
-/** A DataView Tab. */
+/**
+ * A DataView Tab.
+ */
 export type DataViewTab =
   | DeprecatedDataViewTab
   | (Pick<TabItem, 'children' | 'disabled' | 'attributes' | 'value'> & {
-      /** Optional count to append to the label in parenthesis. */
+      /**
+       * An optional count value to append to the label in parenthesis
+       * @example
+       * ```ts
+       * { children: 'All', count: 10, value: 'all' } => 'All (10)'
+       * { children: 'Ready', count: undefined, value: 'ready' } => 'Ready'
+       * ```
+       */
       count?: number;
-      /** @deprecated Use `children` instead. */
+      /**
+       * @deprecated Use `children` instead. This will be removed in the next major version.
+       */
       label?: never;
     });
 
 /**
- * Renders tabs for the DataView component, used to switch between different views of the data.
- * Should be rendered directly above the table/content.
+ * @remarks
+ * A component to render tabs for the DataView component. This component is used to switch between
+ * different views of the data. This should be rendered directly above the table/content.
+ *
+ * @example
+ * ```tsx
+ * import * as DataView from "@kui-contrib/data-view";
+ * ...
+ * <DataView.Root>
+ *   <DataView.Tabs tabs={[
+ *     { children: 'All', value: 'all', count: allCount },
+ *     { children: 'Ready', value: 'ready' },
+ *     { children: 'In Progress', value: 'in-progress' },
+ *     { children: 'Completed', value: 'completed' },
+ *   ]} />
+ *   <DataView.Toolbar>... </DataView.Toolbar>
+ *   <DataView.TableContent />
+ * </DataView.Root>
+ * ```
  */
-export function Tabs({
-  tabs,
-  ...props
-}: { tabs: DataViewTab[] } & Partial<TabsProps>): JSX.Element {
+export function Tabs({ tabs, ...props }: { tabs: DataViewTab[] } & Partial<TabsProps>) {
   const { state } = useInnerDataViewContext();
   const handleValueChange = useCallback(
     (value: string) => {
@@ -47,22 +80,25 @@ export function Tabs({
     },
     [state.tab, state.pagination]
   );
-  const items = useMemo<TabItem[]>(() => {
+  const items = useMemo(() => {
     return tabs.map((tab) => {
-      const tabChildren = (tab.children ?? (tab as DeprecatedDataViewTab).label) as ReactNode;
+      const tabChildren = tab.children ?? tab.label;
       const countChildren = tab.count || tab.count === 0 ? ` (${tab.count})` : '';
       if (countChildren) {
         return {
           children: (
-            <Fragment>
+            <>
               {tabChildren}
               {countChildren}
-            </Fragment>
+            </>
           ),
           value: tab.value,
         };
       }
-      return { children: tabChildren, value: tab.value };
+      return {
+        children: tabChildren,
+        value: tab.value,
+      };
     });
   }, [tabs]);
   return (

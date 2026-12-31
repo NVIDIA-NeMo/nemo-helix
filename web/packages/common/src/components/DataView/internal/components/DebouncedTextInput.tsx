@@ -1,49 +1,40 @@
-// SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { DEFAULT_DEBOUNCE_MS } from '@nemo/common/src/constants';
-import { TextInput, type TextInputProps } from '@nvidia/foundations-react-core';
-import { useEffect, useRef, useState, type ChangeEvent, type JSX } from 'react';
+import React from 'react';
 
-export interface DebouncedTextInputProps extends TextInputProps {
+import { TextInput, type TextInputProps } from '@nvidia/foundations-react-core';
+
+export interface DebouncedTextInputProps extends Omit<TextInputProps, 'onValueChange'> {
   /**
    * The number of milliseconds to debounce the onValueChange handler.
-   * @defaultValue DEFAULT_DEBOUNCE_MS
+   * @defaultValue 500
    */
-  debounce?: typeof DEFAULT_DEBOUNCE_MS | number;
+  debounce?: number;
+  /**
+   * The handler to call when the value changes.
+   */
+  onValueChange?: (value: string) => void;
 }
 
-/** A TextInput component with a debounced onValueChange handler. */
+/**
+ * @remarks A TextInput component with a debounced onValueChange handler.
+ */
 export function DebouncedTextInput({
-  debounce = DEFAULT_DEBOUNCE_MS,
+  debounce = 500,
   onValueChange,
   value: initialValue = '',
   ...props
-}: DebouncedTextInputProps): JSX.Element {
-  const [value, setValue] = useState(initialValue ?? '');
-  const lastEventRef = useRef<ChangeEvent<HTMLInputElement> | null>(null);
-
-  useEffect(() => {
+}: DebouncedTextInputProps) {
+  const [value, setValue] = React.useState(initialValue ?? '');
+  React.useEffect(() => {
     setValue(initialValue);
   }, [initialValue]);
-
-  useEffect(() => {
+  React.useEffect(() => {
     const timeout = setTimeout(() => {
-      if (lastEventRef.current) {
-        onValueChange?.(value, lastEventRef.current);
-      }
+      onValueChange?.(value);
     }, debounce);
     return () => clearTimeout(timeout);
   }, [debounce, onValueChange, value]);
-
-  return (
-    <TextInput
-      {...props}
-      value={value}
-      onValueChange={(next, event) => {
-        lastEventRef.current = event;
-        setValue(next);
-      }}
-    />
-  );
+  return <TextInput {...props} value={value} onValueChange={setValue} />;
 }

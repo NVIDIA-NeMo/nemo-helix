@@ -10,9 +10,9 @@ import { forwardRef } from 'react';
 
 export interface StudioDataViewTableContentProps extends Omit<
   KuiTableContentProps,
-  'enableColumnReordering' | 'virtualizer'
+  'enableColumnReordering' | 'virtualizerConfig'
 > {
-  /** When true, column headers become draggable for reordering. Pinned columns are excluded. */
+  /** When true, column headers become draggable for reordering. Pinned columns are excluded and `showColumnHeaderFilters` is ignored. */
   enableColumnReordering?: boolean;
 }
 
@@ -22,11 +22,11 @@ export interface StudioDataViewTableContentProps extends Omit<
 export const StudioDataViewTableContent = forwardRef<
   HTMLTableElement,
   StudioDataViewTableContentProps
->(({ enableColumnReordering = false, ...props }, ref) =>
+>(({ enableColumnReordering = false, showColumnHeaderFilters, ...props }, ref) =>
   enableColumnReordering ? (
     <ReorderableTableContent {...props} ref={ref} />
   ) : (
-    <KuiTableContent {...props} ref={ref} />
+    <KuiTableContent {...props} showColumnHeaderFilters={showColumnHeaderFilters} ref={ref} />
   )
 );
 StudioDataViewTableContent.displayName = 'StudioDataViewTableContent';

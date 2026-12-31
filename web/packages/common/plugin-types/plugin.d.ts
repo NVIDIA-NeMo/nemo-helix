@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 import * as React$2 from "react";
-import React$1, { AriaAttributes, CSSProperties, ChangeEvent, ComponentProps, ComponentPropsWithRef, ComponentPropsWithoutRef, ComponentType, ElementType, FC, ForwardRefExoticComponent, JSX as JSX$1, JSXElementConstructor, KeyboardEventHandler, LabelHTMLAttributes, MouseEventHandler, PropsWithChildren, ReactElement, ReactNode, Ref, RefAttributes, RefObject, SVGProps } from "react";
+import React$1, { AriaAttributes, ChangeEvent, ComponentProps, ComponentPropsWithRef, ComponentPropsWithoutRef, ComponentType, ElementType, FC, ForwardRefExoticComponent, JSX as JSX$1, JSXElementConstructor, KeyboardEventHandler, LabelHTMLAttributes, MouseEventHandler, PropsWithChildren, ReactElement, ReactNode, Ref, RefAttributes, RefObject, SVGProps } from "react";
 import { ThreadMessageLike, ThreadPrimitive, ToolCallMessagePartComponent } from "@assistant-ui/react";
 import { FilesListFilesetFilesParams, FilesListFilesetsParams, FilesetFileOutput, FilesetOutput, FilesetOutputsPage, FilesetPurpose, HelixJobLog, HelixJobStatus, InferenceParams, ListFilesetFilesResponse, ModelEntity, ModelEntityFilter, ModelEntitysPage, ModelProvidersPage, ModelsListModelsParams, ModelsListProvidersParams, PromptData, ReasoningBudget } from "@nemo/sdk/generated/platform/schema";
 import { Agent } from "@nemo/sdk/generated/agents/schema";
@@ -7031,7 +7031,7 @@ interface QuickActionsMenuProps {
 }
 export declare const QuickActionsMenuRoot: FC<QuickActionsMenuProps>;
 //#endregion
-//#region ../../node_modules/.pnpm/@tanstack+table-core@8.20.5/node_modules/@tanstack/table-core/build/lib/utils.d.ts
+//#region ../../node_modules/.pnpm/@tanstack+table-core@8.21.3/node_modules/@tanstack/table-core/build/lib/utils.d.ts
 type PartialKeys<T, K extends keyof T> = Omit<T, K> & Partial<Pick<T, K>>;
 type RequiredKeys<T, K extends keyof T> = Omit<T, K> & Required<Pick<T, K>>;
 type Overwrite<T, U extends { [TKey in keyof T]?: any; }> = Omit<T, keyof U> & U;
@@ -7067,7 +7067,7 @@ declare function getMemoOptions(tableOptions: Partial<TableOptionsResolved<any>>
   onChange: ((result: any) => void) | undefined;
 };
 //#endregion
-//#region ../../node_modules/.pnpm/@tanstack+table-core@8.20.5/node_modules/@tanstack/table-core/build/lib/core/table.d.ts
+//#region ../../node_modules/.pnpm/@tanstack+table-core@8.21.3/node_modules/@tanstack/table-core/build/lib/core/table.d.ts
 interface CoreTableState {}
 interface CoreOptions<TData extends RowData> {
   /**
@@ -7141,7 +7141,7 @@ interface CoreOptions<TData extends RowData> {
    * @link [API Docs](https://tanstack.com/table/v8/docs/api/core/table#getcorerowmodel)
    * @link [Guide](https://tanstack.com/table/v8/docs/guide/tables)
    */
-  getCoreRowModel: (table: Table<any>) => () => RowModel<any>;
+  getCoreRowModel: (table: Table$1<any>) => () => RowModel<any>;
   /**
    * This optional function is used to derive a unique ID for any given row. If not provided the rows index is used (nested rows join together with `.` using their grandparents' index eg. `index.index.index`). If you need to identify individual rows that are originating from any server-side operations, it's suggested you use this function to return an ID that makes sense regardless of network IO/ambiguity eg. a userId, taskId, database ID field, etc.
    * @example getRowId: row => row.userId
@@ -7284,9 +7284,9 @@ interface CoreInstance<TData extends RowData> {
    */
   setState: (updater: Updater<TableState>) => void;
 }
-declare function createTable<TData extends RowData>(options: TableOptionsResolved<TData>): Table<TData>;
+declare function createTable<TData extends RowData>(options: TableOptionsResolved<TData>): Table$1<TData>;
 //#endregion
-//#region ../../node_modules/.pnpm/@tanstack+table-core@8.20.5/node_modules/@tanstack/table-core/build/lib/features/ColumnVisibility.d.ts
+//#region ../../node_modules/.pnpm/@tanstack+table-core@8.21.3/node_modules/@tanstack/table-core/build/lib/features/ColumnVisibility.d.ts
 type VisibilityState = Record<string, boolean>;
 interface VisibilityTableState {
   columnVisibility: VisibilityState;
@@ -7413,9 +7413,9 @@ interface VisibilityColumn {
   toggleVisibility: (value?: boolean) => void;
 }
 declare const ColumnVisibility: TableFeature;
-declare function _getVisibleLeafColumns<TData extends RowData>(table: Table<TData>, position?: ColumnPinningPosition | 'center'): Column<TData, unknown>[];
+declare function _getVisibleLeafColumns<TData extends RowData>(table: Table$1<TData>, position?: ColumnPinningPosition | 'center'): Column<TData, unknown>[];
 //#endregion
-//#region ../../node_modules/.pnpm/@tanstack+table-core@8.20.5/node_modules/@tanstack/table-core/build/lib/features/ColumnOrdering.d.ts
+//#region ../../node_modules/.pnpm/@tanstack+table-core@8.21.3/node_modules/@tanstack/table-core/build/lib/features/ColumnOrdering.d.ts
 interface ColumnOrderTableState {
   columnOrder: ColumnOrderState;
 }
@@ -7468,7 +7468,7 @@ interface ColumnOrderInstance<TData extends RowData> {
 }
 declare const ColumnOrdering: TableFeature;
 //#endregion
-//#region ../../node_modules/.pnpm/@tanstack+table-core@8.20.5/node_modules/@tanstack/table-core/build/lib/features/ColumnPinning.d.ts
+//#region ../../node_modules/.pnpm/@tanstack+table-core@8.21.3/node_modules/@tanstack/table-core/build/lib/features/ColumnPinning.d.ts
 type ColumnPinningPosition = false | 'left' | 'right';
 interface ColumnPinningState {
   left?: string[];
@@ -7595,7 +7595,7 @@ interface ColumnPinningInstance<TData extends RowData> {
 }
 declare const ColumnPinning: TableFeature;
 //#endregion
-//#region ../../node_modules/.pnpm/@tanstack+table-core@8.20.5/node_modules/@tanstack/table-core/build/lib/features/RowPinning.d.ts
+//#region ../../node_modules/.pnpm/@tanstack+table-core@8.21.3/node_modules/@tanstack/table-core/build/lib/features/RowPinning.d.ts
 type RowPinningPosition = false | 'top' | 'bottom';
 interface RowPinningState {
   bottom?: string[];
@@ -7694,7 +7694,7 @@ interface RowPinningInstance<TData extends RowData> {
 }
 declare const RowPinning: TableFeature;
 //#endregion
-//#region ../../node_modules/.pnpm/@tanstack+table-core@8.20.5/node_modules/@tanstack/table-core/build/lib/core/headers.d.ts
+//#region ../../node_modules/.pnpm/@tanstack+table-core@8.21.3/node_modules/@tanstack/table-core/build/lib/core/headers.d.ts
 interface CoreHeaderGroup<TData extends RowData> {
   depth: number;
   headers: Header<TData, unknown>[];
@@ -7712,7 +7712,7 @@ interface HeaderContext<TData, TValue> {
   /**
    * The table instance.
    */
-  table: Table<TData>;
+  table: Table$1<TData>;
 }
 interface CoreHeader<TData extends RowData, TValue> {
   /**
@@ -7887,9 +7887,9 @@ interface HeadersInstance<TData extends RowData> {
   getRightLeafHeaders: () => Header<TData, unknown>[];
 }
 declare const Headers: TableFeature;
-declare function buildHeaderGroups<TData extends RowData>(allColumns: Column<TData, unknown>[], columnsToGroup: Column<TData, unknown>[], table: Table<TData>, headerFamily?: 'center' | 'left' | 'right'): HeaderGroup<TData>[];
+declare function buildHeaderGroups<TData extends RowData>(allColumns: Column<TData, unknown>[], columnsToGroup: Column<TData, unknown>[], table: Table$1<TData>, headerFamily?: 'center' | 'left' | 'right'): HeaderGroup<TData>[];
 //#endregion
-//#region ../../node_modules/.pnpm/@tanstack+table-core@8.20.5/node_modules/@tanstack/table-core/build/lib/features/ColumnFaceting.d.ts
+//#region ../../node_modules/.pnpm/@tanstack+table-core@8.21.3/node_modules/@tanstack/table-core/build/lib/features/ColumnFaceting.d.ts
 interface FacetedColumn<TData extends RowData> {
   _getFacetedMinMaxValues?: () => undefined | [number, number];
   _getFacetedRowModel?: () => RowModel<TData>;
@@ -7917,13 +7917,13 @@ interface FacetedColumn<TData extends RowData> {
   getFacetedUniqueValues: () => Map<any, number>;
 }
 interface FacetedOptions<TData extends RowData> {
-  getFacetedMinMaxValues?: (table: Table<TData>, columnId: string) => () => undefined | [number, number];
-  getFacetedRowModel?: (table: Table<TData>, columnId: string) => () => RowModel<TData>;
-  getFacetedUniqueValues?: (table: Table<TData>, columnId: string) => () => Map<any, number>;
+  getFacetedMinMaxValues?: (table: Table$1<TData>, columnId: string) => () => undefined | [number, number];
+  getFacetedRowModel?: (table: Table$1<TData>, columnId: string) => () => RowModel<TData>;
+  getFacetedUniqueValues?: (table: Table$1<TData>, columnId: string) => () => Map<any, number>;
 }
 declare const ColumnFaceting: TableFeature;
 //#endregion
-//#region ../../node_modules/.pnpm/@tanstack+table-core@8.20.5/node_modules/@tanstack/table-core/build/lib/features/GlobalFaceting.d.ts
+//#region ../../node_modules/.pnpm/@tanstack+table-core@8.21.3/node_modules/@tanstack/table-core/build/lib/features/GlobalFaceting.d.ts
 interface GlobalFacetingInstance<TData extends RowData> {
   _getGlobalFacetedMinMaxValues?: () => undefined | [number, number];
   _getGlobalFacetedRowModel?: () => RowModel<TData>;
@@ -7949,7 +7949,7 @@ interface GlobalFacetingInstance<TData extends RowData> {
 }
 declare const GlobalFaceting: TableFeature;
 //#endregion
-//#region ../../node_modules/.pnpm/@tanstack+table-core@8.20.5/node_modules/@tanstack/table-core/build/lib/filterFns.d.ts
+//#region ../../node_modules/.pnpm/@tanstack+table-core@8.21.3/node_modules/@tanstack/table-core/build/lib/filterFns.d.ts
 declare const filterFns: {
   includesString: FilterFn<any>;
   includesStringSensitive: FilterFn<any>;
@@ -7963,7 +7963,7 @@ declare const filterFns: {
 };
 type BuiltInFilterFn = keyof typeof filterFns;
 //#endregion
-//#region ../../node_modules/.pnpm/@tanstack+table-core@8.20.5/node_modules/@tanstack/table-core/build/lib/features/ColumnFiltering.d.ts
+//#region ../../node_modules/.pnpm/@tanstack+table-core@8.21.3/node_modules/@tanstack/table-core/build/lib/features/ColumnFiltering.d.ts
 interface ColumnFiltersTableState {
   columnFilters: ColumnFiltersState;
 }
@@ -8084,7 +8084,7 @@ interface ColumnFiltersOptionsBase<TData extends RowData> {
    * @link [API Docs](https://tanstack.com/table/v8/docs/api/features/column-filtering#getfilteredrowmodel)
    * @link [Guide](https://tanstack.com/table/v8/docs/guide/column-filtering)
    */
-  getFilteredRowModel?: (table: Table<any>) => () => RowModel<any>;
+  getFilteredRowModel?: (table: Table$1<any>) => () => RowModel<any>;
   /**
    * Disables the `getFilteredRowModel` from being used to filter data. This may be useful if your table needs to dynamically support both client-side and server-side filtering.
    * @link [API Docs](https://tanstack.com/table/v8/docs/api/features/column-filtering#manualfiltering)
@@ -8153,7 +8153,7 @@ interface ColumnFiltersInstance<TData extends RowData> {
 declare const ColumnFiltering: TableFeature;
 declare function shouldAutoRemoveFilter<TData extends RowData>(filterFn?: FilterFn<TData>, value?: any, column?: Column<TData, unknown>): boolean;
 //#endregion
-//#region ../../node_modules/.pnpm/@tanstack+table-core@8.20.5/node_modules/@tanstack/table-core/build/lib/features/GlobalFiltering.d.ts
+//#region ../../node_modules/.pnpm/@tanstack+table-core@8.21.3/node_modules/@tanstack/table-core/build/lib/features/GlobalFiltering.d.ts
 interface GlobalFilterTableState {
   globalFilter: any;
 }
@@ -8232,7 +8232,7 @@ interface GlobalFilterInstance<TData extends RowData> {
 }
 declare const GlobalFiltering: TableFeature;
 //#endregion
-//#region ../../node_modules/.pnpm/@tanstack+table-core@8.20.5/node_modules/@tanstack/table-core/build/lib/sortingFns.d.ts
+//#region ../../node_modules/.pnpm/@tanstack+table-core@8.21.3/node_modules/@tanstack/table-core/build/lib/sortingFns.d.ts
 declare const reSplitAlphaNumeric: RegExp;
 declare const sortingFns: {
   alphanumeric: SortingFn<any>;
@@ -8244,7 +8244,7 @@ declare const sortingFns: {
 };
 type BuiltInSortingFn = keyof typeof sortingFns;
 //#endregion
-//#region ../../node_modules/.pnpm/@tanstack+table-core@8.20.5/node_modules/@tanstack/table-core/build/lib/features/RowSorting.d.ts
+//#region ../../node_modules/.pnpm/@tanstack+table-core@8.21.3/node_modules/@tanstack/table-core/build/lib/features/RowSorting.d.ts
 type SortDirection = 'asc' | 'desc';
 interface ColumnSort {
   desc: boolean;
@@ -8411,7 +8411,7 @@ interface SortingOptionsBase {
    * @link [API Docs](https://tanstack.com/table/v8/docs/api/features/sorting#getsortedrowmodel)
    * @link [Guide](https://tanstack.com/table/v8/docs/guide/sorting)
    */
-  getSortedRowModel?: (table: Table<any>) => () => RowModel<any>;
+  getSortedRowModel?: (table: Table$1<any>) => () => RowModel<any>;
   /**
    * Pass a custom function that will be used to determine if a multi-sort event should be triggered. It is passed the event from the sort toggle handler and should return `true` if the event should trigger a multi-sort.
    * @link [API Docs](https://tanstack.com/table/v8/docs/api/features/sorting#ismultisortevent)
@@ -8478,7 +8478,7 @@ interface SortingInstance<TData extends RowData> {
 }
 declare const RowSorting: TableFeature;
 //#endregion
-//#region ../../node_modules/.pnpm/@tanstack+table-core@8.20.5/node_modules/@tanstack/table-core/build/lib/aggregationFns.d.ts
+//#region ../../node_modules/.pnpm/@tanstack+table-core@8.21.3/node_modules/@tanstack/table-core/build/lib/aggregationFns.d.ts
 declare const aggregationFns: {
   sum: AggregationFn<any>;
   min: AggregationFn<any>;
@@ -8492,7 +8492,7 @@ declare const aggregationFns: {
 };
 type BuiltInAggregationFn = keyof typeof aggregationFns;
 //#endregion
-//#region ../../node_modules/.pnpm/@tanstack+table-core@8.20.5/node_modules/@tanstack/table-core/build/lib/features/ColumnGrouping.d.ts
+//#region ../../node_modules/.pnpm/@tanstack+table-core@8.21.3/node_modules/@tanstack/table-core/build/lib/features/ColumnGrouping.d.ts
 type GroupingState = string[];
 interface GroupingTableState {
   grouping: GroupingState;
@@ -8633,7 +8633,7 @@ interface GroupingOptionsBase {
    * @link [API Docs](https://tanstack.com/table/v8/docs/api/features/grouping#getgroupedrowmodel)
    * @link [Guide](https://tanstack.com/table/v8/docs/guide/grouping)
    */
-  getGroupedRowModel?: (table: Table<any>) => () => RowModel<any>;
+  getGroupedRowModel?: (table: Table$1<any>) => () => RowModel<any>;
   /**
    * Grouping columns are automatically reordered by default to the start of the columns list. If you would rather remove them or leave them as-is, set the appropriate mode here.
    * @link [API Docs](https://tanstack.com/table/v8/docs/api/features/grouping#groupedcolumnmode)
@@ -8690,7 +8690,7 @@ interface GroupingInstance<TData extends RowData> {
 declare const ColumnGrouping: TableFeature;
 declare function orderColumns<TData extends RowData>(leafColumns: Column<TData, unknown>[], grouping: string[], groupedColumnMode?: GroupingColumnMode): Column<TData, unknown>[];
 //#endregion
-//#region ../../node_modules/.pnpm/@tanstack+table-core@8.20.5/node_modules/@tanstack/table-core/build/lib/features/RowExpanding.d.ts
+//#region ../../node_modules/.pnpm/@tanstack+table-core@8.21.3/node_modules/@tanstack/table-core/build/lib/features/RowExpanding.d.ts
 type ExpandedStateList = Record<string, boolean>;
 type ExpandedState = true | Record<string, boolean>;
 interface ExpandedTableState {
@@ -8746,7 +8746,7 @@ interface ExpandedOptions<TData extends RowData> {
    * @link [API Docs](https://tanstack.com/table/v8/docs/api/features/expanding#getexpandedrowmodel)
    * @link [Guide](https://tanstack.com/table/v8/docs/guide/expanding)
    */
-  getExpandedRowModel?: (table: Table<any>) => () => RowModel<any>;
+  getExpandedRowModel?: (table: Table$1<any>) => () => RowModel<any>;
   /**
    * If provided, allows you to override the default behavior of determining whether a row is currently expanded.
    * @link [API Docs](https://tanstack.com/table/v8/docs/api/features/expanding#getisrowexpanded)
@@ -8844,7 +8844,7 @@ interface ExpandedInstance<TData extends RowData> {
 }
 declare const RowExpanding: TableFeature;
 //#endregion
-//#region ../../node_modules/.pnpm/@tanstack+table-core@8.20.5/node_modules/@tanstack/table-core/build/lib/features/ColumnSizing.d.ts
+//#region ../../node_modules/.pnpm/@tanstack+table-core@8.21.3/node_modules/@tanstack/table-core/build/lib/features/ColumnSizing.d.ts
 interface ColumnSizingTableState {
   columnSizing: ColumnSizingState;
   columnSizingInfo: ColumnSizingInfoState;
@@ -9037,7 +9037,7 @@ declare const defaultColumnSizing: {
 declare const ColumnSizing: TableFeature;
 declare function passiveEventSupported(): boolean;
 //#endregion
-//#region ../../node_modules/.pnpm/@tanstack+table-core@8.20.5/node_modules/@tanstack/table-core/build/lib/features/RowPagination.d.ts
+//#region ../../node_modules/.pnpm/@tanstack+table-core@8.21.3/node_modules/@tanstack/table-core/build/lib/features/RowPagination.d.ts
 interface PaginationState {
   pageIndex: number;
   pageSize: number;
@@ -9062,7 +9062,7 @@ interface PaginationOptions {
    * @link [API Docs](https://tanstack.com/table/v8/docs/api/features/pagination#getpaginationrowmodel)
    * @link [Guide](https://tanstack.com/table/v8/docs/guide/pagination)
    */
-  getPaginationRowModel?: (table: Table<any>) => () => RowModel<any>;
+  getPaginationRowModel?: (table: Table$1<any>) => () => RowModel<any>;
   /**
    * Enables manual pagination. If this option is set to `true`, the table will not automatically paginate rows using `getPaginationRowModel()` and instead will expect you to manually paginate the rows before passing them to the table. This is useful if you are doing server-side pagination and aggregation.
    * @link [API Docs](https://tanstack.com/table/v8/docs/api/features/pagination#manualpagination)
@@ -9203,7 +9203,7 @@ interface PaginationInstance<TData extends RowData> {
 }
 declare const RowPagination: TableFeature;
 //#endregion
-//#region ../../node_modules/.pnpm/@tanstack+table-core@8.20.5/node_modules/@tanstack/table-core/build/lib/features/RowSelection.d.ts
+//#region ../../node_modules/.pnpm/@tanstack+table-core@8.21.3/node_modules/@tanstack/table-core/build/lib/features/RowSelection.d.ts
 type RowSelectionState = Record<string, boolean>;
 interface RowSelectionTableState {
   rowSelection: RowSelectionState;
@@ -9376,11 +9376,11 @@ interface RowSelectionInstance<TData extends RowData> {
   toggleAllRowsSelected: (value?: boolean) => void;
 }
 declare const RowSelection: TableFeature;
-declare function selectRowsFn<TData extends RowData>(table: Table<TData>, rowModel: RowModel<TData>): RowModel<TData>;
+declare function selectRowsFn<TData extends RowData>(table: Table$1<TData>, rowModel: RowModel<TData>): RowModel<TData>;
 declare function isRowSelected<TData extends RowData>(row: Row<TData>, selection: Record<string, boolean>): boolean;
-declare function isSubRowSelected<TData extends RowData>(row: Row<TData>, selection: Record<string, boolean>, table: Table<TData>): boolean | 'some' | 'all';
+declare function isSubRowSelected<TData extends RowData>(row: Row<TData>, selection: Record<string, boolean>, table: Table$1<TData>): boolean | 'some' | 'all';
 //#endregion
-//#region ../../node_modules/.pnpm/@tanstack+table-core@8.20.5/node_modules/@tanstack/table-core/build/lib/core/row.d.ts
+//#region ../../node_modules/.pnpm/@tanstack+table-core@8.21.3/node_modules/@tanstack/table-core/build/lib/core/row.d.ts
 interface CoreRow<TData extends RowData> {
   _getAllCellsByColumnId: () => Record<string, Cell<TData, unknown>>;
   _uniqueValuesCache: Record<string, unknown>;
@@ -9470,16 +9470,16 @@ interface CoreRow<TData extends RowData> {
    */
   subRows: Row<TData>[];
 }
-declare const createRow: <TData extends unknown>(table: Table<TData>, id: string, original: TData, rowIndex: number, depth: number, subRows?: Row<TData>[], parentId?: string) => Row<TData>;
+declare const createRow: <TData extends unknown>(table: Table$1<TData>, id: string, original: TData, rowIndex: number, depth: number, subRows?: Row<TData>[], parentId?: string) => Row<TData>;
 //#endregion
-//#region ../../node_modules/.pnpm/@tanstack+table-core@8.20.5/node_modules/@tanstack/table-core/build/lib/core/cell.d.ts
+//#region ../../node_modules/.pnpm/@tanstack+table-core@8.21.3/node_modules/@tanstack/table-core/build/lib/core/cell.d.ts
 interface CellContext<TData extends RowData, TValue> {
   cell: Cell<TData, TValue>;
   column: Column<TData, TValue>;
   getValue: Getter<TValue>;
   renderValue: Getter<TValue | null>;
   row: Row<TData>;
-  table: Table<TData>;
+  table: Table$1<TData>;
 }
 interface CoreCell<TData extends RowData, TValue> {
   /**
@@ -9519,9 +9519,9 @@ interface CoreCell<TData extends RowData, TValue> {
    */
   row: Row<TData>;
 }
-declare function createCell<TData extends RowData, TValue>(table: Table<TData>, row: Row<TData>, column: Column<TData, TValue>, columnId: string): Cell<TData, TValue>;
+declare function createCell<TData extends RowData, TValue>(table: Table$1<TData>, row: Row<TData>, column: Column<TData, TValue>, columnId: string): Cell<TData, TValue>;
 //#endregion
-//#region ../../node_modules/.pnpm/@tanstack+table-core@8.20.5/node_modules/@tanstack/table-core/build/lib/core/column.d.ts
+//#region ../../node_modules/.pnpm/@tanstack+table-core@8.21.3/node_modules/@tanstack/table-core/build/lib/core/column.d.ts
 interface CoreColumn<TData extends RowData, TValue> {
   /**
    * The resolved accessor function to use when extracting the value for the column from each row. Will only be defined if the column def has a valid accessor key or function defined.
@@ -9575,17 +9575,17 @@ interface CoreColumn<TData extends RowData, TValue> {
    */
   parent?: Column<TData, TValue>;
 }
-declare function createColumn<TData extends RowData, TValue>(table: Table<TData>, columnDef: ColumnDef<TData, TValue>, depth: number, parent?: Column<TData, TValue>): Column<TData, TValue>;
+declare function createColumn<TData extends RowData, TValue>(table: Table$1<TData>, columnDef: ColumnDef<TData, TValue>, depth: number, parent?: Column<TData, TValue>): Column<TData, TValue>;
 //#endregion
-//#region ../../node_modules/.pnpm/@tanstack+table-core@8.20.5/node_modules/@tanstack/table-core/build/lib/types.d.ts
+//#region ../../node_modules/.pnpm/@tanstack+table-core@8.21.3/node_modules/@tanstack/table-core/build/lib/types.d.ts
 interface TableFeature<TData extends RowData = any> {
-  createCell?: (cell: Cell<TData, unknown>, column: Column<TData>, row: Row<TData>, table: Table<TData>) => void;
-  createColumn?: (column: Column<TData, unknown>, table: Table<TData>) => void;
-  createHeader?: (header: Header<TData, unknown>, table: Table<TData>) => void;
-  createRow?: (row: Row<TData>, table: Table<TData>) => void;
-  createTable?: (table: Table<TData>) => void;
+  createCell?: (cell: Cell<TData, unknown>, column: Column<TData>, row: Row<TData>, table: Table$1<TData>) => void;
+  createColumn?: (column: Column<TData, unknown>, table: Table$1<TData>) => void;
+  createHeader?: (header: Header<TData, unknown>, table: Table$1<TData>) => void;
+  createRow?: (row: Row<TData>, table: Table$1<TData>) => void;
+  createTable?: (table: Table$1<TData>) => void;
   getDefaultColumnDef?: () => Partial<ColumnDef<TData, unknown>>;
-  getDefaultOptions?: (table: Table<TData>) => Partial<TableOptionsResolved<TData>>;
+  getDefaultOptions?: (table: Table$1<TData>) => Partial<TableOptionsResolved<TData>>;
   getInitialState?: (initialState?: InitialTableState) => Partial<TableState>;
 }
 interface TableMeta<TData extends RowData> {}
@@ -9598,7 +9598,7 @@ type Updater<T> = T | ((old: T) => T);
 type OnChangeFn<T> = (updaterOrValue: Updater<T>) => void;
 type RowData = unknown | object | any[];
 type AnyRender = (Comp: any, props: any) => any;
-interface Table<TData extends RowData> extends CoreInstance<TData>, HeadersInstance<TData>, VisibilityInstance<TData>, ColumnOrderInstance<TData>, ColumnPinningInstance<TData>, RowPinningInstance<TData>, ColumnFiltersInstance<TData>, GlobalFilterInstance<TData>, GlobalFacetingInstance<TData>, SortingInstance<TData>, GroupingInstance<TData>, ColumnSizingInstance, ExpandedInstance<TData>, PaginationInstance<TData>, RowSelectionInstance<TData> {}
+interface Table$1<TData extends RowData> extends CoreInstance<TData>, HeadersInstance<TData>, VisibilityInstance<TData>, ColumnOrderInstance<TData>, ColumnPinningInstance<TData>, RowPinningInstance<TData>, ColumnFiltersInstance<TData>, GlobalFilterInstance<TData>, GlobalFacetingInstance<TData>, SortingInstance<TData>, GroupingInstance<TData>, ColumnSizingInstance, ExpandedInstance<TData>, PaginationInstance<TData>, RowSelectionInstance<TData> {}
 interface FeatureOptions<TData extends RowData> extends VisibilityOptions, ColumnOrderOptions, ColumnPinningOptions, RowPinningOptions<TData>, FacetedOptions<TData>, ColumnFiltersOptions<TData>, GlobalFilterOptions<TData>, SortingOptions<TData>, GroupingOptions, ExpandedOptions<TData>, ColumnSizingOptions, PaginationOptions, RowSelectionOptions<TData> {}
 interface TableOptionsResolved<TData extends RowData> extends CoreOptions<TData>, FeatureOptions<TData> {}
 interface TableOptions<TData extends RowData> extends PartialKeys<TableOptionsResolved<TData>, 'state' | 'onStateChange' | 'renderFallbackValue'> {}
@@ -9658,7 +9658,7 @@ interface Cell<TData extends RowData, TValue> extends CoreCell<TData, TValue>, G
 interface Header<TData extends RowData, TValue> extends CoreHeader<TData, TValue>, ColumnSizingHeader {}
 interface HeaderGroup<TData extends RowData> extends CoreHeaderGroup<TData> {}
 //#endregion
-//#region ../../node_modules/.pnpm/@tanstack+table-core@8.20.5/node_modules/@tanstack/table-core/build/lib/columnHelper.d.ts
+//#region ../../node_modules/.pnpm/@tanstack+table-core@8.21.3/node_modules/@tanstack/table-core/build/lib/columnHelper.d.ts
 type ColumnHelper<TData extends RowData> = {
   accessor: <TAccessor extends AccessorFn<TData> | DeepKeys<TData>, TValue extends TAccessor extends AccessorFn<TData, infer TReturn> ? TReturn : TAccessor extends DeepKeys<TData> ? DeepValue<TData, TAccessor> : never>(accessor: TAccessor, column: TAccessor extends AccessorFn<TData> ? DisplayColumnDef<TData, TValue> : IdentifiedColumnDef<TData, TValue>) => TAccessor extends AccessorFn<TData> ? AccessorFnColumnDef<TData, TValue> : AccessorKeyColumnDef<TData, TValue>;
   display: (column: DisplayColumnDef<TData>) => DisplayColumnDef<TData, unknown>;
@@ -9666,267 +9666,416 @@ type ColumnHelper<TData extends RowData> = {
 };
 declare function createColumnHelper<TData extends RowData>(): ColumnHelper<TData>;
 //#endregion
-//#region ../../node_modules/.pnpm/@tanstack+table-core@8.20.5/node_modules/@tanstack/table-core/build/lib/utils/getCoreRowModel.d.ts
-declare function getCoreRowModel<TData extends RowData>(): (table: Table<TData>) => () => RowModel<TData>;
+//#region ../../node_modules/.pnpm/@tanstack+table-core@8.21.3/node_modules/@tanstack/table-core/build/lib/utils/getCoreRowModel.d.ts
+declare function getCoreRowModel<TData extends RowData>(): (table: Table$1<TData>) => () => RowModel<TData>;
 //#endregion
-//#region ../../node_modules/.pnpm/@tanstack+table-core@8.20.5/node_modules/@tanstack/table-core/build/lib/utils/getExpandedRowModel.d.ts
-declare function getExpandedRowModel<TData extends RowData>(): (table: Table<TData>) => () => RowModel<TData>;
+//#region ../../node_modules/.pnpm/@tanstack+table-core@8.21.3/node_modules/@tanstack/table-core/build/lib/utils/getExpandedRowModel.d.ts
+declare function getExpandedRowModel<TData extends RowData>(): (table: Table$1<TData>) => () => RowModel<TData>;
 declare function expandRows<TData extends RowData>(rowModel: RowModel<TData>): {
   rows: Row<TData>[];
   flatRows: Row<TData>[];
   rowsById: Record<string, Row<TData>>;
 };
 //#endregion
-//#region ../../node_modules/.pnpm/@tanstack+table-core@8.20.5/node_modules/@tanstack/table-core/build/lib/utils/getFacetedMinMaxValues.d.ts
-declare function getFacetedMinMaxValues<TData extends RowData>(): (table: Table<TData>, columnId: string) => () => undefined | [number, number];
+//#region ../../node_modules/.pnpm/@tanstack+table-core@8.21.3/node_modules/@tanstack/table-core/build/lib/utils/getFacetedMinMaxValues.d.ts
+declare function getFacetedMinMaxValues<TData extends RowData>(): (table: Table$1<TData>, columnId: string) => () => undefined | [number, number];
 //#endregion
-//#region ../../node_modules/.pnpm/@tanstack+table-core@8.20.5/node_modules/@tanstack/table-core/build/lib/utils/getFacetedRowModel.d.ts
-declare function getFacetedRowModel<TData extends RowData>(): (table: Table<TData>, columnId: string) => () => RowModel<TData>;
+//#region ../../node_modules/.pnpm/@tanstack+table-core@8.21.3/node_modules/@tanstack/table-core/build/lib/utils/getFacetedRowModel.d.ts
+declare function getFacetedRowModel<TData extends RowData>(): (table: Table$1<TData>, columnId: string) => () => RowModel<TData>;
 //#endregion
-//#region ../../node_modules/.pnpm/@tanstack+table-core@8.20.5/node_modules/@tanstack/table-core/build/lib/utils/getFacetedUniqueValues.d.ts
-declare function getFacetedUniqueValues<TData extends RowData>(): (table: Table<TData>, columnId: string) => () => Map<any, number>;
+//#region ../../node_modules/.pnpm/@tanstack+table-core@8.21.3/node_modules/@tanstack/table-core/build/lib/utils/getFacetedUniqueValues.d.ts
+declare function getFacetedUniqueValues<TData extends RowData>(): (table: Table$1<TData>, columnId: string) => () => Map<any, number>;
 //#endregion
-//#region ../../node_modules/.pnpm/@tanstack+table-core@8.20.5/node_modules/@tanstack/table-core/build/lib/utils/getFilteredRowModel.d.ts
-declare function getFilteredRowModel<TData extends RowData>(): (table: Table<TData>) => () => RowModel<TData>;
+//#region ../../node_modules/.pnpm/@tanstack+table-core@8.21.3/node_modules/@tanstack/table-core/build/lib/utils/getFilteredRowModel.d.ts
+declare function getFilteredRowModel<TData extends RowData>(): (table: Table$1<TData>) => () => RowModel<TData>;
 //#endregion
-//#region ../../node_modules/.pnpm/@tanstack+table-core@8.20.5/node_modules/@tanstack/table-core/build/lib/utils/getGroupedRowModel.d.ts
-declare function getGroupedRowModel<TData extends RowData>(): (table: Table<TData>) => () => RowModel<TData>;
+//#region ../../node_modules/.pnpm/@tanstack+table-core@8.21.3/node_modules/@tanstack/table-core/build/lib/utils/getGroupedRowModel.d.ts
+declare function getGroupedRowModel<TData extends RowData>(): (table: Table$1<TData>) => () => RowModel<TData>;
 //#endregion
-//#region ../../node_modules/.pnpm/@tanstack+table-core@8.20.5/node_modules/@tanstack/table-core/build/lib/utils/getPaginationRowModel.d.ts
+//#region ../../node_modules/.pnpm/@tanstack+table-core@8.21.3/node_modules/@tanstack/table-core/build/lib/utils/getPaginationRowModel.d.ts
 declare function getPaginationRowModel<TData extends RowData>(opts?: {
   initialSync: boolean;
-}): (table: Table<TData>) => () => RowModel<TData>;
+}): (table: Table$1<TData>) => () => RowModel<TData>;
 //#endregion
-//#region ../../node_modules/.pnpm/@tanstack+table-core@8.20.5/node_modules/@tanstack/table-core/build/lib/utils/getSortedRowModel.d.ts
-declare function getSortedRowModel<TData extends RowData>(): (table: Table<TData>) => () => RowModel<TData>;
+//#region ../../node_modules/.pnpm/@tanstack+table-core@8.21.3/node_modules/@tanstack/table-core/build/lib/utils/getSortedRowModel.d.ts
+declare function getSortedRowModel<TData extends RowData>(): (table: Table$1<TData>) => () => RowModel<TData>;
 declare namespace index_d_exports$1 {
-  export { AccessorColumnDef, AccessorFn, AccessorFnColumnDef, AccessorFnColumnDefBase, AccessorKeyColumnDef, AccessorKeyColumnDefBase, AggregationFn, AggregationFnOption, AggregationFns, AnyRender, BuiltInAggregationFn, BuiltInFilterFn, BuiltInSortingFn, Cell, CellContext, Column, ColumnDef, ColumnDefBase, ColumnDefResolved, ColumnDefTemplate, ColumnDefaultOptions, ColumnFaceting, ColumnFilter, ColumnFilterAutoRemoveTestFn, ColumnFiltering, ColumnFiltersColumn, ColumnFiltersColumnDef, ColumnFiltersInstance, ColumnFiltersOptions, ColumnFiltersRow, ColumnFiltersState, ColumnFiltersTableState, ColumnGrouping, ColumnHelper, ColumnMeta, ColumnOrderColumn, ColumnOrderDefaultOptions, ColumnOrderInstance, ColumnOrderOptions, ColumnOrderState, ColumnOrderTableState, ColumnOrdering, ColumnPinning, ColumnPinningColumn, ColumnPinningColumnDef, ColumnPinningDefaultOptions, ColumnPinningInstance, ColumnPinningOptions, ColumnPinningPosition, ColumnPinningRow, ColumnPinningState, ColumnPinningTableState, ColumnResizeDirection, ColumnResizeMode, ColumnSizing, ColumnSizingColumn, ColumnSizingColumnDef, ColumnSizingDefaultOptions, ColumnSizingHeader, ColumnSizingInfoState, ColumnSizingInstance, ColumnSizingOptions, ColumnSizingState, ColumnSizingTableState, ColumnSort, ColumnVisibility, CoreCell, CoreColumn, CoreHeader, CoreHeaderGroup, CoreInstance, CoreOptions, CoreRow, CoreTableState, CustomAggregationFns, CustomFilterFns, CustomSortingFns, DeepKeys, DeepValue, DisplayColumnDef, ExpandedInstance, ExpandedOptions, ExpandedRow, ExpandedState, ExpandedStateList, ExpandedTableState, FacetedColumn, FacetedOptions, FilterFn, FilterFnOption, FilterFns, FilterMeta, Getter, GlobalFaceting, GlobalFacetingInstance, GlobalFilterColumn, GlobalFilterColumnDef, GlobalFilterInstance, GlobalFilterOptions, GlobalFilterTableState, GlobalFiltering, GroupColumnDef, GroupingCell, GroupingColumn, GroupingColumnDef, GroupingColumnMode, GroupingInstance, GroupingOptions, GroupingRow, GroupingState, GroupingTableState, Header, HeaderContext, HeaderGroup, Headers, HeadersInstance, IdIdentifier, IdentifiedColumnDef, InitialTableState, IsAny$1 as IsAny, IsKnown, NoInfer, OnChangeFn, Overwrite, PaginationDefaultOptions, PaginationInitialTableState, PaginationInstance, PaginationOptions, PaginationState, PaginationTableState, PartialKeys, Renderable, RequiredKeys, ResolvedColumnFilter, Row, RowData, RowExpanding, RowModel, RowPagination, RowPinning, RowPinningDefaultOptions, RowPinningInstance, RowPinningOptions, RowPinningPosition, RowPinningRow, RowPinningState, RowPinningTableState, RowSelection, RowSelectionInstance, RowSelectionOptions, RowSelectionRow, RowSelectionState, RowSelectionTableState, RowSorting, SortDirection, SortingColumn, SortingColumnDef, SortingFn, SortingFnOption, SortingFns, SortingInstance, SortingOptions, SortingState, SortingTableState, StringHeaderIdentifier, StringOrTemplateHeader, Table, TableFeature, TableMeta, TableOptions, TableOptionsResolved, TableState, TransformFilterValueFn, UnionToIntersection, Updater, VisibilityColumn, VisibilityColumnDef, VisibilityDefaultOptions, VisibilityInstance, VisibilityOptions, VisibilityRow, VisibilityState, VisibilityTableState, _getVisibleLeafColumns, aggregationFns, buildHeaderGroups, createCell, createColumn, createColumnHelper, createRow, createTable, defaultColumnSizing, expandRows, filterFns, flattenBy, flexRender, functionalUpdate, getCoreRowModel, getExpandedRowModel, getFacetedMinMaxValues, getFacetedRowModel, getFacetedUniqueValues, getFilteredRowModel, getGroupedRowModel, getMemoOptions, getPaginationRowModel, getSortedRowModel, isFunction, isNumberArray, isRowSelected, isSubRowSelected, makeStateUpdater, memo, noop, orderColumns, passiveEventSupported, reSplitAlphaNumeric, selectRowsFn, shouldAutoRemoveFilter, sortingFns, useReactTable };
+  export { AccessorColumnDef, AccessorFn, AccessorFnColumnDef, AccessorFnColumnDefBase, AccessorKeyColumnDef, AccessorKeyColumnDefBase, AggregationFn, AggregationFnOption, AggregationFns, AnyRender, BuiltInAggregationFn, BuiltInFilterFn, BuiltInSortingFn, Cell, CellContext, Column, ColumnDef, ColumnDefBase, ColumnDefResolved, ColumnDefTemplate, ColumnDefaultOptions, ColumnFaceting, ColumnFilter, ColumnFilterAutoRemoveTestFn, ColumnFiltering, ColumnFiltersColumn, ColumnFiltersColumnDef, ColumnFiltersInstance, ColumnFiltersOptions, ColumnFiltersRow, ColumnFiltersState, ColumnFiltersTableState, ColumnGrouping, ColumnHelper, ColumnMeta, ColumnOrderColumn, ColumnOrderDefaultOptions, ColumnOrderInstance, ColumnOrderOptions, ColumnOrderState, ColumnOrderTableState, ColumnOrdering, ColumnPinning, ColumnPinningColumn, ColumnPinningColumnDef, ColumnPinningDefaultOptions, ColumnPinningInstance, ColumnPinningOptions, ColumnPinningPosition, ColumnPinningRow, ColumnPinningState, ColumnPinningTableState, ColumnResizeDirection, ColumnResizeMode, ColumnSizing, ColumnSizingColumn, ColumnSizingColumnDef, ColumnSizingDefaultOptions, ColumnSizingHeader, ColumnSizingInfoState, ColumnSizingInstance, ColumnSizingOptions, ColumnSizingState, ColumnSizingTableState, ColumnSort, ColumnVisibility, CoreCell, CoreColumn, CoreHeader, CoreHeaderGroup, CoreInstance, CoreOptions, CoreRow, CoreTableState, CustomAggregationFns, CustomFilterFns, CustomSortingFns, DeepKeys, DeepValue, DisplayColumnDef, ExpandedInstance, ExpandedOptions, ExpandedRow, ExpandedState, ExpandedStateList, ExpandedTableState, FacetedColumn, FacetedOptions, FilterFn, FilterFnOption, FilterFns, FilterMeta, Getter, GlobalFaceting, GlobalFacetingInstance, GlobalFilterColumn, GlobalFilterColumnDef, GlobalFilterInstance, GlobalFilterOptions, GlobalFilterTableState, GlobalFiltering, GroupColumnDef, GroupingCell, GroupingColumn, GroupingColumnDef, GroupingColumnMode, GroupingInstance, GroupingOptions, GroupingRow, GroupingState, GroupingTableState, Header, HeaderContext, HeaderGroup, Headers, HeadersInstance, IdIdentifier, IdentifiedColumnDef, InitialTableState, IsAny$1 as IsAny, IsKnown, NoInfer, OnChangeFn, Overwrite, PaginationDefaultOptions, PaginationInitialTableState, PaginationInstance, PaginationOptions, PaginationState, PaginationTableState, PartialKeys, Renderable, RequiredKeys, ResolvedColumnFilter, Row, RowData, RowExpanding, RowModel, RowPagination, RowPinning, RowPinningDefaultOptions, RowPinningInstance, RowPinningOptions, RowPinningPosition, RowPinningRow, RowPinningState, RowPinningTableState, RowSelection, RowSelectionInstance, RowSelectionOptions, RowSelectionRow, RowSelectionState, RowSelectionTableState, RowSorting, SortDirection, SortingColumn, SortingColumnDef, SortingFn, SortingFnOption, SortingFns, SortingInstance, SortingOptions, SortingState, SortingTableState, StringHeaderIdentifier, StringOrTemplateHeader, Table$1 as Table, TableFeature, TableMeta, TableOptions, TableOptionsResolved, TableState, TransformFilterValueFn, UnionToIntersection, Updater, VisibilityColumn, VisibilityColumnDef, VisibilityDefaultOptions, VisibilityInstance, VisibilityOptions, VisibilityRow, VisibilityState, VisibilityTableState, _getVisibleLeafColumns, aggregationFns, buildHeaderGroups, createCell, createColumn, createColumnHelper, createRow, createTable, defaultColumnSizing, expandRows, filterFns, flattenBy, flexRender, functionalUpdate, getCoreRowModel, getExpandedRowModel, getFacetedMinMaxValues, getFacetedRowModel, getFacetedUniqueValues, getFilteredRowModel, getGroupedRowModel, getMemoOptions, getPaginationRowModel, getSortedRowModel, isFunction, isNumberArray, isRowSelected, isSubRowSelected, makeStateUpdater, memo, noop, orderColumns, passiveEventSupported, reSplitAlphaNumeric, selectRowsFn, shouldAutoRemoveFilter, sortingFns, useReactTable };
 }
 type Renderable<TProps> = React$2.ReactNode | React$2.ComponentType<TProps>;
 /**
  * If rendering headers, cells, or footers with custom markup, use flexRender instead of `cell.getValue()` or `cell.renderValue()`.
  */
-declare function flexRender<TProps extends object>(Comp: Renderable<TProps>, props: TProps): React$2.ReactNode | JSX.Element;
-declare function useReactTable<TData extends RowData>(options: TableOptions<TData>): Table<TData>;
+declare function flexRender<TProps extends object>(Comp: Renderable<TProps>, props: TProps): React$2.ReactNode | React$2.JSX.Element;
+declare function useReactTable<TData extends RowData>(options: TableOptions<TData>): Table$1<TData>;
 //#endregion
-//#region src/components/DataView/internal/types.d.ts
+//#region src/components/DataView/internal/components/FilterMenu/types.d.ts
 /**
- * Use this type to indicate that a value is a placeholder and should be replaced with a proper type.
- * Not meant to just replace `any` - we should use `any` in appropriate places instead of TSFixMe.
- */
-type TSFixMe = any;
-/**
- * Use this type to indicate that a value is intentionally `any` and should not be changed.
- */
-type IntentionalAny = any;
-/** The status a request might be in that should be reflected in the UI. */
-type QueryStatus = 'loading' | 'error' | 'success';
-/**
+ * @remarks
  * When managing the state for a multi-select type filter we need to track multiple values - we do
- * so with a Record where the key is the value of the filter item and the value is a boolean
- * indicating whether the filter item is selected (always true in this case).
+ * so with a Record where the key is the value of the filter item and the value is a boolean indicating
+ * whether the filter item is selected(always true in this case).
  */
 type MultiState = Record<FilterItem['value'], true>;
 /**
- * When managing the state for a filter it can be a string (the value of a text filter or
- * single-select), or a MultiState for multi-select filters. If a value hasn't been applied it can
- * be `undefined`.
+ * @remarks
+ * When managing the state for a filter it can be a string(the value of a text filter or single-select),
+ * or a MultiState for multi-select filters. If a value hasn't been applied it can be `undefined`.
  */
 type FilterValue = string | MultiState | undefined;
 /**
- * When defining single or multi select filters provide your options in this format. If a label is
- * not provided, the `value` will be used as the label.
+ * @remarks
+ * When defining single or multi select filters provide your options in this format. If a label is not
+ * provided, the `value` will be used as the label.
  */
 interface FilterItem {
-  /** Whether the filter item is disabled. @defaultValue false */
+  /**
+   * Whether the filter item is disabled
+   * @defaultValue false
+   */
   disabled?: boolean;
-  /** The label to display for the filter item. If not provided, the id will be used. */
+  /**
+   * The label to display for the filter item. If not provided, the id will be used as the label.
+   */
   label?: string;
-  /** The value to use when filtering. */
+  /**
+   * The value to use when filtering
+   */
   value: string;
 }
 type DataViewColumnFilterDef<TData> = {
-  /** The label for the applied filter, will default to the Header if not provided. */
+  /**
+   * The label for the applied filter, will default to the Header if not provided.
+   */
   label?: string;
-  /** Whether the filter is loading. If true the filter will be put into a loading state. */
+  /**
+   * Whether the filter is loading. If `true` the filter will be put into a loading state.
+   * @defaultValue false
+   */
   loading?: boolean;
+  /**
+   * Whether this column's filter is reachable from a control in its table column header, in addition
+   * to the `FilterMenu`. Overrides the `showColumnHeaderFilters` prop on `TableContent` for this
+   * column, so a single column can opt in — or out — independently of the rest of the table.
+   *
+   * @defaultValue the `showColumnHeaderFilters` prop on `TableContent`
+   */
+  showInHeader?: boolean;
 } & ({
-  /** Renders a text filter. */
+  /**
+   * Use this option to render a text filter.
+   */
   type: 'text';
-  /** Placeholder for the text filter. @defaultValue "Filter" */
+  /**
+   * The placeholder to display in the text filter.
+   * @defaultValue "Filter"
+   */
   placeholder?: string;
 } | {
-  /** Renders a boolean filter. */
+  /**
+   * Use this option to render a boolean filter.
+   */
   type: 'boolean';
 } | {
   /**
-   * `single-select` renders radio buttons; `multi-select` renders checkboxes.
+   * Use this option when selecting a single or multiple options from a list. `single-select`
+   * will render radio buttons, `multi-select` will render checkboxes.
    */
   type: 'single-select' | 'multi-select';
   /**
-   * The options to display. If not provided, the table will auto-generate options from the
-   * first 500 unique values from currently filtered data.
+   * The options to display in the filter. If label is not provided, the id will be used as the label.
+   * If options is `undefined` then the table will use the default `optionsBuilder` to generate options
+   * from the first 500 unique values from currently filtered data.
    */
   options?: FilterItem[];
-  /** Customize options based on the column. */
+  /**
+   * If you want to customize the options that are displayed in the filter, you can provide a function
+   * that will be called with the column and should return an array of FilterItem.
+   *
+   * By default the table will use the first 500 unique values from currently filtered data.
+   */
   optionsBuilder?: (column: Column<TData>) => FilterItem[];
 } | {
-  /** Provide a fully custom filter component. */
+  /**
+   * This option means you are providing a custom filter component to render.
+   */
   type: 'custom';
-  /** Labels for the applied-filter chip; `renderFilter` renders its own controls. */
-  options?: FilterItem[];
-  renderFilter: (props: {
-    column: Column<TData>;
-    setValue: (value: FilterValue) => void;
-    value: FilterValue;
-  }) => JSX$1.Element;
-});
-/**
- * Describes how data is managed.
- *
- * - `auto` - DataView manages sorting, filtering, and pagination.
- * - `manual` - DataView does not manage sorting, filtering, or pagination.
- * - `sort-filter-only` - DataView manages sorting and filtering, but not pagination.
- */
-type WithDataViewDataMode = {
-  dataMode?: 'auto';
-  totalCount?: never;
-} | {
-  dataMode: 'manual' | 'sort-filter-only';
-  totalCount: number | undefined;
-};
-type DataMode = NonNullable<WithDataViewDataMode['dataMode']>;
-//#endregion
-//#region src/components/DataView/internal/utils/filterFunctions.d.ts
-/**
- * Supplemental filter functions for the DataView component. These are custom filter functions
- * that can be used in the `filterFn` or `globalFilterFn` props.
- */
-declare const filterFunctions: {
   /**
-   * Fuzzy filter — approximately matches the text entered to the data in the column.
-   * @see https://tanstack.com/table/latest/docs/guide/fuzzy-filtering#defining-a-custom-fuzzy-filter-function
-   */
-  fuzzy: (row: Row<any>, columnId: string, value: any, addMeta: (meta: FilterMeta) => void) => boolean;
-  /** @deprecated Use `includesString` instead. */
-  singleSelect: (row: Row<any>, columnId: string, value: string | undefined) => boolean;
-  /** Case insensitive multi-select filter. */
-  multiSelect: (row: Row<any>, columnId: string, value: MultiState | undefined) => boolean;
-  /** Case sensitive multi-select filter. */
-  multiSelectSensitive: (row: Row<any>, columnId: string, value: MultiState | undefined) => boolean;
-  /**
-   * Numeric range filter for `{ $gte, $lte }` values. Keeps rows whose numeric value falls
-   * within the inclusive bounds; either bound may be omitted for an open-ended range.
+   * Render function to build a custom filter. To ensure your custom filter component is accessible,
+   * keyboard navigable and follows the KUI11 design system, please ensure it's built using KUI11
+   * MenuItem components.
    *
-   * An explicit `autoRemove` is essential: without a `filterFn`, TanStack resolves a numeric
-   * column to its built-in `inNumberRange`, whose `autoRemove` reads the value as a `[min, max]`
-   * tuple and treats our `{ $gte, $lte }` object as empty — silently dropping the filter on every
-   * `setFilterValue`. This keeps a filter with either bound set and only clears it when both are
-   * absent (matching the control, which emits `undefined` to clear).
-   */
-  numberRange: FilterFn<any>;
-};
-//#endregion
-//#region src/components/DataView/internal/module-augmentation.d.ts
-type DataViewFilterFns = typeof filterFunctions;
-/**
- * Extends the ColumnMeta interface from react-table to include the filter definition and other
- * data-view-specific column meta fields.
- * https://tanstack.com/table/latest/docs/api/core/column-def#meta
- */
-declare module '@tanstack/react-table' {
-  interface ColumnMeta<TData extends RowData, TValue> {
-    /** For internal use. Indicates if the column is a prebuilt column. */
-    _isPrebuiltColumn?: boolean;
-    /**
-     * For internal use. Indicates if the initial column definition provides a size. We need this
-     * because Tanstack Table will set a default size of 150px if no size is provided. If a size is
-     * not provided we want to auto size the column - not use the default 150px size.
-     */
-    _isSizeInitialized?: boolean;
-    /**
-     * Controls the column cell alignment for both the header and the cell.
-     *
-     * To control the header separately, use `headerAlignment`.
-     */
-    alignment?: 'left' | 'center' | 'right';
-    /**
-     * Controls the header cell alignment.
-     * @defaultValue "left"
-     */
-    headerAlignment?: 'left' | 'center' | 'right';
-    /** The filter definition for the column. If provided, column filtering will be enabled. */
-    filter?: DataViewColumnFilterDef<TData>;
-    /**
-     * By default table cells will render an OS tooltip of its children. Use this to disable the
-     * tooltips, or customize the tooltip that gets generated.
-     * @deprecated Replace with `title`.
-     */
-    tooltip?: false | ((cell: Cell<TData, TValue>) => string | undefined);
-    /**
-     * By default table cells will render an OS tooltip of its children. Use this to disable the
-     * tooltips, or customize the tooltip that gets generated.
-     */
-    title?: false | ((cell: Cell<TData, TValue>) => string | undefined);
-  }
-}
-//#endregion
-//#region src/components/DataView/internal/components/AppliedFilters.d.ts
-/**
- * Displays the list of applied filters in the DataView. Should be rendered below the toolbar.
- */
-declare function AppliedFilters(props: Partial<FlexProps>): JSX$1.Element | null;
-/** A tag that represents a filter applied to a table. */
-declare function ColumnFilterTag({ column, value }: {
-  column: Column<IntentionalAny> | undefined;
-  value: FilterValue | string[];
-}): JSX$1.Element | null;
-//#endregion
-//#region src/components/DataView/internal/components/BulkActions.d.ts
-interface DataViewBulkActionsProps<TData> {
-  /**
-   * Function that returns a React node to render. Called with the selected rows and the table.
-   *
+   * @param props - props to pass to the custom filter component
+   * @returns A React node representing the custom filter
    * @example
    * ```tsx
-   * <DataView.BulkActions>
-   *   {({ selectedRows, table }) => (...render your buttons here...)}
-   * </DataView.BulkActions>
+   * renderFilter: ({ setValue, value }) => {
+   * 	return (
+   * 		<MenuItemCheckBox
+   * 			checked={value}
+   * 			onChange={() => setValue(!value)}
+   * 			size="small"
+   * 		>
+   * 			Custom Filter
+   * 		</MenuItemCheckBox>
+   * 	);
+   * }
    * ```
    */
-  children: (props: {
-    selectedRows: Row<TData>[];
-    table: Table<TData>;
-  }) => ReactNode;
-  onCancel?: () => void;
-}
-/**
- * Renders bulk actions. Must be rendered inside `DataView.Toolbar` so it can position itself
- * over the toolbar correctly.
- */
-declare function BulkActions<TData>({ children, onCancel }: DataViewBulkActionsProps<TData>): JSX$1.Element;
+  renderFilter: (props: {
+    column: Column<TData>;
+    setValue: React$1.Dispatch<React$1.SetStateAction<FilterValue>>;
+    value: FilterValue;
+  }) => React$1.JSX.Element;
+});
 //#endregion
 //#region src/components/DataView/internal/components/cells/CopyCell.d.ts
 type CellComponent<TData, TValue> = (ctx: CellContext<TData, TValue>) => TSFixMe;
 /**
- * Plugin cell that renders a copy button. Can wrap other cells, or be used directly as a cell.
+ * @remarks A plugin cell to render a copy button for usage in columns. This can be used to wrap
+ * other cells, or used directly as a cell.
  *
  * @example
- * ```tsx
- * columnHelper.accessor('id', { cell: CopyCell, header: 'ID' });
- * columnHelper.accessor('lastModified', { cell: CopyCell(DateCell), header: 'Last Modified' });
+ * ```ts
+ * import { CopyCell } from '@kui-contrib/data-view'
+ * ...
+ * columnHelper.accessor('id', {
+ *   cell: CopyCell,
+ *   header: 'ID',
+ * }),
+ * columnHelper.accessor('lastModified', {
+ *   cell: CopyCell(DateCell),
+ *   header: 'Last Modified',
+ * })
  * ```
  */
 declare function CopyCell<TData, TValue>(cellOrContext: CellComponent<TData, TValue> | CellContext<TData, TValue>): TSFixMe;
 //#endregion
+//#region src/components/DataView/internal/components/cells/DateCell.d.ts
+interface DateCellProps {
+  format?: string;
+}
+/**
+ * @remarks A plugin cell to render a date for usage in date columns. Can pass format to customize the date format.
+ *
+ * @example
+ * ```ts
+ * import { DateCell } from '@kui-contrib/data-view'
+ * ...
+ * columnHelper.accessor('lastModified', {
+ *  cell: DateCell,
+ *  header: 'Last Modified',
+ * }),
+ * columnHelper.accessor('created', {
+ * 	cell: DateCell({ format: 'YYYY-MM-DD' }),
+ * 	header: 'Created',
+ * })
+ * ```
+ */
+declare function DateCell<TData, TValue>(cellOrContext: DateCellProps | CellContext<TData, TValue>): TSFixMe;
+//#endregion
+//#region src/components/DataView/internal/components/cells/DefaultCell.d.ts
+/**
+ * @remarks The default cell rendered for columns. Renders the value or a dash if the value is undefined.
+ *
+ * @example
+ * ```ts
+ * import { DefaultCell } from '@kui-contrib/data-view'
+ * ...
+ * columnHelper.accessor('name', {
+ *  cell: DefaultCell,
+ *  header: 'Name',
+ * })
+ * ```
+ */
+declare function DefaultCell<TData, TValue>(cellContext: CellContext<TData, TValue>): "-" | (NoInfer<TValue> & {});
+//#endregion
+//#region src/components/DataView/internal/components/cells/LoadingCell.d.ts
+/**
+ * @remarks A plugin cell to render a loading state. Used for the loading state of a table.
+ */
+declare function LoadingCell(): import("react/jsx-runtime").JSX.Element;
+//#endregion
+//#region src/components/DataView/internal/components/cells/RowActionsCell.d.ts
+interface RowActionsCellProps<TData> extends Omit<DropdownProps, 'items'> {
+  /**
+   * The cell context from tanstack/react-table.
+   */
+  ctx: CellContext<TData, unknown>;
+  /**
+   * A function that returns the items to render in the dropdown.
+   * For full details on the structure of the items, see the Dropdown component.
+   *
+   * For conditional row actions, return a falsey value to render nothing.
+   *
+   * @see [Dropdown Items Documentation](/components/dropdown#items) on the Kaizen UI docs site
+   */
+  rowActions?: (row: TData, ctx: CellContext<TData, unknown>) => DropdownProps['items'] | false | null | undefined;
+}
+/**
+ * @remarks
+ * A cell component for the row actions column. This component is used to render the row actions
+ * dropdown.
+ *
+ * @see {@link RowActionsCellProps}
+ *
+ * To customize the trigger you can pass a custom `children` prop.
+ */
+declare function RowActionsCell<TData>({ children, ctx, rowActions, ...props }: RowActionsCellProps<TData>): import("react/jsx-runtime").JSX.Element | null;
+//#endregion
+//#region src/components/DataView/internal/components/cells/RowExpansionCell.d.ts
+interface RowExpansionCellProps<TData> extends ButtonProps {
+  /**
+   * The cell context from tanstack/react-table.
+   */
+  ctx: CellContext<TData, unknown>;
+}
+/**
+ * @remarks
+ * A cell component for the row expansion column. This component is used to render the row expansion
+ * button. This component will only render if the row is expandable.
+ *
+ * @see {@link RowExpansionCellProps}
+ *
+ * To customize the trigger you can pass a custom `children` prop. You can use the `data-expanded`
+ * attribute to style the custom button based on the row's expansion state.
+ */
+declare function RowExpansionCell<TData>({ children, ctx, ...props }: {
+  ctx: CellContext<TData, unknown>;
+} & ButtonProps): false | import("react/jsx-runtime").JSX.Element;
+interface RowExpansionHeaderCellProps<TData> extends ButtonProps {
+  /**
+   * The header context from tanstack/react-table.
+   */
+  ctx: HeaderContext<TData, unknown>;
+}
+/**
+ * @remarks
+ * A header cell component for the row expansion column. This component is used to render the row
+ * expansion button. This component will only render if the table has any expandable rows.
+ *
+ * @see {@link RowExpansionHeaderCellProps}
+ *
+ * To customize the trigger you can pass a custom `children` prop. You can use the `data-all-expanded`
+ * attribute to style the custom button based on the table's expansion state.
+ */
+declare function RowExpansionHeaderCell<TData>({ children, ctx, ...props }: RowExpansionHeaderCellProps<TData>): false | import("react/jsx-runtime").JSX.Element;
+//#endregion
+//#region src/components/DataView/internal/components/cells/RowSelectionCell.d.ts
+/**
+ * @remarks
+ * A cell component for the row selection column. This component is used to render the row selection
+ * checkbox. This component will only render disabled if the row is not selectable.
+ */
+declare function RowSelectionCell<TData>({ ctx, ...props }: {
+  /**
+   * The cell context from tanstack/react-table.
+   */
+  ctx: CellContext<TData, unknown>;
+} & CheckboxProps): import("react/jsx-runtime").JSX.Element;
+/**
+ * @remarks
+ * A header cell component for the row selection column. This component is used to render the global
+ * selection checkbox.
+ */
+declare function RowSelectionHeaderCell<TData>({ ctx, ...props }: {
+  /**
+   * The header context from tanstack/react-table.
+   */
+  ctx: HeaderContext<TData, unknown>;
+} & CheckboxProps): import("react/jsx-runtime").JSX.Element;
+//#endregion
+//#region src/components/DataView/internal/components/cells/TriggerCell.d.ts
+type MakeTriggerCellProps<TData> = {
+  onSelect: (data: TData, ctx: CellContext<TData, unknown>) => void;
+  link?: never;
+} | {
+  onSelect?: never;
+  link: (props: {
+    children: React$1.ReactNode;
+    data: TData;
+  }) => React$1.ReactNode;
+};
+/**
+ * This generates a cell for triggering an action or navigating to a page. It accepts either an
+ * `onSelect` function or a `link` component. If `link` is provided, the cell will render the link
+ * component. If `onSelect` is provided, the cell will render a button tag with an `onClick` handler
+ * set to the `onSelect` function.
+ *
+ * @example
+ * ```ts
+ * import { makeTriggerCell } from '@kui-contrib/data-view'
+ * ...
+ * columnHelper.accessor('name', {
+ *  cell: makeTriggerCell({ link: (props) => <a href={`/data/${props.data.id}`} {...props} /> }),
+ *  header: 'Tenant Name',
+ * })
+ * ...
+ * columnHelper.accessor('name', {
+ *  cell: makeTriggerCell({ onSelect: (data) => openSidePanel(data) }),
+ *  header: 'Tenant Name',
+ * })
+ * ```
+ */
+declare function makeTriggerCell<TData, TValue = unknown>({ link: LinkComponent, onSelect }: MakeTriggerCellProps<TData>): (cellContext: CellContext<TData, TValue>) => import("react/jsx-runtime").JSX.Element;
+//#endregion
+//#region src/components/DataView/internal/hooks/useMakeColumns.d.ts
+declare const PREBUILT_COLUMN_IDS: string[];
+/**
+ * A set of helper pre-built columns that can be used to quickly create a table.
+ * Includes:
+ * - Row Actions - A column that renders a dropdown of actions for each row.
+ * - Row Expansion - A column that renders a button to expand/collapse a row.
+ * - Row Selection - A column that renders a checkbox to select a row.
+ */
+declare const PREBUILT_COLUMNS: {
+  rowActionsColumn: typeof rowActionsColumn;
+  rowExpansionColumn: typeof rowExpansionColumn;
+  rowSelectionColumn: typeof rowSelectionColumn;
+};
+type MakeColumns<TData> = (columnHelper: ColumnHelper<TData>, prebuiltColumns: typeof PREBUILT_COLUMNS) => ColumnDef<TData, IntentionalAny>[];
+declare function rowActionsColumn<TData>(options?: Partial<DisplayColumnDef<TData>> & {
+  cellProps?: Partial<DropdownProps>;
+  rowActions?: RowActionsCellProps<TData>['rowActions'];
+}): DisplayColumnDef<TData>;
+declare function rowExpansionColumn<TData>(options?: Partial<DisplayColumnDef<TData>> & {
+  headerProps?: Partial<ButtonProps>;
+  props?: Partial<ButtonProps>;
+}): DisplayColumnDef<TData>;
+declare function rowSelectionColumn<TData>(options?: Partial<DisplayColumnDef<TData>> & {
+  headerProps?: Partial<CheckboxProps>;
+  props?: Partial<CheckboxProps>;
+}): DisplayColumnDef<TData>;
+//#endregion
 //#region src/components/DataView/internal/state/useDataViewState.d.ts
 /**
+ * @remarks
  * A hook to be used with the DataView component to manage state and access table state.
  *
  * @example
  * ```tsx
- * const tableState = DataView.useDataViewState();
- * return <DataView.Root state={tableState} ... />;
+ * import * as DataView from "@kui-contrib/data-view";
+ * ...
+ * const tableState = DataView.useDataViewState()
+ * ...
+ * return <DataView.Root state={tableState} ... />
+ * ```
+ *
+ * @example
+ * ```tsx
+ * // with default state
+ * import * as DataView from "@kui-contrib/data-view";
+ * ...
+ * const tableState = DataView.useDataViewState({
+ *   columnFilters: [{ id: 'name', value: 'John' }], // "name" column filtered by "John"
+ *   columnOrder: [{ id: 'name', desc: true }], // "name" column sorted in descending order
+ *   columnPinning: { left: ['123'] }, // "123" column pinned to the left
+ *   columnVisibility: { abc: false }, // "abc" column hidden by default
+ *   displayMode: 'card',
+ *   pagination: { pageIndex: 2, pageSize: 11 },
+ * })
+ * ...
+ * return <DataView.Root state={tableState} ... />
  * ```
  */
 declare function useDataViewState(defaultState?: {
@@ -9941,69 +10090,487 @@ declare function useDataViewState(defaultState?: {
   expansion?: ExpandedState;
   rowHighlight?: string;
   searchBar?: string;
-  sorting?: SortingState;
+  sorting?: Partial<ColumnSort>;
   tab?: string;
 }): {
+  /**
+   * @remarks
+   * Applied column filters
+   */
   columnFiltering: {
+    /**
+     * @remarks
+     * The current column filters
+     */
     state: ColumnFiltersState;
+    /**
+     * @remarks
+     * State setter for the column filters
+     */
     set: import("react").Dispatch<import("react").SetStateAction<ColumnFiltersState>>;
   };
+  /**
+   * @remarks
+   * Applied column order
+   */
   columnOrder: {
+    /**
+     * @remarks
+     * The current column order
+     */
     state: ColumnOrderState;
+    /**
+     * @remarks
+     * State setter for the column order
+     */
     set: import("react").Dispatch<import("react").SetStateAction<ColumnOrderState>>;
   };
+  /**
+   * @remarks
+   * Applied column pinning
+   */
   columnPinning: {
+    /**
+     * @remarks
+     * The current column pinning
+     */
     state: ColumnPinningState;
+    /**
+     * @remarks
+     * State setter for the column pinning
+     */
     set: import("react").Dispatch<import("react").SetStateAction<ColumnPinningState>>;
   };
+  /**
+   * @remarks
+   * A mapping of columns determining if the column should be visible or not, and its state setter.
+   */
   columnVisibility: {
+    /**
+     * @remarks A mapping of column IDs determining column visibility
+     */
     state: Record<string, boolean>;
+    /**
+     * @remarks A state setter for the column visibility map
+     */
     set: import("react").Dispatch<import("react").SetStateAction<Record<string, boolean>>>;
   };
+  /**
+   * @remarks
+   * The current "display mode" - data view supports card or table views by default but this is just
+   * a string state so can be overridden with whatever value you'd like.
+   */
   displayMode: {
+    /**
+     * @remarks
+     * A string - the current view
+     */
     state: string;
+    /**
+     * @remarks
+     * A state setter for the current view - typed for 'card' | 'table' but technically can store any
+     * string value. If you are building your own view toggle you can override TS and use any string
+     * value here that you'd like.
+     */
     set: import("react").Dispatch<import("react").SetStateAction<string>>;
   };
+  /**
+   * @remarks
+   * The currently expanded rows and its state setter
+   */
   expansion: {
+    /**
+     * @remarks
+     * The currently expanded rows
+     */
     state: ExpandedState;
+    /**
+     * @remarks
+     * A state setter for the currently expanded rows
+     */
     set: import("react").Dispatch<import("react").SetStateAction<ExpandedState>>;
   };
+  /**
+   * @remarks
+   * Contains pagination information. Should be used in conjunction with `<DataView.Pagination />`
+   */
   pagination: {
     isPageIndexDirty: boolean;
     isPageSizeDirty: boolean;
-    /** The page being currently rendered, 0 indexed. */
+    /**
+     * @remarks
+     * The page being currently rendered, 0 indexed
+     */
     state: PaginationState & {
       paginationOptions?: number[];
     };
-    /** State setter for pagination state. */
+    /**
+     * @remarks
+     * State setter for pagination state
+     */
     set: import("react").Dispatch<import("react").SetStateAction<PaginationState & {
       paginationOptions?: number[];
     }>>;
-    /** Reset pagination to the first page. */
+    /**
+     * @remarks
+     * Reset pagination to the first page
+     */
     goToFirstPage: () => void;
   };
+  /**
+   * @remarks
+   * The id of the highlighted row and its state setter.
+   */
   rowHighlight: {
+    /**
+     * @remarks The row id for the highlighted row, if any
+     */
     state: string | number | undefined;
+    /**
+     * @remarks A state setter for the row highlight value
+     */
     set: import("react").Dispatch<import("react").SetStateAction<string | number | undefined>>;
   };
+  /**
+   * @remarks
+   * The currently selected rows and its state setter
+   */
   rowSelection: {
+    /**
+     * @remarks
+     * The currently selected rows
+     */
     state: RowSelectionState;
+    /**
+     * @remarks
+     * A state setter for the currently selected rows
+     */
     set: import("react").Dispatch<import("react").SetStateAction<RowSelectionState>>;
   };
+  /**
+   * @remarks
+   * The current search bar value and its state setter
+   */
   searchBar: {
+    /**
+     * @remarks
+     * The value of the search bar
+     */
     state: string;
+    /**
+     * @remarks
+     * State setter for the search bar
+     */
     set: import("react").Dispatch<import("react").SetStateAction<string>>;
   };
+  /**
+   * @remarks
+   * Contains information about the currently sorted column, if one is sorted.
+   */
   sorting: {
+    /**
+     * @remarks
+     * The current sorting state
+     */
     state: SortingState;
+    /**
+     * @remarks
+     * State setter for the sorting state
+     */
     set: import("react").Dispatch<import("react").SetStateAction<SortingState>>;
   };
+  /**
+   * @remarks
+   * Contains information about the currently selected tab, if one is selected. This is set when
+   * used in conjunction with `<DataView.Tabs />`
+   */
   tab: {
+    /**
+     * @remarks
+     * The value of the currently selected tab
+     */
     state: string | undefined;
+    /**
+     * @remarks
+     * A state setter for the currently selected tab
+     */
     set: import("react").Dispatch<import("react").SetStateAction<string | undefined>>;
   };
 };
+//#endregion
+//#region src/components/DataView/internal/utils/cell-utils.d.ts
+/**
+ * Renders the cell for the given row & columnId. This is useful if you are trying to reuse your
+ * cell rendering logic manually - for example, if you were rendering your cell again in a Card
+ * format instead.
+ */
+declare function renderCell(row: Row<IntentionalAny>, columnId: string): ReactNode;
+/**
+ * A convenience function to create a cell renderer function that can be used in the `cell` prop of a column definition.
+ * This handles the typing of the cell context for you.
+ *
+ * @example
+ * ```tsx
+ * const StatusCell = makeCell(({ value }) => {
+ *  return <Badge>{value}</Badge>
+ * })
+ * ...
+ * [accessor('status', { cell: StatusCell })...]
+ * ```
+ */
+declare function makeCell(cellRenderFunction: <TData, TValue>(cellContext: CellContext<TData, TValue>) => ReactNode): <TData, TValue>(cellContext: CellContext<TData, TValue>) => ReactNode;
+/**
+ * @remarks
+ * Resolves if the given cell context is a cell context or not.
+ */
+declare function isCellContext<TData, TValue, TOther>(cellOrContext: TOther | CellContext<TData, TValue>): cellOrContext is CellContext<TData, TValue>;
+/**
+ * @remarks
+ * Returns the title to be used for a cell
+ */
+declare function getCellTitle(cell: Cell<unknown, unknown>): string | undefined;
+//#endregion
+//#region src/components/DataView/internal/utils/filterFunctions.d.ts
+/**
+ * @remarks
+ * Supplemental filter functions for the DataView component. These are custom filter functions we're
+ * including that can be used in the `filterFn` or `globalFilterFn` props.
+ */
+declare const filterFunctions: {
+  /**
+   * @remarks
+   * "Fuzzy" filter - this will approximately match the text entered to the data in the column.
+   *
+   * @see https://tanstack.com/table/latest/docs/guide/fuzzy-filtering#defining-a-custom-fuzzy-filter-function
+   */
+  fuzzy: (row: Row<any>, columnId: string, value: any, addMeta: (meta: FilterMeta) => void) => boolean;
+  /**
+   * @deprecated - use `includesString` instead
+   */
+  singleSelect: (row: Row<any>, columnId: string, value: string | undefined) => boolean;
+  /**
+   * @remarks
+   * Case insensitive multi-select filter.
+   */
+  multiSelect: (row: Row<any>, columnId: string, value: MultiState | undefined) => boolean;
+  /**
+   * @remarks
+   * Case sensitive multi-select filter.
+   */
+  multiSelectSensitive: (row: Row<any>, columnId: string, value: MultiState | undefined) => boolean;
+};
+type DataViewFilterFns = typeof filterFunctions;
+//#endregion
+//#region src/components/DataView/internal/utils/formatters.d.ts
+declare function makeDateFormatter(format: string): (date: string) => string;
+declare const formatSimplifiedDateTime: (date: string) => string;
+declare function formatMultiCapitalize(str: string): string;
+//#endregion
+//#region src/components/DataView/internal/types.d.ts
+/**
+ * Use this type to indicate that a value is a placeholder and should be replaced with a proper type.
+ * Not meant to just replace `any` - we should use `any` in appropriate places instead of TSFixMe.
+ */
+type TSFixMe = any;
+/**
+ * Use this type to indicate that a value is intentionally `any` and should not be changed.
+ */
+type IntentionalAny = any;
+/**
+ * The status a request might be in that should be reflected in the UI
+ */
+type QueryStatus = 'loading' | 'error' | 'success';
+/**
+ * Use these types to ensure you are using the correct prebuilt columns and column ids.
+ */
+type PrebuiltColumns = typeof PREBUILT_COLUMNS;
+type PrebuiltColumnIds = typeof PREBUILT_COLUMN_IDS;
 type DataViewState = ReturnType<typeof useDataViewState>;
+type WithDataViewDataMode = {
+  /**
+   * Describes how your data is managed.
+   *
+   * If you have all the data client side, you probably want:
+   * - `auto` - The DataView will manage sorting, filtering, and pagination.
+   * - `sort-filter-only` - The DataView will manage sorting and filtering, but not pagination.
+   *
+   * If you are fetching data from an API, you probably want:
+   * - `manual` - The DataView will not manage sorting, filtering, or pagination.
+   */
+  dataMode?: 'auto';
+  /**
+   * The total amount of data. Required for `manual` and `sort-filter-only` mode. In `auto` mode
+   * this is not required and if provided will be ignored.
+   */
+  totalCount?: never;
+} | {
+  /**
+   * Describes how your data is managed.
+   *
+   * If you have all the data client side, you probably want:
+   * - `auto` - The DataView will manage sorting, filtering, and pagination.
+   * - `sort-filter-only` - The DataView will manage sorting and filtering, but not pagination.
+   *
+   * If you are fetching data from an API, you probably want:
+   * - `manual` - The DataView will not manage sorting, filtering, or pagination.
+   */
+  dataMode: 'manual' | 'sort-filter-only';
+  /**
+   * The total amount of data. Required for `manual` and `sort-filter-only` mode. In `auto` mode
+   * this is not required and if provided will be ignored.
+   */
+  totalCount: number | undefined;
+};
+/**
+ * The mode in which the DataView is operating to manage data.
+ * `auto` - The DataView will manage sorting, filtering, and pagination.
+ * `manual` - The DataView will not manage sorting, filtering, or pagination.
+ * `sort-filter-only` - The DataView will manage sorting and filtering, but not pagination.
+ */
+type DataMode = NonNullable<WithDataViewDataMode['dataMode']>;
+/**
+ * Extends the ColumnMeta interface from react-table to include the filter definition
+ * https://tanstack.com/table/latest/docs/api/core/column-def#meta
+ */
+declare module '@tanstack/react-table' {
+  interface ColumnMeta<TData extends RowData, TValue> {
+    /**
+     * For internal use. Indicates if the column is a prebuilt column.
+     */
+    _isPrebuiltColumn?: boolean;
+    /**
+     * For internal use. Indicates if the initial column definition provides a size. We need this because
+     * Tanstack Table will set a default size of 150px if no size is provided. If a size is not provided
+     * we want to auto size the column - not use the default 150px size.
+     */
+    _isSizeInitialized?: boolean;
+    /**
+     * This controls the column cell alignment for both the header and the cell.
+     *
+     * To control the header separately, use `headerAlignment`.
+     */
+    alignment?: 'left' | 'center' | 'right';
+    /**
+     * This controls the header cell alignment.
+     * @defaultValue "left"
+     */
+    headerAlignment?: 'left' | 'center' | 'right';
+    /**
+     * The filter definition for the column. If provided column filtering will be enabled for the column.
+     */
+    filter?: DataViewColumnFilterDef<TData>;
+    /**
+     * By default table cells will render an OS tooltip of its children. Use this to disable the tooltips,
+     * or customize the tooltip that gets generated.
+     * @deprecated Replace with `title`
+     */
+    tooltip?: false | ((cell: Cell<TData, TValue>) => string | undefined);
+    /**
+     * By default table cells will render an OS tooltip of its children. Use this to disable the tooltips,
+     * or customize the tooltip that gets generated.
+     */
+    title?: false | ((cell: Cell<TData, TValue>) => string | undefined);
+  }
+  interface FilterFns extends DataViewFilterFns {}
+}
+//#endregion
+//#region src/components/DataView/internal/components/AppliedFilters.d.ts
+/**
+ * @remarks
+ * AppliedFilters component is used to display the list of applied filters in the DataView. This should
+ * be rendered below the toolbar.
+ *
+ * @example
+ * ```tsx
+ * import * as DataView from "@kui-contrib/data-view";
+ * ...
+ * <DataView.Root>
+ *   <DataView.Toolbar>
+ *     <DataView.FilterMenu />
+ *     ...
+ *   </DataView.Toolbar>
+ *   <DataView.AppliedFilters />
+ *   <DataView.TableContent />
+ * </DataView.Root>
+ * ```
+ */
+declare function AppliedFilters(props: Partial<FlexProps>): import("react/jsx-runtime").JSX.Element | null;
+/**
+ * @remarks A tag that represents a filter applied to a table.
+ */
+declare function ColumnFilterTag({ column, value }: {
+  column: Column<IntentionalAny> | undefined;
+  value: FilterValue | string[];
+}): import("react/jsx-runtime").JSX.Element | null;
+//#endregion
+//#region src/components/DataView/internal/components/BulkActions.d.ts
+interface DataViewBulkActionsProps<TData> {
+  /**
+   * A function that returns a React node to render. This function is called with the selected rows
+   * and the table. Use this to render buttons for your bulk actions.
+   *
+   * @example
+   * ```tsx
+   * <DataView.BulkActions>
+   *   {({ selectedRows, table }) => (...render your buttons here...)}
+   * </DataView.BulkActions>
+   * ```
+   */
+  children: (props: {
+    selectedRows: Row<TData>[];
+    table: Table$1<TData>;
+  }) => React$1.JSX.Element;
+  onCancel?: () => void;
+}
+/**
+ * @remarks
+ * A component to render bulk actions. This component must be rendered in the `DataView.Toolbar` component
+ * so it can position itself over the `DataView.Toolbar` correctly.
+ *
+ * @see {@link DataViewBulkActionsProps}
+ *
+ * @example
+ * ```tsx
+ * import * as DataView from "@kui-contrib/data-view";
+ * ...
+ * <DataView.Toolbar>
+ *   <DataView.BulkActions>
+ *     {({ selectedRows, table }) => (
+ *       <>
+ *         <Button kind="tertiary" onClick={() => edit(selectedRows)}>Edit</Button>
+ *         <Button color="danger" kind="tertiary" onClick={() => delete(selectedRows)}>Delete</Button>
+ *       </>
+ *     )}
+ *   </DataView.BulkActions>
+ * </DataView.Toolbar>
+ * ```
+ */
+declare function BulkActions<TData>({ children, onCancel }: DataViewBulkActionsProps<TData>): import("react/jsx-runtime").JSX.Element;
+//#endregion
+//#region src/components/DataView/internal/components/ColumnHeaderFilter.d.ts
+/**
+ * @remarks
+ * Renders a single column's filter as a control in its table column header, so a column can be
+ * filtered without opening the toolbar `FilterMenu`. The column opts in by declaring `meta.filter` —
+ * the same definition `FilterMenu` reads — so both surfaces render the same controls and write to the
+ * same `columnFiltering` state. Applying a filter here updates the `FilterMenu` and `AppliedFilters`
+ * chips, and vice versa.
+ *
+ * `TableContent` and `VirtualizedTableContent` render this for you when passed
+ * `showColumnHeaderFilters`. Render it directly only when building a custom column header.
+ *
+ * The control is announced as `Filter by <column>`, with `active` appended while filtered. Its name
+ * comes from `meta.filter.label` when set and the column's `header` when it is a string. Give columns
+ * whose `header` renders JSX a `label` — otherwise the control falls back to announcing the column
+ * id.
+ */
+declare function ColumnHeaderFilter({ className, column, size, ...props }: {
+  /**
+   * The column to filter. Must declare `meta.filter`; nothing renders if it doesn't.
+   */
+  column: Column<IntentionalAny>;
+  size?: 'small' | 'medium' | 'large';
+} & Omit<DropdownTriggerProps, 'children' | 'size'>): import("react/jsx-runtime").JSX.Element | null;
 //#endregion
 //#region src/components/DataView/internal/state/context.d.ts
 interface DataViewContextStore {
@@ -10015,82 +10582,130 @@ interface DataViewContextStore {
   isDataViewLoadingState: boolean;
   renderCustomRowExpansion: ((data: {
     row: Row<IntentionalAny>;
-  }) => JSX$1.Element) | undefined;
+  }) => React$1.JSX.Element) | undefined;
   requestStatus: QueryStatus | undefined;
   totalCount: number | undefined;
   state: ReturnType<typeof useDataViewState>;
-  table: Table<IntentionalAny>;
+  table: Table$1<IntentionalAny>;
 }
-declare const DataViewContext: import("react").Provider<DataViewContextStore>;
 /**
- * A context to store data view state that is useful in data view sub-components.
+ * @remarks A context to store data view state that is useful in data view sub-components. We prefer
+ * passing props to sub-components directly when they're only used in one place, when when they're
+ * used in multiple places it's convenient to just pass them in the root DataView component and
+ * store them here.
  */
 declare function useInnerDataViewContext(): DataViewContextStore;
 //#endregion
 //#region src/components/DataView/internal/components/StatusResult.d.ts
-type TableStatusState = Pick<ReturnType<typeof useInnerDataViewContext>, 'isDataViewEmptyState' | 'isDataViewErrorState' | 'table' | 'state'>;
+interface TableStatusState extends Pick<ReturnType<typeof useInnerDataViewContext>, 'isDataViewEmptyState' | 'isDataViewErrorState' | 'table' | 'state'> {}
 interface StatusResultProps extends Partial<StatusMessageProps> {
-  /** Render a custom error state. */
-  renderErrorState?: (tableState: TableStatusState) => JSX$1.Element;
-  /** Render a custom empty state. */
+  /**
+   * @remarks
+   * If you need to render a custom error state, you can use this render function.
+   *
+   * @example
+   * ```tsx
+   * renderErrorState={({ isDataViewEmptyState, isDataViewErrorState, table, state }) => (
+   *   <StatusResult
+   *     slotHeading="Something went wrong"
+   *     slotSubheading="There was an error loading the data. If the problem persists, please contact support."
+   *     slotFooter={<Button onClick={() => table.resetColumnFilters(true)}>Reset Filters</Button>}
+   *   />
+   * )}
+   * ```
+   */
+  renderErrorState?: (tableState: TableStatusState) => React$1.JSX.Element;
+  /**
+   * @remarks
+   * If you need to render a custom empty state, you can use this render function.
+   *
+   * @example
+   * ```tsx
+   * renderEmptyState={({ hasFiltersApplied, hasSearchApplied }) => (
+   *   <StatusResult
+   *     slotHeading={hasFiltersApplied || hasSearchApplied ? "No results" : "No jobs created"}
+   *     slotSubheading={hasFiltersApplied || hasSearchApplied ? "No results match your filters" : "Create a job to get started."}
+   *   />
+   * )}
+   * ```
+   */
   renderEmptyState?: (tableState: TableStatusState & {
     hasFiltersApplied: boolean;
     hasSearchApplied: boolean;
-  }) => JSX$1.Element | null;
+  }) => React$1.JSX.Element;
 }
-declare function StatusResult({ renderErrorState, renderEmptyState, ...props }: StatusResultProps): JSX$1.Element | null;
+declare function StatusResult({ renderErrorState, renderEmptyState, ...props }: StatusResultProps): React$1.JSX.Element | null;
 //#endregion
 //#region src/components/DataView/internal/components/CustomContent.d.ts
 interface CustomContentProps<TData> extends Pick<StatusResultProps, 'renderErrorState' | 'renderEmptyState'> {
   children: (args: {
     rows: Row<TData>[];
-  }) => JSX$1.Element;
-  /** Custom loading state. By default a spinner is rendered. */
-  renderLoadingState?: () => JSX$1.Element;
-  /** Associated displayMode value. If provided, only render when the displayMode matches. */
+  }) => React$1.JSX.Element;
+  /**
+   * Use this to provide a custom loading state. By default we render a spinner.
+   */
+  renderLoadingState?: () => React$1.JSX.Element;
+  /**
+   * The associated displayMode value. If provided this will be used to determine if the content should
+   * be rendered.
+   */
   value?: string;
 }
 /**
- * Manages loading, empty, and error states and provides rows for rendering custom content
- * such as cards.
- */
-declare function CustomContent<TData>({ children, renderEmptyState, renderErrorState, renderLoadingState, value }: CustomContentProps<TData>): JSX$1.Element | null;
-//#endregion
-//#region src/components/DataView/internal/components/cells/DateCell.d.ts
-interface DateCellProps {
-  format?: string;
-}
-/**
- * Plugin cell that renders a date. Can pass a format to customize the date format.
+ * @remarks
+ * Manages the loading, empty, and error states and provides rows for rendering custom content such
+ * as cards.
  *
  * @example
  * ```tsx
- * columnHelper.accessor('lastModified', { cell: DateCell, header: 'Last Modified' });
- * columnHelper.accessor('created', { cell: DateCell({ format: 'yyyy-MM-dd' }), header: 'Created' });
+ * import * as DataView from "@kui-contrib/data-view";
+ * ...
+ * <DataView.Root>
+ *   <DataView.Toolbar>...</DataView.Toolbar>
+ *   <DataView.AppliedFilters />
+ *   <DataView.CustomContent<YourDataTypeHere>>
+ *     {({ rows }) => (
+ *       <Grid cols={3} gap="2">
+ *          // row.original is type of `YourDataTypeHere` because of the above type assignment
+ *         {rows.map((row) => <Card key={row.id} data={row.original} />)}
+ *       </Grid>
+ *     )}
+ *   </DataView.CustomContent>
+ * </DataView.Root>
+ * ```
+ *
+ * @example
+ * ```tsx
+ * // with automatic rendering control
+ * import * as DataView from "@kui-contrib/data-view";
+ * ...
+ * <DataView.Root>
+ *   <DataView.Toolbar>
+ *     <DataView.ViewToggleButton /> // will toggle between "table" and "card" displayMode
+ *   </DataView.Toolbar>
+ *   <DataView.TableContent />
+ *   <DataView.CustomContent value="card" />
+ * </DataView.Root>
  * ```
  */
-declare function DateCell<TData, TValue>(cellOrContext: DateCellProps | CellContext<TData, TValue>): TSFixMe;
-//#endregion
-//#region src/constants/index.d.ts
-declare const DEFAULT_DEBOUNCE_MS = 500;
-export declare const JOB_POLLING_INTERVAL_MS = 5000;
+declare function CustomContent<TData>({ children, renderEmptyState, renderErrorState, renderLoadingState, value }: CustomContentProps<TData>): React$1.JSX.Element | null;
 //#endregion
 //#region src/components/DataView/internal/components/DebouncedTextInput.d.ts
-interface DebouncedTextInputProps extends TextInputProps {
+interface DebouncedTextInputProps extends Omit<TextInputProps, 'onValueChange'> {
   /**
    * The number of milliseconds to debounce the onValueChange handler.
-   * @defaultValue DEFAULT_DEBOUNCE_MS
+   * @defaultValue 500
    */
-  debounce?: typeof DEFAULT_DEBOUNCE_MS | number;
+  debounce?: number;
+  /**
+   * The handler to call when the value changes.
+   */
+  onValueChange?: (value: string) => void;
 }
-/** A TextInput component with a debounced onValueChange handler. */
-declare function DebouncedTextInput({ debounce, onValueChange, value: initialValue, ...props }: DebouncedTextInputProps): JSX$1.Element;
-//#endregion
-//#region src/components/DataView/internal/components/cells/DefaultCell.d.ts
 /**
- * The default cell rendered for columns. Renders the value or a dash if the value is undefined.
+ * @remarks A TextInput component with a debounced onValueChange handler.
  */
-declare function DefaultCell<TData, TValue>(cellContext: CellContext<TData, TValue>): (NoInfer<TValue> & {}) | '-';
+declare function DebouncedTextInput({ debounce, onValueChange, value: initialValue, ...props }: DebouncedTextInputProps): import("react/jsx-runtime").JSX.Element;
 //#endregion
 //#region src/components/DataView/internal/components/DownloadButton.d.ts
 interface DownloadButtonFileContent {
@@ -10098,242 +10713,457 @@ interface DownloadButtonFileContent {
   mimeType: string;
 }
 interface PrepareDownloadContext<TData> {
-  table: Table<TData>;
+  table: Table$1<TData>;
   rows: Row<TData>[];
   columns: Column<TData>[];
 }
 interface DownloadButtonProps extends Omit<ButtonProps, 'onClick'> {
-  /** The filename to use when downloading the file. @defaultValue "data.csv" */
+  /**
+   * The filename to use when downloading the file.
+   * @defaultValue "data.csv"
+   */
   filename?: string;
   /**
    * Function to prepare the file content for download. Receives the table, rows, and columns
    * and should return the content string and MIME type.
-   * @defaultValue Returns CSV content with "text/csv;charset=utf-8;" MIME type.
+   *
+   * @defaultValue Returns CSV content with "text/csv;charset=utf-8;" MIME type
+   *
+   * @example
+   * ```tsx
+   * // Export as JSON
+   * prepareDownload={({ rows }) => ({
+   *   content: JSON.stringify(rows.map(r => r.original), null, 2),
+   *   mimeType: "application/json",
+   * })}
+   * ```
    */
   prepareDownload?: (context: PrepareDownloadContext<IntentionalAny>) => DownloadButtonFileContent;
-  /** Optional callback invoked after preparing download with the rows and generated content. */
+  /**
+   * Optional callback invoked after preparing download with the rows and generated content.
+   * Useful for logging or analytics.
+   */
   onClick?: (data: {
     rows: Row<IntentionalAny>[];
     content: string;
   }) => void;
 }
 /**
- * A button that downloads table data as a file. By default exports all visible rows as CSV.
- * Use `prepareDownload` to customize output format or row selection.
+ * @remarks
+ * A button that downloads table data as a file. By default exports all visible
+ * (filtered) rows as CSV.
+ *
+ * Use the `prepareDownload` prop to customize the output
+ * format (JSON, XML, etc.) or which rows to include.
+ *
+ * Intended for use within `DataView.Toolbar`.
+ *
+ * @example
+ * ```tsx
+ * import * as DataView from "@kui-contrib/data-view";
+ *
+ * // Default CSV export
+ * <DataView.DownloadButton filename="my-data.csv" />
+ *
+ * // JSON export
+ * <DataView.DownloadButton
+ *   filename="data.json"
+ *   prepareDownload={({ rows }) => ({
+ *     content: JSON.stringify(rows.map(r => r.original), null, 2),
+ *     mimeType: "application/json",
+ *   })}
+ * />
+ *
+ * // Export all rows (ignore filters)
+ * <DataView.DownloadButton
+ *   filename="all-data.csv"
+ *   prepareDownload={({ table, columns }) => ({
+ *     content: generateCSV(table.getCoreRowModel().rows, columns),
+ *     mimeType: "text/csv;charset=utf-8;",
+ *   })}
+ * />
+ * ```
  */
-declare function DownloadButton({ filename, prepareDownload, onClick, children, ...props }: DownloadButtonProps): JSX$1.Element;
+declare function DownloadButton({ filename, prepareDownload, onClick, children, ...props }: DownloadButtonProps): import("react/jsx-runtime").JSX.Element;
 //#endregion
 //#region src/components/DataView/internal/components/EditColumnsMenu.d.ts
 interface EditColumnsMenuProps extends Pick<DropdownRootProps, 'size'>, Omit<DropdownTriggerProps, 'children' | 'size'> {
-  /** Content to render inside the dropdown trigger, before the columns. */
-  children?: ReactNode;
-  /** Additional content rendered inside the menu, after the columns. */
-  slotContent?: ReactNode;
+  /**
+   * The content to render inside the dropdown trigger. This will be rendered before the columns.
+   */
+  children?: React$1.JSX.Element;
+  /**
+   * Additional content to render inside the menu. These should be menu items and will be rendered
+   * after the columns.
+   * @example
+   * ```tsx
+   * <DataView.EditColumnsMenu slotContent={<>
+   *   <Divider />
+   *   <MenuSection slotHeading="Table Density">
+   *     <DropdownItem onSelect={() => setTableDensity("compact")}>Compact</DropdownItem>
+   *     <DropdownItem onSelect={() => setTableDensity("default")}>Default</DropdownItem>
+   *     <DropdownItem onSelect={() => setTableDensity("spacious")}>Spacious</DropdownItem>
+   *   </MenuSection>
+   *   <Divider />
+   *   <MenuSection slotHeading="Table Mode">
+   *     <DropdownItem onSelect={() => setTableMode("table")} slotStart={<LayoutRows />}>Table</DropdownItem>
+   *     <DropdownItem onSelect={() => setTableMode("card")} slotStart={<LayoutCards />}>Card</DropdownItem>
+   *     <DropdownItem onSelect={() => setTableMode("graph")} slotStart={<LayoutGraph />}>Graph</DropdownItem>
+   *   </MenuSection>
+   * </>} />
+   * ```
+   */
+  slotContent?: React$1.JSX.Element;
 }
 /**
+ * @remarks
  * When clicked this button renders a menu to control column settings.
+ *
+ * @example
+ * ```tsx
+ * import * as DataView from "@kui-contrib/data-view";
+ * ...
+ * <DataView.Root>
+ *   <DataView.Toolbar>
+ *     <DataView.EditColumnsMenu />
+ *   </DataView.Toolbar>
+ *   <DataView.TableContent />
+ * </DataView.Root>
+ * ```
  */
-declare function EditColumnsMenu({ children, size, slotContent, ...props }: EditColumnsMenuProps): JSX$1.Element;
+declare function EditColumnsMenu({ children, size, slotContent, ...props }: EditColumnsMenuProps): import("react/jsx-runtime").JSX.Element;
 //#endregion
 //#region src/components/DataView/internal/components/FilterMenu/FilterMenu.d.ts
 /**
- * FilterMenu component used to display the filter menu in the data view. Should be rendered
- * inside a `DataView.Toolbar` component.
+ * @remarks
+ * FilterMenu component is used to display the filter menu in the data view. On
+ * click of the filter icon, a menu will be displayed with the list of columns
+ * and their respective filter input fields.
+ *
+ * Should be rendered inside a DataView.Toolbar component.
+ *
+ * @example
+ * ```tsx
+ * import * as DataView from "@kui-contrib/data-view";
+ * ...
+ * <DataView.Root>
+ *   <DataView.Toolbar>
+ *     <DataView.FilterMenu />
+ *   </DataView.Toolbar>
+ *   <DataView.TableContent />
+ * </DataView.Root>
+ * ```
  */
 declare function FilterMenu({ children, closeOnFilterChange, disabled, size, ...props }: {
-  children?: ReactNode;
-  /** Whether the menu should be closed when a filter is applied. @defaultValue false */
+  /**
+   * The children to render in the dropdown trigger. Provide to override the default trigger.
+   */
+  children?: React$1.JSX.Element;
+  /**
+   * @remarks
+   * Controls whether the menu should be closed when a filter is applied
+   * @defaultValue false
+   */
   closeOnFilterChange?: boolean;
   size?: 'small' | 'medium' | 'large';
-} & Omit<DropdownTriggerProps, 'children'>): JSX$1.Element;
-//#endregion
-//#region src/components/DataView/internal/components/cells/LoadingCell.d.ts
-/** A plugin cell that renders a loading state. Used for the loading state of a table. */
-declare function LoadingCell(): JSX$1.Element;
+} & Omit<DropdownTriggerProps, 'children'>): import("react/jsx-runtime").JSX.Element;
 //#endregion
 //#region src/components/DataView/internal/components/Pagination.d.ts
 interface DataViewPaginationProps extends Omit<PaginationRootProps, 'totalItems'> {
   /**
-   * Treat `DataView.Pagination` as only a state provider and pass your own pagination
-   * components as `children` for maximum control.
+   * For maximum control of the pagination structure you can treat `DataView.Pagination` as only a
+   * state provider and pass your own pagination components as `children`.
+   *
+   * @example
+   * ```tsx
+   * import { Divider } from "@nvidia/foundations-react-core/Divider";
+   * import {
+   *   PaginationControlsGroup,
+   *   PaginationItemRangeText,
+   *   PaginationPageSizeSelect,
+   * } from "@nvidia/foundations-react-core/Pagination";
+   *
+   * <DataView.Pagination>
+   *   <PaginationControlsGroup>
+   *     <PaginationPageSizeSelect />
+   *     <Divider orientation="vertical" width="small" />
+   *     <PaginationItemRangeText />
+   *   </PaginationControlsGroup>
+   * </DataView.Pagination>
+   * ```
    */
-  children?: ReactNode;
-  /** Whether to show the first and last page buttons. @defaultValue true */
+  children?: React$1.JSX.Element;
+  /**
+   * Whether to show the first and last page buttons
+   * @defaultValue true
+   */
   showFirstAndLastButtons?: boolean;
-  /** Whether to show the go to page input. @defaultValue true */
+  /**
+   * Whether to show the go to page input
+   * @defaultValue true
+   */
   showGoToPage?: boolean;
-  /** Whether to show the items per page select. @defaultValue true */
+  /**
+   * Whether to show the items per page select
+   * @defaultValue true
+   */
   showItemsPerPage?: boolean;
-  /** Whether to show pagination while in an empty state. @defaultValue false */
+  /**
+   * Whether to show the pagination component while in an empty state
+   * @defaultValue false
+   */
   showWhileEmpty?: boolean;
-  /** Whether to show pagination while in an error state. @defaultValue false */
+  /**
+   * Whether to show the pagination component while in an error state
+   * @defaultValue false
+   */
   showWhileError?: boolean;
-  /** Whether to show pagination while in a loading state. @defaultValue false */
+  /**
+   * Whether to show the pagination component while in a loading state
+   * @defaultValue false
+   */
   showWhileLoading?: boolean;
-  /** Whether to show pagination while items < page size. @defaultValue false */
+  /**
+   * Whether to show the pagination component while the number of items is less than the page size
+   * @defaultValue false
+   */
   showWhileLessThanPageSize?: boolean;
 }
 /**
- * A pagination component for the DataView. Should be rendered below the table content.
+ * A pagination component for the DataView. Should be rendered below the Table content.
+ *
+ * If the pagination options provided are insufficient you can pass your own pagination components
+ * as `children`. See the example on {@link DataViewPaginationProps.children} for an example.
+ *
+ * @see {@link DataViewPaginationProps}
+ *
+ * @example
+ * ```tsx
+ * import * as DataView from "@kui-contrib/data-view";
+ * ...
+ * <DataView.Root>
+ *   <DataView.TableContent />
+ *   <DataView.Pagination />
+ * </DataView.Root>
+ * ```
  */
-declare function Pagination({ className, children, showFirstAndLastButtons, showGoToPage, showItemsPerPage, showWhileError, showWhileEmpty, showWhileLoading, showWhileLessThanPageSize, ...props }: DataViewPaginationProps): JSX$1.Element | null;
-/** Displays the total count of items in the DataView. */
+declare function Pagination({ className, children, showFirstAndLastButtons, showGoToPage, showItemsPerPage, showWhileError, showWhileEmpty, showWhileLoading, showWhileLessThanPageSize, ...props }: DataViewPaginationProps): import("react/jsx-runtime").JSX.Element | null;
+/**
+ * @remarks
+ * Displays the total count of items in the DataView.
+ */
 declare function PaginationStatus({ className, text, ...props }: {
   text?: {
     singular: string;
     plural: string;
   };
-} & ComponentPropsWithoutRef<'span'>): JSX$1.Element | null;
+} & React$1.ComponentPropsWithoutRef<'span'>): import("react/jsx-runtime").JSX.Element | null;
 //#endregion
 //#region src/components/DataView/internal/components/RefreshButton.d.ts
 /**
- * A refresh button for the table. If the table is fetching data, a spinner is displayed
- * instead. Intended for use within `DataView.Toolbar`.
+ * @remarks
+ * A refresh button for the table. If the table is fetching data, a spinner will be
+ * displayed instead. Intended for use within `DataView.Toolbar`
+ *
+ * @example
+ * ```tsx
+ * import * as DataView from "@kui-contrib/data-view";
+ * ...
+ * <DataView.Root>
+ *   <DataView.Toolbar>
+ *     <DataView.RefreshButton isFetching={isFetching} onClick={refetch} />
+ *   </DataView.Toolbar>
+ *   <DataView.TableContent />
+ * </DataView.Root>
+ * ```
  */
 declare function RefreshButton({ disabled, isFetching, ...props }: {
-  /** Whether the table is fetching data. */
-  isFetching: boolean;
-  /** Function to call when the button is clicked. Should trigger a refetch of the table data. */
-  onClick: () => void;
-} & Omit<ButtonProps, 'onClick'>): JSX$1.Element;
-//#endregion
-//#region src/components/DataView/internal/components/cells/RowActionsCell.d.ts
-interface RowActionsCellProps<TData> extends Omit<DropdownProps, 'items'> {
-  /** The cell context from tanstack/react-table. */
-  ctx: CellContext<TData, unknown>;
   /**
-   * A function that returns the items to render in the dropdown. For conditional row actions,
-   * return an empty array, only dividers, or a falsey value to render nothing.
+   * Whether the table is fetching data. If true the button will be disabled and render a loading
+   * spinner.
    */
-  rowActions?: (row: TData, ctx: CellContext<TData, unknown>) => DropdownProps['items'] | false | null | undefined;
-}
-/**
- * A cell component for the row actions column. Renders the row actions dropdown.
- * To customize the trigger, pass a custom `children` prop.
- */
-declare function RowActionsCell<TData>({ children, ctx, rowActions, ...props }: RowActionsCellProps<TData>): JSX$1.Element | null;
-//#endregion
-//#region src/components/DataView/internal/hooks/useMakeColumns.d.ts
-declare const PREBUILT_COLUMN_IDS: string[];
-declare function rowActionsColumn<TData>(options?: Partial<DisplayColumnDef<TData>> & {
-  cellProps?: Partial<Omit<DropdownProps, 'items'>>;
-  rowActions?: RowActionsCellProps<TData>['rowActions'];
-}): DisplayColumnDef<TData>;
-declare function rowExpansionColumn<TData>(options?: Partial<DisplayColumnDef<TData>> & {
-  headerProps?: Partial<ButtonProps>;
-  props?: Partial<ButtonProps>;
-}): DisplayColumnDef<TData>;
-declare function rowSelectionColumn<TData>(options?: Partial<DisplayColumnDef<TData>> & {
-  headerProps?: Partial<CheckboxProps>;
-  props?: Partial<CheckboxProps>;
-}): DisplayColumnDef<TData>;
-/**
- * A set of helper pre-built columns that can be used to quickly create a table.
- * Includes row actions, row expansion, and row selection columns.
- */
-declare const PREBUILT_COLUMNS: {
-  rowActionsColumn: typeof rowActionsColumn;
-  rowExpansionColumn: typeof rowExpansionColumn;
-  rowSelectionColumn: typeof rowSelectionColumn;
-};
-type PrebuiltColumns = typeof PREBUILT_COLUMNS;
-type PrebuiltColumnIds = typeof PREBUILT_COLUMN_IDS;
-type MakeColumns<TData> = (columnHelper: ColumnHelper<TData>, prebuiltColumns: typeof PREBUILT_COLUMNS) => ColumnDef<TData, IntentionalAny>[];
+  isFetching: boolean;
+  /**
+   * The function to call when the button is clicked. This should trigger a refetch of the table data.
+   */
+  onClick: () => void;
+} & Omit<ButtonProps, 'onClick'>): import("react/jsx-runtime").JSX.Element;
 //#endregion
 //#region src/components/DataView/internal/components/Root.d.ts
-type DataViewCommonProps<TData> = {
+interface DataViewCommonProps<TData> {
   /**
-   * If true, tooltips via the "title" attribute will be automatically added to cells. This will
-   * help when cells are truncated.
+   * If true, tooltips via the "title" attribute will be automatically added to cells. This will help
+   * when cells are truncated.
    * @defaultValue true
    */
   autoCellTooltips?: boolean;
-  /** The data to display in the table. */
+  /**
+   * The data to display in the table.
+   */
   data: TData[] | undefined;
-  /** Builds the column definitions. */
+  /**
+   * A function that returns an array of column definitions. This function is called with a `ColumnHelper`
+   * object that provides helper functions for creating columns.
+   *
+   * @example
+   * ```tsx
+   * <Root
+   *   makeColumns={({ accessor }, { rowActionsColumn, rowExpansionColumn, rowSelectionColumn }) => [
+   *     rowSelectionColumn(),
+   *     rowExpansionColumn(),
+   *     accessor("name", {
+   *       header: "Name",
+   *       cell: ({ row }) => <div>{row.original.name}</div>,
+   *     }),
+   *     rowActionsColumn({
+   *       rowActions: (row) => [
+   * 	  		 { asChild: true, children: <a href={row.original.href}>View Details</a>, slotStart: <Eye /> },
+   *         { children: "Edit", onSelect: () => edit(row), slotStart: <Pencil /> },
+   *         { children: "Delete", danger: true, onSelect: () => delete(row), slotStart: <Trash /> },
+   *       ],
+   *     }),
+   *   ]}
+   * />
+   * ```
+   */
   makeColumns: MakeColumns<TData>;
-  /** Pass options to the underlying tanstack/react-table hook. */
+  /**
+   * DataView is built on top of tanstack/react-table. You can use this prop to pass options to the
+   * underlying react-table hook.
+   */
   reactTableOptions?: Partial<TableOptions<TData>>;
   /**
-   * Custom row expansion component, as an alternative to subRows. If both are provided, both
-   * will be rendered.
+   * Expands the functionality of row expansion by allowing a custom row expansion component to be
+   * provided as an alternative to subRows. If both this and subRows are provided, both will be rendered.
+   *
+   * If you don't want this to be rendered for all rows, you can override `getRowCanExpand` in your
+   * `reactTableOptions` to control when rows can expand based on your data.
+   *
+   * @example
+   * ```tsx
+   * <DataView
+   *   reactTableOptions={{
+   *     getRowCanExpand: (row) => row.status === "error"
+   *   }}
+   *   renderCustomRowExpansion={({ row }) => <ErrorDetails data={row.original} />}
+   * >
+   *   <DataView.TableContent />
+   * </DataView>
+   * ```
    */
   renderCustomRowExpansion?: (data: {
     row: Row<TData>;
-  }) => JSX$1.Element;
-  /** If provided, the table will display a loading or error state. */
+  }) => React$1.JSX.Element;
+  /**
+   * If provided, the table will display a loading or error state.
+   */
   requestStatus?: QueryStatus;
-  /** The returned object from `useDataViewState`. Manages the state of the DataView. */
-  state: DataViewState;
-  /** Number of rows to display while loading. */
+  /**
+   * The returned object from `useDataViewState`. This manages the state of the DataView.
+   */
+  state: ReturnType<typeof useDataViewState>;
+  /**
+   * The number of rows to display while loading.
+   */
   loadingRows?: number;
-};
+}
 type DataViewProps<TData> = DataViewCommonProps<TData> & WithDataViewDataMode;
 /**
- * The root component for the DataView. All DataView components should be rendered within this
- * component, which provides the context.
+ * The root component for the DataView. All DataView components should be rendered within this component.
+ * This component provides the context for the DataView.
+ *
+ * @example
+ * ```tsx
+ * import * as DataView from "@kui-contrib/data-view";
+ * ...
+ * <DataView.Root>
+ *   <DataView.Toolbar>
+ *     <DataView.FilterMenu />
+ *     <DataView.SearchBar />
+ *     <DataView.PaginationStatus />
+ *     <DataView.RefreshButton />
+ *     <DataView.EditColumnsMenu />
+ *     <DataView.BulkActions>
+ *       {({ selectedRows }) => (
+ *         <>
+ *           <Button kind="tertiary" onClick={() => edit(selectedRows)}>Edit</Button>
+ *           <Button color="danger" kind="tertiary" onClick={() => delete(selectedRows)}>Delete</Button>
+ *         </>
+ *       )}
+ *     </DataView.BulkActions>
+ *   </DataView.Toolbar>
+ *   <DataView.AppliedFilters />
+ *   <DataView.TableContent />
+ *   <DataView.Pagination />
+ * </DataView.Root>
+ * ```
  */
-declare function Root<TData>({ autoCellTooltips, className, children, data: _data, dataMode, makeColumns, reactTableOptions, renderCustomRowExpansion, requestStatus, state, totalCount, loadingRows, ...props }: DataViewProps<TData> & FlexProps): JSX$1.Element;
-//#endregion
-//#region src/components/DataView/internal/components/cells/RowExpansionCell.d.ts
-interface RowExpansionCellProps<TData> extends ButtonProps {
-  /** The cell context from tanstack/react-table. */
-  ctx: CellContext<TData, unknown>;
-}
-/**
- * A cell component for the row expansion column. Renders the row expansion button.
- * Only renders if the row is expandable.
- */
-declare function RowExpansionCell<TData>({ children, ctx, ...props }: {
-  ctx: CellContext<TData, unknown>;
-} & ButtonProps): false | JSX$1.Element;
-interface RowExpansionHeaderCellProps<TData> extends ButtonProps {
-  /** The header context from tanstack/react-table. */
-  ctx: HeaderContext<TData, unknown>;
-}
-/**
- * A header cell component for the row expansion column.
- * Only renders if the table has any expandable rows.
- */
-declare function RowExpansionHeaderCell<TData>({ children, ctx, ...props }: RowExpansionHeaderCellProps<TData>): false | JSX$1.Element;
-//#endregion
-//#region src/components/DataView/internal/components/cells/RowSelectionCell.d.ts
-/**
- * A cell component for the row selection column. Renders the row selection checkbox.
- * Disabled if the row is not selectable.
- */
-declare function RowSelectionCell<TData>({ ctx, ...props }: {
-  ctx: CellContext<TData, unknown>;
-} & CheckboxProps): JSX$1.Element;
-/** A header cell component for the row selection column. Renders the global selection checkbox. */
-declare function RowSelectionHeaderCell<TData>({ ctx, ...props }: {
-  ctx: HeaderContext<TData, unknown>;
-} & CheckboxProps): JSX$1.Element;
+declare function Root<TData>({ autoCellTooltips, className, children, data: _data, dataMode, makeColumns, reactTableOptions, renderCustomRowExpansion, requestStatus, state, totalCount, loadingRows, ...props }: DataViewProps<TData> & FlexProps): import("react/jsx-runtime").JSX.Element;
 //#endregion
 //#region src/components/DataView/internal/components/SearchBar.d.ts
 interface DataViewSearchBarProps extends Omit<Partial<DebouncedTextInputProps>, 'placeholder'> {
   /**
    * Provide a placeholder that informs the user what they're able to search for.
+   *
    * @defaultValue "Search table"
+   *
+   * @example "Search emails"
    */
   placeholder?: string;
 }
 /**
- * A search bar for the data view. Should be rendered in `DataView.Toolbar`. Controls the
- * DataView's "global filter" — i.e. cross-column search.
+ * @remarks
+ * A search bar for the data view. Should be rendered in DataView.Toolbar.
+ *
+ * This search bar control the DataView's "global filter" i.e. cross-column search. If your DataView
+ * is configured to use client side filtering, this search bar will filter any column that does not
+ * have filtering disabled.
+ *
+ * If your DataView can only search across a subset of columns you should set a `placeholder` that
+ * informs the user what they're able to search for.
+ *
+ * @example
+ * ```tsx
+ * import * as DataView from "@kui-contrib/data-view";
+ * ...
+ * <DataView.Root makeColumns={({ accessor }) => [
+ *   accessor("name", {
+ *     header: "Name",
+ *     cell: ({ row }) => <div>{row.original.name}</div>,
+ *   }),
+ *   accessor("email", {
+ *     header: "Email",
+ *     cell: ({ row }) => <div>{row.original.email}</div>,
+ *   }),
+ *   accessor("phone", {
+ *     header: "Phone",
+ *     enableFiltering: false, // disable filtering for this column
+ *     cell: ({ row }) => <div>{row.original.phone}</div>,
+ *   }),
+ * ]}>
+ *   <DataView.Toolbar>
+ *     <DataView.SearchBar placeholder="Search by name or email" />
+ *   </DataView.Toolbar>
+ *   <DataView.TableContent />
+ *   <DataView.Pagination />
+ * </DataView.Root>
+ * ```
  */
-declare function SearchBar(props: DataViewSearchBarProps): JSX$1.Element;
+declare function SearchBar(props: DataViewSearchBarProps): import("react/jsx-runtime").JSX.Element;
 //#endregion
-//#region ../../node_modules/.pnpm/@tanstack+virtual-core@3.13.6/node_modules/@tanstack/virtual-core/dist/esm/index.d.ts
+//#region ../../node_modules/.pnpm/@tanstack+virtual-core@3.16.0/node_modules/@tanstack/virtual-core/dist/esm/index.d.ts
 type ScrollDirection = 'forward' | 'backward';
 type ScrollAlignment = 'start' | 'center' | 'end' | 'auto';
-type ScrollBehavior = 'auto' | 'smooth';
+type ScrollBehavior = 'auto' | 'smooth' | 'instant';
+type ScrollAnchor = 'start' | 'end';
+type FollowOnAppend = boolean | ScrollBehavior;
 interface ScrollToOptions {
   align?: ScrollAlignment;
   behavior?: ScrollBehavior;
 }
 type ScrollToOffsetOptions = ScrollToOptions;
 type ScrollToIndexOptions = ScrollToOptions;
+type ScrollToEndOptions = Pick<ScrollToOptions, 'behavior'>;
 interface Range {
   startIndex: number;
   endIndex: number;
@@ -10354,6 +11184,7 @@ interface Rect {
   height: number;
 }
 type ObserveOffsetCallBack = (offset: number, isScrolling: boolean) => void;
+type LaneAssignmentMode = 'estimate' | 'measured';
 interface VirtualizerOptions<TScrollElement extends Element | Window, TItemElement extends Element> {
   count: number;
   getScrollElement: () => TScrollElement | null;
@@ -10382,11 +11213,15 @@ interface VirtualizerOptions<TScrollElement extends Element | Window, TItemEleme
   indexAttribute?: string;
   initialMeasurementsCache?: Array<VirtualItem>;
   lanes?: number;
+  anchorTo?: ScrollAnchor;
+  followOnAppend?: FollowOnAppend;
+  scrollEndThreshold?: number;
   isScrollingResetDelay?: number;
   useScrollendEvent?: boolean;
   enabled?: boolean;
   isRtl?: boolean;
   useAnimationFrameWithResizeObserver?: boolean;
+  laneAssignmentMode?: LaneAssignmentMode;
 }
 declare class Virtualizer<TScrollElement extends Element | Window, TItemElement extends Element> {
   private unsubs;
@@ -10394,16 +11229,29 @@ declare class Virtualizer<TScrollElement extends Element | Window, TItemElement 
   scrollElement: TScrollElement | null;
   targetWindow: (Window & typeof globalThis) | null;
   isScrolling: boolean;
-  private scrollToIndexTimeoutId;
+  private scrollState;
   measurementsCache: Array<VirtualItem>;
+  private _flatMeasurements;
   private itemSizeCache;
-  private pendingMeasuredCacheIndexes;
+  private itemSizeCacheVersion;
+  private laneAssignments;
+  private pendingMin;
+  private prevLanes;
+  private lanesChangedFlag;
+  private lanesSettling;
+  private pendingScrollAnchor;
   scrollRect: Rect | null;
   scrollOffset: number | null;
   scrollDirection: ScrollDirection | null;
   private scrollAdjustments;
+  private _iosDeferredAdjustment;
+  private _iosTouching;
+  private _iosJustTouchEnded;
+  private _iosTouchEndTimerId;
+  private _intendedScrollOffset;
   shouldAdjustScrollPositionOnItemSizeChange: undefined | ((item: VirtualItem, delta: number, instance: Virtualizer<TScrollElement, TItemElement>) => boolean);
   elementsCache: Map<Key$1, TItemElement>;
+  private now;
   private observer;
   range: {
     startIndex: number;
@@ -10412,10 +11260,15 @@ declare class Virtualizer<TScrollElement extends Element | Window, TItemElement 
   constructor(opts: VirtualizerOptions<TScrollElement, TItemElement>);
   setOptions: (opts: VirtualizerOptions<TScrollElement, TItemElement>) => void;
   private notify;
+  private applyScrollAdjustment;
   private maybeNotify;
   private cleanup;
   _didMount: () => () => void;
   _willUpdate: () => void;
+  private _flushIosDeferredIfReady;
+  private rafId;
+  private scheduleScrollReconcile;
+  private reconcileScroll;
   private getSize;
   private getScrollOffset;
   private getFurthestMeasurement;
@@ -10430,188 +11283,416 @@ declare class Virtualizer<TScrollElement extends Element | Window, TItemElement 
   };
   getVirtualIndexes: {
     (): number[];
-    updateDeps(newDeps: [(range: Range) => number[], number, number, number | null, number | null]): void;
+    updateDeps(newDeps: [(range: Range) => Array<number>, number, number, number | null, number | null]): void;
   };
   indexFromElement: (node: TItemElement) => number;
-  private _measureElement;
+  /**
+   * Determines if an item at the given index should be measured during smooth scroll.
+   * During smooth scroll, only items within a buffer range around the target are measured
+   * to prevent items far from the target from pushing it away.
+   */
+  private shouldMeasureDuringScroll;
+  measureElement: (node: TItemElement | null) => void;
   resizeItem: (index: number, size: number) => void;
-  measureElement: (node: TItemElement | null | undefined) => void;
   getVirtualItems: {
     (): VirtualItem[];
     updateDeps(newDeps: [number[], VirtualItem[]]): void;
   };
   getVirtualItemForOffset: (offset: number) => VirtualItem | undefined;
+  private getMaxScrollOffset;
+  private getVirtualDistanceFromEnd;
+  getDistanceFromEnd: () => number;
+  isAtEnd: (threshold?: number) => boolean;
   getOffsetForAlignment: (toOffset: number, align: ScrollAlignment, itemSize?: number) => number;
   getOffsetForIndex: (index: number, align?: ScrollAlignment) => readonly [number, "auto"] | readonly [number, "start" | "center" | "end"] | undefined;
-  private isDynamicMode;
-  private cancelScrollToIndex;
   scrollToOffset: (toOffset: number, { align, behavior }?: ScrollToOffsetOptions) => void;
   scrollToIndex: (index: number, { align: initialAlign, behavior }?: ScrollToIndexOptions) => void;
   scrollBy: (delta: number, { behavior }?: ScrollToOffsetOptions) => void;
+  scrollToEnd: ({ behavior }?: ScrollToEndOptions) => void;
   getTotalSize: () => number;
+  /**
+   * Returns a snapshot of currently-measured items suitable for round-
+   * tripping through state storage (sessionStorage, history, etc.) and
+   * passing back as `initialMeasurementsCache` on remount. Pair with the
+   * current `scrollOffset` to restore exact scroll position after navigation.
+   *
+   * Only items the consumer has actually rendered (and thus measured) appear
+   * in the snapshot; unmeasured items will fall back to `estimateSize` on
+   * restore. Returns an empty array if no items have been measured.
+   */
+  takeSnapshot: () => Array<VirtualItem>;
   private _scrollToOffset;
   measure: () => void;
 }
 //#endregion
 //#region src/components/DataView/internal/components/TableContent.d.ts
+/** Virtualizer inputs built by `VirtualizedTableContent` and consumed by `VirtualizedTableBody`. */
+interface TableVirtualizerConfig {
+  options: Omit<VirtualizerOptions<HTMLTableElement, HTMLElement>, 'getScrollElement'>;
+  scrollElementRef: React$1.RefObject<HTMLTableElement | null>;
+}
 interface TableContentProps extends TableRootProps, Pick<StatusResultProps, 'renderEmptyState' | 'renderErrorState'> {
-  /** If provided, limits rendering to the number of rows passed. */
+  /**
+   * @remarks
+   * If true, every column declaring `meta.filter` also renders a filter control in its column
+   * header, so a column can be filtered without opening the toolbar `FilterMenu`.
+   *
+   * Both surfaces read the same `meta.filter` definition and write to the same `columnFiltering`
+   * state, so they stay in sync with each other and with `AppliedFilters` — render whichever
+   * combination suits your table.
+   *
+   * Opt a single column in or out with `meta.filter.showInHeader`.
+   *
+   * @defaultValue false
+   */
+  showColumnHeaderFilters?: boolean;
+  /**
+   * @remarks
+   * If provided limits rendering to the number of rows passed.
+   */
   rowLimit?: number;
-  /** Slot for the status result component (empty/error states). */
-  slotStatusResult?: ReactNode;
-  /** If true, the table header will be sticky. @defaultValue false */
+  /**
+   * @remarks
+   * This is a slot for the status result component which is responsible for rendering the empty
+   * state and error state.
+   *
+   * Control only the empty state with `renderEmptyState` and only the error state with `renderErrorState`.
+   * Use this prop to fully control the status result.
+   *
+   * @defaultValue
+   * ```tsx
+   * <StatusResult
+   *   renderEmptyState={renderEmptyState}
+   *   renderErrorState={renderErrorState}
+   * />
+   * ```
+   */
+  slotStatusResult?: React$1.JSX.Element;
+  /**
+   * @remarks
+   * If true, the table header will be sticky.
+   * @defaultValue false
+   */
   stickyTableHeader?: boolean;
-  virtualizer?: Virtualizer<HTMLTableElement, HTMLElement>;
-  /** When true, column headers become draggable for reordering. Pinned columns are excluded. */
-  enableColumnReordering?: boolean;
+  /** @internal */
+  virtualizerConfig?: TableVirtualizerConfig;
 }
 /**
- * The DataView Table content component. For virtualized tables, use `VirtualizedTableContent`.
+ * @remarks
+ * This is the DataView Table content component. For virtualized tables, use `VirtualizedTableContent` instead.
+ *
+ * @example
+ * ```tsx
+ * import * as DataView from "@kui-contrib/data-view";
+ * ...
+ * <DataView.Root>
+ *   <DataView.Toolbar>... </DataView.Toolbar>
+ *   <DataView.TableContent />
+ *   <DataView.Pagination />
+ * </DataView.Root>
+ * ```
  */
-declare const TableContent: import("react").ForwardRefExoticComponent<Omit<TableContentProps, "ref"> & import("react").RefAttributes<HTMLTableElement>>;
+declare const TableContent: React$1.NamedExoticComponent<Omit<TableContentProps, "ref"> & React$1.RefAttributes<HTMLTableElement>>;
+/**
+ * @deprecated This component is being renamed to `TableContent`. Replace with `TableContent`.
+ */
+declare const Table: React$1.NamedExoticComponent<Omit<TableContentProps, "ref"> & React$1.RefAttributes<HTMLTableElement>>;
 //#endregion
 //#region src/components/DataView/internal/components/Tabs.d.ts
 interface DeprecatedDataViewTab {
   children?: never;
   /**
-   * An optional count value to append to the label in parenthesis.
-   * @example { label: 'All', count: 10, value: 'all' } => 'All (10)'
+   * An optional count value to append to the label in parenthesis
+   * @example
+   * ```ts
+   * { label: 'All', count: 10, value: 'all' } => 'All (10)'
+   * { label: 'Ready', count: undefined, value: 'ready' } => 'Ready'
+   * ```
    */
   count?: number;
   /**
-   * The label to display in the tab. Must be unique.
-   * @deprecated Use `children` instead. Will be removed in the next major version.
+   * The label to display in the tab. This must be a unique string.
+   * @deprecated Use `children` instead. This will be removed in the next major version.
    */
   label: string;
-  /** The value to return when the tab is selected. */
+  /**
+   * The value to return when the tab is selected.
+   */
   value: string;
 }
-/** A DataView Tab. */
+/**
+ * A DataView Tab.
+ */
 type DataViewTab = DeprecatedDataViewTab | (Pick<TabItem, 'children' | 'disabled' | 'attributes' | 'value'> & {
-  /** Optional count to append to the label in parenthesis. */
+  /**
+   * An optional count value to append to the label in parenthesis
+   * @example
+   * ```ts
+   * { children: 'All', count: 10, value: 'all' } => 'All (10)'
+   * { children: 'Ready', count: undefined, value: 'ready' } => 'Ready'
+   * ```
+   */
   count?: number;
-  /** @deprecated Use `children` instead. */
+  /**
+   * @deprecated Use `children` instead. This will be removed in the next major version.
+   */
   label?: never;
 });
 /**
- * Renders tabs for the DataView component, used to switch between different views of the data.
- * Should be rendered directly above the table/content.
+ * @remarks
+ * A component to render tabs for the DataView component. This component is used to switch between
+ * different views of the data. This should be rendered directly above the table/content.
+ *
+ * @example
+ * ```tsx
+ * import * as DataView from "@kui-contrib/data-view";
+ * ...
+ * <DataView.Root>
+ *   <DataView.Tabs tabs={[
+ *     { children: 'All', value: 'all', count: allCount },
+ *     { children: 'Ready', value: 'ready' },
+ *     { children: 'In Progress', value: 'in-progress' },
+ *     { children: 'Completed', value: 'completed' },
+ *   ]} />
+ *   <DataView.Toolbar>... </DataView.Toolbar>
+ *   <DataView.TableContent />
+ * </DataView.Root>
+ * ```
  */
 declare function Tabs({ tabs, ...props }: {
   tabs: DataViewTab[];
-} & Partial<TabsProps>): JSX$1.Element;
+} & Partial<TabsProps>): import("react/jsx-runtime").JSX.Element;
 //#endregion
 //#region src/components/DataView/internal/components/Toolbar.d.ts
 /**
- * Renders the main toolbar in the DataView. Contains the search bar, view toggle, refresh
- * button, and other persistent controls.
+ * @remarks
+ * A component to render the main toolbar in the DataView. This contains the search bar, view toggle, and refresh button.
+ * This contains persistent content that is always rendered in the toolbar.
+ *
+ * @example
+ * ```tsx
+ * import * as DataView from "@kui-contrib/data-view";
+ * ...
+ * <DataView.Root>
+ *   <DataView.Toolbar slotBulkActions={<DataView.BulkActions />}>
+ *     <DataView.SearchBar />
+ *     <DataView.ViewToggleButton />
+ *     <DataView.RefreshButton />
+ *   </DataView.Toolbar>
+ *   <DataView.AppliedFilters />
+ *   <DataView.TableContent />
+ * </DataView.Root>
+ * ```
  */
-declare function Toolbar({ className, children, slotBulkActions, ...props }: TableToolbarProps): JSX$1.Element;
+declare function Toolbar({ className, children, slotBulkActions, ...props }: TableToolbarProps): import("react/jsx-runtime").JSX.Element;
 //#endregion
 //#region src/components/DataView/internal/components/ViewToggleButton.d.ts
-interface ViewToggleItem {
-  /** The label to display for the view. Rendered when there is enough space. */
+declare const DEFAULT_VIEW_ITEMS: {
   children: string;
-  /** The icon to display for the view. Always rendered. */
-  slotLeft: ReactElement;
-  /** The value to set when the view is toggled to. */
+  slotLeft: import("react/jsx-runtime").JSX.Element;
   value: string;
-}
-declare const DEFAULT_VIEW_ITEMS: ViewToggleItem[];
+}[];
 /**
- * Toggles between display modes for the DataView. Cycles through items in the order they're
- * defined. Defaults to "table" and "card" views.
+ * @remarks A button to toggle the different display modes for your DataView. On click it will cycle
+ * through the different display modes in the order they are defined in the `items` prop.
+ *
+ * @example
+ * ```tsx
+ * // for default "table" and "card" views
+ * import * as DataView from "@kui-contrib/data-view";
+ * ...
+ * <DataView.Root>
+ *   <DataView.Toolbar>
+ *     ...
+ *     <DataView.ViewToggleButton />
+ *   </DataView.Toolbar>
+ *   <DataView.TableContent />
+ * </DataView.Root>
+ * ```
+ *
+ * @example
+ * ```tsx
+ * // for custom views override the `items` prop
+ * import * as DataView from "@kui-contrib/data-view";
+ * ...
+ * <DataView.Root>
+ *   <DataView.Toolbar>
+ *     ...
+ *     <DataView.ViewToggleButton items={[
+ * 	     { children: "Grid View", slotLeft: <Grid variant="fill" />, value: "grid" },
+ * 	     { children: "Graph View", slotLeft: <Graph variant="fill" />, value: "graph" },
+ *     ]} />
+ *   </DataView.Toolbar>
+ *   <DataView.CustomContent>
+ *     {displayMode === "grid" ? <GridContent /> : <GraphContent />}
+ *   </DataView.CustomContent>
+ * </DataView.Root>
+ * ```
  */
 declare function ViewToggleButton({ items, ...props }: Omit<ButtonProps, 'children'> & {
-  items?: ViewToggleItem[];
-}): JSX$1.Element;
+  /**
+   * The possible views to toggle between. By default this assumes you want to toggle between "table"
+   * and "card" views. If you want to toggle between other or more views, you can override this prop.
+   *
+   * @defaultValue {@link DEFAULT_VIEW_ITEMS}
+   */
+  items?: {
+    /**
+     * The label to display for the view. Rendered when there is enough space.
+     */
+    children: string;
+    /**
+     * The icon to display for the view. Always rendered.
+     */
+    slotLeft: React$1.JSX.Element;
+    /**
+     * The value to set when the view is toggled to.
+     */
+    value: string;
+  }[];
+}): import("react/jsx-runtime").JSX.Element;
 //#endregion
 //#region src/components/DataView/internal/components/VirtualizedTableContent.d.ts
-type VirtualizedTableContentProps = Omit<TableContentProps, 'width' | 'virtualizer'> & ({
-  /** @deprecated Replace with `maxHeight` */
-  height: CSSProperties['height'];
+type VirtualizedTableContentProps = Omit<TableContentProps, 'width' | 'virtualizerConfig'> & ({
+  /**
+   * @deprecated Replace with `maxHeight`
+   */
+  height: React$1.CSSProperties['height'];
   maxHeight?: never;
 } | {
   height?: never;
-  /** Virtualized content requires a height to limit it. */
-  maxHeight: CSSProperties['maxHeight'];
+  /**
+   * @remarks
+   * Virtualized content requires a height to limit it otherwise it will render at full height
+   * and not virtualize its content.
+   *
+   * If your DataView is contained in a fixed container, you can set `maxHeight` to `100%` to have it
+   * fill the container. Just make sure the DataView is forced to overflow to trigger virtualization.
+   *
+   * @example
+   * ```tsx
+   * // Render a table with a fixed height of 800px
+   * <DataView.Root>
+   *   <DataView.VirtualizedTableContent maxHeight={800} />
+   * </DataView.Root>
+   * ```
+   *
+   * @example
+   * ```tsx
+   * // Render a table that fills the container
+   * <DataView.Root>
+   *   <Card style={{ height: 800 }}>
+   *     <DataView.VirtualizedTableContent maxHeight="100%" />
+   *   </Card>
+   * </DataView.Root>
+   * ```
+   */
+  maxHeight: React$1.CSSProperties['maxHeight'];
 }) & {
   /**
-   * Number of additional hidden rows to add to the virtualized list. The current implementation
-   * does not account for subrows; if you use subrows, set this to the max subrows expected.
+   * @remarks
+   * Number of additional hidden rows to add to the virtualized list.
+   *
+   * The current virtualizer implementation does not account for subrows. If you are using subrows,
+   * you should set this to the number of subrows you expect to render at most(going over is okay,
+   * it will just render empty invisible rows) to ensure that the virtualizer will not cut off
+   * subrows.
+   *
    * @defaultValue 0
    */
   countOffset?: number;
   /**
+   * @remarks
    * Max number of rows to render to measure approximate column widths.
+   *
+   * Virtualized content will render columns at a fixed 150px width by default, which can result
+   * in your table not taking the full width of the container. To get a more accurate width that
+   * takes up the full width we render a hidden non-virtualized table to measure the column widths.
+   * This prop controls the number of rows to render to get a more accurate width.
+   *
    * @defaultValue 5
    */
   measurementModeRows?: number;
   /**
-   * Number of items to render outside of the visible window.
+   * @remarks
+   * The number of items to render outside of the visible window. This helps prevent gaps in the
+   * UI when scrolling quickly.
+   *
    * @defaultValue 5
    */
   overscan?: number;
-  /** Height of each row in pixels. @defaultValue 56 */
+  /**
+   * @remarks
+   * The height of each row in pixels. This is used so the virtualizer can accurately render
+   * the correct sized scrollbar.
+   *
+   * @defaultValue 56 - assumes you're using default table spacing
+   */
   rowHeight?: number;
-  /** Options to pass to the virtualizer. */
+  /**
+   * @remarks
+   * Options to pass to the virtualizer. Useful to pass additional options to the virtualizer hook
+   */
   virtualizeOptions?: VirtualizerOptions<HTMLTableElement, HTMLElement>;
-  /** @deprecated Use `style` and CSS instead. */
-  width?: CSSProperties['width'];
+  /**
+   * @deprecated
+   * The width of the table. Passed directly into `style`, so we are deprecating this in favor of just using `style` and CSS.
+   */
+  width?: React$1.CSSProperties['width'];
 };
 /**
- * The DataView Virtualized Table content component. For non-virtualized tables, use `TableContent`.
+ * @remarks
+ * This is the DataView Virtualized Table content component. This is used specifically for virtualized
+ * tables. For regular tables, use `TableContent` instead.
+ *
+ * Note that for virtualization to work, the `VirtualizedTableContent` must overflow. As such `maxHeight`
+ * should be set to a fixed height, or the table should be container in a parent container that restricts
+ * its height.
+ *
+ * @example
+ * ```tsx
+ * // with a fixed height of 800px
+ * import * as DataView from "@kui-contrib/data-view";
+ * ...
+ * <DataView.Root>
+ *   <DataView.Toolbar>... </DataView.Toolbar>
+ *   <DataView.VirtualizedTableContent maxHeight={800} />
+ *   <DataView.Pagination />
+ * </DataView.Root>
+ * ```
+ *
+ * @example
+ * ```tsx
+ * // filling its container
+ * import * as DataView from "@kui-contrib/data-view";
+ * ...
+ * <DataView.Root>
+ *   <DataView.Toolbar>... </DataView.Toolbar>
+ *   <Card style={{ height: 800 }}>
+ *     <DataView.VirtualizedTableContent maxHeight="100%" />
+ *   </Card>
+ *   <DataView.Pagination />
+ * </DataView.Root>
+ * ```
  */
-declare function VirtualizedTableContent({ className, countOffset, height, maxHeight, measurementModeRows, overscan, rowHeight, stickyTableHeader, style, virtualizeOptions, width, ...props }: VirtualizedTableContentProps): JSX$1.Element;
+declare function VirtualizedTableContent({ className, countOffset, height, maxHeight, measurementModeRows, overscan, rowHeight, stickyTableHeader, style, virtualizeOptions, width, ...props }: VirtualizedTableContentProps): import("react/jsx-runtime").JSX.Element;
 //#endregion
-//#region src/components/DataView/internal/utils/formatters.d.ts
-/**
- * Returns a function that formats a date string using the given date-fns format pattern.
- * @see https://date-fns.org/docs/format
- */
-declare function makeDateFormatter(format: string): (date: string) => string;
-declare const formatSimplifiedDateTime: (date: string) => string;
-declare function formatMultiCapitalize(str: string): string;
-//#endregion
-//#region src/components/DataView/internal/utils/cell-utils.d.ts
-/**
- * Renders the cell for the given row & columnId. Useful when reusing cell rendering logic
- * manually — for example, when rendering a cell in a Card format instead of a table.
- */
-declare function renderCell(row: Row<IntentionalAny>, columnId: string): ReactNode;
-/**
- * Convenience function to create a cell renderer function for use in the `cell` prop of a
- * column definition. Handles typing of the cell context.
- */
-declare function makeCell(cellRenderFunction: <TData, TValue>(cellContext: CellContext<TData, TValue>) => ReactNode): <TData, TValue>(cellContext: CellContext<TData, TValue>) => ReactNode;
-/** Resolves whether the given input is a CellContext. */
-declare function isCellContext<TData, TValue, TOther>(cellOrContext: TOther | CellContext<TData, TValue>): cellOrContext is CellContext<TData, TValue>;
-/** Returns the title to be used for a cell. */
-declare function getCellTitle(cell: Cell<unknown, unknown>): string | undefined;
-//#endregion
-//#region src/components/DataView/internal/components/cells/TriggerCell.d.ts
-type MakeTriggerCellProps<TData> = {
-  onSelect: (data: TData, ctx: CellContext<TData, unknown>) => void;
-  link?: never;
-} | {
-  onSelect?: never;
-  link: (props: {
-    children: ReactNode;
-    data: TData;
-  }) => ReactNode;
+//#region src/components/DataView/internal/hooks/useCustomReactTable.d.ts
+declare const DEFAULT_COLUMN: {
+  readonly cell: typeof DefaultCell;
+  readonly enableColumnFilter: false;
+  readonly enableSorting: false;
+  readonly enablePinning: true;
+  readonly minSize: 50;
+  readonly maxSize: 600;
 };
-/**
- * Generates a cell for triggering an action or navigating to a page. Accepts either an
- * `onSelect` function or a `link` component.
- */
-declare function makeTriggerCell<TData, TValue = unknown>({ link: LinkComponent, onSelect }: MakeTriggerCellProps<TData>): (cellContext: CellContext<TData, TValue>) => JSX$1.Element;
 declare namespace index_d_exports {
-  export { AppliedFilters, BulkActions, ColumnFilterTag, CopyCell, CustomContent, CustomContentProps, DEFAULT_VIEW_ITEMS, DataMode, DataViewBulkActionsProps, DataViewCommonProps, DataViewContext, DataViewFilterFns, DataViewPaginationProps, DataViewProps, DataViewSearchBarProps, DataViewState, DataViewTab, DateCell, DebouncedTextInput, DebouncedTextInputProps, DefaultCell, DownloadButton, DownloadButtonFileContent, DownloadButtonProps, EditColumnsMenu, FilterItem, FilterMenu, FilterValue, IntentionalAny, LoadingCell, MakeColumns, Pagination, PaginationStatus, PrebuiltColumnIds, PrebuiltColumns, PrepareDownloadContext, QueryStatus, RefreshButton, Root, RowActionsCell, RowActionsCellProps, RowExpansionCell, RowExpansionCellProps, RowExpansionHeaderCell, RowExpansionHeaderCellProps, RowSelectionCell, RowSelectionHeaderCell, SearchBar, StatusResult, StatusResultProps, TSFixMe, TableContent, TableContentProps, Tabs, index_d_exports$1 as TanstackTable, Toolbar, ViewToggleButton, VirtualizedTableContent, VirtualizedTableContentProps, WithDataViewDataMode, filterFunctions, formatMultiCapitalize, formatSimplifiedDateTime, getCellTitle, isCellContext, makeCell, makeDateFormatter, makeTriggerCell, renderCell, useDataViewState, useInnerDataViewContext };
+  export { AppliedFilters, BulkActions, ColumnFilterTag, ColumnHeaderFilter, CopyCell, CustomContent, CustomContentProps, DEFAULT_COLUMN, DEFAULT_VIEW_ITEMS, DataMode, DataViewBulkActionsProps, DataViewFilterFns, DataViewPaginationProps, DataViewProps, DataViewSearchBarProps, DataViewState, DataViewTab, DateCell, DebouncedTextInput, DebouncedTextInputProps, DefaultCell, DownloadButton, DownloadButtonFileContent, DownloadButtonProps, EditColumnsMenu, FilterItem, FilterMenu, FilterValue, IntentionalAny, LoadingCell, MakeColumns, Pagination, PaginationStatus, PrebuiltColumnIds, PrebuiltColumns, PrepareDownloadContext, QueryStatus, RefreshButton, Root, RowActionsCell, RowActionsCellProps, RowExpansionCell, RowExpansionCellProps, RowExpansionHeaderCell, RowExpansionHeaderCellProps, RowSelectionCell, RowSelectionHeaderCell, SearchBar, StatusResult, StatusResultProps, TSFixMe, Table, TableContent, TableContentProps, TableVirtualizerConfig, Tabs, index_d_exports$1 as TanstackTable, Toolbar, ViewToggleButton, VirtualizedTableContent, VirtualizedTableContentProps, WithDataViewDataMode, filterFunctions, formatMultiCapitalize, formatSimplifiedDateTime, getCellTitle, isCellContext, makeCell, makeDateFormatter, makeTriggerCell, renderCell, useDataViewState, useInnerDataViewContext };
 }
 //#endregion
 //#region src/components/StudioDataView/components/StudioDataViewTableContent.d.ts
-interface StudioDataViewTableContentProps extends Omit<TableContentProps, 'enableColumnReordering' | 'virtualizer'> {
-  /** When true, column headers become draggable for reordering. Pinned columns are excluded. */
+interface StudioDataViewTableContentProps extends Omit<TableContentProps, 'enableColumnReordering' | 'virtualizerConfig'> {
+  /** When true, column headers become draggable for reordering. Pinned columns are excluded and `showColumnHeaderFilters` is ignored. */
   enableColumnReordering?: boolean;
 }
 /**
@@ -10631,7 +11712,7 @@ interface StudioDataViewToolbarProps<DataType = unknown> {
   onToggleFilters: () => void;
   renderBulkActions?: (props: {
     selectedRows: DataType[];
-    table: Table<DataType>;
+    table: Table$1<DataType>;
   }) => ReactNode;
   searchBarProps?: ComponentProps<typeof SearchBar>;
   /** Rendered before the search bar, at the toolbar's leading edge. */
@@ -10701,7 +11782,7 @@ interface Props$4<DataType> {
    */
   renderBulkActions?: (props: {
     selectedRows: DataType[];
-    table: Table<DataType>;
+    table: Table$1<DataType>;
   }) => ReactNode;
   /**
    * Custom content rendered in place of DataView.TableContent + DataView.Pagination.
@@ -12540,6 +13621,9 @@ export declare const logger: WebsiteLogger;
  * Converts a unknown error to an Error object.
  */
 export declare function toError(err: unknown): Error;
+//#endregion
+//#region src/constants/index.d.ts
+export declare const JOB_POLLING_INTERVAL_MS = 5000;
 //#endregion
 //#region src/constants/pagination.d.ts
 /** Default page size used in any table, i.e. projects, models, datasets */
