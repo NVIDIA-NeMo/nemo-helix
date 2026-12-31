@@ -7,6 +7,7 @@ import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -312,9 +313,33 @@ async def test_missing_usage_zero_and_partial_pages_are_distinct(intake, spans, 
 async def test_timeout_preserves_counts_and_is_explicit(monkeypatch, intake, spans, trials):
     spans.rows = [call(), call(1)]
     spans.hold_page = 2
-    # Long enough for page 1 to be read on a loaded runner before the held page 2 times out.
-    monkeypatch.setattr(model_usage, "_TASK_READ_TIMEOUT_SECONDS", 1)
+    task_timeout = asyncio.timeout(None)
+    list_spans = spans.list_spans
+
+    async def expire_on_second_page(**kwargs):
+        if kwargs["page"] == 2:
+            # Page 1 has been counted; expire the real timeout while page 2 is held.
+            task_timeout.reschedule(asyncio.get_running_loop().time())
+        return await list_spans(**kwargs)
+
+    def timeout(seconds):
+        if seconds == model_usage._TASK_READ_TIMEOUT_SECONDS:
+            return task_timeout
+        return asyncio.timeout(seconds)
+
+    monkeypatch.setattr(spans, "list_spans", expire_on_second_page)
+    monkeypatch.setattr(
+        model_usage,
+        "asyncio",
+        SimpleNamespace(
+            Semaphore=asyncio.Semaphore,
+            timeout=timeout,
+            gather=asyncio.gather,
+            CancelledError=asyncio.CancelledError,
+        ),
+    )
     usage = await read(intake, trials)
+    assert task_timeout.expired()
     assert usage.status == "partial" and usage.collection_error == "timeout"
     assert usage.models["requested"].calls == 1
 
