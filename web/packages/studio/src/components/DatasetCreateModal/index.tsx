@@ -30,7 +30,7 @@ import { CUSTOMIZATION_FILESET_FILE_PREFIXES } from '@studio/constants/customiza
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { getFilesetDetailRoute } from '@studio/routes/utils';
 import { renameFile } from '@studio/util/files';
-import { type QueryKey, useQueryClient } from '@tanstack/react-query';
+import { type QueryKey, useIsMutating, useQueryClient } from '@tanstack/react-query';
 import { type FC, useState } from 'react';
 import { Controller, type SubmitHandler, useForm } from 'react-hook-form';
 import { useNavigate } from 'react-router';
@@ -42,7 +42,7 @@ interface FilesetListPage {
 interface DatasetCreateModalProps extends Pick<FormModalProps, 'open' | 'onClose'> {
   dataset?: FilesetOutput;
   onDatasetCreated?: (dataset: FilesetOutput) => void;
-  /** Handles a successful edit and dismisses the modal. Defaults to onClose. */
+  /** Notifies the caller after an edit succeeds. */
   onDatasetUpdated?: (dataset: FilesetOutput) => void;
   mode?: DatasetCreateModalMode;
   currentFolderPath?: string;
@@ -65,12 +65,17 @@ export const DatasetCreateModal: FC<DatasetCreateModalProps> = ({
   const workspace = useWorkspaceFromPath();
   const [existingDataset, setExistingDataset] = useState<FilesetOutput | undefined>(dataset);
   const isEditMode = mode === DatasetCreateModalMode.Edit;
+  const editKey = ['fileset-description-edit', dataset?.workspace, dataset?.name];
+  const draftKey = ['fileset-description-draft', dataset?.workspace, dataset?.name];
+  const isUpdatePending = useIsMutating({ mutationKey: editKey, exact: true }) > 0;
 
   const defaultValues: DatasetCreateFormData = {
     dataset: {
       name: existingDataset?.name ?? DATASET_CREATE_DEFAULT_VALUES.dataset.name,
       description:
-        existingDataset?.description ?? DATASET_CREATE_DEFAULT_VALUES.dataset.description,
+        (isEditMode ? queryClient.getQueryData<string>(draftKey) : undefined) ??
+        existingDataset?.description ??
+        DATASET_CREATE_DEFAULT_VALUES.dataset.description,
     },
     folderPrefix: currentFolderPath ?? DATASET_CREATE_DEFAULT_VALUES.folderPrefix,
     files: defaultFiles ?? DATASET_CREATE_DEFAULT_VALUES.files,
@@ -89,12 +94,9 @@ export const DatasetCreateModal: FC<DatasetCreateModalProps> = ({
     },
   });
 
-  const {
-    mutateAsync: updateDataset,
-    isPending: isUpdatePending,
-    reset: resetUpdateMutation,
-  } = useFilesUpdateFilesetMetadata({
+  const { mutateAsync: updateDataset, reset: resetUpdateMutation } = useFilesUpdateFilesetMetadata({
     mutation: {
+      mutationKey: editKey,
       onMutate: async ({ workspace, name, data: { description } }) => {
         if (description === undefined) {
           return;
@@ -124,17 +126,8 @@ export const DatasetCreateModal: FC<DatasetCreateModalProps> = ({
         return { previousLists, previousDetail: previousDetail?.description };
       },
       onSuccess: (dataset) => {
-        resetForm({
-          ...defaultValues,
-          dataset: { name: dataset.name, description: dataset.description },
-        });
         toast.success('Dataset updated successfully');
-        // Callers with an update handler own dismissal; onClose is the fallback.
-        if (onDatasetUpdated) {
-          onDatasetUpdated(dataset);
-        } else {
-          onClose();
-        }
+        onDatasetUpdated?.(dataset);
       },
       onError: (error, { workspace, name, data: { description } }, previous) => {
         for (const entry of previous?.previousLists ?? []) {
@@ -162,6 +155,7 @@ export const DatasetCreateModal: FC<DatasetCreateModalProps> = ({
                 : row
           );
         }
+        queryClient.setQueryData(draftKey, description);
         toast.error(getErrorMessage(error, 'Failed to update dataset description.'));
       },
       onSettled: (_dataset, _error, { workspace, name }) =>
@@ -175,8 +169,6 @@ export const DatasetCreateModal: FC<DatasetCreateModalProps> = ({
     },
   });
 
-  const isPending = isEditMode ? isUpdatePending : isCreatePending;
-
   const {
     control,
     reset: resetForm,
@@ -186,7 +178,7 @@ export const DatasetCreateModal: FC<DatasetCreateModalProps> = ({
   } = useForm({
     resolver: zodResolver(datasetCreateFormSchema),
     defaultValues,
-    disabled: isPending,
+    disabled: !isEditMode && isCreatePending,
     mode: 'onChange',
   });
 
@@ -216,6 +208,11 @@ export const DatasetCreateModal: FC<DatasetCreateModalProps> = ({
     if (!existingDataset) {
       throw new Error('Dataset is required for update');
     }
+    if (isUpdatePending) {
+      return;
+    }
+    queryClient.removeQueries({ queryKey: draftKey, exact: true });
+    onClose();
     try {
       await updateDataset({
         workspace: existingDataset.workspace,
@@ -225,7 +222,7 @@ export const DatasetCreateModal: FC<DatasetCreateModalProps> = ({
         },
       });
     } catch {
-      // The mutation already reports the failure. Keep the draft open.
+      // The mutation reports the failure and preserves the draft for reopening.
     }
   };
 
@@ -267,8 +264,8 @@ export const DatasetCreateModal: FC<DatasetCreateModalProps> = ({
       submitButtonText={action}
       errorText={isEditMode ? undefined : createError?.message}
       disabled={formDisabled}
-      submitDisabled={formDisabled || !isValid}
-      loading={isPending}
+      submitDisabled={formDisabled || !isValid || (isEditMode && isUpdatePending)}
+      loading={!isEditMode && isCreatePending}
       onSubmit={handleSubmit(
         isEditMode ? onSubmitEdit : onSubmitCreate,
         handleFormErrorsGeneric({ title: 'Dataset Create Form Errors' })

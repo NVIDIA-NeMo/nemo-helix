@@ -189,16 +189,28 @@ describe('DatasetCreateModal', () => {
       { outcome: 'restores the previous description and shows one error', succeeds: false },
     ])('optimistically updates all three views and $outcome', async ({ succeeds }) => {
       const { patch, refetch } = mockDescriptionUpdate(succeeds);
-      const onClose = vi.fn();
+      function Editor() {
+        const [open, setOpen] = useState(true);
+        return (
+          <>
+            <FilesetDescriptions />
+            <button type="button" onClick={() => setOpen(true)}>
+              Reopen editor
+            </button>
+            {open && (
+              <DatasetCreateModal
+                open
+                onClose={() => setOpen(false)}
+                mode={DatasetCreateModalMode.Edit}
+                dataset={original}
+              />
+            )}
+          </>
+        );
+      }
       const { unmount } = render(
         <Wrapper>
-          <FilesetDescriptions />
-          <DatasetCreateModal
-            open
-            onClose={onClose}
-            mode={DatasetCreateModalMode.Edit}
-            dataset={original}
-          />
+          <Editor />
         </Wrapper>
       );
       const prefixes = ['List', 'Owned first', 'Detail'];
@@ -221,6 +233,7 @@ describe('DatasetCreateModal', () => {
           expect(patch.started).toHaveBeenCalledExactlyOnceWith({ description: edited })
         );
         await waitFor(() => expectDescription(edited));
+        expect(screen.queryByRole('dialog', { name: 'Edit Dataset' })).not.toBeInTheDocument();
 
         patch.release();
         await waitFor(() => expect(refetch.started).toHaveBeenCalled());
@@ -233,15 +246,17 @@ describe('DatasetCreateModal', () => {
         await waitFor(() => expect(queryClient.isMutating()).toBe(0));
         expectDescription(succeeds ? authoritative : original.description);
         if (!succeeds) {
-          expect(screen.getByRole('dialog', { name: 'Edit Dataset' })).toBeVisible();
-          expect(input).toHaveValue(edited);
+          await user.click(screen.getByRole('button', { name: 'Reopen editor' }));
+          expect(
+            screen.getByPlaceholderText('Provide a useful description for this dataset')
+          ).toHaveValue(edited);
           await user.click(screen.getByRole('button', { name: /save/i }));
           await waitFor(() =>
             expect(patch.started).toHaveBeenNthCalledWith(2, { description: edited })
           );
           await waitFor(() => {
             expectDescription(authoritative);
-            expect(onClose).toHaveBeenCalledOnce();
+            expect(screen.queryByRole('dialog', { name: 'Edit Dataset' })).not.toBeInTheDocument();
           });
         }
       } finally {
@@ -269,7 +284,6 @@ describe('DatasetCreateModal', () => {
                 close();
                 setOpen(false);
               }}
-              onDatasetUpdated={() => setOpen(false)}
               mode={DatasetCreateModalMode.Edit}
               dataset={original}
             />
@@ -301,7 +315,7 @@ describe('DatasetCreateModal', () => {
         expect(await screen.findByTestId('mock-toast-success')).toHaveTextContent(
           'Dataset updated successfully'
         );
-        expect(close).not.toHaveBeenCalled();
+        expect(close).toHaveBeenCalledOnce();
         expect(screen.getByRole('dialog', { name: 'Edit Dataset' })).toBeVisible();
       } finally {
         unmount();

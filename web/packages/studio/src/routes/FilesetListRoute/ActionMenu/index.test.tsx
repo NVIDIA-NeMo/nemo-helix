@@ -25,7 +25,10 @@ vi.mock('@studio/components/DatasetCreateModal', () => ({
           Close
         </button>
         <button
-          onClick={() => onDatasetUpdated?.({ ...dataset, description: 'Updated description' })}
+          onClick={() => {
+            onClose();
+            onDatasetUpdated?.({ ...dataset, description: 'Updated description' });
+          }}
           data-testid="modal-save"
         >
           Save
@@ -293,7 +296,6 @@ describe('ActionMenu', () => {
       const saveButton = screen.getByTestId('modal-save');
       await user.click(saveButton);
 
-      expect(() => user.click(saveButton)).not.toThrow();
       expect(screen.queryByTestId('dataset-create-modal')).not.toBeInTheDocument();
     });
   });
