@@ -25,13 +25,14 @@ from nemo_helix_plugin.filter_ops import LogicalOperation as LogicalOperation
 from nemo_helix_plugin.filter_ops import parse_elem_match_criteria, validate_string_operand
 
 
-def _normalize_value(operator: FilterOperator, value: Any, *, field: str) -> Any:
+def _normalize_value(operator: FilterOperator, value: Any, *, field: str | None = None) -> Any:
     """Normalize value based on operator (e.g., split comma-separated strings for $in/$nin)."""
     if operator in (FilterOperator.IN, FilterOperator.NIN):
         if isinstance(value, str):
             return value.split(",")
         if not isinstance(value, list):
-            raise ValueError(f"{operator.value} requires a list or a comma-separated string for field {field!r}")
+            field_context = f" for field {field!r}" if field is not None else ""
+            raise ValueError(f"{operator.value} requires a list or a comma-separated string{field_context}")
     if operator == FilterOperator.ELEM_MATCH:
         parse_elem_match_criteria(value)
     elif operator == FilterOperator.HAS_KEY:
