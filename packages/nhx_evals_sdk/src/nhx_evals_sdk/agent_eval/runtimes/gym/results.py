@@ -134,7 +134,7 @@ def _diagnostic_text(value: Any, *, reply: bool = False) -> str | None:
     if reply and isinstance(value, str):
         try:
             decoded = json.loads(value)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):  # json also refuses huge numbers and deep nesting
             decoded = None
         if isinstance(decoded, str):
             value = decoded

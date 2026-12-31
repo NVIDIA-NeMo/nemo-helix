@@ -647,6 +647,11 @@ def test_failures_sidecar_yields_failed_trials(tmp_path: Path) -> None:
             id="json-scalar-reply",
         ),
         pytest.param(
+            {"_ng_failure_class": "agent_run_error", "_ng_failure_response_body": "9" * 5000},
+            TrialError(type="agent_run_error", message="9" * 5000),
+            id="reply-json-refuses",
+        ),
+        pytest.param(
             {"_ng_failure_class": "judge_failed", "_ng_failure_judge_error": "judge 503"},
             TrialError(type="judge_failed", message="judge 503"),
             id="gym-0.5-judge-failsafe",
@@ -775,9 +780,10 @@ async def test_a_failed_attempt_s_trace_shows_the_model_calls_it_made(tmp_path: 
     [
         pytest.param('{"model_call_id": "c1", "request": "\u65e5'.encode()[:-1], id="cut-off-inside-a-character"),
         pytest.param(b'{"model_call_id": "c1", "size": %b}' % (b"9" * 5000), id="a-number-json-refuses"),
+        pytest.param(b"null\n", id="not-an-object"),
     ],
 )
-async def test_a_capture_line_that_does_not_parse_costs_only_that_call(tmp_path: Path, bad_line: bytes) -> None:
+async def test_a_capture_line_that_holds_no_call_costs_only_that_call(tmp_path: Path, bad_line: bytes) -> None:
     whole = {"model_call_id": "c0", "status_code": 200, "response": {"usage": {"input_tokens": 5, "output_tokens": 2}}}
 
     spans = await _failed_trial_spans(tmp_path, {}, [whole], bad_line=bad_line)

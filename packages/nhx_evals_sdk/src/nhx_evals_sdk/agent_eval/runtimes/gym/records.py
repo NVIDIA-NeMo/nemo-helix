@@ -40,7 +40,7 @@ def is_undispatched(record: Mapping[str, Any]) -> bool:
 
 #: Lines of subprocess output retained in memory for inclusion in a failure message.
 def read_jsonl(path: str | Path, *, tolerant: bool = False) -> list[dict[str, Any]]:
-    """Read a jsonl file. With ``tolerant=True``, skip (and log) malformed lines instead of raising —
+    """Read a jsonl file. With ``tolerant=True``, skip (and log) lines that hold no JSON object instead of raising —
 
     used for Gym's ``*_failures.jsonl`` sidecar and its model-call captures, which are written during
     abnormal termination and can end in a truncated line, even inside a character; a corrupt record must
@@ -53,11 +53,16 @@ def read_jsonl(path: str | Path, *, tolerant: bool = False) -> list[dict[str, An
             if not stripped:
                 continue
             try:
-                rows.append(json.loads(stripped))
+                row = json.loads(stripped)
             except (ValueError, RecursionError):  # json also refuses huge numbers and deep nesting
                 if not tolerant:
                     raise
                 logger.warning("Skipping malformed JSON at %s:%d", path, line_no)
+                continue
+            if tolerant and not isinstance(row, dict):
+                logger.warning("Skipping a line that is not a JSON object at %s:%d", path, line_no)
+                continue
+            rows.append(row)
     return rows
 
 
