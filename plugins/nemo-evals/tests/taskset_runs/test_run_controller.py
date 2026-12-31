@@ -65,6 +65,7 @@ from nemo_helix_plugin.entity_client import NemoEntityConflictError
 from nemo_helix_plugin.jobs.providers import CPUExecutionProvider
 from nemo_helix_plugin.jobs.schemas import FileStorageType, HelixJobResultResponse
 from nemo_helix_plugin.jobs.types import CreateHelixJobRequest, HelixJobResponse, HelixJobStatus
+from nhx.testing.concurrency import ConcurrencyProbe
 from nhx_evals_sdk.agent_eval.results import AgentEvalSummary
 
 # harbor_run is accepted 2026-10-15 12:00, execution deadline 13:00, finalization deadline 14:00.
@@ -1651,21 +1652,15 @@ async def test_settle_phase_settles_up_to_settle_concurrency_runs_at_once(make_h
     for n in range(20):
         await harness.submit(sized(harbor_plan, 1), name=f"run-{n:02}")
     settle = harness.reconciler._settle
-    running, most = 0, 0
+    probe = ConcurrencyProbe()
 
     async def counted(run, now, breaker):
-        nonlocal running, most
-        running += 1
-        most = max(most, running)
-        await asyncio.sleep(0.001)  # every run's records take a moment, as over HTTP
-        try:
+        async with probe.overlap(4):
             return await settle(run, now, breaker)
-        finally:
-            running -= 1
 
     harness.reconciler._settle = counted
     report = await harness.cycle()
-    assert most == 4 and report.open_runs == 20 and report.created == 20
+    assert probe.peak == 4 and report.open_runs == 20 and report.created == 20
 
 
 async def test_one_runs_hanging_list_never_starves_the_others_finished_jobs(make_harness, harbor_plan, jobs):

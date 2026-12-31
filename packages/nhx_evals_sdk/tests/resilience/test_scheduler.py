@@ -5,6 +5,7 @@ import asyncio
 
 import httpx
 import pytest
+from nhx.testing.concurrency import ConcurrencyProbe, wait_until
 from nhx_evals_sdk.resilience.config import ResilienceConfig
 from nhx_evals_sdk.resilience.scheduler import (
     ResilienceDeadlineExceededError,
@@ -29,24 +30,26 @@ async def test_scheduler_rejects_when_endpoint_queue_is_full():
     )
     endpoint = "endpoint-a"
 
-    async def slow_operation() -> str:
-        await asyncio.sleep(0.2)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def blocked() -> str:
+        entered.set()
+        await release.wait()
         return "ok"
 
-    first = asyncio.create_task(
-        scheduler.run_with_resilience(endpoint, slow_operation, max_attempts=1, deadline_at=None)
-    )
-    await asyncio.sleep(0.01)
-    second = asyncio.create_task(
-        scheduler.run_with_resilience(endpoint, slow_operation, max_attempts=1, deadline_at=None)
-    )
-    await asyncio.sleep(0.01)
+    async def submit() -> str:
+        return await scheduler.run_with_resilience(endpoint, blocked, max_attempts=1, deadline_at=None)
 
-    with pytest.raises(ResilienceQueueFullError):
-        await scheduler.run_with_resilience(endpoint, slow_operation, max_attempts=1, deadline_at=None)
-
-    await first
-    await second
+    async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+        tasks.create_task(submit())
+        await entered.wait()
+        controller = scheduler._controllers[endpoint]  # noqa: SLF001
+        tasks.create_task(submit())
+        await wait_until(lambda: controller.state.queued == 1)
+        with pytest.raises(ResilienceQueueFullError):
+            await submit()
+        release.set()
 
 
 @pytest.mark.asyncio
@@ -477,36 +480,30 @@ async def test_endpoint_with_work_outliving_the_state_ttl_is_not_evicted():
         clock=clock,
     )
     endpoint = "agent-endpoint"
-    running = 0
-    peak = 0
+    probe = ConcurrencyProbe()
     release = asyncio.Event()
 
     async def long_agent_call() -> str:
-        nonlocal running, peak
-        running += 1
-        peak = max(peak, running)
-        await release.wait()
-        running -= 1
-        return "ok"
+        with probe.track():
+            await release.wait()
+            return "ok"
 
-    first = asyncio.create_task(
-        scheduler.run_with_resilience(endpoint, long_agent_call, max_attempts=1, deadline_at=None)
-    )
-    await asyncio.sleep(0.01)
-    original = scheduler._controllers[endpoint]  # noqa: SLF001
+    async def submit() -> str:
+        return await scheduler.run_with_resilience(endpoint, long_agent_call, max_attempts=1, deadline_at=None)
 
-    clock.now += 301.0
-    second = asyncio.create_task(
-        scheduler.run_with_resilience(endpoint, long_agent_call, max_attempts=1, deadline_at=None)
-    )
-    await asyncio.sleep(0.01)
+    async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+        first = tasks.create_task(submit())
+        await wait_until(lambda: probe.peak == 1)
+        original = scheduler._controllers[endpoint]  # noqa: SLF001
 
-    assert scheduler._controllers[endpoint] is original  # noqa: SLF001
-    assert peak == 1
+        clock.now += 301.0
+        second = tasks.create_task(submit())
+        await wait_until(lambda: original.state.queued == 1 or probe.peak > 1)
+        assert scheduler._controllers[endpoint] is original  # noqa: SLF001
+        release.set()
 
-    release.set()
-    assert await asyncio.gather(first, second) == ["ok", "ok"]
-    assert peak == 1
+    assert first.result() == second.result() == "ok"
+    assert probe.peak == 1
     per_endpoint = (await scheduler.summary())["per_endpoint"]
     assert isinstance(per_endpoint, dict)
     endpoint_summary = per_endpoint[endpoint]
@@ -518,25 +515,27 @@ async def test_endpoint_with_work_outliving_the_state_ttl_is_not_evicted():
 async def test_capacity_eviction_skips_endpoints_with_active_operations():
     clock = _ManualClock()
     scheduler = ResilienceScheduler(ResilienceConfig(endpoint_state_max_entries=1), clock=clock)
+    entered = asyncio.Event()
     release = asyncio.Event()
 
     async def blocked() -> str:
+        entered.set()
         await release.wait()
         return "ok"
 
     async def quick() -> str:
         return "ok"
 
-    busy = asyncio.create_task(scheduler.run_with_resilience("busy", blocked, max_attempts=1, deadline_at=None))
-    await asyncio.sleep(0.01)
-    busy_controller = scheduler._controllers["busy"]  # noqa: SLF001
+    async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+        busy = tasks.create_task(scheduler.run_with_resilience("busy", blocked, max_attempts=1, deadline_at=None))
+        await entered.wait()
+        busy_controller = scheduler._controllers["busy"]  # noqa: SLF001
 
-    clock.now += 1.0
-    assert await scheduler.run_with_resilience("other", quick, max_attempts=1, deadline_at=None) == "ok"
-    assert scheduler._controllers.get("busy") is busy_controller  # noqa: SLF001
-
-    release.set()
-    assert await busy == "ok"
+        clock.now += 1.0
+        assert await scheduler.run_with_resilience("other", quick, max_attempts=1, deadline_at=None) == "ok"
+        assert scheduler._controllers.get("busy") is busy_controller  # noqa: SLF001
+        release.set()
+    assert busy.result() == "ok"
 
 
 @pytest.mark.asyncio

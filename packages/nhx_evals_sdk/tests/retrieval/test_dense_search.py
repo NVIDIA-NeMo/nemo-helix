@@ -10,6 +10,7 @@ from pathlib import Path
 import httpx
 import numpy as np
 import pytest
+from nhx.testing.concurrency import ConcurrencyProbe
 from nhx_evals_sdk.retrieval import dense_search as dense_search_module
 from nhx_evals_sdk.retrieval.beir import BeirDataset
 from nhx_evals_sdk.retrieval.dense_search import dense_search, retrieve
@@ -370,22 +371,14 @@ async def test_dense_search_pipelines_two_embedding_requests(tmp_path: Path) -> 
     (tmp_path / "queries.jsonl").write_text('{"_id":"q1","text":"a?"}\n', encoding="utf-8")
     (tmp_path / "qrels" / "test.tsv").write_text("query-id\tcorpus-id\tscore\nq1\td1\t1\n", encoding="utf-8")
 
-    in_flight = 0
-    max_in_flight = 0
-    lock = asyncio.Lock()
+    probe = ConcurrencyProbe()
 
     class PipelinedTransport(httpx.AsyncBaseTransport):
         async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-            nonlocal in_flight, max_in_flight
-            payload = json.loads(request.content)
-            async with lock:
-                in_flight += 1
-                max_in_flight = max(max_in_flight, in_flight)
-            await asyncio.sleep(0.05)
-            vectors = [[1.0, 0.0] for _ in payload["input"]]
-            async with lock:
-                in_flight -= 1
-            return _response(request, vectors)
+            async with probe.overlap(2):
+                payload = json.loads(request.content)
+                vectors = [[1.0, 0.0] for _ in payload["input"]]
+                return _response(request, vectors)
 
     async with httpx.AsyncClient(transport=PipelinedTransport()) as client:
         results = await dense_search(
@@ -396,7 +389,7 @@ async def test_dense_search_pipelines_two_embedding_requests(tmp_path: Path) -> 
             client=client,
         )
 
-    assert max_in_flight == 2
+    assert probe.peak == 2
     assert list(results["q1"])[0] == "d1"
 
 
