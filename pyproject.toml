@@ -333,6 +333,25 @@ dependency-metadata = [
     "httpx>=0.27.0,<1",
     "pydantic>=2.0.0",
   ], requires-python = ">=3.12,<3.15" },
+  # usersim 0.3.2 caps data-designer at <0.10, but nemo-anonymizer 0.6.0 needs 1.0.x and usersim 0.4.0 needs >=1.1.
+  # 0.3.2 runs on 1.0.1, so only its data-designer range is widened here. Remove this when moving to usersim>=0.4,
+  # which needs an anonymizer release that accepts data-designer>=1.1.
+  { name = "usersim", version = "0.3.2", requires-dist = [
+    "data-designer>=0.9.7,<1.1",
+    "lingua-language-detector>=2.0,<3.0",
+    "PyYAML>=6.0",
+    "pydantic>=2.0",
+    "rich",
+    "pandas",
+    "pyarrow",
+    "tiktoken>=0.7,<1.0",
+    "filelock",
+    "httpx",
+    "huggingface-hub",
+    "numpy",
+    "python-dotenv>=1.0,<2",
+    "tomli>=1.1.0; python_version < '3.11'",
+  ], requires-python = ">=3.10" },
 ]
 constraint-dependencies = [
   "GitPython>=3.2.1",
