@@ -33,13 +33,10 @@ _PROVIDER_LOOKUP_NAME = TypeAdapter(Annotated[str, StringConstraints(pattern=r"^
 
 
 def parse_provider_reference(ref: str, default_workspace: str) -> tuple[str, str]:
-    match ref.split("/"):
-        case [provider_name]:
-            workspace = default_workspace
-        case [workspace, provider_name]:
-            pass
-        case _:
-            raise InvalidModelProviderReferenceError(f"Invalid model provider reference: {ref!r}")
+    workspace, separator, provider_name = ref.partition("/")
+    if not separator:
+        workspace, provider_name = default_workspace, workspace
+
     try:
         _PROVIDER_LOOKUP_NAME.validate_python(provider_name)
     except ValidationError as exc:
