@@ -4,7 +4,9 @@
 """Run with the host's Gym installation against the real broker HTTP application."""
 
 import asyncio
+import dataclasses
 import json
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -182,4 +184,21 @@ async def test_stop_is_confirmed_after_the_first_reply_is_lost(broker, monkeypat
         await owner.stop()
     await owner.stop()
     assert replies == [200, 200]
+    assert not await backend.list_backend_ids("pilot")
+
+
+async def test_create_works_with_a_gym_whose_spec_has_no_sidecars(broker):
+    """Gym 0.7's SandboxSpec has no `sidecars`. Exposed ports are still refused there."""
+    provider, backend = broker
+    current = gym.SandboxSpec(image="task:1")
+    names = {field.name for field in dataclasses.fields(current)} - {"sidecars"}
+    spec = SimpleNamespace(**{name: getattr(current, name) for name in names})
+    client = provider()
+    handle = await client.create(spec)
+    assert handle.sandbox_id.startswith("ep_")
+    await client.close(handle)
+    spec.ports = (80,)
+    with pytest.raises(ValueError, match="exposed ports"):
+        await client.create(spec)
+    await client.aclose()
     assert not await backend.list_backend_ids("pilot")

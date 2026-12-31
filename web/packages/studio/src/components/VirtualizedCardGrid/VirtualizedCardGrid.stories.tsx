@@ -10,9 +10,9 @@
  * its affiliates is strictly prohibited.
  */
 
-import { dateTimeFilter } from '@nemo/common/src/components/DataView/dateTimeFilter';
-import * as DataView from '@nemo/common/src/components/DataView/internal';
-import { StudioDataView } from '@nemo/common/src/components/DataView/StudioDataView';
+import * as DataView from '@nemo/common/src/components/DataView';
+import { StudioDataView } from '@nemo/common/src/components/StudioDataView';
+import { dateTimeFilter } from '@nemo/common/src/components/StudioDataView/utils/dateTimeFilter';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import type { ModelEntity, ModelSpec } from '@nemo/sdk/generated/platform/schema';
 import { Flex, PageHeader, Select, Spinner, Stack, Text } from '@nvidia/foundations-react-core';

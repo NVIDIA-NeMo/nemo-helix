@@ -37,6 +37,7 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.process import (
     gym_invocation_env,
     head_ready,
     installed_gym_revision,
+    is_gym_0_7,
     pending_servers,
     pump_stream,
     terminate,
@@ -48,6 +49,7 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.progress import (
 )
 from nhx_evals_sdk.agent_eval.runtimes.gym.records import ENV_LOG_NAME
 from nhx_evals_sdk.agent_eval.runtimes.gym.results import (
+    add_unrecorded_attempts,
     aggregate_scores_from_gym,
     ensure_fresh_output,
     failures_path_for,
@@ -107,6 +109,7 @@ class GymAgentTaskRunner:
         self._progress = progress
         self._run_aggregations: dict[str, Any] | None = None
         self._native_reward_keys: frozenset[str] = frozenset()
+        self._gym_0_7 = False
         self._gym_revision: str | None = None
         self._secret_resolver = secret_resolver if secret_resolver is not None else LocalSecretResolver()
         if config.env_secrets and not isinstance(self._secret_resolver, EnvSecretSource):
@@ -235,6 +238,7 @@ class GymAgentTaskRunner:
             reward_key=cfg.reward_key,
             capture_dir=model_call_capture_dir(work_dir),
             scoring=cfg.scoring,
+            gym_0_7=self._gym_0_7,
         )
         require_full_coverage(tasks, covered_task_ids={trial.task_id for trial in trials}, rollouts_path=rollouts_path)
         self._native_reward_keys = natively_scored_reward_keys(
@@ -314,6 +318,7 @@ class GymAgentTaskRunner:
         # The output dir is set last so it always points inside the work dir, which a platform job saves.
         subprocess_env = {**gym_invocation_env(cfg, resolved_env), OUTPUT_DIR_ENV: str(output_dir)}
         self._gym_revision = installed_gym_revision(gym, subprocess_env)
+        self._gym_0_7 = is_gym_0_7(gym, subprocess_env)
 
         selection = selection_args(cfg, work_dir)
 
@@ -397,7 +402,7 @@ class GymAgentTaskRunner:
             start_new_session=True,
         )
         follower = (
-            RolloutFileFollower([output_path, failures_path_for(output_path)], self._progress)
+            RolloutFileFollower([output_path, failures_path_for(output_path)], self._progress, gym_0_7=self._gym_0_7)
             if self._progress is not None
             else None
         )
@@ -437,6 +442,12 @@ class GymAgentTaskRunner:
                 f"see {env_log}, whose lines are prefixed with the server that emitted them.\n"
                 f"--- last {LOG_TAIL_LINES} line(s) ---\n{tail}"
             )
+        # Gym also leaves out attempts that its dispatch budget never started. Those didn't fail, so with a budget the
+        # two can't be told apart.
+        if self._gym_0_7 and cfg.hydra_params.get("dispatch_budget_s") is None:
+            add_unrecorded_attempts(output_path)
+            if follower is not None:
+                await follower.report_new()
 
     async def _wait_for_servers(
         self, env_log: Path, env_proc: asyncio.subprocess.Process, env_pump: asyncio.Task[None]

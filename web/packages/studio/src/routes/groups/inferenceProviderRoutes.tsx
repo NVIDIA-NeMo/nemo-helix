@@ -21,6 +21,11 @@ export const inferenceProviderRoutes: RouteObject[] = [
     element: <InferenceProvidersListRoute />,
     errorElement: <RouteErrorPanel title="Inference Providers" />,
   },
+  {
+    path: ROUTES.workspace.inferenceProvidersNew,
+    element: <InferenceProvidersListRoute isNew />,
+    errorElement: <RouteErrorPanel title="Inference Providers" />,
+  },
 ];
 
 const InferenceProvidersIcon = ENTITY_ICONS.inferenceProviders;

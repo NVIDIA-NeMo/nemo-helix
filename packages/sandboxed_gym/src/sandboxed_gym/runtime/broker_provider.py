@@ -95,7 +95,8 @@ class HelixBrokerProvider:
         return self._job_id
 
     async def create(self, spec: SandboxSpec) -> SandboxHandle:
-        if spec.provider_options or spec.sidecars or spec.ports:
+        # Gym 0.7 has no sidecars.
+        if spec.provider_options or getattr(spec, "sidecars", None) or spec.ports:
             raise ValueError("Helix broker rejects provider options, sidecars and exposed ports")
         if not spec.image or not isinstance(spec.resources, SandboxResources):
             raise ValueError("Expected an approved image and typed sandbox resources")

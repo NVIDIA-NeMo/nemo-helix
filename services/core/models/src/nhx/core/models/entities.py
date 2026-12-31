@@ -298,6 +298,9 @@ class ModelDeployment(EntityBase):
         description="Optional reference to the auto-created ModelProvider workspace/name).",
         max_length=constants.MAX_LENGTH_255,
     )
+    model_provider_uid: str | None = Field(
+        default=None, min_length=1, max_length=255, description="Immutable ID of the deployment provider."
+    )
     project: str | None = Field(
         default=None,
         description="The URN of the project associated with this deployment.",

@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import type { StudioDataView } from '@nemo/common/src/components/DataView/StudioDataView';
 import { StatusBadge, type StatusConfigEntry } from '@nemo/common/src/components/StatusBadge';
+import type { StudioDataView } from '@nemo/common/src/components/StudioDataView';
 import { EM_DASH } from '@nemo/common/src/constants';
 import { formatDurationMs } from '@nemo/common/src/utils/date';
 import { Cancel, CheckCircle, CloseCircle, Eye, Refresh } from '@nemo/icons/icons';

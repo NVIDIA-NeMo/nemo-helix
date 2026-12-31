@@ -40,6 +40,7 @@ from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.client.errors import NotFoundError
 from nemo_helix_plugin.inference_gateway.client import InferenceGatewayClient
 from nemo_helix_plugin.models.client import ModelsClient
+from nemo_helix_plugin.models.types import ModelProvider
 from nemo_helix_plugin.secrets.client import SecretsClient
 from pydantic import ValidationError
 
@@ -59,8 +60,9 @@ SECRET = {
 
 def provider_json(name: str, host_url: str, *, served: Sequence[str] = (), status: str = "READY") -> dict:
     return {
-        "id": f"provider-{name}",
         "name": name,
+        "id": f"id-{name}",
+        "db_version": 3,
         "workspace": "default",
         "host_url": host_url,
         "status": status,
@@ -222,7 +224,7 @@ class TestAutoSetupWire:
             ("GET", f"{PROVIDERS_BASE}/anthropic"),
             ("GET", f"{SECRETS_BASE}/anthropic-api-key"),
             ("PATCH", f"{SECRETS_BASE}/anthropic-api-key"),
-            ("PATCH", f"{PROVIDERS_BASE}/anthropic"),
+            ("PATCH", f"{PROVIDERS_BASE}/by-id/id-anthropic"),
         ]
         assert body_of(recorder.requests[2]) == {"value": "sk-ant"}
         # The legacy required_extra_headers auth path is explicitly cleared as JSON null.
@@ -592,9 +594,17 @@ class TestModelProbeWire:
 def test_setup_patch_selects_unauthenticated_connection_without_replaying_other_fields():
     recorder = Recorder([httpx.Response(200, json=provider_json("custom", "http://localhost:8000"))])
     _update_provider(
-        make_clients(recorder), name="custom", host_url="http://localhost:8000", secret_name=None, workspace="default"
+        make_clients(recorder),
+        name="custom",
+        host_url="http://localhost:8000",
+        secret_name=None,
+        workspace="default",
+        plan=ProviderWritePlan(
+            ProviderConnectionAPI.NESTED_PATCH,
+            ModelProvider.model_validate(provider_json("custom", "https://old.example")),
+        ),
     )
-    assert recorder.calls() == [("PATCH", f"{PROVIDERS_BASE}/custom")]
+    assert recorder.calls() == [("PATCH", f"{PROVIDERS_BASE}/by-id/id-custom")]
     assert body_of(recorder.last) == {
         "backend_type": "generic_http",
         "backend_config": {

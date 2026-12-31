@@ -6,7 +6,6 @@ vi.hoisted(() => {});
 import { getCompassGetAnalysisConfigQueryKey } from '@nemo/sdk/generated/compass/compass-analysis-configs';
 import { getCompassGetStatusesAnalysisRunStatusQueryKey } from '@nemo/sdk/generated/compass/compass-analysis-run-statuses';
 import { queryClientConfig } from '@studio/api/queryClient';
-import { ROUTES } from '@studio/constants/routes';
 import { workspace1 } from '@studio/mocks/entity-store/projects';
 import {
   agentEvaluationsHandler,
@@ -16,9 +15,9 @@ import {
 } from '@studio/mocks/handlers/insights';
 import { mockApiUrl } from '@studio/mocks/mockApiUrl';
 import { server } from '@studio/mocks/node';
-import { AgentDetailRoute } from '@studio/routes/agents/AgentDetailRoute';
 import { DAY_MS } from '@studio/routes/agents/AgentDetailRoute/analysis/analysisSince';
 import { getAgentDetailRoute } from '@studio/routes/utils';
+import { agentDetailRoutes } from '@studio/tests/util/agentDetailRoutes';
 import { renderRoute, screen, waitFor, within } from '@studio/tests/util/render';
 import { onlineManager } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
@@ -73,8 +72,8 @@ afterEach(() => {
 const openModal = async ({ productionCache = false } = {}) => {
   const user = userEvent.setup();
   renderRoute(undefined, {
-    history: `${getAgentDetailRoute(workspace1.workspace, 'react-agent')}?tab=insights`,
-    routes: [{ path: ROUTES.workspace.agentDetail, element: <AgentDetailRoute /> }],
+    history: `${getAgentDetailRoute(workspace1.workspace, 'react-agent')}/insights`,
+    routes: agentDetailRoutes,
     ...(productionCache ? { testProviderOptions: { queryClientConfig } } : {}),
   });
   await user.click(await screen.findByRole('button', { name: 'Run analysis now' }));

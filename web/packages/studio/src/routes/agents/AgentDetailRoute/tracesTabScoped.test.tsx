@@ -8,13 +8,12 @@ vi.hoisted(() => {
 import { encodeColumnFiltersParam } from '@nemo/common/src/hooks/useStudioDataViewState/columnFiltersParam';
 import { getListSpansQueryKey } from '@nemo/sdk/generated/platform/spans';
 import { getListTracesQueryKey } from '@nemo/sdk/generated/platform/traces';
-import { ROUTES } from '@studio/constants/routes';
 import { workspace1 } from '@studio/mocks/entity-store/projects';
 import { mockSpansPage, mockTracesPage } from '@studio/mocks/intake/telemetry';
 import { mockApiUrl } from '@studio/mocks/mockApiUrl';
 import { server } from '@studio/mocks/node';
-import { AgentDetailRoute } from '@studio/routes/agents/AgentDetailRoute';
 import { getAgentDetailRoute } from '@studio/routes/utils';
+import { agentDetailRoutes } from '@studio/tests/util/agentDetailRoutes';
 import { LG_SELECTOR_TIMEOUT } from '@studio/tests/util/constants';
 import { renderRoute, screen, waitFor } from '@studio/tests/util/render';
 import userEvent from '@testing-library/user-event';
@@ -23,10 +22,10 @@ import { http, HttpResponse } from 'msw';
 const AGENT = 'react-agent';
 const OTHER_AGENT_TRACE = 'Trace from some other agent';
 
-const renderDetail = (search = '') =>
+const renderDetail = (path = '') =>
   renderRoute(undefined, {
-    history: `${getAgentDetailRoute(workspace1.workspace, AGENT)}${search}`,
-    routes: [{ path: ROUTES.workspace.agentDetail, element: <AgentDetailRoute /> }],
+    history: `${getAgentDetailRoute(workspace1.workspace, AGENT)}${path}`,
+    routes: agentDetailRoutes,
   });
 
 /** Serves the other agent's trace only when the request is not filtered to `AGENT`. */
@@ -56,7 +55,7 @@ describe('AgentDetailRoute traces tab scoped to the agent', () => {
   it('requests only this agent’s traces and hides other agents’ traces', async () => {
     const requests: URL[] = [];
     useScopedTraces(requests);
-    renderDetail('?tab=traces');
+    renderDetail('/traces');
 
     await screen.findByText(
       'Answer customer policy question',
@@ -73,7 +72,7 @@ describe('AgentDetailRoute traces tab scoped to the agent', () => {
   it('does not offer the agent column filter', async () => {
     const user = userEvent.setup();
     useScopedTraces();
-    renderDetail('?tab=traces');
+    renderDetail('/traces');
 
     await screen.findByText(
       'Answer customer policy question',
@@ -94,7 +93,7 @@ describe('AgentDetailRoute traces tab scoped to the agent', () => {
         return HttpResponse.json(mockSpansPage);
       })
     );
-    renderDetail('?tab=traces&view=spans');
+    renderDetail('/traces?view=spans');
 
     await waitFor(() => expect(filters.length).toBeGreaterThan(0), {
       timeout: LG_SELECTOR_TIMEOUT,
@@ -112,7 +111,7 @@ describe('AgentDetailRoute traces tab scoped to the agent', () => {
         return HttpResponse.json(mockSpansPage);
       })
     );
-    renderDetail('?tab=traces');
+    renderDetail('/traces');
     await screen.findByText(
       'Answer customer policy question',
       {},
@@ -139,7 +138,7 @@ describe('AgentDetailRoute traces tab scoped to the agent', () => {
     const filters = encodeColumnFiltersParam([
       { id: 'started_at', value: { $gte: '2026-01-02T00:00:00.000Z' } },
     ]);
-    renderDetail(`?tab=traces&filters=${filters}`);
+    renderDetail(`/traces?filters=${filters}`);
     await screen.findByText(
       'Answer customer policy question',
       {},
@@ -170,7 +169,7 @@ describe('AgentDetailRoute traces tab scoped to the agent', () => {
           return HttpResponse.json(mockSpansPage);
         })
       );
-      renderDetail(`?tab=traces&filters=${filters}`);
+      renderDetail(`/traces?filters=${filters}`);
       await screen.findByRole('radio', { name: 'Spans' }, { timeout: LG_SELECTOR_TIMEOUT });
 
       await user.click(screen.getByRole('radio', { name: 'Spans' }));
@@ -185,7 +184,7 @@ describe('AgentDetailRoute traces tab scoped to the agent', () => {
   it('opens the import modal pinned to the agent', async () => {
     const user = userEvent.setup();
     useScopedTraces();
-    renderDetail('?tab=traces');
+    renderDetail('/traces');
 
     await user.click(await screen.findByRole('button', { name: 'Import traces' }));
     await user.click(await screen.findByRole('tab', { name: 'Select files' }));

@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { NumberRangeFilterControl } from '@nemo/common/src/components/DataView/FilterPanel/NumberRangeFilter';
-import { numberRangeFilter } from '@nemo/common/src/components/DataView/FilterPanel/NumberRangeFilter/util';
 import { useCustomReactTable } from '@nemo/common/src/components/DataView/internal/hooks/useCustomReactTable';
 import { useMakeColumns } from '@nemo/common/src/components/DataView/internal/hooks/useMakeColumns';
+import { NumberRangeFilterControl } from '@nemo/common/src/components/StudioDataView/components/FilterPanel/NumberRangeFilter';
+import { numberRangeFilter } from '@nemo/common/src/components/StudioDataView/utils/numberRangeFilter';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';

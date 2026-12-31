@@ -259,7 +259,7 @@ const renderWizard = () =>
         path: '/workspaces/:workspace',
         element: <AgentEvaluationWizard workspace={DEFAULT_WORKSPACE} agent={AGENT} />,
       },
-      { path: ROUTES.workspace.agentDetail, element: <div>Agent page</div> },
+      { path: `${ROUTES.workspace.agentDetail}/*`, element: <div>Agent page</div> },
     ],
   });
 

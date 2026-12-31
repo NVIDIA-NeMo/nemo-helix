@@ -344,6 +344,23 @@ async def test_status_lifecycle_integration(
     assert deployment_after.status == ModelDeploymentStatus.READY
     assert len(deployment_after.status_history) == history_len_before
 
+    # Recover or backfill the provider link without adding a status transition.
+    link_request = ready_request.model_copy(
+        update={"model_provider_id": "default/replacement", "model_provider_uid": "provider-uid"}
+    )
+    await deployment_service.update_deployment_status(deployment.workspace, deployment.name, link_request)
+    persisted = await deployment_service.get_deployment(deployment.workspace, deployment.name, version=1)
+    assert persisted.model_provider_id == "default/replacement"
+    assert persisted.model_provider_uid == "provider-uid"
+    assert len(persisted.status_history) == history_len_before
+
+    # A legacy writer can still write status but cannot replace a UID-backed link.
+    legacy_request = ready_request.model_copy(update={"status_message": "Still ready"})
+    persisted = await deployment_service.update_deployment_status(deployment.workspace, deployment.name, legacy_request)
+    assert persisted.status_message == "Still ready"
+    assert persisted.model_provider_id == "default/replacement"
+    assert persisted.model_provider_uid == "provider-uid"
+
     # Chronological order (oldest first); normalize for tz-naive vs tz-aware comparison
     from datetime import timezone as tz
 

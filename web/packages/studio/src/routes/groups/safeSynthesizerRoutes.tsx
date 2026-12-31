@@ -47,11 +47,13 @@ export const safeSynthesizerRoutes: RouteObject[] = [
     element: <GenerateJobDetailsRoute />,
     errorElement: <RouteErrorPanel title="Safe Synthesizer" />,
   },
-  {
-    path: ROUTES.workspace.safeSynthesizerJobReport,
-    element: <GenerateJobReportRoute />,
-    errorElement: <RouteErrorPanel title="Safe Synthesizer" />,
-  },
+  ...[ROUTES.workspace.safeSynthesizerJobReport, ROUTES.workspace.safeSynthesizerJobReportTab].map(
+    (path) => ({
+      path,
+      element: <GenerateJobReportRoute />,
+      errorElement: <RouteErrorPanel title="Safe Synthesizer" />,
+    })
+  ),
 ];
 
 const NavIcon = ENTITY_ICONS.safeSynthesizerJobs;

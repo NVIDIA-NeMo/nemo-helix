@@ -4,15 +4,15 @@
  */
 
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
-import {
-  ROW_ACTIONS_COLUMN_SIZE,
-  StudioDataView,
-} from '@nemo/common/src/components/DataView/StudioDataView';
 import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
 import { ErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { QuickActionsMenuRoot } from '@nemo/common/src/components/QuickActionsMenu/QuickActionsMenuRoot';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
+import {
+  ROW_ACTIONS_COLUMN_SIZE,
+  StudioDataView,
+} from '@nemo/common/src/components/StudioDataView';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import { LockClosed } from '@nemo/icons/icons';
 import type { WorkspaceMember } from '@nemo/sdk/generated/platform/schema';

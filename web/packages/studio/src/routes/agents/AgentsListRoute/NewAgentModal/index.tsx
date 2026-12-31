@@ -192,7 +192,13 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     toast.success(`Agent "${agent.name}" created`);
     void queryClient.invalidateQueries({ queryKey: getAgentsListAgentsQueryKey(workspace) });
     if (agent.name) {
-      await deployOnCreate.openCreatedAgent(workspace, agent.name, deployAfterCreate.current);
+      await deployOnCreate.openCreatedAgent(
+        workspace,
+        agent.name,
+        deployAfterCreate.current,
+        resetAndClose
+      );
+      return;
     }
     resetAndClose();
   };
@@ -655,8 +661,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     if (!existing) {
       return;
     }
-    await deployOnCreate.openCreatedAgent(workspace, existing, null);
-    resetAndClose();
+    await deployOnCreate.openCreatedAgent(workspace, existing, null, resetAndClose);
   };
 
   const registerFromTraces = async () => {

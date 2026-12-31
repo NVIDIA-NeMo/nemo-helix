@@ -3,16 +3,16 @@
 
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import { withOperators } from '@nemo/common/src/api/filterOperators';
-import { dateTimeFilter } from '@nemo/common/src/components/DataView/dateTimeFilter';
-import {
-  ROW_ACTIONS_COLUMN_SIZE,
-  StudioDataView,
-} from '@nemo/common/src/components/DataView/StudioDataView';
 import { DeleteConfirmationModal } from '@nemo/common/src/components/DeleteConfirmationModal';
 import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
 import { ErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { QuickActionsMenuRoot } from '@nemo/common/src/components/QuickActionsMenu/QuickActionsMenuRoot';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
+import {
+  ROW_ACTIONS_COLUMN_SIZE,
+  StudioDataView,
+} from '@nemo/common/src/components/StudioDataView';
+import { dateTimeFilter } from '@nemo/common/src/components/StudioDataView/utils/dateTimeFilter';
 import { useRowNavigation } from '@nemo/common/src/hooks/useRowNavigation';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import type {

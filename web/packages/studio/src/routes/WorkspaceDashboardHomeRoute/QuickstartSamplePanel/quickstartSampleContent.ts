@@ -6,11 +6,11 @@ import type { NvidiaGuiIconProps } from '@nemo/icons';
 import { ChatMulti } from '@nemo/icons/icons';
 import { AGENT_OPTIMIZATIONS_ENABLED, INTAKE_ENABLED } from '@studio/constants/environment';
 import {
-  getAgentDetailRoute,
   getAgentEvaluationsTabRoute,
   getAgentOptimizationsTabRoute,
   getAgentOptimizeRoute,
   getAgentRunEvaluationRoute,
+  getAgentTabRoute,
   getIntakeTracesRoute,
 } from '@studio/routes/utils';
 import type { FC } from 'react';
@@ -33,7 +33,6 @@ export interface QuickstartSampleAgent {
 
 export interface QuickstartSampleAction {
   readonly label: string;
-  /** Modals on the agent page are reached through its `?action=` param, so this is always a route. */
   readonly href: string;
 }
 
@@ -112,7 +111,7 @@ export const buildQuickstartSampleSteps = ({
         actions: [
           {
             label: 'Open and Chat',
-            href: `${getAgentDetailRoute(workspace, agent.name)}?tab=chat`,
+            href: getAgentTabRoute(workspace, agent.name, 'chat'),
           },
         ],
       },
@@ -167,7 +166,6 @@ export const buildQuickstartSampleSteps = ({
         description: 'Run your own evaluation or view results from a sample evaluation run.',
         actions: [
           { label: 'View results', href: getAgentEvaluationsTabRoute(workspace, agent.name) },
-          // The modal lives on the agent page, which opens it from `?action=` on arrival.
           { label: 'Run Evaluation', href: getAgentRunEvaluationRoute(workspace, agent.name) },
         ],
       },

@@ -29,7 +29,9 @@ Older clients send `host_url`, `api_key_secret_name`, and `auth_header_format` a
 
 ### Update a provider
 
-Both methods use `/apis/models/v2/workspaces/{workspace}/providers/{name}`.
+PUT identifies a provider by name. For PATCH, fetch the provider first and use its immutable `id` in the `providers/by-id/{provider_id}` route. Pass the returned `db_version` as the `expected_db_version` query parameter.
+
+PATCH returns 404 if that ID no longer exists in the workspace, even if a new provider has reused the name. It returns 409 if the provider revision has changed. Read the provider again and confirm the intended update before retrying.
 
 | | PUT | PATCH |
 | --- | --- | --- |
@@ -47,9 +49,9 @@ With both methods:
 - Changing the connection resets the status to `CREATED`, so the provider is checked again.
 - If someone else updates the provider at the same moment, the request returns 409.
 
-The deployment controller uses PATCH when a deployment's URL changes. `nemo inference providers update` uses PUT, and there is no CLI command for PATCH.
+The deployment controller uses PATCH when a deployment's URL changes. `nemo inference providers update` uses PUT. The CLI does not expose a provider management PATCH command.
 
-`nemo setup` checks what the server supports before it changes a secret or a provider. It reads `/openapi.json` and uses PATCH if the server has it. Otherwise it uses PUT and sends the provider's existing settings back. If the server does not publish `/openapi.json`, setup reads the version from `/cluster-info` and continues only for the 0.11 and 0.12 releases, which need the older top-level fields. In every other case it stops without changing anything.
+`nemo setup` checks what the server supports before it changes a secret or a provider. It reads `/openapi.json` and uses PATCH if the server supports the ID-based route. Otherwise it uses PUT and sends the provider's existing settings back. If the server does not publish `/openapi.json`, setup reads the version from `/cluster-info` and continues only for the 0.11 and 0.12 releases, which need the older top-level fields. In every other case it stops without changing anything.
 
 The CLI accepts `--backend-type generic_http --backend-config '{"host_url":"https://api.example.com/v1"}'` on provider create/update, as well as nested configuration through `--input-data` or `--input-file`.
 

@@ -22,6 +22,7 @@ export interface DetailPageTab<T extends string> {
 
 export interface DetailPageLayoutProps<T extends string> {
   title: string;
+  path?: string;
   slotBadges?: ReactNode;
   slotDescription?: ReactNode;
   tabs: DetailPageTab<T>[];
@@ -34,6 +35,7 @@ export interface DetailPageLayoutProps<T extends string> {
 
 export const DetailPageLayout = <T extends string>({
   title,
+  path,
   slotBadges,
   slotDescription,
   tabs,
@@ -52,7 +54,7 @@ export const DetailPageLayout = <T extends string>({
       perform: () => onTabChange(tab.value),
     }))
   );
-  useRecordRecentVisit(title);
+  useRecordRecentVisit(title, path);
 
   return (
     <Stack className="h-full min-h-0" gap="density-2xl" padding="density-2xl">

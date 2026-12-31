@@ -1966,6 +1966,9 @@ class ModelDeployment(ModelEntityBaseModel):
         description="Optional reference to the auto-created ModelProvider workspace/name (format: workspace/name)",
         max_length=constants.MAX_LENGTH_255,
     )
+    model_provider_uid: str | None = Field(
+        default=None, min_length=1, max_length=255, description="Immutable ID of the deployment provider."
+    )
     auth_context: Optional[AuthContext] = Field(
         default=None, description="Auth context captured at deployment creation. "
     )
@@ -2136,6 +2139,9 @@ class UpdateModelDeploymentStatusRequest(BaseModel):
         default=None,
         description="Optional reference to the auto-created ModelProvider workspace/name (format: workspace/name)",
         max_length=constants.MAX_LENGTH_255,
+    )
+    model_provider_uid: str | None = Field(
+        default=None, min_length=1, max_length=255, description="Immutable ID of the deployment provider."
     )
 
 

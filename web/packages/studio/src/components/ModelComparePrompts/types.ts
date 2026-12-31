@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import type { TableExpandableCellState } from '@nemo/common/src/components/DataView/TableExpandableCell';
+import type { TableExpandableCellState } from '@nemo/common/src/components/StudioDataView/components/cells/TableExpandableCell';
 import type { SharedModelEntry } from '@studio/routes/ModelCompareRoute/types';
 
 export interface ResponseStats {

@@ -471,6 +471,21 @@ def test_provider_route_for_deployment_fetches_provider() -> None:
     assert http.request.call_args.args[1].endswith("/providers/my-provider")
 
 
+def test_provider_route_for_deployment_uses_uid_without_name_fallback() -> None:
+    http = MagicMock(spec=httpx.Client)
+    http.request.return_value = _response(404, {"detail": "provider gone"})
+    client = ModelsClient(base_url=BASE, workspace="default", http_client=http)
+    deployment = ModelDeployment.model_validate(
+        _deployment_json(model_provider_id="default/reused-name", model_provider_uid="provider-uid")
+    )
+
+    with pytest.raises(NotFoundError):
+        client.get_provider_route_openai_url_for_deployment(deployment)
+
+    http.request.assert_called_once()
+    assert http.request.call_args.args[1].endswith("/providers/by-id/provider-uid")
+
+
 def test_provider_route_for_deployment_without_provider_id_raises() -> None:
     client = ModelsClient(base_url=BASE, workspace="default")
     deployment = ModelDeployment.model_validate(_deployment_json(model_provider_id=None))

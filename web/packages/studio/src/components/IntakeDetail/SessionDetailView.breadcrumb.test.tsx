@@ -50,7 +50,7 @@ describe('SessionDetailView breadcrumb', () => {
 
     expect(await screen.findByRole('link', { name: 'Trace runs' })).toHaveAttribute(
       'href',
-      `${getAgentDetailRoute(WORKSPACE, 'research-agent')}?tab=traces`
+      `${getAgentDetailRoute(WORKSPACE, 'research-agent')}/traces`
     );
   });
 

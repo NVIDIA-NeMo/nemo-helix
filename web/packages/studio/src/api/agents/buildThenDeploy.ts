@@ -5,7 +5,7 @@ import {
   type DeploymentMode,
   DeploymentModeAvailabilityMode,
 } from '@studio/api/agents/useDeploymentModes';
-import { getAgentDetailRoute } from '@studio/routes/utils';
+import { getAgentTabRoute } from '@studio/routes/utils';
 
 export interface BuildThenDeployRequest {
   mode: DeploymentMode;
@@ -46,6 +46,6 @@ export const buildThenDeployNavigation = (
   agentName: string,
   request: BuildThenDeployRequest
 ): [string, { state: BuildThenDeployState }] => [
-  `${getAgentDetailRoute(workspace, agentName)}?tab=deployments`,
+  getAgentTabRoute(workspace, agentName, 'deployments'),
   { state: { buildThenDeploy: request } },
 ];

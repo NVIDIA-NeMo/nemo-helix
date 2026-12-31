@@ -7,6 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 from nemo_helix_ext.cli.commands.setup import SetupClients, _update_provider
+from nemo_helix_ext.cli.commands.setup_provider_connection import ProviderConnectionAPI, ProviderWritePlan
 from nemo_helix_plugin.inference_gateway.client import InferenceGatewayClient
 from nemo_helix_plugin.models.client import ModelsClient
 from nemo_helix_plugin.models.types import CreateModelProviderRequest
@@ -46,7 +47,14 @@ def test_setup_patch_preserves_rules_and_independent_settings(monkeypatch, backe
         clients = SetupClients(
             models=client, secrets=Mock(spec=SecretsClient), gateway=Mock(spec=InferenceGatewayClient)
         )
-        _update_provider(clients, name="custom", host_url="https://new.example", secret_name=None, workspace="default")
+        _update_provider(
+            clients,
+            name="custom",
+            host_url="https://new.example",
+            secret_name=None,
+            workspace="default",
+            plan=ProviderWritePlan(ProviderConnectionAPI.NESTED_PATCH, original),
+        )
         updated = client.get_provider(workspace="default", name="custom").data()
         assert updated.backend_type == "generic_http"
         assert updated.host_url == "https://new.example"
@@ -89,5 +97,5 @@ def test_setup_discovers_real_platform_schema_before_registration(monkeypatch):
         )
         assert calls.index(("GET", "/openapi.json")) < first_secret_write
         assert ("POST", "/apis/models/v2/workspaces/default/providers") in calls
-        assert ("PATCH", "/apis/models/v2/workspaces/default/providers/custom") in calls
+        assert ("PATCH", f"/apis/models/v2/workspaces/default/providers/by-id/{result.id}") in calls
         assert not any(method == "PUT" and "/providers" in path for method, path in calls)

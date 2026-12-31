@@ -92,7 +92,7 @@ describe('OptimizerInsightRoute with agent-scoped Insights', () => {
 
     expect(await screen.findByRole('link', { name: 'Insights' })).toHaveAttribute(
       'href',
-      `${getAgentDetailRoute(WORKSPACE, insight.agent!)}?tab=insights`
+      `${getAgentDetailRoute(WORKSPACE, insight.agent!)}/insights`
     );
   });
 });

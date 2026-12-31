@@ -188,6 +188,11 @@ const relativeImportPattern = {
   message: 'Use the @studio/* or @nemo/common/src/* alias instead of a relative import.',
 };
 
+const dataViewInternalPattern = {
+  regex: '^@nemo/common/src/components/DataView/internal(?:/|$)',
+  message: "Import from '@nemo/common/src/components/DataView' instead of its internal folder.",
+};
+
 const vitestImportPath = {
   name: 'vitest',
   message:
@@ -316,6 +321,20 @@ export default [
       'no-restricted-imports': [
         'error',
         { paths: [vitestImportPath], patterns: [relativeImportPattern] },
+      ],
+    },
+  },
+  {
+    files: [`${pathPrefix}packages/{common,studio}/**/*.{ts,tsx}`],
+    ignores: [
+      `${pathPrefix}packages/common/src/components/DataView/index.ts`,
+      `${pathPrefix}packages/common/src/components/DataView/internal/**`,
+      `${pathPrefix}packages/common/src/hooks/useStudioDataViewState/filterFieldMap.integration.test.tsx`,
+    ],
+    rules: {
+      '@typescript-eslint/no-restricted-imports': [
+        'error',
+        { patterns: [dataViewInternalPattern] },
       ],
     },
   },

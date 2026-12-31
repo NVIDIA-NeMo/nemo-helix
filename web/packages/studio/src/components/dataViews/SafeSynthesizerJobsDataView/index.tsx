@@ -5,13 +5,7 @@ import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import { withOperators } from '@nemo/common/src/api/filterOperators';
 import { CancelConfirmationModal } from '@nemo/common/src/components/CancelConfirmationModal';
 import { CANCEL_JOB_DESCRIPTION } from '@nemo/common/src/components/CancelConfirmationModal/constants';
-import { dateTimeFilter } from '@nemo/common/src/components/DataView/dateTimeFilter';
-import type * as DataView from '@nemo/common/src/components/DataView/internal';
-import {
-  ROW_ACTIONS_COLUMN_SIZE,
-  ROW_SELECTION_COLUMN_SIZE,
-  StudioDataView,
-} from '@nemo/common/src/components/DataView/StudioDataView';
+import type * as DataView from '@nemo/common/src/components/DataView';
 import { DeleteConfirmationModal } from '@nemo/common/src/components/DeleteConfirmationModal';
 import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
 import { ErrorPanel } from '@nemo/common/src/components/ErrorPanel';
@@ -20,6 +14,12 @@ import { QuickActionsMenuRoot } from '@nemo/common/src/components/QuickActionsMe
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import { ScoreGauge } from '@nemo/common/src/components/ScoreGauge';
 import { StatusBadge } from '@nemo/common/src/components/StatusBadge';
+import {
+  ROW_ACTIONS_COLUMN_SIZE,
+  ROW_SELECTION_COLUMN_SIZE,
+  StudioDataView,
+} from '@nemo/common/src/components/StudioDataView';
+import { dateTimeFilter } from '@nemo/common/src/components/StudioDataView/utils/dateTimeFilter';
 import { JOB_POLLING_INTERVAL_MS } from '@nemo/common/src/constants';
 import { useAnnounceCancellation } from '@nemo/common/src/hooks/useAnnounceCancellation';
 import { useRowLinks } from '@nemo/common/src/hooks/useRowNavigation';

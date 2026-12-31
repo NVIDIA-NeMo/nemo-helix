@@ -4,12 +4,12 @@
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import { type FilterTree, jsonFilter } from '@nemo/common/src/api/filterOperators';
 import { CancelJobButton } from '@nemo/common/src/components/CancelJobButton';
-import { dateTimeFilter } from '@nemo/common/src/components/DataView/dateTimeFilter';
-import { StudioDataView } from '@nemo/common/src/components/DataView/StudioDataView';
 import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
 import { ErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import { StatusBadge } from '@nemo/common/src/components/StatusBadge';
+import { StudioDataView } from '@nemo/common/src/components/StudioDataView';
+import { dateTimeFilter } from '@nemo/common/src/components/StudioDataView/utils/dateTimeFilter';
 import { JOB_POLLING_INTERVAL_MS } from '@nemo/common/src/constants';
 import { useRowLinks } from '@nemo/common/src/hooks/useRowNavigation';
 import {

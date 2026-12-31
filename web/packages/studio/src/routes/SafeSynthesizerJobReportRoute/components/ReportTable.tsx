@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import * as DataView from '@nemo/common/src/components/DataView/internal';
-import { StudioDataView } from '@nemo/common/src/components/DataView/StudioDataView';
+import * as DataView from '@nemo/common/src/components/DataView';
+import { StudioDataView } from '@nemo/common/src/components/StudioDataView';
 import { type ComponentProps, useMemo } from 'react';
 
 type MakeColumns<Row> = ComponentProps<typeof StudioDataView<Row>>['makeColumns'];

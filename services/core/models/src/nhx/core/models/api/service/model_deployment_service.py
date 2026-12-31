@@ -106,6 +106,7 @@ def _entity_to_schema(entity: ModelDeploymentEntity) -> ModelDeployment:
         status_message=entity.status_message or "",
         status_history=status_history_items,
         model_provider_id=entity.model_provider_id,
+        model_provider_uid=entity.model_provider_uid,
         entity_version=entity.entity_version,
         created_at=entity.created_at,
         updated_at=entity.updated_at,
@@ -452,12 +453,23 @@ class ModelDeploymentService:
                 "Deployment is marked for deletion (DELETING). Only transition to DELETED is allowed."
             )
 
-        # Deduplication: only update if status or status_message changed
+        # A provider link can change while status and message stay the same.
         request_msg = request.status_message if request.status_message is not None else ""
         status_changed = entity.status != request.status
         message_changed = (entity.status_message or "") != request_msg
+        provider_uid = request.model_provider_uid or entity.model_provider_uid
+        provider_id = entity.model_provider_id
+        if request.model_provider_id is not None and (request.model_provider_uid is not None or provider_uid is None):
+            provider_id = request.model_provider_id
+        provider_changed = (provider_uid, provider_id) != (entity.model_provider_uid, entity.model_provider_id)
+        if provider_changed:
+            entity.model_provider_uid = provider_uid
+            entity.model_provider_id = provider_id
         if not status_changed and not message_changed:
-            logger.debug(f"No status change for {workspace}/{name}, skipping update")
+            if provider_changed:
+                entity = await self.entity_client.update(entity)
+            else:
+                logger.debug(f"No status or provider link change for {workspace}/{name}, skipping update")
             return _entity_to_schema(entity)
 
         # Record previous status in history, then apply update, then record new status so current is always in the list
@@ -467,8 +479,6 @@ class ModelDeploymentService:
         # Apply status updates
         entity.status = request.status
         entity.status_message = request_msg
-        if request.model_provider_id is not None:
-            entity.model_provider_id = request.model_provider_id
 
         # Append current status to history so consumers can use history alone (last entry = current)
         entity.status_history.append(_status_history_entry(current_time, entity.status, entity.status_message or ""))

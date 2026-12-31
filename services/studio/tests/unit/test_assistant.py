@@ -1305,12 +1305,9 @@ def test_build_studio_link_result_returns_virtual_model_chat_link():
     assert result == {
         "workspace": "default",
         "destination": "virtual_model_chat",
-        "path": "/workspaces/default/virtual-models?virtualModel=demo%20guarded&tab=chat",
+        "path": "/workspaces/default/virtual-models/demo%20guarded/chat",
         "url": None,
-        "markdown": (
-            "[Chat with VirtualModel demo guarded]"
-            "(/workspaces/default/virtual-models?virtualModel=demo%20guarded&tab=chat)"
-        ),
+        "markdown": ("[Chat with VirtualModel demo guarded](/workspaces/default/virtual-models/demo%20guarded/chat)"),
     }
 
 
@@ -1508,9 +1505,9 @@ def test_mcp_studio_link_returns_agent_chat_markdown(service_client: TestClient)
     assert json.loads(result_text) == {
         "workspace": "default",
         "destination": "agent_chat",
-        "path": "/workspaces/default/agents/spanish-translator?tab=chat-playground",
+        "path": "/workspaces/default/agents/spanish-translator/chat",
         "url": None,
-        "markdown": "[Chat with agent spanish-translator](/workspaces/default/agents/spanish-translator?tab=chat-playground)",
+        "markdown": "[Chat with agent spanish-translator](/workspaces/default/agents/spanish-translator/chat)",
     }
 
 

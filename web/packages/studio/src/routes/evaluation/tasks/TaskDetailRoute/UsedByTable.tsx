@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
-import { requestStatus } from '@nemo/common/src/components/DataView/requestStatus';
-import { StudioDataView } from '@nemo/common/src/components/DataView/StudioDataView';
 import { ErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
+import { StudioDataView } from '@nemo/common/src/components/StudioDataView';
+import { requestStatus } from '@nemo/common/src/components/StudioDataView/utils/requestStatus';
 import { useRowLinks } from '@nemo/common/src/hooks/useRowNavigation';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import type { Task } from '@nemo/sdk/generated/evals/schema';
