@@ -301,3 +301,23 @@ def test_validation_does_not_fill_missing_branches() -> None:
     validate_static_authz_data({"authz": {"endpoints": {"/api/x": {"get": direct, "post": delegated}}}})
     assert "delegated" not in direct
     assert "direct" not in delegated
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"restricted_services_only": False},
+        {"delegated": {"actor_perms": [], "subject_perms": ["secrets.read"]}},
+        {"callers": ["service_principal", "principal"]},
+    ],
+)
+def test_unregistered_service_requires_an_exact_direct_service_only_method(overrides: dict) -> None:
+    contract = {
+        "restricted_services_only": True,
+        "allowed_restricted_services": ["service:open-shell"],
+        "callers": ["service_principal"],
+        "direct": {"actor_perms": ["secrets.access"]},
+        **overrides,
+    }
+    with pytest.raises(ValueError, match="must be declared in restricted_service_roles"):
+        validate_static_authz_data({"authz": {"endpoints": {"/apis/test/credential": {"post": contract}}}})

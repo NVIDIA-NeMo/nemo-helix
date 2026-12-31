@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import os
 import stat
 import tempfile
@@ -16,9 +17,10 @@ from pathlib import Path
 import grpc
 
 from . import wire
-from .registry import require_private_directory
+from .registry import BindingRegistry, require_private_directory
 from .server import MAX_CREDENTIAL_FILE_BYTES, read_private_file
 from .service import CAPABILITY, DRIVER_NAME
+from .tickets import RegistrationTickets
 
 
 class CredentialInitializationError(ValueError):
@@ -126,12 +128,34 @@ def main() -> None:
     initialize.add_argument("--source", type=Path, required=True)
     initialize.add_argument("--destination", type=Path, required=True)
     initialize.add_argument("--auth-disabled", action="store_true")
+    migration = commands.add_parser(
+        "export-legacy-migrations", help="List legacy credential names for migration approval."
+    )
+    migration.add_argument("--state-path", type=Path, required=True)
+    migration.add_argument("--gateway-id", required=True)
+    migration.add_argument("--registration-key-file", type=Path, required=True)
     health = commands.add_parser("healthcheck", help="Check local credential-driver protocol readiness.")
     health.add_argument("--socket-path", type=Path, required=True)
     args = parser.parse_args()
     try:
         if args.command == "init":
             prepare_credentials(args.source, args.destination, auth_disabled=args.auth_disabled)
+        elif args.command == "export-legacy-migrations":
+            tickets = RegistrationTickets(read_private_file(args.registration_key_file), args.gateway_id)
+            registry = BindingRegistry(args.state_path, tickets)
+            print(
+                json.dumps(
+                    [
+                        {
+                            "workspace": binding.workspace,
+                            "name": binding.name,
+                            "storage_name": registry.owned_locator(binding).storage_name(binding.workspace),
+                        }
+                        for binding in registry.legacy_owned()
+                    ],
+                    indent=2,
+                )
+            )
         else:
             asyncio.run(check_ready(args.socket_path))
     except CredentialInitializationError as exc:

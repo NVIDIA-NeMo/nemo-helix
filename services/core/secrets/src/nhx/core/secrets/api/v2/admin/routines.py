@@ -11,7 +11,9 @@ from nhx.core.secrets.entities import HelixSecret
 logger = logging.getLogger(__name__)
 
 
-async def rotate_encryption_keys(current_encryptor: HelixEncryptor, entity_client: EntityClient) -> int:
+async def rotate_encryption_keys(
+    current_encryptor: HelixEncryptor, entity_client: EntityClient, entity_type: type[HelixSecret] = HelixSecret
+) -> int:
     """
     Rotate encryption keys for the platform encryptor.
 
@@ -37,7 +39,7 @@ async def rotate_encryption_keys(current_encryptor: HelixEncryptor, entity_clien
 
     while page <= total_pages:
         secrets = await entity_client.list(
-            entity_type=HelixSecret, workspace=ALL_WORKSPACES, page=page, page_size=page_size
+            entity_type=entity_type, workspace=ALL_WORKSPACES, page=page, page_size=page_size
         )
         total_pages = secrets.pagination.total_pages
 

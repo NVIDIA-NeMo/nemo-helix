@@ -14,11 +14,11 @@ from nemo_helix_plugin.entity_naming import NAME_PATTERN
 from nemo_helix_plugin.iam.client import AsyncIAMClient
 from nemo_helix_plugin.iam.types import AuthzRequest, RoleBindingInput
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
+from nemo_helix_plugin.secrets.owned import DEFAULT_OWNED_SECRETS_WORKSPACE as DEFAULT_OWNED_SECRETS_WORKSPACE
+from nemo_helix_plugin.secrets.owned import DRIVER_PRINCIPAL
 from nemo_helix_plugin.workspaces.client import AsyncWorkspacesClient
 from nemo_helix_plugin.workspaces.types import CreateWorkspaceRequest
 from pydantic import BaseModel, ValidationError
-
-DEFAULT_OWNED_SECRETS_WORKSPACE = "openshell-internal"
 
 
 class OwnedWorkspaceError(ValueError):
@@ -62,32 +62,38 @@ async def ensure_owned_workspace(
     secrets_client: AsyncSecretsClient,
     *,
     auth_enabled: bool,
+    trusted_headers: bool = False,
     workspace: str = DEFAULT_OWNED_SECRETS_WORKSPACE,
 ) -> str:
     """Create the storage scope or validate it without changing existing access grants."""
     if re.fullmatch(NAME_PATTERN, workspace) is None:
         raise OwnedWorkspaceError("Invalid owned-credential workspace name.")
     try:
-        return await _ensure_owned_workspace(secrets_client, auth_enabled=auth_enabled, workspace=workspace)
+        return await _ensure_owned_workspace(
+            secrets_client, auth_enabled=auth_enabled, trusted_headers=trusted_headers, workspace=workspace
+        )
     except (NemoClientError, ValidationError, tarfile.TarError, KeyError):
         raise OwnedWorkspaceError("Could not validate the owned-credential workspace.") from None
 
 
-async def _ensure_owned_workspace(secrets_client: AsyncSecretsClient, *, auth_enabled: bool, workspace: str) -> str:
+async def _ensure_owned_workspace(
+    secrets_client: AsyncSecretsClient, *, auth_enabled: bool, trusted_headers: bool, workspace: str
+) -> str:
     workspaces_client = AsyncWorkspacesClient.from_client(secrets_client)
     iam_client = AsyncIAMClient.from_client(secrets_client)
-    principal: str | None = None
     administrators: set[str] = set()
     if auth_enabled:
-        identity = (await AsyncAuthenticationClient.from_client(secrets_client).authenticate_bearer_token_get()).data()
-        if (
-            not is_service_principal_id(identity.principal)
-            or identity.token_kind != "workload_access_token"
-            or identity.on_behalf_of is not None
-            or (identity.email is not None and identity.email != identity.principal)
-        ):
-            raise OwnedWorkspaceError("Owned credentials require a direct internal service workload identity.")
-        principal = identity.principal
+        if not trusted_headers:
+            identity = (
+                await AsyncAuthenticationClient.from_client(secrets_client).authenticate_bearer_token_get()
+            ).data()
+            if (
+                identity.principal != DRIVER_PRINCIPAL
+                or identity.token_kind != "workload_access_token"
+                or identity.on_behalf_of is not None
+                or (identity.email is not None and identity.email != identity.principal)
+            ):
+                raise OwnedWorkspaceError("Owned credentials require a direct OpenShell driver workload identity.")
         administrators = await _private_policy(iam_client, workspace)
 
     created = False
@@ -111,10 +117,9 @@ async def _ensure_owned_workspace(secrets_client: AsyncSecretsClient, *, auth_en
     if created:
         # Workspace creation grants Admin, which replaces a service's default
         # ServiceSystem role and does not include Secrets value access.
-        assert principal is not None
         try:
             await iam_client.create_role_binding(
-                body=RoleBindingInput(principal=principal, workspace=workspace, role="ServiceSystem"),
+                body=RoleBindingInput(principal=DRIVER_PRINCIPAL, workspace=workspace, role="ServiceSystem"),
                 query_params={"wait_role_propagation": True},
             )
         except ConflictError:
@@ -124,9 +129,9 @@ async def _ensure_owned_workspace(secrets_client: AsyncSecretsClient, *, auth_en
             entrypoint="has_permissions",
             body=AuthzRequest(
                 input={
-                    "principal_id": principal,
+                    "principal_id": DRIVER_PRINCIPAL,
                     "workspace": workspace,
-                    "permissions": ["secrets.create", "secrets.access", "secrets.update", "secrets.delete"],
+                    "permissions": ["secrets.create", "secrets.access", "secrets.delete"],
                 }
             ),
         )

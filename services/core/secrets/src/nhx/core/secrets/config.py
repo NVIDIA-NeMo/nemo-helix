@@ -1,6 +1,11 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import re
+from pathlib import Path
+
+from nemo_helix_plugin.entity_naming import NAME_PATTERN
+from nemo_helix_plugin.secrets.owned import DEFAULT_OWNED_SECRETS_WORKSPACE
 from nhx.common.config import create_service_config_class, internal_field, nhx_user_data_dir
 from nhx.common.secrets.encryption import SecretKeyEncryptorConfig, VaultEncryptorConfig
 from pydantic import BaseModel, Field, model_validator
@@ -60,10 +65,31 @@ class EncryptionConfig(BaseModel):
     )
 
 
+class OpenShellLegacyCredential(BaseModel):
+    storage_name: str = Field(pattern=r"^credential-[0-9a-f]{48}$")
+    name: str = Field(pattern=r"^credential-[0-9a-f]{48}$")
+    entity_id: str = Field(min_length=1)
+
+
 class SecretsServiceConfig(create_service_config_class("secrets")):  # type: ignore
     """
     Configuration for the Secrets service.
     """
+
+    openshell_owned_workspace: str = Field(
+        default=DEFAULT_OWNED_SECRETS_WORKSPACE,
+        pattern=re.compile(NAME_PATTERN),
+        description="Workspace reserved for credentials owned by the OpenShell driver.",
+    )
+
+    openshell_legacy_credentials: list[OpenShellLegacyCredential] = internal_field(
+        default_factory=list,
+        description="Operator-approved legacy OpenShell records for migration.",
+    )
+    openshell_registration_key_files: dict[str, Path] = internal_field(
+        default_factory=dict,
+        description="OpenShell gateway IDs and their mounted registration verification keys.",
+    )
 
     encryption: EncryptionConfig = Field(
         default_factory=EncryptionConfig,

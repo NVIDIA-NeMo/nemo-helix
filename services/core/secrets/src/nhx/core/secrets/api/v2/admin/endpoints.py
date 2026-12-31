@@ -15,6 +15,7 @@ from nhx.core.secrets.api.v2.secrets.endpoints import (
     ENCRYPTION_PROVIDER_NOT_CONFIGURED_MESSAGE,
 )
 from nhx.core.secrets.app.encryptor import EncryptionProviderNotConfiguredError, get_current_encryptor
+from nhx.core.secrets.entities import OpenShellOwnedCredential
 
 router = APIRouter()
 
@@ -51,6 +52,7 @@ async def admin_rotate_encryption_keys(
     try:
         current_encryptor = get_current_encryptor()
         await rotate_encryption_keys(current_encryptor, entity_client)
+        await rotate_encryption_keys(current_encryptor, entity_client, OpenShellOwnedCredential)
     except EncryptionProviderNotConfiguredError:
         logger.warning("Secrets encryption provider is not configured")
         return JSONResponse(

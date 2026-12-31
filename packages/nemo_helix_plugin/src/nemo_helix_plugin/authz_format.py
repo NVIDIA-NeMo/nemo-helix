@@ -17,6 +17,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from nemo_helix_plugin.auth import is_service_principal_id
+
 
 class InvalidPermissionFormatError(ValueError):
     """Raised when a string is not valid NeMo Helix permission syntax (dot-separated segments)."""
@@ -150,18 +152,28 @@ def validate_static_authz_data(data: dict[str, Any]) -> None:
                 if not isinstance(op, dict):
                     raise ValueError(f"{method_context} must be an explicit contract")
                 allowed_services = op.get("allowed_restricted_services", [])
-                if not isinstance(allowed_services, list) or not all(
-                    isinstance(principal, str) and principal in restricted_roles for principal in allowed_services
-                ):
-                    raise ValueError(
-                        f"{method_context}.allowed_restricted_services "
-                        "must list principals declared in restricted_service_roles"
-                    )
                 restricted_only = op.get("restricted_services_only", False)
                 if not isinstance(restricted_only, bool) or (restricted_only and not allowed_services):
                     raise ValueError(
                         f"{method_context}.restricted_services_only "
                         "must be a boolean and requires allowed_restricted_services when true"
+                    )
+                exact_service_only = (
+                    restricted_only
+                    and "direct" in op
+                    and "delegated" not in op
+                    and op.get("callers") == ["service_principal"]
+                )
+                if not isinstance(allowed_services, list) or not all(
+                    isinstance(principal, str)
+                    and principal == principal.strip()
+                    and is_service_principal_id(principal)
+                    and (exact_service_only or principal in restricted_roles)
+                    for principal in allowed_services
+                ):
+                    raise ValueError(
+                        f"{method_context}.allowed_restricted_services must list service principals, "
+                        "which must be declared in restricted_service_roles outside direct service-only methods"
                     )
                 if "on_behalf_of" in op:
                     raise ValueError("Use explicit direct/delegated authorization branches instead of on_behalf_of")

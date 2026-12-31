@@ -14,11 +14,25 @@ Before starting, follow the JWT-key generation instructions in [docker-compose.y
 The driver needs a signing key shared with the Helix controller and, when authentication is enabled, a token for calling Helix. Create a private directory outside the checkout with mode `0700` for these files:
 
 - `registration.key` contains at least 32 random bytes. The controller uses this key to sign credential registrations, and the driver uses it to verify them.
-- `helix.token` contains a platform-issued internal service workload access token. Its identity needs Secrets value access, read access to relevant Jobs and deployment entities, and permission to initialize the internal workspace and inspect its access grants. An ordinary user or service-account token is not sufficient.
+- `helix.token` contains a platform-issued workload access token for `service:openshell-credential-driver`. Mount a direct service token. The driver needs to read workload state, check creator access and initialize its storage workspace.
 
-At startup, the driver creates or validates a private workspace for encrypted gateway-owned values. It defaults to `openshell-internal`; `NEMO_DRIVER_OWNED_SECRETS_WORKSPACE` selects another name in Compose, or `--owned-secrets-workspace` when running the driver directly. It rejects workspace grants to ordinary users and ensures its service identity can store, read and delete these values. Deleting an internal handle removes its owned Secret; deleting a provider binding leaves the user's source Secret intact.
+For authenticated Secret bindings, mount the same registration key read-only in the Secrets service. Map each gateway ID to its key path in the Helix configuration. Secrets checks the signed scope against the live Job attempt or Deployment configuration and reads the Secret on behalf of the recorded creator. The short ticket expiry limits initial registration. After registration, a workload binding can be resolved while the same workload is active and the creator retains Secret access. Authenticated reads require a workload. Standalone bindings are available with authentication disabled and expire at their signed binding deadline.
 
-The workspace is fixed once the driver stores an internal credential. Changing the setting does not migrate keys; startup rejects a name that differs from the existing state. The driver does not increase service permissions in an existing workspace. If initial setup stops between workspace creation and granting service access, an operator must grant the driver `ServiceSystem` in the selected workspace before restarting it.
+```yaml
+secrets:
+  openshell_registration_key_files:
+    docker-dev: /run/openshell/docker-dev-registration.key
+  openshell_owned_workspace: openshell-internal
+auth:
+  allowed_service_principals:
+    - openshell-credential-driver
+```
+
+Append the unprefixed name `openshell-credential-driver` to the existing Auth list. The driver identity receives the platform's existing `ServiceSystem` privileges where they apply. Limit access to its token and protect the registration key in the controller, driver and Secrets service. If the driver connects to a trusted-header installation, start its server with `--trusted-headers` in place of `--helix-token-file`. The URL must reach the trusted service network where those headers are accepted.
+
+At startup, the driver creates or validates a private workspace for encrypted gateway-owned values. It defaults to `openshell-internal`. If you set `NEMO_DRIVER_OWNED_SECRETS_WORKSPACE` in Compose or use `--owned-secrets-workspace`, set the same workspace in the Secrets service. The driver rejects workspace grants to ordinary users. Deleting an internal handle removes its owned credential. Deleting a provider binding leaves the user's source Secret intact.
+
+The workspace is fixed once the driver stores an internal credential. If initial setup stops between workspace creation and granting service access, grant `service:openshell-credential-driver` the `ServiceSystem` role in that workspace before restarting the driver.
 
 The initializer copies these files into the driver's private credential volume. Each must be a regular file rather than a symlink, no larger than 64 KiB, with mode `0600`.
 
@@ -91,6 +105,32 @@ binaries:
 With `auth.oidc.workload` set, workloads also need a platform access profile so the gateway can inject the creator's delegated Helix token. The [environment integration guide](../../../nemo-agents/docs/provider-fulfillments.md#delegated-helix-access) has the profile and its requirements.
 
 The readiness check confirms that the driver is listening, but does not exercise Helix authorization or credential injection. Leave `credential_refresh_verified: false` in the controller's `gateway_credentials` configuration until the installation passes the lifetime, rotation, cleanup and isolation checks in that guide.
+
+## Upgrade an existing driver
+
+1. Upgrade Auth, Entities and Secrets first. Leave the previous driver running until the private routes and authorization policy are available. Back up the driver state directory and Secrets database before switching the driver.
+2. Stop the gateway and its driver to freeze updates. Use the new driver image or environment to list the legacy rows from the existing state directory. The inventory contains workspace and record names. It contains no credential values.
+
+   ```sh
+   python -m nemo_deployments_plugin.backends.openshell.credential_driver.sidecar export-legacy-migrations \
+     --state-path /path/to/bindings.db \
+     --gateway-id docker-dev \
+     --registration-key-file /path/to/registration.key
+   ```
+
+3. For each inventory entry with an existing Secret, look up its immutable `id` through the metadata route `GET /apis/secrets/v2/workspaces/{workspace}/secrets/{name}` with an authorized operator identity. Approve the matching `name`, `storage_name` from the inventory, and the returned `id` in the Secrets config. An interrupted create whose older Secret is absent needs a retry from OpenShell. To approve that retry and deny unexpected Secret recreation, use `entity_id: absent` for that entry.
+
+   ```yaml
+   secrets:
+     openshell_legacy_credentials:
+       - name: credential-<legacy-name-suffix>
+         storage_name: credential-<storage-name-suffix>
+         entity_id: <original-metadata-id>
+   ```
+
+4. Restart Secrets with the approvals and start the new driver and gateway. The first resolution of an approved handle copies its encrypted record into private storage. Check that existing sandboxes can resolve their original handles before retiring the previous version.
+
+Keep the approvals while the driver tracks those legacy handles. The original records remain available to roll back handles that predate the upgrade. Deleting a handle through the new driver removes both copies when they exist. A rollback after creating new handles requires recreating the affected OpenShell resources because the previous driver cannot read private records. Restore a coordinated backup only if you also intend to rewind the gateway and Helix state.
 
 ## Rotate the service token
 

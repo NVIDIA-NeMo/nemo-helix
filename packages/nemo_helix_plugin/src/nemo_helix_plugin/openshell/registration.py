@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import time
 import uuid
 from typing import Self
@@ -115,6 +117,9 @@ class RegistrationTickets:
             expires_at=now + min(MAX_TICKET_LIFETIME, binding_lifetime),
             binding_expires_at=now + binding_lifetime,
         )
+        return self._encode(claims)
+
+    def _encode(self, claims: RegistrationClaims) -> SecretStr:
         return SecretStr(
             jwt.encode(
                 claims.model_dump(mode="json", by_alias=True),
@@ -126,6 +131,23 @@ class RegistrationTickets:
 
     def verify(self, ticket: SecretStr) -> RegistrationClaims:
         """Return the signed scope after checking the signature, gateway and time limits."""
+        return self._decode(ticket, registration=True)
+
+    def restore(self, claims: RegistrationClaims, digest: str) -> SecretStr:
+        """Reconstruct a persisted ticket and verify it against its original digest."""
+        ticket = self._encode(claims)
+        if not hmac.compare_digest(hashlib.sha256(ticket.get_secret_value().encode()).hexdigest(), digest):
+            raise RegistrationDenied("Persisted registration does not match its signed ticket.")
+        return ticket
+
+    def verify_binding(self, ticket: SecretStr) -> RegistrationClaims:
+        """Verify a registered credential's signed scope for a subsequent read."""
+        claims = self._decode(ticket, registration=False)
+        if claims.workload is None and int(time.time()) >= claims.binding_expires_at:
+            raise RegistrationDenied("Credential binding has expired.")
+        return claims
+
+    def _decode(self, ticket: SecretStr, *, registration: bool) -> RegistrationClaims:
         try:
             raw = ticket.get_secret_value()
             if len(raw) > 8192:
@@ -138,6 +160,7 @@ class RegistrationTickets:
                 options={
                     "require": ["aud", "jti", "iat", "exp"],
                     "strict_aud": True,
+                    "verify_exp": registration,
                 },
             )
             if decoded["header"].get("typ") != REGISTRATION_TOKEN_TYPE:

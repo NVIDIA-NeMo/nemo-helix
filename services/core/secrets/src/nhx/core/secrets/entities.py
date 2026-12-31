@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+from nemo_helix_plugin.secrets.owned import OWNED_CREDENTIAL_ENTITY_TYPE
 from nhx.common.entities.client import EntityBase
 from pydantic import Field, PrivateAttr
 
@@ -21,3 +22,9 @@ class HelixSecret(EntityBase):
 
     # This defines which secret provider was used to encrypt/decrypt the dek
     _secret_provider: str = PrivateAttr()  # E.g. v1, v2, ...
+
+
+class OpenShellOwnedCredential(HelixSecret):
+    """An encrypted OpenShell credential with no generic Secret name."""
+
+    __entity_type__ = OWNED_CREDENTIAL_ENTITY_TYPE

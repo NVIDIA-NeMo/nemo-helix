@@ -6,6 +6,7 @@
 import logging
 from typing import ClassVar, List
 
+from fastapi import APIRouter
 from nhx.common.service import RouterConfig, Service
 from nhx.core.secrets.config import SecretsServiceConfig
 
@@ -33,10 +34,15 @@ class SecretsService(Service[SecretsServiceConfig]):
         """Return routers for the secrets service."""
         from nhx.core.secrets.api.v2.admin import endpoints as admin_api
         from nhx.core.secrets.api.v2.secrets import endpoints as secrets_api
+        from nhx.core.secrets.api.v2.secrets import openshell_bindings, owned
 
+        router = APIRouter()
+        router.include_router(secrets_api.router)
+        router.include_router(openshell_bindings.router)
+        router.include_router(owned.router)
         return [
             RouterConfig(
-                secrets_api.router,
+                router,
                 tag="Secrets",
                 description="Secrets management endpoints",
             ),
