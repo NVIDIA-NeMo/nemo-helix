@@ -1,10 +1,20 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { getUpdateExperimentMutationKey } from '@nemo/sdk/generated/platform/experiments';
 import type { ExperimentRequest } from '@nemo/sdk/generated/platform/schema';
 import { DEFAULT_SORT } from '@studio/components/DefaultSortControl/util';
 import type { FieldPath, FieldValues } from 'react-hook-form';
 import { z } from 'zod';
+
+export const experimentSettingsMutationKey = (
+  workspace: string,
+  name: string
+): readonly ['updateExperiment', string, string] => [
+  ...getUpdateExperimentMutationKey(),
+  workspace,
+  name,
+];
 
 /**
  * The settings an Experiment carries beyond its name. Every surface that creates or edits an
