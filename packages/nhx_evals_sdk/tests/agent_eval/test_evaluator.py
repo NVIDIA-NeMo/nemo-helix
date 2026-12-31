@@ -1739,6 +1739,72 @@ async def test_live_agent_generation_preserves_trace_evidence_for_metrics() -> N
 
 
 @pytest.mark.asyncio
+async def test_trial_headers_reach_each_agent_trials_request_over_the_defaults() -> None:
+    """Each agent trial gets its own headers, replacing a default of the same name in any case."""
+    sent: list[dict[str, str]] = []
+
+    async def fake_agent_inference(
+        agent: Agent, request: dict[str, Any], default_headers: dict[str, str] | None = None, **kwargs: Any
+    ) -> dict[str, Any]:
+        del agent, request, kwargs
+        sent.append(default_headers or {})
+        return {"choices": [{"message": {"role": "assistant", "content": "ok"}}]}
+
+    def trial_headers(*, task_id: str, trial_id: str) -> dict[str, str]:
+        return {"X-Task": task_id, "X-Trial": trial_id}
+
+    result = await AgentEvaluator(
+        inference_fn=fake_agent_inference,
+        default_headers={"X-Shared": "all", "X-TRIAL": "default"},
+        trial_headers=trial_headers,
+    ).run(
+        tasks=[_task(task_id="task-1"), _task(task_id="task-2")],
+        target=GenericAgent(
+            url="https://agent.test",
+            name="target-agent",
+            format=AgentFormat.GENERIC,
+            body={"input": "{{ instruction }}"},
+            response_path="$.answer",
+        ),
+        config=AgentEvalRunConfig(params=RunConfigOnline(parallelism=1)),
+    )
+
+    assert sent == [
+        {"X-Shared": "all", "X-Task": trial.task_id, "X-Trial": trial.id}
+        for trial in sorted(result.trials, key=lambda trial: trial.task_id)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_trial_headers_do_not_reach_model_requests() -> None:
+    sent: list[dict[str, str] | None] = []
+
+    async def fake_model_inference(
+        model: Model,
+        request: dict[str, Any],
+        max_retries: int | None,
+        default_headers: dict[str, str] | None = None,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        del model, request, max_retries, kwargs
+        sent.append(default_headers)
+        return {"choices": [{"message": {"role": "assistant", "content": "ok"}}]}
+
+    await AgentEvaluator(
+        inference_fn=fake_model_inference,
+        default_headers={"X-Shared": "all"},
+        trial_headers=lambda *, task_id, trial_id: {"X-Trial": trial_id},
+    ).run(
+        tasks=[_task()],
+        target=Model(url="https://model.test/v1/chat/completions", name="target-model", format=ModelFormat.OPEN_AI),
+        config=AgentEvalRunConfig(params=RunConfigOnlineModel(parallelism=1)),
+    )
+
+    assert sent
+    assert all(headers == {"X-Shared": "all"} for headers in sent)
+
+
+@pytest.mark.asyncio
 async def test_live_agent_typed_partial_invocation_preserves_non_trace_evidence() -> None:
     metric = _EvidenceMetric()
 

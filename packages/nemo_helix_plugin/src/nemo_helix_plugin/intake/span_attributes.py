@@ -23,8 +23,9 @@ and a metric the gateway doesn't report still counts from it.
 """
 
 EVAL_SESSION_ATTRIBUTE = "nemo.eval.session_id"
-"""The eval's session id for one row, ``<run id>:<trial id>``, on the root span of the agent trace that row produced.
+"""The eval's session id for one dataset row or agent-eval trial, ``<run id>:<trial id>``, on the root span of the agent
+trace it produced.
 
-An agent run by a dataset eval carries it in its ATIF ``agent.extra``; Intake copies it onto the root span so the eval
-can find that row's trace and score it, instead of publishing a trace of its own.
+An agent run by an eval carries it in its ATIF ``agent.extra``. Intake copies it onto the root span, so the Evaluation
+can show the row or trial on that trace, with the scores from the eval's own copy.
 """

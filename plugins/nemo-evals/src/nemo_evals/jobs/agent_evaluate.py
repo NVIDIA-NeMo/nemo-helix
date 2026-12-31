@@ -25,6 +25,7 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, ClassVar, Literal, Protocol
 
@@ -108,8 +109,8 @@ from nemo_evals.jobs.harbor_agent_skills import (
 )
 from nemo_evals.jobs.kinds.registry import KIND_ADAPTERS, get_adapter
 from nemo_evals.jobs.kinds.types import PrepareContext, SubmitContext, TaskKindAdapter
-from nemo_evals.jobs.metric_resolution import gateway_models_as_job
-from nemo_evals.jobs.publication import publish_agent_eval_result
+from nemo_evals.jobs.metric_resolution import calls_platform_agent_route, gateway_models_as_job
+from nemo_evals.jobs.publication import eval_session_headers, publish_agent_eval_result, tagging_run_id
 from nemo_evals.jobs.registered_agent_cleanup import discard_snapshot_sync
 from nemo_evals.jobs.registered_agent_resolution import (
     expand_mcp_secret_env,
@@ -175,7 +176,7 @@ from nhx_evals_sdk.agent_eval.runtimes.fabric.runtime import FabricAgentRuntime
 from nhx_evals_sdk.agent_eval.runtimes.gym.progress import RolloutProgress
 from nhx_evals_sdk.agent_eval.runtimes.harbor.runtime import HarborAgentTaskRunner, HarborJobScope, HarborRuntimeConfig
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig, AgentEvalTask
-from nhx_evals_sdk.agent_eval.trials import AgentEvalTarget, AgentEvalTrial
+from nhx_evals_sdk.agent_eval.trials import AgentEvalTarget, AgentEvalTrial, TrialHeaders
 from nhx_evals_sdk.values import AgentBase, Model, ModelRef, RunConfigOnline, RunConfigOnlineModel
 from pydantic import BaseModel, JsonValue
 
@@ -677,6 +678,7 @@ class _AgentEvalJobBase(NemoJob):
         client: NemoClient | AsyncNemoClient,
         target: Target | None,
         *,
+        trial_headers: TrialHeaders | None = None,
         progress: TrialProgressListener | None = None,
     ) -> _AgentEvaluationRunner:
         """Construct the evaluator, forwarding the job's platform identity to online inference.
@@ -689,8 +691,8 @@ class _AgentEvalJobBase(NemoJob):
         third-party endpoint (or a runner with no HTTP endpoint) gets *no* identity headers, so the
         delegated identity — which includes the user's email and group PII — never leaves the platform.
         External providers authenticate via their own api key and don't need it anyway. Isolated so
-        tests can inject a fake inference seam. ``progress`` receives a model or agent target's trials as
-        they finish.
+        tests can inject a fake inference seam. ``trial_headers`` builds extra headers for each trial's agent
+        request. ``progress`` receives a model or agent target's trials as they finish.
 
         ``client`` is the SDK handle injected into ``run`` — a typed platform client in a submitted
         job (built by ``get_task_nemo_client``, threading ``NHX_PRINCIPAL`` as on-behalf-of). A
@@ -711,7 +713,7 @@ class _AgentEvalJobBase(NemoJob):
             }
         from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
 
-        return AgentEvaluator(default_headers=identity_headers or None, progress=progress)
+        return AgentEvaluator(default_headers=identity_headers or None, trial_headers=trial_headers, progress=progress)
 
     @staticmethod
     def _resolve_target(
@@ -881,7 +883,18 @@ class _AgentEvalJobBase(NemoJob):
             if fabric_config is not None and routes_fabric_inference_through_gateway(fabric_config)
             else nullcontext(None)
         )
-        run_id = self._run_id() or f"agent-eval-{datetime.now(UTC):%Y%m%d%H%M%S}-{uuid.uuid4().hex[:8]}"
+        publication = spec.publication.intake if spec.publication is not None else None
+        # A deployed agent can tag the trace it exports with the trial's eval session, so Intake shows the trial on it.
+        tagged = (
+            publication
+            if isinstance(spec.target, AgentTarget) and calls_platform_agent_route(spec.target.agent)
+            else None
+        )
+        run_id = self._run_id() or (
+            tagging_run_id(ctx)
+            if tagged is not None
+            else f"agent-eval-{datetime.now(UTC):%Y%m%d%H%M%S}-{uuid.uuid4().hex[:8]}"
+        )
         trial_issuer = _trial_credential_issuer(spec, ctx, platform_client, async_client, run_id)
         trial_counter = TrialCounter(status_details_writer(ctx, async_client))
         with proxy as fabric_gateway_origin:
@@ -920,6 +933,16 @@ class _AgentEvalJobBase(NemoJob):
             evaluator = self._build_evaluator(
                 platform_client,
                 spec.target,
+                trial_headers=(
+                    partial(
+                        eval_session_headers,
+                        run_id=run_id,
+                        evaluation_name=tagged.evaluation_name,
+                        workspace=ctx.workspace,
+                    )
+                    if tagged is not None
+                    else None
+                ),
                 progress=trial_counter if isinstance(spec.target, ModelTarget | AgentTarget) else None,
             )
             include_trial_measurements = not isinstance(spec.target, ModelTarget | AgentTarget)
@@ -1001,7 +1024,6 @@ class _AgentEvalJobBase(NemoJob):
             output["reason"] = outcome.message
 
         # A supplementary save failure must not block publication of the durable bundle.
-        publication = spec.publication.intake if spec.publication is not None else None
         if publication is not None:
             intake = AsyncIntakeClient.from_client(async_client) if async_client is not None else None
             publication_outcome = publish_agent_eval_result(

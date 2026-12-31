@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
@@ -255,6 +255,12 @@ class AgentTaskRunner(Protocol):
         secrets — it is persisted with the run bundle.
         """
         ...
+
+
+class TrialHeaders(Protocol):
+    """Builds the extra headers of the request that runs one trial of an agent target."""
+
+    def __call__(self, *, task_id: str, trial_id: str) -> Mapping[str, str]: ...
 
 
 class RunnerInfo(BaseModel):

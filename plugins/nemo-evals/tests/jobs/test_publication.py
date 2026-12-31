@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 import httpx
 import pytest
 import respx
-from nemo_evals.api.schemas import MetricInline
+from nemo_evals.api.schemas import MetricInline, TaskInputs
 from nemo_evals.api.task_definitions.evaluator import ResolvedEvaluatorTaskDefinition
 from nemo_evals.intake.publish import PublishReport, publish_to_intake
 from nemo_evals.jobs.agent_evaluate import AsyncAgentEvalJob
@@ -38,10 +38,11 @@ from nemo_evals.jobs.agent_spec import (
     Target,
     target_agent_identity,
 )
-from nemo_evals.jobs.evaluate import TAGGING_RUN_ID_FILE_NAME, AsyncEvaluateJob, EvaluateInputSpec, EvaluateSpec
+from nemo_evals.jobs.evaluate import AsyncEvaluateJob, EvaluateInputSpec, EvaluateSpec
 from nemo_evals.jobs.publication import (
     EVAL_DURATION_KEY,
     PUBLISH_DURATION_KEY,
+    TAGGING_RUN_ID_FILE_NAME,
     PublicationFailedError,
     PublicationOutcome,
     publish_agent_eval_result,
@@ -75,7 +76,7 @@ from nhx_evals_sdk.execution.backends.local.backend import LocalBackend
 from nhx_evals_sdk.execution.metric_execution import run_sync
 from nhx_evals_sdk.metrics.exact_match import ExactMatchMetric
 from nhx_evals_sdk.metrics.protocol import MetricOutput
-from nhx_evals_sdk.values import GenericAgent, Model, RunConfigOnline, RunConfigOnlineModel
+from nhx_evals_sdk.values import GenericAgent, Model, RunConfigOnline, RunConfigOnlineModel, SecretRef
 from nhx_evals_sdk.values.agents import NemoAgentToolkitAgent
 from nhx_evals_sdk.values.dataset_schemas import FieldMapping
 from nhx_evals_sdk.values.evidence import CandidateEvidence, EvidenceDescriptor
@@ -1259,3 +1260,109 @@ def test_a_repeated_test_case_id_fails_a_required_publication_before_any_row_is_
 
     assert headers == []
     assert service.atif_requests == []
+
+
+_ANSWER_METRIC = MetricInline.model_validate(
+    bundle_metric(
+        ExactMatchMetric(reference="4", candidate="{{sample.output_text}}"), HybridMetricBundlePackager()
+    ).model_dump(mode="json")
+)
+
+
+def _agent_trial_spec(*, target_update: dict[str, Any] | None = None, publish: bool = True) -> AgentEvalSpec:
+    """An agent evaluation of two tasks against a deployed agent."""
+    agent = GenericAgent(
+        url=_PLATFORM_AGENT_URL,
+        name="triage",
+        format=AgentFormat.GENERIC,
+        body={"messages": [{"role": "user", "content": "{{instruction}}"}]},
+        response_path="$.choices[0].message.content",
+    )
+    return AgentEvalSpec(
+        tasks=[
+            ResolvedTask(
+                id=task_id,
+                spec=ResolvedEvaluatorTaskDefinition(
+                    kind="evaluator",
+                    intent="Answer.",
+                    inputs=TaskInputs.model_validate({"instruction": "2+2?"}),
+                    metrics=[_ANSWER_METRIC],
+                ),
+            )
+            for task_id in ("task-1", "task-2")
+        ],
+        target=AgentTarget(agent=agent.model_copy(update=target_update)),
+        publication=PublicationSpec(intake=IntakePublicationSpec(evaluation_name="eval-1")) if publish else None,
+    )
+
+
+@pytest.mark.parametrize("job_id", ["job-1", None], ids=["platform-job", "local-run"])
+def test_each_agent_eval_trial_is_told_the_session_its_scores_are_published_under(
+    tmp_path: Path, agent_and_intake: tuple[InMemoryIntakeService, list[httpx.Headers]], job_id: str | None
+) -> None:
+    # As for dataset rows: Intake shows the trial on the agent's trace only when both name the same session.
+    service, headers = agent_and_intake
+
+    AsyncAgentEvalJob().run(
+        _agent_trial_spec().model_dump(), ctx=_job_context(tmp_path, job_id=job_id), async_client=service.client()
+    )
+
+    assert {(decode_eval_header(h[EVALUATION_HEADER]), h[EVAL_WORKSPACE_HEADER]) for h in headers} == {
+        ("eval-1", "default")
+    }
+    published = {(body["session_id"], body["evaluation_context"]["test_case_name"]) for body in service.atif_requests}
+    assert {test_case for _, test_case in published} == {"task-1", "task-2"}
+    assert len(headers) == 2
+    assert _sent_rows(headers) == published
+    assert {row["session_id"] for row in service.evaluator_result_requests} == {session for session, _ in published}
+
+
+@pytest.mark.parametrize(
+    ("job_id", "same_sessions"), [("job-1", True), (None, False)], ids=["rerun-of-a-job", "two-local-runs"]
+)
+def test_only_a_rerun_of_the_same_job_reuses_its_agent_eval_sessions(
+    tmp_path: Path,
+    agent_and_intake: tuple[InMemoryIntakeService, list[httpx.Headers]],
+    job_id: str | None,
+    same_sessions: bool,
+) -> None:
+    # A rerun must reuse the failed attempt's sessions, or the Evaluation counts every trial once per attempt.
+    # Two local runs can share an output directory and are still two runs.
+    service, headers = agent_and_intake
+    ctx = _job_context(tmp_path, job_id=job_id)
+
+    for _ in range(2):
+        AsyncAgentEvalJob().run(_agent_trial_spec().model_dump(), ctx=ctx, async_client=service.client())
+
+    first, second = _sent_rows(headers[:2]), _sent_rows(headers[2:])
+    assert (first == second) is same_sessions
+    assert {body["session_id"] for body in service.atif_requests} == {session for session, _ in first | second}
+
+
+@pytest.mark.parametrize(
+    ("target_update", "publish"),
+    [
+        ({"url": "http://agent.test/v1/chat/completions"}, True),
+        ({"api_key_secret": SecretRef("agent-key")}, True),
+        ({}, False),
+    ],
+    ids=["outside-the-platform", "own-credential", "no-publication"],
+)
+def test_agent_eval_trials_carry_no_eval_headers_unless_a_platform_agents_run_is_published(
+    tmp_path: Path,
+    agent_and_intake: tuple[InMemoryIntakeService, list[httpx.Headers]],
+    target_update: dict[str, Any],
+    publish: bool,
+) -> None:
+    service, headers = agent_and_intake
+    ctx = _job_context(tmp_path, job_id="job-1")
+
+    AsyncAgentEvalJob().run(
+        _agent_trial_spec(target_update=target_update, publish=publish).model_dump(),
+        ctx=ctx,
+        async_client=service.client(),
+    )
+
+    assert len(headers) == 2
+    assert all(EVAL_SESSION_HEADER not in h for h in headers)
+    assert not (ctx.storage.persistent / TAGGING_RUN_ID_FILE_NAME).exists()
