@@ -14,6 +14,7 @@ import data.common.direct_system_permissions_satisfied
 import data.common.endpoint_scan
 import data.common.get_route_principals
 import data.common.ordinary_permissions_satisfied
+import data.common.path_parameter_value
 import data.common.req_callers
 import data.common.req_deny
 import data.common.req_method_lower
@@ -63,9 +64,37 @@ deny_request if {
 
 restricted_service_route_allowed(principal) if {
 	request_caller_kind == "service_principal"
-	allowed := data.authz.endpoints[endpoint_scan][req_method_lower].allowed_restricted_services
-	is_array(allowed)
-	principal in allowed
+	operation := data.authz.endpoints[endpoint_scan][req_method_lower]
+	is_array(operation.allowed_restricted_services)
+	principal in operation.allowed_restricted_services
+	rules := object.get(operation, "restricted_service_constraints", {})
+	restricted_service_matches(rules, principal)
+}
+
+# Unconstrained grants retain the method's normal direct and delegated contracts.
+restricted_service_matches(rules, principal) if {
+	not principal in object.keys(rules)
+} else if {
+	some alternative in rules[principal][restricted_call_type]
+	count(alternative) > 0
+	every parameter, value in alternative {
+		restricted_path_params[parameter] == value
+	}
+}
+
+restricted_call_type := "direct" if extract_on_behalf_of_principal_id == ""
+
+else := "delegated"
+
+# Bind parameters from the same matched template used for permission checks.
+restricted_path_params := {name: value |
+	template := split(endpoint_scan, "/")
+	path := split(split(extract_path, "?")[0], "/")
+	some i, segment in template
+	startswith(segment, "{")
+	endswith(segment, "}")
+	name := trim_suffix(substring(segment, 1, count(segment) - 2), ":path")
+	value := path_parameter_value(endpoint_scan, path, i)
 }
 
 # ALLOW REQUEST RULES

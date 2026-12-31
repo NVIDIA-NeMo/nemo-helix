@@ -494,100 +494,43 @@ ordinary_permissions_satisfied(workspace, permissions) if {
 # This distinction prevents /openai/-/v1/models from incorrectly matching
 # /openai/-/v1/chat/completions — only the catch-all /-/{trailing_uri} pattern matches.
 
-# /-/ pattern with a wildcard suffix (single placeholder matches any trailing path)
-path_matches_pattern(path, pattern) if {
-	# Pattern must contain /-/ but not at the beginning
-	contains(pattern, "/-/")
-	startswith(pattern, "/-/") == false
-
-	# Split pattern at first /-/ into prefix and suffix.
-	# e.g. ".../openai/-/v1/models" → prefix=".../openai", suffix_raw="v1/models"
-	# Uses array.slice+concat (not [1]) to handle multiple /-/ occurrences.
-	pattern_prefix_with_sep := split(pattern, "/-/")[0]
-	suffix_raw := concat("/", array.slice(split(pattern, "/-/"), 1, count(split(pattern, "/-/"))))
-	suffix_parts := split(suffix_raw, "/")
-
-	# Wildcard: suffix is a single placeholder like {trailing_uri}
-	count(suffix_parts) == 1
-	startswith(suffix_parts[0], "{")
-	endswith(suffix_parts[0], "}")
-
-	# Check if path starts with the prefix pattern
-	path_parts := split(path, "/")
-	prefix_pattern_parts := split(pattern_prefix_with_sep, "/")
-
-	# Path must be at least as long as prefix + separator + 1 segment
-	count(path_parts) >= count(prefix_pattern_parts) + 2
-
-	# Match prefix segments
-	every i in numbers.range(0, count(prefix_pattern_parts) - 1) {
-		segment_matches(path_parts[i], prefix_pattern_parts[i])
-	}
-
-	# Next segment must be the separator "-"
-	path_parts[count(prefix_pattern_parts)] == "-"
-
-	# At least one trailing segment must exist after the separator
-	count(path_parts) > count(prefix_pattern_parts) + 1
-} else if {
-	# /-/ pattern with a structured suffix (specific segments after the separator).
-	# For example, the pattern .../openai/-/v1/models must NOT match the path
-	# .../openai/-/v1/chat/completions. Only the catch-all /-/{trailing_uri} should.
-	# We enforce this by matching each suffix segment against the trailing path.
-	contains(pattern, "/-/")
-	startswith(pattern, "/-/") == false
-
-	# Split pattern at first /-/ into prefix and suffix (same as wildcard branch above).
-	pattern_prefix_with_sep := split(pattern, "/-/")[0]
-	suffix_raw := concat("/", array.slice(split(pattern, "/-/"), 1, count(split(pattern, "/-/"))))
-	suffix_parts := split(suffix_raw, "/")
-
-	path_parts := split(path, "/")
-	prefix_pattern_parts := split(pattern_prefix_with_sep, "/")
-
-	# Index where trailing segments begin (right after the "-" separator)
-	trailing_start := count(prefix_pattern_parts) + 1
-
-	# Trailing path must have exactly as many segments as the suffix pattern
-	count(path_parts) - trailing_start == count(suffix_parts)
-
-	# Path must be at least as long as prefix + separator + 1 segment
-	count(path_parts) >= count(prefix_pattern_parts) + 2
-
-	# Match prefix segments
-	every i in numbers.range(0, count(prefix_pattern_parts) - 1) {
-		segment_matches(path_parts[i], prefix_pattern_parts[i])
-	}
-
-	# Next segment must be the separator "-"
-	path_parts[count(prefix_pattern_parts)] == "-"
-
-	# Match each trailing segment against the suffix pattern
-	every j in numbers.range(0, count(suffix_parts) - 1) {
-		segment_matches(path_parts[trailing_start + j], suffix_parts[j])
-	}
-} else if {
-	# An explicit FastAPI path converter consumes one or more trailing segments.
+# Only a sole placeholder after the first /-/ consumes the remaining path.
+# A structured suffix such as /-/v1/{model} uses ordinary segment matching.
+has_path_tail(pattern) if {
 	endswith(pattern, "/{path:path}")
-	prefix_parts := split(trim_suffix(pattern, "/{path:path}"), "/")
-	path_parts := split(path, "/")
-	count(path_parts) > count(prefix_parts)
-	every i in numbers.range(0, count(prefix_parts) - 1) {
-		segment_matches(path_parts[i], prefix_parts[i])
-	}
 } else if {
-	# Standard matching: same number of segments, each must match
+	parts := split(pattern, "/-/")
+	count(parts) == 2
+	parts[0] != ""
+	tail := parts[1]
+	not contains(tail, "/")
+	startswith(tail, "{")
+	endswith(tail, "}")
+}
+
+path_matches_pattern(path, pattern) if {
 	path_parts := split(path, "/")
 	pattern_parts := split(pattern, "/")
-
-	# Must have same number of segments
 	count(path_parts) == count(pattern_parts)
-
-	# Each segment must match
-	every i in numbers.range(0, count(path_parts) - 1) {
-		segment_matches(path_parts[i], pattern_parts[i])
+	every i, part in pattern_parts {
+		segment_matches(path_parts[i], part)
+	}
+} else if {
+	has_path_tail(pattern)
+	path_parts := split(path, "/")
+	pattern_parts := split(pattern, "/")
+	last := count(pattern_parts) - 1
+	count(path_parts) > last
+	every i, part in array.slice(pattern_parts, 0, last) {
+		segment_matches(path_parts[i], part)
 	}
 }
+
+path_parameter_value(pattern, path_parts, i) := value if {
+	i == count(split(pattern, "/")) - 1
+	has_path_tail(pattern)
+	value := concat("/", array.slice(path_parts, i, count(path_parts)))
+} else := path_parts[i]
 
 # Check if a path segment matches a pattern segment
 # Handles both exact matches and placeholder patterns like {workspace}, {id}

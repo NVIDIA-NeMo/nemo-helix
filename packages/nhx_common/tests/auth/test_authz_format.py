@@ -301,3 +301,54 @@ def test_validation_does_not_fill_missing_branches() -> None:
     validate_static_authz_data({"authz": {"endpoints": {"/api/x": {"get": direct, "post": delegated}}}})
     assert "delegated" not in direct
     assert "direct" not in delegated
+
+
+@pytest.mark.parametrize(
+    "constraints",
+    [
+        None,
+        {"service:unknown": {"direct": [{"name": "x"}]}},
+        {"service:controller": {}},
+        {"service:controller": {"delegated": [{"name": "x"}]}},
+        {"service:controller": {"direct": []}},
+        {"service:controller": {"direct": [{}]}},
+        {"service:controller": {"direct": [{"typo": "x"}]}},
+        {"service:controller": {"direct": [{"name": None}]}},
+    ],
+)
+def test_reject_invalid_service_constraints(constraints):
+    op = {
+        "direct": {"actor_perms": []},
+        "allowed_restricted_services": ["service:controller"],
+        "restricted_service_constraints": constraints,
+    }
+    data = {
+        "authz": {
+            "roles": {"Controller": {"permissions": []}},
+            "restricted_service_roles": {"service:controller": "Controller"},
+            "endpoints": {"/apis/example/{name}": {"get": op}},
+        }
+    }
+    with pytest.raises(ValueError, match="restricted_service_constraints"):
+        validate_static_authz_data(data)
+
+
+@pytest.mark.parametrize(("suffix", "parameter"), [("{path:path}", "path"), ("-/{trailing_uri}", "trailing_uri")])
+def test_service_constraints_use_path_parameter_name(suffix, parameter):
+    rule = {"workspace": "system", parameter: "v1/models"}
+    operation = {
+        "direct": {"actor_perms": []},
+        "allowed_restricted_services": ["service:controller"],
+        "restricted_service_constraints": {"service:controller": {"direct": [rule]}},
+    }
+    data = {
+        "authz": {
+            "roles": {"Controller": {"permissions": []}},
+            "restricted_service_roles": {"service:controller": "Controller"},
+            "endpoints": {"/apis/example/{workspace}/" + suffix: {"get": operation}},
+        }
+    }
+    validate_static_authz_data(data)
+    rule["path:path"] = rule.pop(parameter)
+    with pytest.raises(ValueError, match="restricted_service_constraints"):
+        validate_static_authz_data(data)

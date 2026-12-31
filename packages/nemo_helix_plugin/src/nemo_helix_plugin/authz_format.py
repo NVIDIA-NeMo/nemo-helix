@@ -105,6 +105,31 @@ def validate_nhx_scope_strings_for_config(scopes: list[str], *, context: str) ->
             )
 
 
+def _validate_service_constraints(path: str, operation: dict[str, Any], context: str) -> None:
+    constraints = operation.get("restricted_service_constraints", {})
+    label = f"{context}.restricted_service_constraints"
+    if not isinstance(constraints, dict):
+        raise ValueError(f"{label} must map allowed services to call types")
+    parameters = {
+        part[1:-1].removesuffix(":path") for part in path.split("/") if part.startswith("{") and part.endswith("}")
+    }
+    for service, branches in constraints.items():
+        if service not in operation.get("allowed_restricted_services", []):
+            raise ValueError(f"{label} names a service outside the allowlist")
+        if not isinstance(branches, dict) or not branches:
+            raise ValueError(f"{label} requires at least one call type")
+        for branch, alternatives in branches.items():
+            if branch not in {"direct", "delegated"} or branch not in operation:
+                raise ValueError(f"{label} names an unavailable call type")
+            if not isinstance(alternatives, list) or not alternatives:
+                raise ValueError(f"{label} requires a nonempty list of alternatives")
+            for rule in alternatives:
+                if not isinstance(rule, dict) or not rule or not set(rule) <= parameters:
+                    raise ValueError(f"{label} requires parameters from the endpoint template")
+                if not all(isinstance(value, str) and value for value in rule.values()):
+                    raise ValueError(f"{label} requires nonempty string values")
+
+
 def validate_static_authz_data(data: dict[str, Any]) -> None:
     """Validate permission, scope, and caller-kind string formats in loaded static authz data.
 
@@ -157,6 +182,7 @@ def validate_static_authz_data(data: dict[str, Any]) -> None:
                         f"{method_context}.allowed_restricted_services "
                         "must list principals declared in restricted_service_roles"
                     )
+                _validate_service_constraints(path, op, method_context)
                 restricted_only = op.get("restricted_services_only", False)
                 if not isinstance(restricted_only, bool) or (restricted_only and not allowed_services):
                     raise ValueError(
