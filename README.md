@@ -165,7 +165,7 @@ After installation, launch your coding agent (Claude Code, Codex, Cursor, OpenCo
 Things you can ask it to do, once the platform is running:
 
 - "Scaffold an agent from this spec and deploy it."
-- "Fine-tune Nemotron 3.5 Lightining with my dataset, evaluate it and deploy it"
+- "Fine-tune Nemotron 3.5 Lightning with my dataset, evaluate it and deploy it"
 - "Run an evaluation against my agent."
 - "Add content-safety guardrails to my agent."
 - "Help me optimize my agent."

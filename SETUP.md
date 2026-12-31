@@ -1,17 +1,11 @@
----
-# SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
-# SPDX-License-Identifier: Apache-2.0
+<!-- SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 
-name: nemo-setup
-description: Set up a local NeMo Helix (`make bootstrap` + `nemo setup`) — services, providers, plugins, default/fast models, and an optional sample workspace. Use when the user asks to install, bootstrap, set up, run, or start a local NeMo Helix.
-version: "0.1"
----
+# NeMo Helix Source Setup Playbook
 
-# NeMo Helix Setup
+Get a local NeMo Helix running on `localhost:8080` from a source checkout. Work through the prereq questions below before bootstrapping — they shape which services start and what state survives the run. When setup is finished, [What's next?](#whats-next) maps the user's stated goal to the right follow-up skill.
 
-Get a local NeMo Helix running on `localhost:8080`. Work through the prereq questions below before bootstrapping — they shape which services start and what state survives the run. When setup is finished, [What's next?](#whats-next) maps the user's stated goal to the right follow-up skill.
-
-> This document is the canonical setup guide. It lives at the repository root as `SETUP.md`. Unlike the other skills, it is **not** installed by `nemo skills install` — it has to be available before the platform is bootstrapped, when the CLI may not yet exist.
+> This document is the **source-checkout developer playbook** (Mise, `make bootstrap`, local data directory, ClickHouse/DB reset, and manual service subsets). For the installable coding-agent verification and setup routing skill (which works for both PyPI `uv tool install` and source checkouts), see the shipped `nemo-setup` skill (`packages/nemo_helix_ext/src/nemo_helix_ext/skills/nemo-setup/SKILL.md`).
 
 ## Question 1 — Is a NeMo Helix already running locally?
 
@@ -141,7 +135,7 @@ If `nemo setup` is too high-level for the task (e.g. debugging startup, custom s
 
 ### Default and fast model selection
 
-`$NEMO_DEFAULT_MODEL` and `$NEMO_FAST_MODEL` **must be hyphenated entity IDs** from `nemo models list` (e.g. `nvidia-llama-3-3-nemotron-super-49b-v1-5` or `default/nvidia-llama-3-3-nemotron-super-49b-v1-5`). The slash-with-dots form (`nvidia/llama-3.3-nemotron-super-49b-v1-5`) is the upstream catalog's `served_model_name` — it's shown for human display but the gateway rejects it as a request input.
+`$NEMO_DEFAULT_MODEL` and `$NEMO_FAST_MODEL` **must be hyphenated entity IDs** from `nemo models list` (e.g. `nvidia-nemotron-3-5-super-vl-120b-a12b` or `default/nvidia-nemotron-3-5-super-vl-120b-a12b` for the default role, and `default/nvidia-nemotron-3-5-lightning-30b-a3b` for the fast role). The slash-with-dots form (`nvidia/nemotron-3.5-super-vl-120b-a12b`) is the upstream catalog's `served_model_name` — it's shown for human display but the gateway rejects it as a request input.
 
 `nemo setup --auto` picks the default model in this order:
 
@@ -220,20 +214,21 @@ setup to explore them.
 
 ## What's next?
 
-The platform is running. Don't leave the user with "you're good to go" — offer a menu of what they can do next based on what they originally asked for. Match the user's intent to one of the patterns from the [README's "Coding agent integration" section](/README.md#coding-agent-integration):
+The platform is running. Don't leave the user with "you're good to go" — offer a menu of what they can do next based on what they originally asked for. Match the user's intent to one of the patterns from the [README's "Use NeMo Helix from your coding agent" section](/README.md#use-nemo-helix-from-your-coding-agent):
 
 | User says… | Goal | Follow-up skill |
 | --- | --- | --- |
-| "Optimize my agent", "my agent is too slow / using too many tokens" | Cost / latency optimization via routing or skill tuning | `nemo-agents-optimize` |
-| "Secure my agent", "my agent is producing dangerous output" | Content safety / red-team / leak audit | `nemo-agents-secure`, `nemo-guardrails`, `garak` |
+| "Build an agent", "deploy my agent" | Build, test, package, and register a LangChain Deep Agent through Fabric | `nemo-build-agent` |
+| "Optimize my agent", "my agent is too slow / using too many tokens" | Cost / latency optimization via routing or skill tuning | `agents-optimize` |
+| "Secure my agent", "my agent is producing dangerous output" | Content safety / red-team / leak audit | `agents-secure`, `nemo-guardrails`, `garak` |
 | "Can my agent use multiple models?", "split traffic across N backends" | Multi-backend routing via Switchyard | (inline; see `inference` skill) |
-| "Evaluate my model / agent on \<benchmark\>" | Eval against a dataset / harness | `nemo-evals`, `evaluator-plugin` |
-| "Generate synthetic data", "I have sensitive data and need…" | Data generation / anonymization / safe synthesis | `data-designer`, `nemo-anonymizer`, `nemo-safe-synthesizer` |
-| "Just deploy / invoke an agent" | Deploy the sample email security agent or your own | `nemo-agents-optimize` (later, if needed) |
+| "Evaluate my model / agent on \<benchmark\>" | Eval against a dataset / harness | `nemo-evals`, `nemo-evals-plugin` |
+| "Generate synthetic data", "I have sensitive data and need…" | Data generation / anonymization / safe synthesis | `nemo-data-designer-plugin`, `anonymizer`, `safe-synthesizer` |
+| "Try / invoke my agent" | One-shot invocation of a deployed agent or local `agent.yaml` | `nemo-try-agent` |
 | "Chat with a model", "call \<model\> via inference" | Plain inference through IGW | `inference` skill |
 | "Register an inference provider" (no further use case) | Provider registration only | `inference` skill |
 
-If the user's prompt doesn't already pin one down, ask: *"The platform is up. What would you like to do next — optimize an agent, deploy one, run inference, evaluate, generate data, or something else?"*
+If the user's prompt doesn't already pin one down, ask: *"The platform is up. What would you like to do next — build an agent, optimize one, run inference, evaluate, generate data, or something else?"*
 
 If the user wants to **pick or swap the default/fast model pair**, don't guess — hand off to the `inference` skill. Step 2 there enumerates `served_models[].model_entity_id` and shows jq filters for picking by vendor / family. To pin the choices for subsequent runs, export `NEMO_DEFAULT_MODEL=<workspace>/<entity-id>` and `NEMO_FAST_MODEL=<workspace>/<entity-id>` before the next `nemo setup --auto`; fast falls back to default when omitted. `nemo chat` uses the default model (`--fast` for the fast one); for one-off commands with another model, pass `nemo chat --model <entity-id>`.
 
@@ -241,22 +236,28 @@ If the user wants to **pick or swap the default/fast model pair**, don't guess �
 
 `nemo skills list` is the canonical check for what's actually loaded — the entries depend on which plugins are installed. Expected entries after `make bootstrap`:
 
-CLI built-ins (always present):
+Platform built-ins (`packages/nemo_helix_ext/src/nemo_helix_ext/skills/`):
 
+- **`nemo-skill-selection`** — router that picks the right NeMo Helix workflow for broad requests.
+- **`nemo-setup`** — verifies CLI and platform readiness, checks sandbox socket-bind capability, starts or reconnects local services, and guides `nemo setup`.
+- **`nemo-build-agent`** / **`nemo-agent-config`** / **`nemo-try-agent`** / **`nemo-model-selection`** — build, configure, invoke, and choose verified models for Fabric agents.
+- **`nemo-status`** / **`nemo-teardown`** — read-only platform dashboard and guided shutdown.
 - **`inference`** — ModelProvider + VirtualModel + Switchyard reference. End-to-end inference flow, routing patterns, middleware ordering, troubleshooting.
-
-> Setup itself (this document) lives at the repo root as `SETUP.md` rather than as a CLI-installable skill, since coding agents need it before the platform is bootstrapped.
+- **`nemo-intake`** / **`nemo-experiments-upload`** — telemetry ingestion and Experiments leaderboard publishing.
+- **`nemo-files`**, **`nemo-secrets`**, **`nemo-evals`**, **`nemo-guardrails`**, **`nemo-retrieval-recipes`** — CLI and workflow references for core platform capabilities.
 
 Plugin-provided (appear once the plugin is installed):
 
-- **`nemo-agents-optimize`** — optimize a deployed agent (routing splits, skill tuning, prompt tuning, evals against newer models). From `plugins/nemo-agents`.
-- **`nemo-agents-secure`** — audit a deployed agent for missing guardrails, PII exposure, leaked secrets/keys. From `plugins/nemo-agents`.
-- **`nemo-guardrails`** — guardrail config CRUD, content-safety rails, the `nemo-guardrails` middleware. From `plugins/nemo-guardrails`.
+- **`agents-optimize`** — optimize a deployed agent (routing splits, skill tuning, prompt tuning, evals against newer models). From `plugins/nemo-agents`.
+- **`agents-secure`** — audit a deployed agent for missing guardrails, PII exposure, leaked secrets/keys. From `plugins/nemo-agents`.
+- **`guardrails-plugin`** — content-safety rails and guardrail config management. From `plugins/nemo-guardrails`.
 - **`garak`** — vulnerability scanning, audit configs/targets/jobs, red-team probes. From `plugins/nemo-garak`.
-- **`nemo-evals`** / **`evaluator-plugin`** — metrics, sync/async evaluations, llm-judge, benchmark jobs. From `plugins/nemo-evals`.
-- **`data-designer`** — synthetic dataset generation pipelines. From `plugins/nemo-data-designer`.
+- **`nemo-evals-plugin`** — metrics, sync/async evaluations, llm-judge, benchmark jobs. From `plugins/nemo-evals`.
+- **`nemo-data-designer-plugin`** — synthetic dataset generation pipelines. From `plugins/nemo-data-designer`.
+- **`anonymizer`** / **`safe-synthesizer`** — PII handling and privacy-preserving synthetic data. From `plugins/nemo-anonymizer` and `plugins/nemo-safe-synthesizer`.
+- **`nemo-customizer`** / **`nemo-gym-environments`** — model fine-tuning and RL environments. From `plugins/nemo-customizer`.
+- **`nemo-compass`** — trace analysis and recurring-failure insights. From `plugins/nemo-compass`.
 - **`nemo-tavily-web-search`** — web search for agents via [Tavily](https://github.com/tavily-ai/nemo-helix-tavily). Its proxy is on in Helm; in a source checkout run the `tavily` service with `NEMO_TAVILY_ENABLED=true`.
-- **`nemo-entities`**, **`nemo-files`**, **`nemo-secrets`**, **`nemo-auth`**, **`nemo-inference-gateway`** — CLI references for the matching services.
 
 ### Installing skills into the coding agent on demand
 
@@ -277,17 +278,17 @@ nemo setup --install-skills --skills-path ~/.my-agent/skills
 
 With no `--skill` flag, this installs **all** skills from `nemo skills list` into the chosen agent or path. Run it again any time `nemo skills list` changes (new plugin installed, plugin updated).
 
-If the user's goal in the table above maps to a skill that you (the coding agent) don't currently have in this session, install only the skills you need rather than all of them:
+If the user's goal in the table above maps to a skill that you (the coding agent) don't currently have in this session, install only the skills you need using their names from `nemo skills list`:
 
 ```bash
 # Single skill
-nemo skills install --agent claude --skill nemo-agents-optimize
+nemo skills install --agent claude --skill agents-optimize
 
 # Multiple skills
-nemo skills install --agent claude --skill nemo-agents-secure --skill nemo-guardrails
+nemo skills install --agent claude --skill agents-secure --skill nemo-guardrails
 ```
 
-Then invoke the freshly-installed skill — e.g. ask the user "I just installed the `nemo-agents-optimize` skill; want me to use it to walk through optimizing your agent now?"
+Then invoke the freshly-installed skill — e.g. ask the user "I just installed the `agents-optimize` skill; want me to use it to walk through optimizing your agent now?"
 
 If a goal-relevant skill is **missing from `nemo skills list` entirely**, the plugin that ships it isn't installed. Install the plugin first, then re-run `nemo skills install`:
 

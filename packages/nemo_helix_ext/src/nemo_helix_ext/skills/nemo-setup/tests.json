@@ -1,0 +1,60 @@
+{
+  "skill": "nemo-setup",
+  "tests": [
+    {
+      "type": "explicit",
+      "prompt": "Run nemo-setup to check my local installation.",
+      "expected_skill": "nemo-setup"
+    },
+    {
+      "type": "explicit",
+      "prompt": "Use the nemo-setup skill to start local services and register a provider.",
+      "expected_skill": "nemo-setup"
+    },
+    {
+      "type": "explicit",
+      "prompt": "Invoke nemo-setup.",
+      "expected_skill": "nemo-setup"
+    },
+    {
+      "type": "implicit",
+      "prompt": "Verify my NeMo Helix installation and start local services.",
+      "expected_skill": "nemo-setup"
+    },
+    {
+      "type": "implicit",
+      "prompt": "Re-run nemo setup to register a new inference provider and default models.",
+      "expected_skill": "nemo-setup"
+    },
+    {
+      "type": "implicit",
+      "prompt": "My local NeMo Helix platform is down and startup failed with a sandbox socket-bind error.",
+      "expected_skill": "nemo-setup"
+    },
+    {
+      "type": "contextual",
+      "prompt": "The port check reported PLATFORM_DOWN and no registered inference provider. Help me start services and run nemo setup.",
+      "expected_skill": "nemo-setup"
+    },
+    {
+      "type": "contextual",
+      "prompt": "I installed nemo-helix via uv tool install and need to bootstrap services, check Docker startup failures, and configure my provider.",
+      "expected_skill": "nemo-setup"
+    },
+    {
+      "type": "negative-control",
+      "prompt": "Help me set up a new Postgres database on my laptop with test fixtures.",
+      "expected_skill_not": "nemo-setup"
+    },
+    {
+      "type": "negative-control",
+      "prompt": "Tear down NeMo Helix and delete all cluster data cleanly.",
+      "expected_skill_not": "nemo-setup"
+    },
+    {
+      "type": "negative-control",
+      "prompt": "What is the weather in Seattle today?",
+      "expected_skill_not": "nemo-setup"
+    }
+  ]
+}
