@@ -36,7 +36,6 @@ platformConfig:
           k8s_executor: runai # the deployments_plugin executor that serves model deployments
           default_executor: runai
           server_fs_group: false # required for vLLM and NIM: Run:ai rejects fsGroup, see "Unsupported settings"
-          server_workload_identity: false # Run:ai rejects workload identity, see below
 ```
 
 `k8s_executor` names an entry of `deployments.executors`. It stays `local-k8s` unless you set it to `runai`,
@@ -57,13 +56,9 @@ written, the deployment shows as pending with the renewal error in its status me
 succeeds. It fails only if that pending state lasts longer than `pending_timeout_seconds`
 (`platformConfig.models.controller.backends.deployments_plugin.pending_timeout_seconds`, default 7200).
 
-With platform authentication enabled, the auth proxy sidecar and workload identity that the platform adds to every
-deployment config are not applied to Run:ai workloads, which have no platform identity of their own; callers are
-authenticated by `authorization_type`. Only what the platform adds is dropped. A deployment config that itself
-requests a workload identity is rejected like any other unsupported setting. Model deployments request one when
-the platform exchanges workload tokens, so set
-`platformConfig.models.controller.backends.deployments_plugin.server_workload_identity: false` (the weights puller
-keeps its own).
+Run:ai inference uses the configured `authorization_type` to authenticate callers. Model weight pullers
+run as Kubernetes jobs and receive a Helix workload identity when the platform enables workload token
+exchange. In Helix 0.13, remove `server_workload_identity` from the model backend configuration.
 
 ## Credentials
 
@@ -166,7 +161,7 @@ without it:
 - more than one container port, and non-TCP ports
 - resources other than `cpu`, `memory` and `nvidia.com/gpu`, such as `ephemeral-storage`
 - liveness probes, and readiness probes other than HTTP (Run:ai has no liveness probe)
-- `nodeSelector`, `affinity`, `topologySpreadConstraints` and `serviceAccount`, on the deployment or as executor
+- `nodeSelector`, `affinity` and `topologySpreadConstraints`, on the deployment or as executor
   defaults, and `subPath` volume mounts
 - `securityContext.fsGroup`, and `runAsGroup` without `runAsUser`
 

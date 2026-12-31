@@ -15,7 +15,7 @@ from nemo_deployments_plugin.backends.workload_identity import (
     workload_identity_activation_error,
     workload_identity_requested,
 )
-from nemo_deployments_plugin.entities import DeploymentConfig, K8sDeploymentConfig
+from nemo_deployments_plugin.entities import DeploymentConfig
 from nemo_helix_plugin.auth import AuthContext
 from nemo_helix_plugin.auth.workload_delegations import (
     KUBERNETES_POD_UID_REFERENCE_NAME,
@@ -33,7 +33,7 @@ from nemo_helix_plugin.auth.workload_identity import (
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_SERVICE_ACCOUNT = "default"
+DEFAULT_WORKLOAD_SERVICE_ACCOUNT = "nemo-deployments-workload"
 _TERMINAL_POD_PHASES = frozenset({"Succeeded", "Failed"})
 
 
@@ -58,19 +58,6 @@ class ReplicaSetOwner:
 ReplicaSetOwnerListResult = list[ReplicaSetOwner] | PodListUnavailable
 
 
-def service_account_name(
-    *,
-    config: DeploymentConfig,
-    k8s_config: K8sDeploymentConfig | None,
-) -> str:
-    spec = config.workload_identity
-    if spec is not None and spec.service_account_name:
-        return spec.service_account_name
-    if k8s_config is not None and k8s_config.service_account:
-        return k8s_config.service_account
-    return DEFAULT_SERVICE_ACCOUNT
-
-
 async def reconcile_pod_uid_delegations(
     store: WorkloadDelegationStore | None,
     *,
@@ -79,10 +66,10 @@ async def reconcile_pod_uid_delegations(
     workspace: str,
     deployment_name: str,
     namespace: str,
-    k8s_config: K8sDeploymentConfig | None,
     pods: PodListResult,
+    workload_service_account_name: str,
 ) -> None:
-    """Register live Pod UID-bound delegations and revoke stale ones for a workload."""
+    """Reconcile grants for live Pods on the executor workload account."""
     if store is None or not workload_identity_requested(config):
         return
     if isinstance(pods, PodListUnavailable):
@@ -95,18 +82,28 @@ async def reconcile_pod_uid_delegations(
         return
 
     scope = workload_delegation_scope(workspace=workspace, deployment_name=deployment_name, config=config)
-    existing = await store.list_by_workload(scope)
-    existing_by_pod_uid = {
-        entity.bound_reference_value: entity
+    # Existing records may use an older kind. Look them up by the deployment instance.
+    existing = await store.list_by_workload(
+        workload_delegation_scope(workspace=workspace, deployment_name=deployment_name, config=None)
+    )
+    pod_grants = [
+        entity
         for entity in existing
-        if entity.bound_reference_name == KUBERNETES_POD_UID_REFERENCE_NAME and entity.bound_reference_value
-    }
+        if entity.job_id is None
+        and entity.bound_reference_name == KUBERNETES_POD_UID_REFERENCE_NAME
+        and entity.bound_reference_value
+    ]
+    existing_by_pod_uid = {entity.bound_reference_value: entity for entity in pod_grants}
     now = datetime.now(UTC)
     refresh_threshold_seconds = config.workload_identity.token_expiration_seconds / 2
     live_pod_uid_set: set[str] = set()
     for pod in pods:
         pod_uid = _pod_uid(pod)
-        if pod_uid is not None and _pod_is_live(pod):
+        if (
+            pod_uid is not None
+            and _pod_is_live(pod)
+            and _pod_service_account_name(pod) == workload_service_account_name
+        ):
             live_pod_uid_set.add(pod_uid)
     live_pod_uids = sorted(live_pod_uid_set)
 
@@ -136,7 +133,7 @@ async def reconcile_pod_uid_delegations(
             workload_audience=get_workload_delegation_audience(),
             workload_generation=pod_uid,
             namespace=namespace,
-            service_account_name=service_account_name(config=config, k8s_config=k8s_config),
+            service_account_name=workload_service_account_name,
             pod_uid=pod_uid,
             auth_context=auth_context,
             ttl_seconds_active=config.workload_identity.token_expiration_seconds,
@@ -151,10 +148,9 @@ async def reconcile_pod_uid_delegations(
                 extra={"delegation_name": delegation.name},
             )
 
-    live_set = set(live_pod_uids)
     failures: list[Exception] = []
-    for pod_uid, entity in existing_by_pod_uid.items():
-        if pod_uid not in live_set:
+    for entity in pod_grants:
+        if entity.bound_reference_value not in live_pod_uid_set:
             try:
                 await store.revoke_by_id(entity.id)
             except Exception as exc:
@@ -167,8 +163,6 @@ async def reconcile_pod_uid_delegations(
 
 def deployment_pod_uid_delegation_pods(
     *,
-    config: DeploymentConfig,
-    k8s_config: K8sDeploymentConfig | None,
     resource_name: str,
     deployment_uid: str | None,
     replica_sets: ReplicaSetOwnerListResult,
@@ -186,8 +180,6 @@ def deployment_pod_uid_delegation_pods(
         if replica_set.deployment_name == resource_name and replica_set.deployment_uid == deployment_uid
     }
     return _pod_uid_delegation_pods(
-        config=config,
-        k8s_config=k8s_config,
         controller_kind="ReplicaSet",
         controller_uids_by_name=replica_set_uids_by_name,
         pods=pods,
@@ -196,8 +188,6 @@ def deployment_pod_uid_delegation_pods(
 
 def job_pod_uid_delegation_pods(
     *,
-    config: DeploymentConfig,
-    k8s_config: K8sDeploymentConfig | None,
     job_name: str,
     job_uid: str | None,
     pods: PodListResult,
@@ -209,8 +199,6 @@ def job_pod_uid_delegation_pods(
         logger.debug("Skipping Pod UID workload delegation reconciliation because Job UID is unavailable")
         return POD_LIST_UNAVAILABLE
     return _pod_uid_delegation_pods(
-        config=config,
-        k8s_config=k8s_config,
         controller_kind="Job",
         controller_uids_by_name={job_name: job_uid},
         pods=pods,
@@ -240,13 +228,10 @@ async def revoke_workload_delegations(
 
 def _pod_uid_delegation_pods(
     *,
-    config: DeploymentConfig,
-    k8s_config: K8sDeploymentConfig | None,
     controller_kind: str,
     pods: list[V1Pod],
     controller_uids_by_name: dict[str, str],
 ) -> list[V1Pod]:
-    expected_service_account = service_account_name(config=config, k8s_config=k8s_config)
     return [
         pod
         for pod in pods
@@ -255,7 +240,6 @@ def _pod_uid_delegation_pods(
             controller_kind=controller_kind,
             controller_uids_by_name=controller_uids_by_name,
         )
-        and _pod_service_account_name(pod) == expected_service_account
     ]
 
 
@@ -307,8 +291,8 @@ def replica_set_owner_from_resource(replica_set: V1ReplicaSet) -> ReplicaSetOwne
 def _pod_service_account_name(pod: V1Pod) -> str:
     spec = pod.spec
     if spec is None:
-        return DEFAULT_SERVICE_ACCOUNT
-    return spec.service_account_name or spec.service_account or DEFAULT_SERVICE_ACCOUNT
+        return "default"
+    return spec.service_account_name or spec.service_account or "default"
 
 
 def _pod_uid(pod: V1Pod) -> str | None:

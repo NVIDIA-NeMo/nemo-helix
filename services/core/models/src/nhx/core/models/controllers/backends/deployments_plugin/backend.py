@@ -4,11 +4,15 @@
 """Models ServiceBackend backed by nemo-deployments plugin entities."""
 
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 from nemo_helix_plugin.auth import AuthContext as DeploymentAuthContext
+from nemo_helix_plugin.auth import RuntimePrincipal
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import NotFoundError
+from nemo_helix_plugin.client_provider import get_async_nemo_client
 from nemo_helix_plugin.deployments.client import AsyncDeploymentsClient
 from nemo_helix_plugin.deployments.types import (
     Container as ContainerDTO,
@@ -29,7 +33,6 @@ from nemo_helix_plugin.deployments.types import (
     Volume as VolumeDTO,
 )
 from nemo_helix_plugin.models.types import ModelDeployment, ModelDeploymentStatus
-from nhx.common.client_factory import get_async_nemo_client
 from nhx.common.config import Runtime
 from nhx.core.models.app.constants import MODEL_MANAGED_BY_LABEL, MODEL_MANAGED_BY_MODELS_CONTROLLER
 from nhx.core.models.controllers.backends.backends import DeploymentStatusUpdate, ServiceBackend
@@ -73,33 +76,6 @@ def _deployment_auth_context(source: ModelDeployment) -> DeploymentAuthContext |
     return DeploymentAuthContext.model_validate(auth_context)
 
 
-def _on_behalf_of_headers(auth_context: DeploymentAuthContext | None) -> dict[str, str]:
-    """Headers so the models service principal acts on behalf of the requester.
-
-    The deployment must be owned by the user who requested the model, not the
-    models service. The service SDK already sends its own principal id; these add
-    the requester as the on-behalf-of principal so the plugin stamps the entity's
-    auth context to the requester (collapsing any nested delegation to the acting
-    identity).
-    """
-    if auth_context is None:
-        return {}
-    principal = auth_context.to_principal().effective_principal
-    headers = {"X-NHX-Principal-On-Behalf-Of": principal.id}
-    if principal.groups:
-        headers["X-NHX-Principal-On-Behalf-Of-Groups"] = ",".join(principal.groups)
-    if principal.email:
-        headers["X-NHX-Principal-On-Behalf-Of-Email"] = principal.email
-    # The subject's stable account id + authz aliases must travel too, or the auth
-    # layer re-resolves the forwarded identity as a fresh trusted-header account
-    # and account-bound permissions drift. Mirror the platform's delegation headers.
-    if principal.account_id:
-        headers["X-NHX-Subject-Account-Id"] = principal.account_id
-    if principal.authz_aliases:
-        headers["X-NHX-Subject-Aliases"] = ",".join(principal.authz_aliases)
-    return headers
-
-
 class DeploymentsPluginServiceBackend(ServiceBackend):
     """Compile model deployments into Volume and Deployment plugin entities."""
 
@@ -123,6 +99,17 @@ class DeploymentsPluginServiceBackend(ServiceBackend):
             client = get_async_nemo_client(as_service="models", internal=True)
             self._deployments = AsyncDeploymentsClient.from_client(client)
         return self._deployments
+
+    @asynccontextmanager
+    async def _deployment_creation_client(
+        self, creator: RuntimePrincipal | None
+    ) -> AsyncIterator[AsyncDeploymentsClient]:
+        if creator is None:
+            yield self._deployments_client()
+            return
+
+        async with get_async_nemo_client(as_service="models", internal=True, on_behalf_of=creator) as client:
+            yield AsyncDeploymentsClient.from_client(client)
 
     @property
     def _cfg(self) -> DeploymentsPluginConfig:
@@ -168,44 +155,42 @@ class DeploymentsPluginServiceBackend(ServiceBackend):
             # Create every entity on behalf of the requester so the deployment is
             # owned by the user, not the models service principal. When there is no
             # requester context, use the service client as-is.
-            obo_headers = _on_behalf_of_headers(auth_context)
-            client = self._deployments_client()
-            if obo_headers:
-                client = client.with_headers(obo_headers)
-            if compiled.volume is not None:
-                await client.create_volume(workspace=workspace, body=volume_create_request(compiled.volume))
-            if compiled.scratch_volume is not None:
-                await client.create_volume(workspace=workspace, body=volume_create_request(compiled.scratch_volume))
-            if compiled.puller_config is not None:
+            creator = auth_context.to_principal().effective_principal if auth_context else None
+            async with self._deployment_creation_client(creator) as client:
+                if compiled.volume is not None:
+                    await client.create_volume(workspace=workspace, body=volume_create_request(compiled.volume))
+                if compiled.scratch_volume is not None:
+                    await client.create_volume(workspace=workspace, body=volume_create_request(compiled.scratch_volume))
+                if compiled.puller_config is not None:
+                    await client.create_deployment_config(
+                        workspace=workspace, body=deployment_config_create_request(compiled.puller_config)
+                    )
+                    await client.create_deployment(
+                        workspace=workspace,
+                        body=CreateDeploymentRequest(
+                            name=compiled.names.puller,
+                            deployment_config=compiled.names.puller,
+                            executor=executor,
+                            desired_state="READY",
+                        ),
+                    )
                 await client.create_deployment_config(
-                    workspace=workspace, body=deployment_config_create_request(compiled.puller_config)
+                    workspace=workspace, body=deployment_config_create_request(compiled.server_config)
                 )
                 await client.create_deployment(
                     workspace=workspace,
                     body=CreateDeploymentRequest(
-                        name=compiled.names.puller,
-                        deployment_config=compiled.names.puller,
+                        name=compiled.names.server,
+                        deployment_config=compiled.names.server,
                         executor=executor,
                         desired_state="READY",
+                        prerequisites=(
+                            [RequestPrerequisite(deployment_name=compiled.names.puller, condition="succeeded")]
+                            if compiled.puller_prerequisite
+                            else []
+                        ),
                     ),
                 )
-            await client.create_deployment_config(
-                workspace=workspace, body=deployment_config_create_request(compiled.server_config)
-            )
-            await client.create_deployment(
-                workspace=workspace,
-                body=CreateDeploymentRequest(
-                    name=compiled.names.server,
-                    deployment_config=compiled.names.server,
-                    executor=executor,
-                    desired_state="READY",
-                    prerequisites=(
-                        [RequestPrerequisite(deployment_name=compiled.names.puller, condition="succeeded")]
-                        if compiled.puller_prerequisite
-                        else []
-                    ),
-                ),
-            )
         except Exception as exc:
             await self._rollback_create(ctx)
             return DeploymentStatusUpdate(

@@ -748,8 +748,6 @@ components:
             default.
           default: 8Gi
           type: string
-        workloadIdentity:
-          $ref: '#/components/schemas/WorkloadIdentitySpec'
       type: object
       required:
       - name
@@ -1018,36 +1016,6 @@ components:
             exchange data through it. New configs default to 8Gi; null keeps the runtime
             default of 64Mi.
           type: string
-        authProxySidecar:
-          type: boolean
-          title: Authproxysidecar
-          description: Server-managed indication that platform authentication requires
-            a loopback auth proxy. Persisted values do not disable automatic injection.
-            Workloads target the proxy on localhost.
-          default: false
-        authProxySidecarIdentity:
-          title: Authproxysidecaridentity
-          description: 'Server-managed service-principal name the auth-proxy sidecar
-            stamps (interpolated into ''X-NHX-Principal-Id: service:<identity>'').
-            Defaults to deployments for generic workloads.'
-          type: string
-        authProxySidecarOnBehalfOf:
-          title: Authproxysidecaronbehalfof
-          description: Server-managed delegation hint, validated against the Deployment's
-            captured creator. Container backends derive delegation from that creator
-            even when this field is absent. The public create API does not accept
-            this field.
-          type: string
-        workloadIdentity:
-          $ref: '#/components/schemas/WorkloadIdentitySpec'
-        explicitWorkloadIdentity:
-          type: boolean
-          title: Explicitworkloadidentity
-          description: 'Server-managed: whether the create request itself enabled
-            `workloadIdentity`, as opposed to the platform adding it. Executors that
-            cannot honor a workload identity reject a requested one and ignore one
-            the platform added.'
-          default: false
         id:
           type: string
           title: Id
@@ -1264,9 +1232,6 @@ components:
       properties:
         namespace:
           title: Namespace
-          type: string
-        serviceAccount:
-          title: Serviceaccount
           type: string
         nodeSelector:
           additionalProperties:
@@ -1874,31 +1839,3 @@ components:
       - name
       - mountPath
       title: VolumeMount
-    WorkloadIdentitySpec:
-      properties:
-        enabled:
-          type: boolean
-          title: Enabled
-          default: false
-        workloadKind:
-          title: Workloadkind
-          type: string
-        workloadId:
-          title: Workloadid
-          type: string
-        tokenAudience:
-          title: Tokenaudience
-          type: string
-        serviceAccountName:
-          title: Serviceaccountname
-          type: string
-        tokenExpirationSeconds:
-          type: integer
-          maximum: 86400.0
-          minimum: 600.0
-          title: Tokenexpirationseconds
-          description: Requested subject-token lifetime in seconds, capped at 24 hours.
-          default: 3600
-      type: object
-      title: WorkloadIdentitySpec
-      description: Workload token-exchange settings for deployment backends.

@@ -64,7 +64,7 @@ def test_create_deployment_config_rejects_caller_selected_proxy_identity(
     )
 
     assert resp.status_code == 422
-    assert "identity and delegation are managed by the server" in resp.text
+    assert "workload identity are managed by the server" in resp.text
     mock_entity_client.create.assert_not_awaited()
 
 
@@ -123,7 +123,7 @@ def test_internal_deployment_config_entity_still_allows_agent_labels() -> None:
 @pytest.mark.parametrize("enabled", [False, True])
 @pytest.mark.parametrize("exchange", [False, True])
 @pytest.mark.parametrize("legacy_flags", [{}, {"authProxySidecar": False}, {"auth_proxy_sidecar": True}])
-def test_create_deployment_config_derives_auth_from_platform(
+def test_create_deployment_config_stores_no_auth_settings(
     client: TestClient,
     mock_entity_client: AsyncMock,
     monkeypatch: pytest.MonkeyPatch,
@@ -142,34 +142,45 @@ def test_create_deployment_config_derives_auth_from_platform(
     )
     assert response.status_code == 201
     config = mock_entity_client.create.await_args.args[0]
-    assert config.auth_proxy_sidecar is enabled
-    assert config.auth_proxy_sidecar_identity == ("deployments" if enabled else None)
-    assert config.auth_proxy_sidecar_on_behalf_of is None
-    assert (config.workload_identity is not None and config.workload_identity.enabled) is (enabled and exchange)
-    assert config.explicit_workload_identity is False  # the platform added it, the request did not
+    assert config.workload_identity is None
+    assert not config.auth_proxy_sidecar
+    assert config.auth_proxy_sidecar_identity is None
+    assert "authProxySidecar" not in response.json()
+    assert "workloadIdentity" not in response.json()
+    assert "explicitWorkloadIdentity" not in response.json()
 
 
-@pytest.mark.parametrize(("requested", "explicit"), [({"enabled": True}, True), ({"enabled": False}, False)])
-def test_create_deployment_config_records_whether_the_request_asked_for_a_workload_identity(
-    client: TestClient,
-    mock_entity_client: AsyncMock,
-    monkeypatch: pytest.MonkeyPatch,
-    requested: dict,
-    explicit: bool,
+@pytest.mark.parametrize(
+    "field", ["workloadIdentity", "workload_identity", "explicitWorkloadIdentity", "explicit_workload_identity"]
+)
+def test_create_deployment_config_rejects_retired_identity_fields(
+    client: TestClient, mock_entity_client: AsyncMock, field: str
 ) -> None:
-    monkeypatch.setattr("nemo_deployments_plugin.deployment_auth.platform_auth_enabled", lambda: True)
-    monkeypatch.setattr(
-        "nemo_deployments_plugin.deployment_auth.is_workload_identity_token_exchange_enabled", lambda: True
-    )
-    mock_entity_client.create.side_effect = lambda config: config
     response = client.post(
         "/apis/deployments/v2/workspaces/default/deployment-configs",
-        json={"name": "cfg1", "workload_identity": requested},
+        json={"name": "cfg1", field: {"enabled": True}},
     )
-    assert response.status_code == 201
-    config = mock_entity_client.create.await_args.args[0]
-    assert config.workload_identity is not None and config.workload_identity.enabled  # on either way: platform adds it
-    assert config.explicit_workload_identity is explicit
+    assert response.status_code == 422
+    assert "workload identity are managed by the server" in response.text
+    mock_entity_client.create.assert_not_awaited()
+
+
+@pytest.mark.parametrize("backend_field", ["backendConfig", "backend_config"])
+@pytest.mark.parametrize("account_field", ["serviceAccount", "service_account"])
+def test_create_deployment_config_rejects_caller_selected_kubernetes_account(
+    client: TestClient, mock_entity_client: AsyncMock, backend_field: str, account_field: str
+) -> None:
+    response = client.post(
+        "/apis/deployments/v2/workspaces/default/deployment-configs",
+        json={
+            "name": "cfg1",
+            "containers": [{"name": "main", "image": "nginx"}],
+            backend_field: {"k8s": {account_field: "legacy-account"}},
+        },
+    )
+    assert response.status_code == 422
+    assert "service accounts are managed by the platform" in response.text
+    mock_entity_client.create.assert_not_awaited()
 
 
 @pytest.mark.parametrize("proxy_config", [{}, {"authProxySidecar": False}, {"auth_proxy_sidecar": False}])
@@ -189,13 +200,14 @@ def test_create_deployment_config_without_auth_proxy_needs_no_identity(
     assert created_config.auth_proxy_sidecar_identity is None
 
 
-def test_automatic_workload_identity_rejects_reserved_token_environment(
+def test_config_with_token_environment_can_be_stored_before_executor_selection(
     client: TestClient, mock_entity_client: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("nemo_deployments_plugin.deployment_auth.platform_auth_enabled", lambda: True)
     monkeypatch.setattr(
         "nemo_deployments_plugin.deployment_auth.is_workload_identity_token_exchange_enabled", lambda: True
     )
+    mock_entity_client.create.side_effect = lambda config: config
     response = client.post(
         "/apis/deployments/v2/workspaces/default/deployment-configs",
         json={
@@ -209,9 +221,8 @@ def test_automatic_workload_identity_rejects_reserved_token_environment(
             ],
         },
     )
-    assert response.status_code == 422
-    assert "managed by workload_identity" in response.text
-    mock_entity_client.create.assert_not_awaited()
+    assert response.status_code == 201
+    mock_entity_client.create.assert_awaited_once()
 
 
 def test_create_deployment_config_accepts_camel_case_restart_policy(
@@ -259,11 +270,7 @@ def test_create_deployment_config_accepts_snake_case_top_level_fields(
             "backoff_limit": 3,
             "drift_recovery": {"max_attempts": 2},
             "shm_size": "16Gi",
-            "backend_config": {"k8s": {"namespace": "dep-ns", "serviceAccount": "dep-sa"}},
-            "workload_identity": {
-                "enabled": True,
-                "tokenExpirationSeconds": 900,
-            },
+            "backend_config": {"k8s": {"namespace": "dep-ns"}},
         },
     )
 
@@ -283,9 +290,6 @@ def test_create_deployment_config_accepts_snake_case_top_level_fields(
     assert created_config.auth_proxy_sidecar_on_behalf_of is None
     assert created_config.backend_config.k8s is not None
     assert created_config.backend_config.k8s.namespace == "dep-ns"
-    assert created_config.backend_config.k8s.service_account == "dep-sa"
-    assert created_config.workload_identity is not None
-    assert created_config.workload_identity.token_expiration_seconds == 900
 
 
 @pytest.mark.parametrize(

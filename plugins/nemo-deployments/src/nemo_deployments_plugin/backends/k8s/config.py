@@ -11,6 +11,7 @@ from copy import deepcopy
 from typing import Any
 
 from nemo_deployments_plugin.backends.k8s.compiler import ExecutorK8sDefaults
+from nemo_deployments_plugin.backends.k8s.workload_identity import DEFAULT_WORKLOAD_SERVICE_ACCOUNT
 from nemo_deployments_plugin.constants import (
     DEFAULT_JOB_TTL_SECONDS_AFTER_FINISHED,
     MIN_JOB_TTL_SECONDS_AFTER_FINISHED,
@@ -47,6 +48,12 @@ class K8sExecutorConfig(BaseModel):
             "the downward API), so a deployed platform places agents beside itself; if that is also "
             "unavailable it falls back to 'default'. See effective_namespace."
         ),
+    )
+    workload_service_account_name: str = Field(
+        default=DEFAULT_WORKLOAD_SERVICE_ACCOUNT,
+        max_length=63,
+        description="Operator-provisioned ServiceAccount for Kubernetes Deployments workloads. "
+        "It must exist in every namespace this executor uses. The namespace default account is disallowed.",
     )
     request_timeout: int = Field(
         default=60,
@@ -129,6 +136,13 @@ class K8sExecutorConfig(BaseModel):
             raise ValueError("default_namespace must be a lowercase DNS-1123 label (alphanumeric, interior hyphens)")
         return value
 
+    @field_validator("workload_service_account_name")
+    @classmethod
+    def _validate_workload_service_account_name(cls, value: str) -> str:
+        if value == "default" or not _DNS_LABEL_PATTERN.fullmatch(value):
+            raise ValueError("workload_service_account_name must be a dedicated lowercase DNS-1123 label")
+        return value
+
     @property
     def effective_namespace(self) -> str:
         """Resolve the namespace to deploy into.
@@ -153,6 +167,7 @@ class K8sExecutorConfig(BaseModel):
         ``backend_config.k8s`` values overriding them.
         """
         return ExecutorK8sDefaults(
+            workload_service_account_name=self.workload_service_account_name,
             pod_annotations=dict(self.default_pod_annotations),
             node_selector=dict(self.default_node_selector),
             tolerations=deepcopy(self.default_tolerations),

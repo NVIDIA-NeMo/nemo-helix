@@ -70,10 +70,8 @@ from nemo_deployments_plugin.entities import (
     ResourceRequirements,
     SecretRef,
     VolumeMount,
-    WorkloadIdentitySpec,
 )
 from nemo_helix_plugin.auth import AuthContext
-from nemo_helix_plugin.auth.workload_identity import get_workload_identity_token_audience
 from nemo_helix_plugin.capabilities import CapabilityUnavailableError, require_docker
 from nemo_helix_plugin.client_provider import get_async_nemo_client
 from nemo_helix_plugin.config import LOOPBACK_ADDRESSES
@@ -98,7 +96,6 @@ _FABRIC_SERVER_MODULE = "nemo_agents_plugin.fabric.server"
 # launches the serve command through a login shell that can reset PATH, so the
 # openshell command names its executables by absolute path.
 _AGENT_IMAGE_VENV_BIN = "/workspace/.venv/bin"
-_AUTH_PROXY_IDENTITY = "agents"
 
 # Env var names the backend generates on the agent container. A secret env var
 # from the environment must not collide with these: docker would apply the
@@ -556,13 +553,10 @@ def build_deployment_config(
     mode: DeploymentMode,
     plugin_wheels_init_image: str | None = None,
     labels: dict[str, str] | None = None,
-    auth_proxy_identity: str | None = None,
-    auth_proxy_on_behalf_of: str | None = None,
     config_files: list[ConfigFile] | None = None,
     resources: ComputeResources | None = None,
     secrets: dict[str, str] | None = None,
     use_image_entrypoint: bool = False,
-    workload_identity_enabled: bool = False,
     readiness_probe_timeout_seconds: int = 1,
     readiness_probe_failure_threshold: int = 12,
 ) -> DeploymentConfig:
@@ -688,19 +682,6 @@ def build_deployment_config(
         }
     )
 
-    workload_identity = (
-        WorkloadIdentitySpec(
-            enabled=True,
-            workloadKind="agent_deployment",
-            workloadId=name,
-            tokenAudience=get_workload_identity_token_audience(),
-        )
-        if workload_identity_enabled
-        else None
-    )
-
-    # Request the auth-proxy sidecar via the DeploymentConfig flags; the
-    # deployments plugin compiles and injects it (and no-ops when auth is off).
     return DeploymentConfig(
         name=name,
         workspace=workspace,
@@ -711,10 +692,6 @@ def build_deployment_config(
             "init_containers": init_containers,
             "config_files": resolved_config_files,
             "restart_policy": "Always",
-            "auth_proxy_sidecar": auth_proxy_identity is not None,
-            "auth_proxy_sidecar_identity": auth_proxy_identity,
-            "auth_proxy_sidecar_on_behalf_of": auth_proxy_on_behalf_of,
-            "workload_identity": workload_identity,
         }
     )
 
@@ -837,7 +814,6 @@ class DeploymentsRunnerBackend(RunnerBackend):
         # the agent backend only applies the resulting plan to URL rewriting and
         # DeploymentConfig generation.
         auth_plan = plan_deployment_auth(
-            service_identity=_AUTH_PROXY_IDENTITY,
             on_behalf_of=created_by or None,
             auth_context=auth_context,
             workload_name=name,
@@ -912,13 +888,10 @@ class DeploymentsRunnerBackend(RunnerBackend):
                 mode=deployment_mode,
                 plugin_wheels_init_image=self._config.plugin_wheels_init_image,
                 labels=deployment_labels,
-                auth_proxy_identity=auth_plan.auth_proxy_identity,
-                auth_proxy_on_behalf_of=auth_plan.auth_proxy_on_behalf_of,
                 config_files=staged_config_files,
                 resources=resources,
                 secrets=secrets,
                 use_image_entrypoint=use_image_entrypoint,
-                workload_identity_enabled=auth_plan.workload_identity_enabled,
                 readiness_probe_timeout_seconds=self._config.readiness_probe_timeout_seconds,
                 readiness_probe_failure_threshold=self._config.readiness_probe_failure_threshold,
             )

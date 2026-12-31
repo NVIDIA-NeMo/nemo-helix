@@ -20,7 +20,6 @@ from nemo_deployments_plugin.backends.runai import models as m
 from nemo_deployments_plugin.backends.runai.client import RunaiApiError, RunaiClient
 from nemo_deployments_plugin.backends.runai.compiler import RunaiConfigError, compile_inference_spec
 from nemo_deployments_plugin.backends.runai.config import RunaiExecutorConfig
-from nemo_deployments_plugin.entities import DeploymentConfig
 from nemo_deployments_plugin.secrets import (
     SecretResolutionError,
     delete_secret,
@@ -38,25 +37,6 @@ logger = logging.getLogger(__name__)
 def runai_workload_name(workspace: str, name: str) -> str:
     """Name of the Run:ai workload and its Knative Service (<= 50 chars so Knative's derived names fit in 63)."""
     return k8s_safe_name(f"dep-{workspace}-{name}", max_length=50, hash_input=lb.deployment_key(workspace, name))
-
-
-def without_platform_auth(config: DeploymentConfig) -> DeploymentConfig:
-    """The config without the auth settings the platform adds to every deployment.
-
-    Run:ai cannot run an auth proxy sidecar or workload identity, and authenticates callers itself
-    (`authorization_type`). The platform adds both whenever platform auth is on. Callers cannot request the auth
-    proxy, so it is always removed. A workload identity is removed only if the platform added it. One the
-    caller asked for stays, and the compiler rejects it. Jobs, which run on the Kubernetes backend, never go
-    through this: it needs both.
-    """
-    update: dict[str, Any] = {
-        "auth_proxy_sidecar": False,
-        "auth_proxy_sidecar_identity": None,
-        "auth_proxy_sidecar_on_behalf_of": None,
-    }
-    if not config.explicit_workload_identity:
-        update["workload_identity"] = None
-    return config.model_copy(update=update)
 
 
 # A token is rewritten into its secret once less than this is left, well before consumers see it expire.
@@ -218,16 +198,10 @@ class RunaiDeploymentBackend(K8sDeploymentBackend):
             api, "serving.knative.dev", "v1", namespace, "services", *args, _request_timeout=timeout, **kwargs
         )
 
-    def _resolve_deployment_auth_config(self, config: DeploymentConfig) -> DeploymentConfig:
-        # Inference uses Run:ai auth, including when Kubernetes cleanup reads its config.
-        if config.restart_policy == "Always":
-            return config
-        return super()._resolve_deployment_auth_config(config)
-
     async def _runai_namespace(self, workspace: str, name: str, *, orphans: bool = False) -> str | None:
         """The namespace if Run:ai serves this deployment, else None. `orphans`: also if its entity is gone."""
         try:
-            _, config, backend_config = await self._load_deployment_context(workspace, name)
+            _, config, backend_config = await self._read_deployment_context(workspace, name)
         except NemoEntityNotFoundError:
             return self._namespace({}) if orphans else None
         return self._namespace(backend_config) if config.restart_policy == "Always" else None
@@ -261,7 +235,6 @@ class RunaiDeploymentBackend(K8sDeploymentBackend):
                 backend_config=backend_config,
                 auth_context=auth_context,
             )
-        config = without_platform_auth(config)
         workload_name = runai_workload_name(workspace, name)
         try:
             secret_env = await resolve_deployment_secret_env(self._nemo_client, config)

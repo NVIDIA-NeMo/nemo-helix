@@ -528,7 +528,6 @@ def build_k8s_deployment_backend_config(
             k8s.affinity,
             k8s.security_context,
             k8s.namespace,
-            k8s.service_account,
             k8s.node_selector,
             k8s.pod_annotations,
             k8s.topology_spread_constraints,

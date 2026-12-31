@@ -469,6 +469,16 @@ def test_openshell_platform_egress_url_is_none_without_a_route(
     assert openshell_platform_egress_url(executor) is None
 
 
+def test_agent_k8s_mode_rejects_a_runai_executor(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nemo_deployments_plugin.config import DeploymentsConfig
+
+    cfg = _executors(("runai", "runai"))
+    monkeypatch.setattr(DeploymentsConfig, "get", classmethod(lambda cls: cfg))
+
+    with pytest.raises(ValueError, match="runs on 'runai'"):
+        require_executor_matches_mode("runai", "k8s")
+
+
 def test_k8s_mode_accepts_a_k8s_capable_default(monkeypatch: pytest.MonkeyPatch) -> None:
     from nemo_deployments_plugin.config import DeploymentsConfig
 
@@ -666,30 +676,6 @@ def test_build_deployment_config_no_secrets_adds_no_secret_env() -> None:
         mode="k8s",
     )
     assert all(e.secret_ref is None for e in cfg.containers[0].env)
-
-
-def test_build_deployment_config_adds_workload_identity_when_requested() -> None:
-    with patch(
-        "nemo_agents_plugin.runner.deployments_backend.get_workload_identity_token_audience",
-        return_value="agent-audience",
-    ):
-        cfg = build_deployment_config(
-            name="hello-dep",
-            workspace="default",
-            image="nat-runtime:latest",
-            port=8000,
-            agent_config={},
-            platform_base_url="http://nhx-api:8080",
-            config_mount_path="/workspace/config.yaml",
-            mode="k8s",
-            workload_identity_enabled=True,
-        )
-
-    assert cfg.workload_identity is not None
-    assert cfg.workload_identity.enabled is True
-    assert cfg.workload_identity.workload_kind == "agent_deployment"
-    assert cfg.workload_identity.workload_id == "hello-dep"
-    assert cfg.workload_identity.token_audience == "agent-audience"
 
 
 @pytest.mark.parametrize("mode", ["docker", "k8s"])
@@ -1430,7 +1416,7 @@ async def test_create_deployment_openshell_rejects_image_entrypoint_before_entit
 
 
 @pytest.mark.asyncio
-async def test_create_deployment_k8s_auth_on_requests_auth_proxy_sidecar() -> None:
+async def test_create_deployment_k8s_auth_on_uses_auth_proxy_endpoint() -> None:
     # Agents layer only sets the DeploymentConfig flags + points the agent at the
     # proxy port; the deployments plugin compiles the actual sidecar container.
     backend = _backend(
@@ -1471,11 +1457,11 @@ async def test_create_deployment_k8s_auth_on_requests_auth_proxy_sidecar() -> No
 
     # The DeploymentConfig requests the sidecar with the agents identity; the
     # agents layer does not build the container itself.
-    assert created_config.auth_proxy_sidecar is True
-    assert created_config.auth_proxy_sidecar_identity == "agents"
+    assert not created_config.auth_proxy_sidecar
+    assert created_config.auth_proxy_sidecar_identity is None
     # The creator principal is delegated via on-behalf-of so the running agent's
     # platform access is scoped to what the creator can reach.
-    assert created_config.auth_proxy_sidecar_on_behalf_of == "user:alice"
+    assert created_config.auth_proxy_sidecar_on_behalf_of is None
     assert [c.name for c in created_config.containers] == ["agent"]
     assert [c.name for c in created_config.init_containers] == []
 
@@ -1561,10 +1547,6 @@ async def test_create_deployment_k8s_token_exchange_uses_proxy_without_trusted_o
             "nemo_deployments_plugin.deployment_auth.is_workload_identity_token_exchange_enabled",
             return_value=True,
         ),
-        patch(
-            "nemo_agents_plugin.runner.deployments_backend.get_workload_identity_token_audience",
-            return_value="agent-audience",
-        ),
         patch("nemo_deployments_plugin.deployment_auth.auth_proxy_port", return_value=8090),
     ):
         info = await backend.create_deployment(
@@ -1579,12 +1561,10 @@ async def test_create_deployment_k8s_token_exchange_uses_proxy_without_trusted_o
 
     assert info.status == "starting"
     created_config = entities.create.await_args_list[0].args[0]
-    assert created_config.auth_proxy_sidecar is True
-    assert created_config.auth_proxy_sidecar_identity == "agents"
+    assert not created_config.auth_proxy_sidecar
+    assert created_config.auth_proxy_sidecar_identity is None
     assert created_config.auth_proxy_sidecar_on_behalf_of is None
-    assert created_config.workload_identity is not None
-    assert created_config.workload_identity.enabled is True
-    assert created_config.workload_identity.token_audience == "agent-audience"
+    assert created_config.workload_identity is None
 
 
 @pytest.mark.asyncio
@@ -1777,7 +1757,7 @@ async def test_create_deployment_fabric_k8s_auth_on_rewrites_to_auth_proxy() -> 
         )
     assert info.status == "starting"
     created_config = entities.create.await_args_list[0].args[0]
-    assert created_config.auth_proxy_sidecar is True
+    assert not created_config.auth_proxy_sidecar
     baked = yaml.safe_load(created_config.config_files[0].content)
     assert baked["harnesses"]["main"]["model"]["base_url"] == (
         "http://127.0.0.1:8090/apis/inference-gateway/v2/workspaces/default/openai/-/v1"
@@ -2153,7 +2133,7 @@ async def test_create_deployment_fabric_staging_error_fails_before_entity_create
 
 
 @pytest.mark.asyncio
-async def test_create_deployment_enables_workload_identity_with_auth_context() -> None:
+async def test_create_deployment_saves_creator_without_storing_workload_identity() -> None:
     backend = _backend(default_image="nat:latest", default_executor="local-docker")
     entities = AsyncMock()
     backend._entity_client = MagicMock(side_effect=lambda: _entity_client_scope(entities))  # type: ignore[method-assign]
@@ -2165,10 +2145,6 @@ async def test_create_deployment_enables_workload_identity_with_auth_context() -
         patch(
             "nemo_deployments_plugin.deployment_auth.is_workload_identity_token_exchange_enabled",
             return_value=True,
-        ),
-        patch(
-            "nemo_agents_plugin.runner.deployments_backend.get_workload_identity_token_audience",
-            return_value="agent-audience",
         ),
     ):
         info = await backend.create_deployment(
@@ -2183,10 +2159,7 @@ async def test_create_deployment_enables_workload_identity_with_auth_context() -
     assert info.status == "starting"
     created_config = entities.create.await_args_list[0].args[0]
     created_dep = entities.create.await_args_list[1].args[0]
-    assert created_config.workload_identity is not None
-    assert created_config.workload_identity.enabled is True
-    assert created_config.workload_identity.workload_id == "hello-dep"
-    assert created_config.workload_identity.token_audience == "agent-audience"
+    assert created_config.workload_identity is None
     assert created_dep.auth_context == auth_context
 
 

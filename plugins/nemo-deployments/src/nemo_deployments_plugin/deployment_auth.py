@@ -17,9 +17,9 @@ def resolve_deployment_auth_config(config: DeploymentConfig) -> DeploymentConfig
     """Apply server-owned auth requirements, including to persisted configs."""
     enabled = platform_auth_enabled()
     identity = config.workload_identity
+    proxy_identity = config.auth_proxy_sidecar_identity or ("deployments" if enabled else None)
     if enabled and is_workload_identity_token_exchange_enabled():
         identity = identity.model_copy(update={"enabled": True}) if identity else WorkloadIdentitySpec(enabled=True)
-    proxy_identity = config.auth_proxy_sidecar_identity or ("deployments" if enabled else None)
     if (
         config.auth_proxy_sidecar is enabled
         and config.auth_proxy_sidecar_identity == proxy_identity
@@ -42,7 +42,6 @@ class DeploymentAuthPlan:
     """Resolved platform-auth wiring for a deployment workload."""
 
     auth_proxy_base_url: str | None = None
-    auth_proxy_identity: str | None = None
     auth_proxy_on_behalf_of: str | None = None
     workload_identity_enabled: bool = False
     error: str | None = None
@@ -51,7 +50,6 @@ class DeploymentAuthPlan:
 
 def plan_deployment_auth(
     *,
-    service_identity: str,
     on_behalf_of: str | None,
     auth_context: AuthContext | None,
     workload_name: str,
@@ -83,7 +81,6 @@ def plan_deployment_auth(
 
     return DeploymentAuthPlan(
         auth_proxy_base_url=f"http://127.0.0.1:{auth_proxy_port()}",
-        auth_proxy_identity=service_identity,
         auth_proxy_on_behalf_of=auth_proxy_on_behalf_of,
         workload_identity_enabled=workload_identity_enabled,
     )

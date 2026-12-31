@@ -37,7 +37,7 @@ from nemo_deployments_plugin.backends.labels import (
 from nemo_deployments_plugin.constants import MANAGED_BY_LABEL
 from nemo_deployments_plugin.entities import DeploymentConfig, EnvVar, SecretRef
 from nemo_deployments_plugin.types import RestartPolicy
-from nemo_helix_plugin.auth.workload_delegations import WorkloadDelegationScope
+from nemo_helix_plugin.auth.workload_delegations import WorkloadDelegationLookupScope, WorkloadDelegationScope
 from nemo_helix_plugin.auth.workload_identity import build_kubernetes_pod_uid_workload_delegation
 from nemo_helix_plugin.entity_client import NemoEntityNotFoundError
 
@@ -242,7 +242,7 @@ async def test_create_job_registers_live_pod_uid_workload_delegation(
                 "job-pod-uid",
                 owner_kind="Job",
                 owner_name=k8s_deployment_resource_name("default", "task"),
-                service_account_name="dep-sa",
+                service_account_name="nemo-deployments-workload",
             )
         ]
     )
@@ -266,11 +266,9 @@ async def test_create_job_registers_live_pod_uid_workload_delegation(
 
     assert update.status == "STARTING"
     workload_store.list_by_workload.assert_awaited_once_with(
-        WorkloadDelegationScope(
+        WorkloadDelegationLookupScope(
             workload_workspace="default",
-            workload_kind="agent_deployment",
             workload_instance_id=deployment_key("default", "task"),
-            workload_claim_id="logical-task",
         )
     )
     workload_store.register.assert_awaited_once()
@@ -280,7 +278,7 @@ async def test_create_job_registers_live_pod_uid_workload_delegation(
     assert delegation.workload_id == deployment_key("default", "task")
     assert delegation.workload_claim_id == "logical-task"
     assert delegation.workload_generation == "job-pod-uid"
-    assert delegation.workload_subject == "system:serviceaccount:dep-ns:dep-sa"
+    assert delegation.workload_subject == "system:serviceaccount:dep-ns:nemo-deployments-workload"
     assert delegation.bound_reference_value == "job-pod-uid"
     assert delegation.auth_context == auth_context
 
@@ -304,7 +302,7 @@ async def test_create_job_waits_for_pod_before_registering_workload_delegation(
                     "job-pod-uid",
                     owner_kind="Job",
                     owner_name=k8s_deployment_resource_name("default", "task"),
-                    service_account_name="dep-sa",
+                    service_account_name="nemo-deployments-workload",
                 )
             ]
         ),
@@ -384,7 +382,7 @@ async def test_read_job_status_ignores_spoofed_pod_uid_workload_delegation(
                 "job-pod-uid",
                 owner_kind="Job",
                 owner_name="foreign-job",
-                service_account_name="dep-sa",
+                service_account_name="nemo-deployments-workload",
             )
         ]
     )
@@ -429,7 +427,7 @@ async def test_read_job_status_ignores_pod_with_matching_job_name_wrong_uid(
                 owner_kind="Job",
                 owner_name=job_name,
                 owner_uid="spoofed-job-uid",
-                service_account_name="dep-sa",
+                service_account_name="nemo-deployments-workload",
             )
         ]
     )
@@ -494,8 +492,9 @@ async def test_read_job_status_skips_workload_delegation_for_foreign_identity_la
 
 
 @pytest.mark.asyncio
-async def test_read_job_status_revokes_stale_pod_uid_when_pod_list_is_confirmed_empty(
-    job_ops_clients: MagicMock, mock_k8s_clients: MagicMock
+@pytest.mark.parametrize("legacy_pod_still_running", [False, True])
+async def test_read_job_status_revokes_grant_for_absent_or_legacy_account_pod(
+    job_ops_clients: MagicMock, mock_k8s_clients: MagicMock, legacy_pod_still_running: bool
 ) -> None:
     config = with_workload_identity(sample_config(restart_policy="Never"))
     auth_context = workload_auth_context()
@@ -509,18 +508,31 @@ async def test_read_job_status_revokes_stale_pod_uid_when_pod_list_is_confirmed_
         workload_audience="nemo-helix",
         workload_generation="old-pod",
         namespace="dep-ns",
-        service_account_name="dep-sa",
+        service_account_name="legacy-sa",
         pod_uid="old-pod",
         auth_context=auth_context,
         ttl_seconds_active=900,
     )
     workload_store = MagicMock()
     stale._id = "stale-pod-grant"
-    workload_store.list_by_workload = AsyncMock(return_value=[stale])
+    additional_grant = stale.model_copy(update={"workload_kind": "model_deployment"})
+    additional_grant._id = "additional-stale-pod-grant"
+    workload_store.list_by_workload = AsyncMock(return_value=[stale, additional_grant])
     workload_store.register = AsyncMock()
+    workload_store.renew = AsyncMock()
     workload_store.revoke_by_id = AsyncMock()
     mock_k8s_clients.batch_v1.read_namespaced_job.return_value = mock_job(active=1, backoff_limit=0)
-    mock_k8s_clients.core_v1.list_namespaced_pod.return_value = MagicMock(items=[])
+    pods = []
+    if legacy_pod_still_running:
+        pods.append(
+            live_pod(
+                "old-pod",
+                owner_kind="Job",
+                owner_name=k8s_deployment_resource_name("default", "task"),
+                service_account_name="legacy-sa",
+            )
+        )
+    mock_k8s_clients.core_v1.list_namespaced_pod.return_value = MagicMock(items=pods)
 
     with patch(
         "nemo_deployments_plugin.backends.workload_identity.is_workload_identity_token_exchange_enabled",
@@ -542,7 +554,11 @@ async def test_read_job_status_revokes_stale_pod_uid_when_pod_list_is_confirmed_
 
     assert update.status == "STARTING"
     workload_store.register.assert_not_awaited()
-    workload_store.revoke_by_id.assert_awaited_once_with(stale.id)
+    workload_store.renew.assert_not_awaited()
+    assert [call.args[0] for call in workload_store.revoke_by_id.await_args_list] == [
+        stale.id,
+        additional_grant.id,
+    ]
 
 
 @pytest.mark.asyncio
@@ -561,7 +577,7 @@ async def test_read_job_status_keeps_delegation_when_pod_list_fails(
         workload_audience="nemo-helix",
         workload_generation="old-pod",
         namespace="dep-ns",
-        service_account_name="dep-sa",
+        service_account_name="nemo-deployments-workload",
         pod_uid="old-pod",
         auth_context=auth_context,
         ttl_seconds_active=900,

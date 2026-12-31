@@ -149,22 +149,12 @@ class Affinity(_AliasModel):
     pod_anti_affinity: dict[str, Any] | None = Field(default=None, alias="podAntiAffinity")
 
 
-class WorkloadIdentitySpec(_AliasModel):
-    enabled: bool = False
-    workload_kind: str | None = Field(default=None, alias="workloadKind")
-    workload_id: str | None = Field(default=None, alias="workloadId")
-    token_audience: str | None = Field(default=None, alias="tokenAudience")
-    service_account_name: str | None = Field(default=None, alias="serviceAccountName")
-    token_expiration_seconds: int = Field(default=3600, alias="tokenExpirationSeconds")
-
-
 class DockerDeploymentConfig(BaseModel):
     network: str | None = None
 
 
 class K8sDeploymentConfig(_AliasModel):
     namespace: str | None = None
-    service_account: str | None = Field(default=None, alias="serviceAccount")
     node_selector: dict[str, str] = Field(default_factory=dict, alias="nodeSelector")
     tolerations: list[Toleration] = Field(default_factory=list)
     affinity: Affinity | None = None
@@ -278,10 +268,6 @@ class DeploymentConfig(_EntityEnvelope):
     labels: dict[str, str] = Field(default_factory=dict)
     backend_config: DeploymentBackendConfig = Field(default_factory=DeploymentBackendConfig, alias="backendConfig")
     shm_size: str | None = Field(default=None, alias="shmSize")
-    auth_proxy_sidecar: bool = Field(default=False, alias="authProxySidecar")
-    auth_proxy_sidecar_identity: str | None = Field(default=None, alias="authProxySidecarIdentity")
-    auth_proxy_sidecar_on_behalf_of: str | None = Field(default=None, alias="authProxySidecarOnBehalfOf")
-    workload_identity: WorkloadIdentitySpec | None = Field(default=None, alias="workloadIdentity")
 
 
 class Deployment(_EntityEnvelope):
@@ -347,7 +333,6 @@ class CreateDeploymentConfigRequest(_AliasModel):
     labels: dict[str, str] = Field(default_factory=dict)
     backend_config: DeploymentBackendConfig = Field(default_factory=DeploymentBackendConfig, alias="backendConfig")
     shm_size: str | None = Field(default="8Gi", alias="shmSize")
-    workload_identity: WorkloadIdentitySpec | None = Field(default=None, alias="workloadIdentity")
 
 
 class CreateDeploymentRequest(BaseModel):
