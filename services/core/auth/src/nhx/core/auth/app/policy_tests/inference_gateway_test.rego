@@ -12,9 +12,9 @@ import future.keywords.if
 # matched to their endpoint patterns and the appropriate permissions are checked.
 #
 # API group path: /apis/inference-gateway/v2/workspaces/{workspace}/...
-# - model: /apis/inference-gateway/v2/workspaces/{workspace}/model/{model_name}/-/{trailing_uri}
-# - openai: /apis/inference-gateway/v2/workspaces/{workspace}/openai/-/{trailing_uri}
-# - provider: /apis/inference-gateway/v2/workspaces/{workspace}/provider/{provider_name}/-/{trailing_uri}
+# - model: /apis/inference-gateway/v2/workspaces/{workspace}/model/{model_name}/-/{trailing_uri:path}
+# - openai: /apis/inference-gateway/v2/workspaces/{workspace}/openai/-/{trailing_uri:path}
+# - provider: /apis/inference-gateway/v2/workspaces/{workspace}/provider/{provider_name}/-/{trailing_uri:path}
 
 # Mock data for inference gateway tests - only principals and workspaces
 # Roles and endpoints come from live static-authz.yaml data

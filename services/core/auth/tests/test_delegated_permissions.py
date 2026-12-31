@@ -537,17 +537,45 @@ def test_malformed_selected_branch_is_rejected_before_evaluation(
 
 @pytest.mark.parametrize("actor", ["service:platform-admin", "service:admin", "platform-admin", "administrator"])
 @pytest.mark.parametrize("method", ["OPTIONS", "PATCH", "DELETE"])
-@pytest.mark.parametrize("query", ["", "?download=true"])
-def test_undeclared_method_has_no_branch_even_for_admin(policy: OPAPolicy, actor: str, method: str, query: str) -> None:
+@pytest.mark.parametrize("request_format", ["decoded", "envoy_query"])
+def test_undeclared_method_has_no_branch_even_for_admin(
+    policy: OPAPolicy, actor: str, method: str, request_format: str
+) -> None:
+    path = "/apis/secrets/v2/workspaces/private/secrets/example/access"
+    body: dict[str, Any] = {"principal_id": actor, "method": method}
+    if request_format == "decoded":
+        body["path"] = path
+    else:
+        body["attributes"] = {"request": {"http": {"method": method, "path": f"{path}?download=true"}}}
+    assert policy.evaluate(body, entrypoint=0)[0]["result"]["allowed"] is False
+
+
+@pytest.mark.parametrize("parameter", ["id", "id:str", "workspace:str", "workspace_id:str"])
+@pytest.mark.parametrize(("granted_workspace", "allowed"), [("system", False), ("private", True)])
+def test_workspace_alias_uses_captured_workspace(
+    policy: OPAPolicy, policy_data: dict[str, Any], parameter: str, granted_workspace: str, allowed: bool
+) -> None:
+    route = "/apis/example/v2/workspaces/{" + parameter + "}/resource"
+    policy_data["authz"]["endpoints"][route] = {"get": {"direct": {"actor_perms": ["example.read"]}}}
+    policy_data["authz"]["roles"]["ExampleReader"] = {"permissions": ["example.read"]}
+    policy_data["authz"]["principals"]["example-reader"] = {"workspaces": {granted_workspace: ["ExampleReader"]}}
+    policy.set_data(policy_data)
     result = policy.evaluate(
-        {
-            "principal_id": actor,
-            "method": method,
-            "path": f"/apis/secrets/v2/workspaces/private/secrets/example/access{query}",
-        },
-        entrypoint=0,
+        {"principal_id": "example-reader", "method": "GET", "path": "/apis/example/v2/workspaces/private/resource"}
     )
-    assert result[0]["result"]["allowed"] is False
+    assert result[0]["result"]["allowed"] is allowed
+
+
+@pytest.mark.parametrize(("part", "allowed"), [("part-1.25", False), ("part-2.50", True)])
+def test_literal_route_takes_precedence_over_inline_parameter(
+    policy: OPAPolicy, policy_data: dict[str, Any], part: str, allowed: bool
+) -> None:
+    prefix = "/apis/example/v2/items/"
+    policy_data["authz"]["endpoints"][prefix + "part-1.25"] = {"get": {"deny": True}}
+    policy_data["authz"]["endpoints"][prefix + "part-{item:float}"] = {"get": {"direct": {"actor_perms": []}}}
+    policy.set_data(policy_data)
+    result = policy.evaluate({"principal_id": "service:admin", "method": "GET", "path": prefix + part})
+    assert result[0]["result"]["allowed"] is allowed
 
 
 @pytest.mark.parametrize("delegated", [False, True])

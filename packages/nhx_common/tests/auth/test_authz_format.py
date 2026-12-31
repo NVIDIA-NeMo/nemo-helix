@@ -301,3 +301,90 @@ def test_validation_does_not_fill_missing_branches() -> None:
     validate_static_authz_data({"authz": {"endpoints": {"/api/x": {"get": direct, "post": delegated}}}})
     assert "delegated" not in direct
     assert "direct" not in delegated
+
+
+@pytest.mark.parametrize(
+    "constraints",
+    [
+        None,
+        {"service:unknown": {"direct": [{"name": "x"}]}},
+        {"service:controller": {}},
+        {"service:controller": {"delegated": [{"name": "x"}]}},
+        {"service:controller": {"direct": []}},
+        {"service:controller": {"direct": [{}]}},
+        {"service:controller": {"direct": [{"typo": "x"}]}},
+        {"service:controller": {"direct": [{"name": None}]}},
+    ],
+)
+def test_reject_invalid_service_constraints(constraints: JsonValue) -> None:
+    op = {
+        "direct": {"actor_perms": []},
+        "allowed_restricted_services": ["service:controller"],
+        "restricted_service_constraints": constraints,
+    }
+    data = {
+        "authz": {
+            "roles": {"Controller": {"permissions": []}},
+            "restricted_service_roles": {"service:controller": "Controller"},
+            "endpoints": {"/apis/example/{name}": {"get": op}},
+        }
+    }
+    with pytest.raises(ValueError, match="restricted_service_constraints"):
+        validate_static_authz_data(data)
+
+
+@pytest.mark.parametrize(
+    ("suffix", "parameter", "value", "accepted"),
+    [
+        ("{name}", "name", "v1", True),
+        ("{name}", "name", "v1?more", True),
+        ("{name}", "name", "v1/models", False),
+        ("{name}", "name", "", False),
+        ("{rest:path}", "rest", "v1/models", True),
+        ("{rest:path}", "rest", "", True),
+        ("{rest:path}", "rest:path", "v1/models", False),
+        ("-/{trailing_uri:path}", "trailing_uri", "v1/models", True),
+        ("-/{trailing_uri}", "trailing_uri", "v1/models", False),
+        ("-/{trailing_uri:path}", "trailing_uri", "", True),
+        ("-/{trailing_uri}", "trailing_uri", "", False),
+        ("-/v1/{name}", "name", "v1/models", False),
+        ("{model:path}/-/{tail:path}", "model", "org/model", True),
+        ("{item:int}.json", "item", "007", True),
+        ("{item:int}.json", "item", "-7", False),
+        ("{item:float}", "item", "12.5", True),
+        ("{item:float}", "item", "NaN", False),
+        ("{item:uuid}", "item", "de305d54-75b4-431b-adb2-eb6b9e546014", True),
+        ("{item:uuid}", "item", "not-a-uuid", False),
+        ("{item:unknown}", "item", "anything", False),
+        ("{item}/{item}", "item", "x", False),
+        ("prefix-{item}", "item", "x", True),
+        ("{bad-name}", "bad-name", "x", False),
+    ],
+)
+def test_service_constraints_use_route_parameter_types(suffix: str, parameter: str, value: str, accepted: bool) -> None:
+    operation = {
+        "direct": {"actor_perms": []},
+        "allowed_restricted_services": ["service:controller"],
+        "restricted_service_constraints": {
+            "service:controller": {"direct": [{"workspace": "system", parameter: value}]}
+        },
+    }
+    data = {
+        "authz": {
+            "roles": {"Controller": {"permissions": []}},
+            "restricted_service_roles": {"service:controller": "Controller"},
+            "endpoints": {"/apis/example/{workspace}/" + suffix: {"get": operation}},
+        }
+    }
+    if accepted:
+        validate_static_authz_data(data)
+    else:
+        with pytest.raises(ValueError, match="restricted_service_constraints"):
+            validate_static_authz_data(data)
+
+
+@pytest.mark.parametrize("key", [123, None, True])
+def test_endpoint_requires_a_string_template(key: int | bool | None) -> None:
+    data = {"authz": {"endpoints": {key: {"get": {"direct": {"actor_perms": []}}}}}}
+    with pytest.raises(ValueError, match="must use a string route template"):
+        validate_static_authz_data(data)

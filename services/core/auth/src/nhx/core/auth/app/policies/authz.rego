@@ -19,6 +19,7 @@ import data.common.req_deny
 import data.common.req_method_lower
 import data.common.req_permissions
 import data.common.request_caller_kind
+import data.common.request_path_parameters
 import data.common.route_permissions_satisfied
 import data.common.selected_route_contract
 import data.common.valid_service_principal
@@ -63,9 +64,42 @@ deny_request if {
 
 restricted_service_route_allowed(principal) if {
 	request_caller_kind == "service_principal"
-	allowed := data.authz.endpoints[endpoint_scan][req_method_lower].allowed_restricted_services
-	is_array(allowed)
-	principal in allowed
+	operation := data.authz.endpoints[endpoint_scan][req_method_lower]
+	is_array(operation.allowed_restricted_services)
+	principal in operation.allowed_restricted_services
+	rules := object.get(operation, "restricted_service_constraints", {})
+	restricted_service_matches(rules, principal)
+}
+
+# Unconstrained grants retain the method's normal direct and delegated contracts.
+restricted_service_matches(rules, principal) if {
+	not principal in object.keys(rules)
+} else if {
+	some alternative in rules[principal][restricted_call_type]
+	count(alternative) > 0
+	every parameter, value in alternative {
+		restricted_path_params[parameter] == value
+	}
+}
+
+restricted_call_type := "direct" if extract_on_behalf_of_principal_id == ""
+
+else := "delegated"
+
+# Bind parameters from the same decoded path used to select the route.
+restricted_path_params := request_path_parameters
+
+# An invalid Envoy request target must not use the unknown-route fallback.
+deny_request if {
+	not is_string(input.path)
+	is_string(data.authz.envoy_request_target)
+	not extract_path
+}
+
+# Decoded line breaks are ambiguous across Starlette and RE2. Reject them
+# before an unmatched route can fall through to service authorization.
+deny_request if {
+	regex.match(`[\r\n]`, extract_path)
 }
 
 # ALLOW REQUEST RULES
@@ -313,7 +347,7 @@ deny_request if {
 # fall through the service: no-match bypass. Undefined config key ⇒ no prefixes ⇒ inert.
 deny_request if {
 	some prefix in object.get(data.authz.config, "denied_plugin_prefixes", [])
-	path_under_denied_prefix(split(extract_path, "?")[0], prefix)
+	path_under_denied_prefix(extract_path, prefix)
 }
 
 # A path is fenced if it sits under the prefix (/apis/<plugin>/...) OR equals it exactly

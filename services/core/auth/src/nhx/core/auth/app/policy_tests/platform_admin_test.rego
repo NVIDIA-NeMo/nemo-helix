@@ -202,8 +202,10 @@ test_platform_admin_denied_secret_value_access if {
 test_platform_admin_denied_secret_value_access_with_query if {
     result := data.authz.allow with input as {
         "principal_id": "platform-admin@example.com",
-        "method": "GET",
-        "path": "/apis/secrets/v2/workspaces/workspace1/secrets/my-secret/access?version=1"
+        "attributes": {"request": {"http": {
+            "method": "GET",
+            "path": "/apis/secrets/v2/workspaces/workspace1/secrets/my-secret/access?version=1"
+        }}}
     }
     with data.authz.roles as platform_admin_test_data.roles
     with data.authz.endpoints as platform_admin_test_data.endpoints
