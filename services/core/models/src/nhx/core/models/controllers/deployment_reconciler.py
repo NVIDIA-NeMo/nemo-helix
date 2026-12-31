@@ -33,6 +33,10 @@ from nhx.core.models.controllers.entity_cache import ModelEntityCache
 logger = getLogger(__name__)
 
 
+class ProviderRegistrationError(Exception):
+    """The deployment provider could not be identified for registration."""
+
+
 class RecoveryAction(Enum):
     """Result of checking whether drift recovery should proceed."""
 
@@ -162,7 +166,7 @@ class ModelDeploymentReconciler:
             client: Typed platform client for Models API interactions
             backend_registry: Registry of available service backends
             controller_config: Controller configuration containing deployment settings
-            entity_cache: Model Entity reads and staged writes for the current phase
+            entity_cache: Stages model updates for retry across reconciliation passes
             emit_heartbeat: Called as each unit of work finishes so a long pass is
                 distinguishable from a stalled one
         """
@@ -192,7 +196,7 @@ class ModelDeploymentReconciler:
         *,
         status: ModelDeploymentStatus,
         status_message: str = "",
-        model_provider_id: str | None = None,
+        provider: ModelProvider | None = None,
     ) -> ModelDeployment:
         """Write a controller-owned deployment status update via the typed Models client."""
         return (
@@ -202,7 +206,8 @@ class ModelDeploymentReconciler:
                 body=UpdateModelDeploymentStatusRequest(
                     status=status,
                     status_message=status_message,
-                    model_provider_id=model_provider_id,
+                    model_provider_id=f"{provider.workspace}/{provider.name}" if provider else None,
+                    model_provider_uid=provider.id if provider else None,
                 ),
                 query_params={"version": str(deployment.entity_version)},
             )
@@ -472,13 +477,13 @@ class ModelDeploymentReconciler:
                 # INFO level in all other cases (create/delete/check status, non-READY, READY with a real message, etc.)
                 logger.info(status_msg)
 
-            model_provider_id = await self._reconcile_model_provider(deployment, status_update, existing_provider)
+            provider = await self._reconcile_model_provider(deployment, status_update, existing_provider)
 
             await self._update_deployment_status(
                 deployment,
                 status=status_update.status,
                 status_message=status_update.status_message,
-                model_provider_id=model_provider_id,
+                provider=provider,
             )
 
         except ConflictError as e:
@@ -568,7 +573,6 @@ class ModelDeploymentReconciler:
                 deployment,
                 status=status_update.status,
                 status_message=recovery_message,
-                model_provider_id=None,  # Provider will be recreated when READY
             )
 
             logger.debug(f"Drift recovery initiated for {model_deployment_id}, status: {status_update.status}")
@@ -667,7 +671,7 @@ class ModelDeploymentReconciler:
         deployment: ModelDeployment,
         status_update: DeploymentStatusUpdate,
         existing_provider: Optional[ModelProvider] = None,
-    ) -> Optional[str]:
+    ) -> ModelProvider | None:
         """Manage ModelProvider lifecycle based on ModelDeployment status changes.
 
         Args:
@@ -676,9 +680,13 @@ class ModelDeploymentReconciler:
             existing_provider: Optional pre-fetched ModelProvider to avoid retrieval
 
         Returns:
-            The model_provider_id (workspace/name) if a provider was created, None otherwise
+            The linked provider when available.
         """
         model_deployment_id = f"{deployment.workspace}/{deployment.name}"
+
+        if status_update.status in (ModelDeploymentStatus.DELETING, ModelDeploymentStatus.DELETED):
+            await self._delete_model_provider(deployment)
+            return None
 
         try:
             if status_update.status == ModelDeploymentStatus.READY:
@@ -688,12 +696,48 @@ class ModelDeploymentReconciler:
                     existing_provider,
                     api_key_secret_name=status_update.api_key_secret_name,
                 )
-            elif status_update.status in (ModelDeploymentStatus.DELETING, ModelDeploymentStatus.DELETED):
-                await self._delete_model_provider(deployment)
             return None
         except Exception as e:
             logger.warning(f"Failed to manage ModelProvider lifecycle for {model_deployment_id}: {e}")
             return None
+
+    @staticmethod
+    def _provider_matches_deployment(deployment: ModelDeployment, provider: ModelProvider) -> bool:
+        if provider.workspace != deployment.workspace:
+            return False
+        if deployment.model_provider_uid:
+            if provider.id != deployment.model_provider_uid:
+                return False
+        elif f"{provider.workspace}/{provider.name}" != deployment.model_provider_id:
+            return False
+        if not provider.model_deployment_id:
+            return False
+        try:
+            association = parse_entity_ref(provider.model_deployment_id, default_workspace=provider.workspace)
+        except ValueError:
+            return False
+        return (association.workspace, association.name) == (deployment.workspace, deployment.name)
+
+    async def find_deployment_provider(self, deployment: ModelDeployment) -> ModelProvider | None:
+        """Read the authoritative provider, using the exact name only for legacy deployments."""
+        try:
+            if deployment.model_provider_uid:
+                provider = (
+                    await self._models_client.get_provider_by_id(
+                        workspace=deployment.workspace, provider_id=deployment.model_provider_uid
+                    )
+                ).data()
+            elif deployment.model_provider_id:
+                ref = parse_entity_ref(deployment.model_provider_id)
+                if ref.workspace != deployment.workspace:
+                    return None
+                provider = (await self._models_client.get_provider(workspace=ref.workspace, name=ref.name)).data()
+            else:
+                return None
+        except (NotFoundError, ValueError):
+            return None
+
+        return provider if self._provider_matches_deployment(deployment, provider) else None
 
     async def _ensure_model_provider(
         self,
@@ -702,7 +746,7 @@ class ModelDeploymentReconciler:
         existing_provider: Optional[ModelProvider] = None,
         *,
         api_key_secret_name: Optional[str] = None,
-    ) -> Optional[str]:
+    ) -> ModelProvider | None:
         """Ensure a ModelProvider exists for the deployment.
 
         Args:
@@ -712,7 +756,7 @@ class ModelDeploymentReconciler:
             api_key_secret_name: Secret with the token the host requires, when the backend reports one
 
         Returns:
-            The model_provider_id (workspace/name) of the created or existing provider, or None if skipped
+            The existing or newly created provider.
         """
         model_deployment_id = f"{deployment.workspace}/{deployment.name}"
 
@@ -722,55 +766,37 @@ class ModelDeploymentReconciler:
             )
             return None
 
-        if deployment.model_provider_id:
-            # model_provider_id has been set, so the model provider should already exist
-            # Use pre-fetched provider if available, otherwise fetch it
+        if existing_provider is None or not self._provider_matches_deployment(deployment, existing_provider):
+            existing_provider = await self.find_deployment_provider(deployment)
+
+        if existing_provider is not None:
+            if not existing_provider.id:
+                raise ProviderRegistrationError("Deployment provider is missing its ID")
             try:
-                _provider_ref = parse_entity_ref(deployment.model_provider_id)
-                provider_workspace, provider_name = _provider_ref.workspace, _provider_ref.name
-
-                if not existing_provider:
-                    existing_provider = (
-                        await self._models_client.get_provider(
-                            name=provider_name,
-                            workspace=provider_workspace,
-                        )
-                    ).data()
-
-                # A backend that reports no secret leaves any key set on the provider alone.
                 current = existing_provider.http_config
-                secret_name = api_key_secret_name or current.api_key_secret_name
-                if current.host_url != host_url or secret_name != current.api_key_secret_name:
-                    logger.info(
-                        f"ModelProvider {deployment.model_provider_id} host_url or API key secret changed "
-                        f"(host_url {current.host_url} -> {host_url}), updating provider"
-                    )
-                    await self._models_client.patch_provider(
-                        name=provider_name,
-                        workspace=provider_workspace,
-                        body=PatchModelProviderRequest(
-                            host_url=host_url,
-                            **(
-                                {"api_key_secret_name": secret_name}
-                                if secret_name != current.api_key_secret_name
-                                else {}
-                            ),
-                        ),
-                    )
-                else:
-                    logger.debug(
-                        f"Deployment {model_deployment_id} already has ModelProvider {deployment.model_provider_id}, reusing it"
-                    )
-
-                return deployment.model_provider_id
-            except NotFoundError:
-                logger.warning(
-                    f"ModelProvider {deployment.model_provider_id} for deployment {model_deployment_id} not found, will create a new one"
-                )
             except ValueError:
                 logger.warning(
-                    f"Invalid model_provider_id format '{deployment.model_provider_id}' for deployment {model_deployment_id}, will create a new one"
+                    "Cannot use linked ModelProvider %s for %s as an HTTP provider; will create a new one",
+                    deployment.model_provider_id,
+                    model_deployment_id,
                 )
+            else:
+                secret_name = api_key_secret_name or current.api_key_secret_name
+                if current.host_url != host_url or secret_name != current.api_key_secret_name:
+                    if existing_provider.db_version is None:
+                        raise ProviderRegistrationError("A provider ID and revision are required for a patch")
+                    request = (
+                        PatchModelProviderRequest(host_url=host_url, api_key_secret_name=secret_name)
+                        if secret_name != current.api_key_secret_name
+                        else PatchModelProviderRequest(host_url=host_url)
+                    )
+                    await self._models_client.patch_provider(
+                        provider_id=existing_provider.id,
+                        workspace=deployment.workspace,
+                        query_params={"expected_db_version": existing_provider.db_version},
+                        body=request,
+                    )
+                return existing_provider
 
         # This is the first time we're seeing the deployment, so we need to create a new model provider
         # Determine the provider name (handle collisions if necessary)
@@ -788,125 +814,50 @@ class ModelDeploymentReconciler:
         except NotFoundError:
             logger.debug(f"Creating ModelProvider {provider_workspace}/{provider_name} for deployment")
 
-        await self._models_client.create_provider(
-            workspace=provider_workspace,
-            body=CreateModelProviderRequest(
-                name=provider_name,
-                host_url=host_url,
-                api_key_secret_name=api_key_secret_name,
-                description=f"Auto-created provider for deployment {deployment.name}",
-                project=deployment.project,
-                model_deployment_id=model_deployment_id,
-                status=ModelProviderStatus.READY,
-            ),
-        )
-
-        model_provider_id = f"{provider_workspace}/{provider_name}"
-        logger.info(f"Successfully created ModelProvider {model_provider_id}")
-
-        return model_provider_id
-
-    async def _cleanup_model_entities_for_provider(
-        self, provider_workspace: str, provider_name: str, provider_id: str
-    ) -> None:
-        """Remove provider references from all Model Entities that were served by this provider.
-
-        Args:
-            provider_workspace: The workspace of the provider being deleted
-            provider_name: The name of the provider being deleted
-            provider_id: The full provider ID in format "workspace/name"
-        """
-        try:
-            # Get the provider to see what models it was serving
-            provider = (await self._models_client.get_provider(name=provider_name, workspace=provider_workspace)).data()
-
-            if not provider.served_models:
-                logger.debug(f"Provider {provider_id} has no served_models, no cleanup needed")
-                return
-
-            # For each model entity, remove this provider from its model_providers list
-            for served_model in provider.served_models:
-                try:
-                    # Parse model entity ID (format: "workspace/name")
-                    _model_ref = parse_entity_ref(served_model.model_entity_id)
-                    model_workspace, model_name = _model_ref.workspace, _model_ref.name
-
-                    if not self._entity_cache.loaded:
-                        # Without a snapshot, a lookup miss is indistinguishable from
-                        # "does not exist", and dropping the unlink here would leave a
-                        # dangling provider reference once the provider is deleted.
-                        logger.warning(
-                            "Model Entity cache holds no snapshot; skipping unlink of %s from %s",
-                            provider_id,
-                            served_model.model_entity_id,
-                        )
-                        continue
-
-                    model_entity = self._entity_cache.get(model_workspace, model_name)
-                    if model_entity is None:
-                        logger.debug(f"Model Entity {served_model.model_entity_id} not found, nothing to unlink")
-                        continue
-
-                    if provider_id in (model_entity.model_providers or []):
-                        self._entity_cache.stage_provider_unlink(model_workspace, model_name, provider_id)
-                        logger.info(f"Removed provider {provider_id} from Model Entity {served_model.model_entity_id}")
-                    else:
-                        logger.debug(
-                            f"Provider {provider_id} not found in Model Entity {served_model.model_entity_id} model_providers"
-                        )
-
-                except Exception as e:
-                    logger.warning(
-                        f"Failed to cleanup Model Entity {served_model.model_entity_id} for provider {provider_id}: {e}"
-                    )
-                finally:
-                    self._emit_heartbeat()
-
-        except NotFoundError:
-            logger.debug(f"Provider {provider_id} not found during cleanup, skipping Model Entity cleanup")
-        except Exception as e:
-            logger.warning(f"Failed to cleanup Model Entities for provider {provider_id}: {e}")
+        created = (
+            await self._models_client.create_provider(
+                workspace=provider_workspace,
+                body=CreateModelProviderRequest(
+                    name=provider_name,
+                    host_url=host_url,
+                    api_key_secret_name=api_key_secret_name,
+                    description=f"Auto-created provider for deployment {deployment.name}",
+                    project=deployment.project,
+                    model_deployment_id=model_deployment_id,
+                    status=ModelProviderStatus.READY,
+                ),
+            )
+        ).data()
+        if not created.id:
+            raise ProviderRegistrationError("Created deployment provider is missing its ID")
+        logger.info("Created ModelProvider %s for %s", created.id, model_deployment_id)
+        return created
 
     async def _delete_model_provider(self, deployment: ModelDeployment) -> None:
-        """Delete the ModelProvider associated with a deployment.
-
-        Also cleans up references to this provider from all linked Model Entities.
-
-        Args:
-            deployment: The ModelDeployment object
-        """
-        model_deployment_id = f"{deployment.workspace}/{deployment.name}"
-
-        if not deployment.model_provider_id:
-            logger.warning(
-                f"No model_provider_id set for deployment {model_deployment_id}, skipping ModelProvider deletion"
-            )
+        provider = await self.find_deployment_provider(deployment)
+        if provider is None:
             return
-
+        if not provider.id or provider.db_version is None:
+            raise ProviderRegistrationError("Cannot delete a deployment provider without its ID and revision")
         try:
-            _provider_ref = parse_entity_ref(deployment.model_provider_id)
-        except ValueError:
-            logger.warning(
-                f"Invalid model_provider_id format '{deployment.model_provider_id}' "
-                f"for deployment {model_deployment_id}, skipping deletion"
+            await self._models_client.delete_provider_by_id(
+                workspace=deployment.workspace,
+                provider_id=provider.id,
+                query_params={"expected_db_version": provider.db_version},
             )
-            return
-        provider_workspace, provider_name = _provider_ref.workspace, _provider_ref.name
-
-        model_provider_id = f"{provider_workspace}/{provider_name}"
-
-        # Clean up Model Entity references before deleting the provider
-        await self._cleanup_model_entities_for_provider(provider_workspace, provider_name, model_provider_id)
-
-        try:
-            logger.info(f"Deleting ModelProvider {model_provider_id} for deployment {model_deployment_id}")
-            await self._models_client.delete_provider(
-                name=provider_name,
-                workspace=provider_workspace,
-            )
-            logger.info(f"Successfully deleted ModelProvider {model_provider_id}")
         except NotFoundError:
-            logger.warning(f"ModelProvider {model_provider_id} not found, may have been already deleted")
+            logger.debug("Deployment provider %s was already deleted", provider.id)
+            return
+
+        # Keep the links observed before deletion so a failed update can be retried.
+        for served_model in provider.served_models or ():
+            try:
+                model = parse_entity_ref(served_model.model_entity_id)
+            except ValueError:
+                continue
+            self._entity_cache.stage_provider_unlink(
+                model.workspace, model.name, f"{provider.workspace}/{provider.name}"
+            )
 
     async def _handle_deleted_deployment(self, deployment: ModelDeployment) -> None:
         """Handle DELETED deployments by hard-deleting them after the grace period.

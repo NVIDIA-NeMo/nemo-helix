@@ -11863,6 +11863,208 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /apis/models/v2/workspaces/{workspace}/providers/by-id/{provider_id}:
+    get:
+      tags:
+      - ModelProviders
+      summary: Get ModelProvider by ID
+      operationId: get_provider_by_id_apis_models_v2_workspaces__workspace__providers_by_id__provider_id__get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          maxLength: 255
+          pattern: ^[\w\-.]+$
+          title: Workspace
+      - name: provider_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 255
+          title: Provider Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelProvider'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      tags:
+      - ModelProviders
+      summary: Delete ModelProvider by ID
+      operationId: delete_provider_by_id_apis_models_v2_workspaces__workspace__providers_by_id__provider_id__delete
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          maxLength: 255
+          pattern: ^[\w\-.]+$
+          title: Workspace
+      - name: provider_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 255
+          title: Provider Id
+      - name: expected_db_version
+        in: query
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+          description: Revision observed when reading the provider.
+          title: Expected Db Version
+        description: Revision observed when reading the provider.
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      x-codeSamples:
+      - lang: Python
+        source: 'import requests
+
+
+          # Replace 1 with the db_version returned when you read the provider.
+
+          url = "http://localhost:8080/apis/models/v2/workspaces/default/providers/by-id/my-by-id?expected_db_version=1"
+
+
+          response = requests.request("DELETE", url)
+
+          response.raise_for_status()
+
+          print(response.status_code)  # no response body
+
+          '
+      - lang: JavaScript
+        source: "// Replace 1 with the db_version returned when you read the provider.\n\
+          const response = await fetch(\"http://localhost:8080/apis/models/v2/workspaces/default/providers/by-id/my-by-id?expected_db_version=1\"\
+          , {\n  method: \"DELETE\",\n});\nif (!response.ok) throw new Error(`HTTP\
+          \ ${response.status}`);\nconsole.log(response.status); // no response body\n"
+      x-fern-examples:
+      - code-samples:
+        - sdk: curl
+          code: "# Replace 1 with the db_version returned when you read the provider.\n\
+            curl --fail-with-body \\\n  --request DELETE \\\n  'http://localhost:8080/apis/models/v2/workspaces/default/providers/by-id/my-by-id?expected_db_version=1'\n"
+        - sdk: python
+          code: 'import requests
+
+
+            # Replace 1 with the db_version returned when you read the provider.
+
+            url = "http://localhost:8080/apis/models/v2/workspaces/default/providers/by-id/my-by-id?expected_db_version=1"
+
+
+            response = requests.request("DELETE", url)
+
+            response.raise_for_status()
+
+            print(response.status_code)  # no response body
+
+            '
+        - sdk: javascript
+          code: "// Replace 1 with the db_version returned when you read the provider.\n\
+            const response = await fetch(\"http://localhost:8080/apis/models/v2/workspaces/default/providers/by-id/my-by-id?expected_db_version=1\"\
+            , {\n  method: \"DELETE\",\n});\nif (!response.ok) throw new Error(`HTTP\
+            \ ${response.status}`);\nconsole.log(response.status); // no response\
+            \ body\n"
+    patch:
+      tags:
+      - ModelProviders
+      summary: Patch ModelProvider
+      description: 'Change only the settings you send on an existing model provider.
+
+
+        Settings you leave out keep their value, and null clears a setting that can
+        be empty.
+
+        backend_config, and model_discovery inside it, are merged with the stored
+        settings. To change
+
+        any other list or object, send its complete new value. To change backend_type,
+        send a complete
+
+        backend_config for the new type; nothing is carried over from the old connection.
+
+
+        If the provider will still use an API key secret after the change, you need
+        access to that
+
+        secret, even if the request does not mention it.
+
+
+        Changing the connection resets the status to CREATED, so the provider is checked
+        again.'
+      operationId: patch_provider_apis_models_v2_workspaces__workspace__providers_by_id__provider_id__patch
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          maxLength: 255
+          pattern: ^[\w\-.]+$
+          title: Workspace
+      - name: provider_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 255
+          title: Provider Id
+      - name: expected_db_version
+        in: query
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+          description: Revision observed when reading the provider.
+          title: Expected Db Version
+        description: Revision observed when reading the provider.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchModelProviderRequest'
+      responses:
+        '200':
+          description: Update only supplied fields of an existing model provider
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelProvider'
+        '404':
+          description: Provider not found
+        '409':
+          description: Concurrent provider update
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /apis/models/v2/workspaces/{workspace}/providers/{name}:
     put:
       tags:
@@ -11929,72 +12131,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ModelProvider'
-        '422':
-          description: Validation Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-    patch:
-      tags:
-      - ModelProviders
-      summary: Patch ModelProvider
-      description: 'Change only the settings you send on an existing model provider.
-
-
-        Settings you leave out keep their value, and null clears a setting that can
-        be empty.
-
-        backend_config, and model_discovery inside it, are merged with the stored
-        settings. To change
-
-        any other list or object, send its complete new value. To change backend_type,
-        send a complete
-
-        backend_config for the new type; nothing is carried over from the old connection.
-
-
-        If the provider will still use an API key secret after the change, you need
-        access to that
-
-        secret, even if the request does not mention it.
-
-
-        Changing the connection resets the status to CREATED, so the provider is checked
-        again.'
-      operationId: patch_provider_apis_models_v2_workspaces__workspace__providers__name__patch
-      parameters:
-      - name: workspace
-        in: path
-        required: true
-        schema:
-          type: string
-          maxLength: 255
-          pattern: ^[\w\-.]+$
-          title: Workspace
-      - name: name
-        in: path
-        required: true
-        schema:
-          type: string
-          title: Name
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/PatchModelProviderRequest'
-      responses:
-        '200':
-          description: Update only supplied fields of an existing model provider
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ModelProvider'
-        '404':
-          description: Provider not found
-        '409':
-          description: Concurrent provider update
         '422':
           description: Validation Error
           content:
@@ -22641,6 +22777,12 @@ components:
             (format: workspace/name)'
           type: string
           maxLength: 255
+        model_provider_uid:
+          title: Model Provider Uid
+          description: Immutable ID of the deployment provider.
+          type: string
+          maxLength: 255
+          minLength: 1
         auth_context:
           allOf:
           - $ref: '#/components/schemas/AuthContextOutput'
@@ -27453,6 +27595,12 @@ components:
             (format: workspace/name)'
           type: string
           maxLength: 255
+        model_provider_uid:
+          title: Model Provider Uid
+          description: Immutable ID of the deployment provider.
+          type: string
+          maxLength: 255
+          minLength: 1
       additionalProperties: false
       type: object
       required:

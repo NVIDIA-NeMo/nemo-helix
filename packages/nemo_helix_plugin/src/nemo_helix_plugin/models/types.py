@@ -643,7 +643,7 @@ class ModelProvider(ModelEntityBaseModel, ModelProviderConnection):
 
     id: str = Field(default="", description="Unique identifier for the model provider")
     db_version: int | None = Field(
-        default=None, description="Entity revision used to condition discovery status updates.", ge=1
+        default=None, description="Entity revision used to condition provider updates.", ge=1
     )
     description: str | None = Field(
         default=None,
@@ -1713,6 +1713,9 @@ class ModelDeployment(ModelEntityBaseModel):
         description="Optional reference to the auto-created ModelProvider workspace/name (format: workspace/name)",
         max_length=_MAX_LEN_255,
     )
+    model_provider_uid: str | None = Field(
+        default=None, min_length=1, max_length=255, description="Immutable ID of the deployment provider."
+    )
     auth_context: AuthContext | None = Field(default=None, description="Auth context captured at deployment creation. ")
 
 
@@ -1820,6 +1823,9 @@ class UpdateModelDeploymentStatusRequest(BaseModel):
         description="Optional reference to the auto-created ModelProvider workspace/name (format: workspace/name)",
         max_length=_MAX_LEN_255,
     )
+    model_provider_uid: str | None = Field(
+        default=None, min_length=1, max_length=255, description="Immutable ID of the deployment provider."
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1851,6 +1857,10 @@ class ListProvidersQueryParams(TypedDict, total=False):
     page_size: NotRequired[int]
     sort: NotRequired[str]
     filter: NotRequired[str]
+
+
+class PatchProviderQueryParams(TypedDict):
+    expected_db_version: int
 
 
 class ListPromptsQueryParams(TypedDict, total=False):

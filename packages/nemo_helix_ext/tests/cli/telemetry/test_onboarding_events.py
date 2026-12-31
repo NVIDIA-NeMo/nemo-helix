@@ -10,6 +10,7 @@ definition module so the module-attribute call in ``setup.py`` is intercepted.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -25,10 +26,12 @@ from nemo_helix_ext.cli.commands.setup import (
     _wait_for_models,
     setup_command,
 )
+from nemo_helix_ext.cli.commands.setup_provider_connection import ProviderConnectionAPI, ProviderWritePlan
 from nemo_helix_ext.cli.commands.skills.base import Scope, Skill
 from nemo_helix_ext.cli.telemetry.events import TaskStatusEnum
 from nemo_helix_plugin.inference_gateway.client import InferenceGatewayClient
 from nemo_helix_plugin.models.client import ModelsClient
+from nemo_helix_plugin.models.types import ModelProvider
 from nemo_helix_plugin.secrets.client import SecretsClient
 from nemo_helix_plugin.workspaces.client import WorkspacesClient
 
@@ -132,9 +135,18 @@ class TestCreateProviderTelemetry:
         assert event.provider_type == "custom"
 
 
+@pytest.fixture
+def provider_write_plan() -> ProviderWritePlan:
+    now = datetime.now(timezone.utc)
+    provider = ModelProvider(
+        id="provider-id", db_version=7, name="openai", workspace="default", created_at=now, updated_at=now
+    )
+    return ProviderWritePlan(ProviderConnectionAPI.NESTED_PATCH, provider)
+
+
 class TestUpdateProviderTelemetry:
     @patch(EMIT_TARGET)
-    def test_success_emits_completed(self, emit):
+    def test_success_emits_completed(self, emit, provider_write_plan):
         client = _providers_client()
         _update_provider(
             client,
@@ -142,6 +154,7 @@ class TestUpdateProviderTelemetry:
             host_url="https://api.openai.com/v1",
             secret_name="openai-api-key",
             workspace="default",
+            plan=provider_write_plan,
         )
         client.models.patch_provider.assert_called_once()
         client.models.upsert_provider.assert_not_called()
@@ -152,7 +165,7 @@ class TestUpdateProviderTelemetry:
         assert event.provider_type == "openai"
 
     @patch(EMIT_TARGET)
-    def test_failure_emits_error_and_reraises(self, emit):
+    def test_failure_emits_error_and_reraises(self, emit, provider_write_plan):
         client = _providers_client()
         error = RuntimeError("boom")
         client.models.patch_provider.side_effect = error
@@ -163,6 +176,7 @@ class TestUpdateProviderTelemetry:
                 host_url="https://llm.example.test/v1",
                 secret_name="team-provider-api-key",
                 workspace="default",
+                plan=provider_write_plan,
             )
         assert exc_info.value is error
         client.models.patch_provider.assert_called_once()

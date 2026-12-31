@@ -45,6 +45,7 @@ from nemo_helix_plugin.models.types import (
     ModelEntity,
     ModelProvider,
     PatchModelProviderRequest,
+    PatchProviderQueryParams,
     Prompt,
     UpdateAdapterRequest,
     UpdateDeploymentStatusQueryParams,
@@ -208,9 +209,27 @@ def create_provider(
 def upsert_provider(*, workspace: str | None = None, name: str, body: UpsertModelProviderRequest) -> ModelProvider: ...
 
 
-@patch(_MODELS + "/providers/{name}")
+@get(_MODELS + "/providers/by-id/{provider_id}")
 @abstractmethod
-def patch_provider(*, workspace: str | None = None, name: str, body: PatchModelProviderRequest) -> ModelProvider: ...
+def get_provider_by_id(*, workspace: str | None = None, provider_id: str) -> ModelProvider: ...
+
+
+@delete(_MODELS + "/providers/by-id/{provider_id}")
+@abstractmethod
+def delete_provider_by_id(
+    *, workspace: str | None = None, provider_id: str, query_params: PatchProviderQueryParams
+) -> None: ...
+
+
+@patch(_MODELS + "/providers/by-id/{provider_id}")
+@abstractmethod
+def patch_provider(
+    *,
+    workspace: str | None = None,
+    provider_id: str,
+    body: PatchModelProviderRequest,
+    query_params: PatchProviderQueryParams,
+) -> ModelProvider: ...
 
 
 @put(_MODELS + "/providers/{name}/status")

@@ -261,6 +261,8 @@ def make_async_models_client() -> MagicMock:
     client.upsert_provider = AsyncMock(return_value=_ModelResponse())
     client.update_provider_status = AsyncMock(return_value=_ModelResponse())
     client.delete_provider = AsyncMock(return_value=_ModelResponse())
+    client.get_provider_by_id = AsyncMock(return_value=_ModelResponse())
+    client.delete_provider_by_id = AsyncMock(return_value=_ModelResponse())
     return client
 
 

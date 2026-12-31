@@ -72,8 +72,7 @@ class ModelsController(HeartbeatMixin, Controller):
         self._models_client = AsyncModelsClient.from_client(self._client)
         self._service_backends = backend_registry.list_backends()
 
-        # Shared by both reconcilers; re-read at the start of each phase that
-        # writes entities so neither phase works from state the other has changed.
+        # The provider reconciler refreshes model entities before each phase.
         self._entity_cache = ModelEntityCache(client=self._client, emit_heartbeat=self.emit_heartbeat)
 
         # Initialize reconcilers
@@ -331,16 +330,9 @@ class ModelsController(HeartbeatMixin, Controller):
                                 )
 
                         # Fetch provider if available
-                        if deployment.model_provider_id:
+                        if deployment.model_provider_uid or deployment.model_provider_id:
                             try:
-                                _prov_ref = parse_entity_ref(deployment.model_provider_id)
-                                provider_workspace, provider_name = _prov_ref.workspace, _prov_ref.name
-                                provider = (
-                                    await self._models_client.get_provider(
-                                        name=provider_name,
-                                        workspace=provider_workspace,
-                                    )
-                                ).data()
+                                provider = await self._deployment_reconciler.find_deployment_provider(deployment)
                             except Exception as e:
                                 logger.warning(
                                     f"Failed to fetch provider for deployment {deployment.workspace}/{deployment.name}: {e}"

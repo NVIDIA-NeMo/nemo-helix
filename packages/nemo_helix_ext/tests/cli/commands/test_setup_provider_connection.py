@@ -24,6 +24,8 @@ SECRETS = "/apis/secrets/v2/workspaces/default/secrets"
 PATH = "/apis/models/v2/workspaces/{workspace}/providers"
 FIXED_TIME = "2026-01-01T00:00:00Z"
 EXISTING_PROVIDER = {
+    "id": "model-provider-example",
+    "db_version": 7,
     "name": "openai",
     "workspace": "default",
     "created_at": FIXED_TIME,
@@ -50,12 +52,12 @@ def document_for(api):
     document = copy.deepcopy(ModelsService().app.openapi())
     document["paths"] = {"/apis/models" + path: value for path, value in document["paths"].items()}
     if api != ProviderConnectionAPI.NESTED_PATCH:
-        document["paths"][PATH + "/{name}"].pop("patch")
+        document["paths"].pop(PATH + "/by-id/{provider_id}")
     if api == ProviderConnectionAPI.LEGACY_PUT:
         fields = {
             key: {"type": "string"}
             for key in EXISTING_PROVIDER
-            if key not in ("name", "workspace", "created_at", "updated_at")
+            if key not in ("name", "workspace", "created_at", "updated_at", "id", "db_version")
         }
         for path, method in [(PATH, "post"), (PATH + "/{name}", "put")]:
             document["paths"][path][method]["requestBody"] = {
@@ -198,6 +200,8 @@ def test_setup_uses_advertised_shape_before_secret_mutation(api, existing, autom
         if api == ProviderConnectionAPI.NESTED_PUT:
             assert payload["request_path_rewrite_rules"] == {"default_prefix": "/custom", "model_prefix_overrides": []}
     if existing and api == ProviderConnectionAPI.NESTED_PATCH:
+        assert write.url.path == PROVIDERS + "/by-id/model-provider-example"
+        assert write.url.params["expected_db_version"] == "7"
         assert set(payload) == {"backend_type", "backend_config"}
 
 
@@ -439,3 +443,17 @@ def test_invalid_json_never_starts_registration(path):
             workspace="default",
         )
     assert platform.writes() == []
+
+
+def test_setup_rejects_id_patch_preflight_without_revision():
+    platform = Platform(ProviderConnectionAPI.NESTED_PATCH)
+    del platform.provider["db_version"]
+    with pytest.raises(ValueError, match="missing its ID or revision"):
+        setup._register_provider_interactive(
+            platform.clients(),
+            provider_name="openai",
+            host_url="https://api.openai.com/v1",
+            api_key="synthetic-provider-key",
+            workspace="default",
+        )
+    assert not platform.writes()

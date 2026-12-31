@@ -115,6 +115,10 @@ class DeploymentLike(Protocol):
     def name(self) -> str: ...
     @property
     def model_provider_id(self) -> str | None: ...
+    @property
+    def model_provider_uid(self) -> str | None: ...
+    @property
+    def workspace(self) -> str: ...
 
 
 def _split_provider_id(deployment: DeploymentLike) -> tuple[str, str]:
@@ -210,10 +214,12 @@ class _ModelsMethods:
     create_provider = method(endpoints.create_provider)
     list_providers = method(endpoints.list_providers)
     get_provider = method(endpoints.get_provider)
+    get_provider_by_id = method(endpoints.get_provider_by_id)
     upsert_provider = method(endpoints.upsert_provider)
     patch_provider = method(endpoints.patch_provider)
     update_provider_status = method(endpoints.update_provider_status)
     delete_provider = method(endpoints.delete_provider)
+    delete_provider_by_id = method(endpoints.delete_provider_by_id)
 
     # Prompts
     create_prompt = method(endpoints.create_prompt)
@@ -384,8 +390,13 @@ class ModelsClient(_ModelsMethods, _ModelsUrlMixin, NemoClient):
 
     def get_provider_route_openai_url_for_deployment(self, deployment: DeploymentLike) -> str:
         """Fetch a deployment's ModelProvider and return its OpenAI route URL."""
-        workspace, name = _split_provider_id(deployment)
-        provider = self.get_provider(name=name, workspace=workspace).data()
+        if deployment.model_provider_uid:
+            provider = self.get_provider_by_id(
+                workspace=deployment.workspace, provider_id=deployment.model_provider_uid
+            ).data()
+        else:
+            workspace, name = _split_provider_id(deployment)
+            provider = self.get_provider(name=name, workspace=workspace).data()
         return self.get_provider_route_openai_url(provider)
 
     def get_openai_client(self, *, workspace: str | None = None) -> openai.OpenAI:
@@ -613,8 +624,13 @@ class AsyncModelsClient(_ModelsMethods, _ModelsUrlMixin, AsyncNemoClient):
 
     async def get_provider_route_openai_url_for_deployment(self, deployment: DeploymentLike) -> str:
         """Fetch a deployment's ModelProvider and return its OpenAI route URL."""
-        workspace, name = _split_provider_id(deployment)
-        provider = (await self.get_provider(name=name, workspace=workspace)).data()
+        if deployment.model_provider_uid:
+            provider = (
+                await self.get_provider_by_id(workspace=deployment.workspace, provider_id=deployment.model_provider_uid)
+            ).data()
+        else:
+            workspace, name = _split_provider_id(deployment)
+            provider = (await self.get_provider(name=name, workspace=workspace)).data()
         return self.get_provider_route_openai_url(provider)
 
     def get_async_openai_client(self, *, workspace: str | None = None) -> openai.AsyncOpenAI:

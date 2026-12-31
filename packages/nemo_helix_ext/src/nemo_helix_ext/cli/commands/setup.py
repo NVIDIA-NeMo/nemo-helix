@@ -732,7 +732,7 @@ def _update_provider(
     workspace: str,
     auth_header_format: str | None = None,
     default_extra_headers: dict[str, str] | None = None,
-    plan: ProviderWritePlan | None = None,
+    plan: ProviderWritePlan,
 ) -> None:
     # Setup selects the complete authentication mode, including an unauthenticated one.
     # Send null explicitly rather than retain the previous provider's credentials.
@@ -746,7 +746,7 @@ def _update_provider(
         fields["required_extra_headers"] = None
     if default_extra_headers:
         fields["default_extra_headers"] = default_extra_headers
-    api = plan.api if plan is not None else ProviderConnectionAPI.NESTED_PATCH
+    api = plan.api
     if api == ProviderConnectionAPI.LEGACY_PUT:
         fields.pop("backend_type")
         if auth_header_format:
@@ -758,9 +758,17 @@ def _update_provider(
     provider_type = _provider_type_for_connection(name, host_url)
     try:
         if api == ProviderConnectionAPI.NESTED_PATCH:
-            clients.models.patch_provider(name=name, body=PatchModelProviderRequest(**fields), workspace=workspace)
+            existing = plan.existing
+            if existing is None or not existing.id or existing.db_version is None:
+                raise ValueError("Provider ID and revision are required for a PATCH.")
+            clients.models.patch_provider(
+                provider_id=existing.id,
+                workspace=workspace,
+                query_params={"expected_db_version": existing.db_version},
+                body=PatchModelProviderRequest(**fields),
+            )
         else:
-            assert plan is not None and plan.existing is not None
+            assert plan.existing is not None
             # A PUT-only server replaces its writable configuration. Carry the
             # snapshot read before secret mutation, not read-only response fields
             # or duplicate connection mirrors, into the selected replacement.

@@ -80,16 +80,20 @@ class SampleRequest:
     requires_bearer_token: bool = False
     body_is_base64: bool = False
     body_uses_current_timestamp: bool = False
+    comment: str = ""
 
     def __post_init__(self) -> None:
         if self.requires_bearer_token and any(key.lower() == "authorization" for key in self.headers):
             raise ValueError("Use bearer-token semantics instead of a literal Authorization header")
 
 
-# Requests needing a custom body or runtime-credential demonstration (see the module docstring).
+# Requests that need custom sample content or guidance.
 _EXPLICIT: dict[tuple[str, str], dict[str, Any]] = {
     ("get", "/apis/auth/authenticate"): {},
     ("post", "/apis/auth/authenticate"): {},
+    ("delete", "/apis/models/v2/workspaces/{workspace}/providers/by-id/{provider_id}"): {
+        "comment": "Replace 1 with the db_version returned when you read the provider.",
+    },
     ("post", "/apis/intake/v2/workspaces/{workspace}/ingest/atif"): {
         "headers": {"Content-Type": "application/json"},
         "body": json.dumps(
@@ -165,6 +169,18 @@ def _url(path: str) -> str:
     return BASE_URL + re.sub(r"\{([^}]+)\}", lambda m: _path_value(path, m.group(1)), path)
 
 
+def _required_query(spec: dict, operation: dict) -> str:
+    values = {}
+    for param_ref in operation.get("parameters", []):
+        param = _resolve(spec, param_ref)
+        if param.get("in") != "query" or not param.get("required"):
+            continue
+        name = param["name"]
+        schema = _resolve(spec, param.get("schema", {}))
+        values[name] = param.get("example", schema.get("example", schema.get("minimum", f"YOUR_{name.upper()}")))
+    return urlencode(values)
+
+
 def _is_bodyless(operation: dict) -> bool:
     success = [str(code) for code in operation.get("responses", {}) if str(code).startswith("2")]
     return bool(success) and all(code in _BODYLESS_STATUSES for code in success)
@@ -204,11 +220,14 @@ def sample_request(spec: dict, path: str, method: str, operation: dict) -> Sampl
     if operation.get("x-codeSamples"):
         return None
     bearer = _requires_bearer_token(spec, operation)
+    url = _url(path)
+    if _is_bodyless(operation) and (query := _required_query(spec, operation)):
+        url = f"{url}?{query}"
     explicit = _EXPLICIT.get((method, path))
     if explicit is not None:
         return SampleRequest(
             method.upper(),
-            _url(path),
+            url,
             requires_bearer_token=bearer,
             **{"reads_body": not _is_bodyless(operation), **explicit},
         )
@@ -216,26 +235,26 @@ def sample_request(spec: dict, path: str, method: str, operation: dict) -> Sampl
     if "application/octet-stream" in content:
         return SampleRequest(
             method.upper(),
-            _url(path),
+            url,
             headers={"Content-Type": "application/octet-stream"},
             body="Hello, Helix!\n",
             requires_bearer_token=bearer,
         )
     responses = [v for k, v in operation.get("responses", {}).items() if str(k).startswith("2")]
     if responses and all("application/octet-stream" in v.get("content", {}) for v in responses):
-        return SampleRequest(method.upper(), _url(path), binary_response=True, requires_bearer_token=bearer)
+        return SampleRequest(method.upper(), url, binary_response=True, requires_bearer_token=bearer)
     form = _required_form_body(spec, operation)
     if form is not None:
         return SampleRequest(
             method.upper(),
-            _url(path),
+            url,
             headers={"Content-Type": "application/x-www-form-urlencoded"},
             body=form,
             reads_body=not _is_bodyless(operation),
             requires_bearer_token=bearer,
         )
     if _is_bodyless(operation):
-        return SampleRequest(method.upper(), _url(path), reads_body=False, requires_bearer_token=bearer)
+        return SampleRequest(method.upper(), url, reads_body=False, requires_bearer_token=bearer)
     return None
 
 
@@ -245,7 +264,10 @@ def _q(value: str) -> str:
 
 
 def _python(r: SampleRequest) -> str:
-    lines = (["import os"] if r.requires_bearer_token else []) + ["import requests", "", f"url = {_q(r.url)}"]
+    lines = (["import os"] if r.requires_bearer_token else []) + ["import requests", ""]
+    if r.comment:
+        lines.append(f"# {r.comment}")
+    lines.append(f"url = {_q(r.url)}")
     args = ["url"]
     headers = [f"{_q(k)}: {_q(v)}" for k, v in r.headers.items()]
     if r.requires_bearer_token:
@@ -277,7 +299,7 @@ def _python(r: SampleRequest) -> str:
 
 
 def _javascript(r: SampleRequest) -> str:
-    lines = []
+    lines = [f"// {r.comment}"] if r.comment else []
     headers = [f"{_q(k)}: {_q(v)}" for k, v in r.headers.items()]
     if r.requires_bearer_token:
         lines += [
@@ -316,9 +338,9 @@ _RENDERERS = {"Python": _python, "JavaScript": _javascript}
 def _curl(r: SampleRequest) -> str:
     args = ["curl --fail-with-body", "--request " + shlex.quote(r.method), shlex.quote(r.url)]
     args += ["--header " + shlex.quote(f"{k}: {v}") for k, v in r.headers.items()]
-    guidance = ""
+    guidance = f"# {r.comment}\n" if r.comment else ""
     if r.requires_bearer_token:
-        guidance = ': "${NHX_ACCESS_TOKEN:?Set NHX_ACCESS_TOKEN to a raw access token}"\n'
+        guidance += ': "${NHX_ACCESS_TOKEN:?Set NHX_ACCESS_TOKEN to a raw access token}"\n'
         args.append('--header "Authorization: Bearer ${NHX_ACCESS_TOKEN}"')
     if r.body is not None:
         if r.body_is_base64:

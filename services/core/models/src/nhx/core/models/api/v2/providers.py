@@ -15,7 +15,7 @@ from nhx.common.api.common import ErrorResponse, Page
 from nhx.common.api.parsed_filter import ParsedFilter, make_filter_dep
 from nhx.common.api.utils import generate_openapi_extra_params
 from nhx.common.auth import AuthClient, AuthContext, get_auth_client
-from nhx.common.entities.client import EntityConflictError, EntityValidationError
+from nhx.common.entities.client import EntityConflictError, EntityNotFoundError, EntityValidationError
 from nhx.common.entities.constants import MAX_LENGTH_255, REGEX_WORD_CHARACTER_DOT_DASH
 from nhx.core.models.api.dependencies import get_model_provider_service, get_secrets_client
 from nhx.core.models.api.permissions import check_deployment_access, check_secret_access
@@ -241,8 +241,42 @@ async def upsert_provider(
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
 
 
+@provider_routes.get(
+    "/v2/workspaces/{workspace}/providers/by-id/{provider_id}",
+    summary="Get ModelProvider by ID",
+)
+async def get_provider_by_id(
+    workspace: Annotated[str, Path(pattern=REGEX_WORD_CHARACTER_DOT_DASH, max_length=MAX_LENGTH_255)],
+    provider_id: Annotated[str, Path(min_length=1, max_length=MAX_LENGTH_255)],
+    service: ModelProviderService = Depends(get_model_provider_service),
+) -> ModelProvider:
+    try:
+        return await service.get_model_provider_by_id(workspace, provider_id)
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.delete(
+    "/v2/workspaces/{workspace}/providers/by-id/{provider_id}",
+    summary="Delete ModelProvider by ID",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def delete_provider_by_id(
+    workspace: Annotated[str, Path(pattern=REGEX_WORD_CHARACTER_DOT_DASH, max_length=MAX_LENGTH_255)],
+    provider_id: Annotated[str, Path(min_length=1, max_length=MAX_LENGTH_255)],
+    expected_db_version: Annotated[int, Query(ge=1, description="Revision observed when reading the provider.")],
+    service: ModelProviderService = Depends(get_model_provider_service),
+) -> None:
+    try:
+        await service.delete_model_provider_by_id(workspace, provider_id, expected_db_version)
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except EntityConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+
 @provider_routes.patch(
-    "/v2/workspaces/{workspace}/providers/{name}",
+    "/v2/workspaces/{workspace}/providers/by-id/{provider_id}",
     summary="Patch ModelProvider",
     response_description="Update only supplied fields of an existing model provider",
     status_code=status.HTTP_200_OK,
@@ -250,7 +284,8 @@ async def upsert_provider(
 )
 async def patch_provider(
     workspace: Annotated[str, Path(pattern=REGEX_WORD_CHARACTER_DOT_DASH, max_length=MAX_LENGTH_255)],
-    name: str,
+    provider_id: Annotated[str, Path(min_length=1, max_length=MAX_LENGTH_255)],
+    expected_db_version: Annotated[int, Query(ge=1, description="Revision observed when reading the provider.")],
     request: PatchModelProviderRequest,
     service: ModelProviderService = Depends(get_model_provider_service),
     auth_client: AuthClient = Depends(get_auth_client),
@@ -279,7 +314,12 @@ async def patch_provider(
         if request.model_deployment_id:
             await check_deployment_access(auth_client, request.model_deployment_id, workspace)
         return await service.patch_model_provider(
-            workspace, name, request, auth_context=auth_context, authorize_connection=authorize_connection
+            workspace,
+            provider_id,
+            request,
+            expected_db_version=expected_db_version,
+            auth_context=auth_context,
+            authorize_connection=authorize_connection,
         )
     except (ModelProviderConnectionError, EntityValidationError) as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc

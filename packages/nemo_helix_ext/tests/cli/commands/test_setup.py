@@ -141,6 +141,9 @@ def provider_write_preflight(monkeypatch):
             existing = client.get_provider(name=name, workspace=workspace).data()
         except NotFoundError:
             existing = None
+        if existing is not None:
+            existing.id = f"id-{name}"
+            existing.db_version = 7
         return ProviderWritePlan(ProviderConnectionAPI.NESTED_PATCH, existing)
 
     monkeypatch.setattr(setup_commands, "prepare_provider_write", prepare)
@@ -682,7 +685,7 @@ class TestAutoSetup:
         assert result == "openai"
         client.models.create_provider.assert_not_called()
         client.models.patch_provider.assert_called_once()
-        assert client.models.patch_provider.call_args.kwargs["name"] == "openai"
+        assert client.models.patch_provider.call_args.kwargs["provider_id"] == "id-openai"
         assert client.models.patch_provider.call_args.kwargs["workspace"] == "default"
 
     def test_priority_order(self):
@@ -2156,7 +2159,7 @@ class TestProviderIdempotency:
         client.secrets.update_secret.assert_not_called()
         client.models.patch_provider.assert_called_once()
         patch_call = client.models.patch_provider.call_args
-        assert patch_call.kwargs["name"] == "nvidia-build"
+        assert patch_call.kwargs["provider_id"] == "id-nvidia-build"
         assert patch_call.kwargs["workspace"] == "default"
         body = _patch_body(client)
         assert body.backend_config.api_key_secret_name == "nvidia-build-api-key"
