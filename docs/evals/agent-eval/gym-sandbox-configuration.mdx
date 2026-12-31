@@ -483,7 +483,8 @@ Three things differ on Gym 0.7.1:
   image's own installation can.
 - When an agent asks Gym not to record an attempt, a job that runs Gym in the job container reports the
   attempt as failed with the type `not_recorded`, without the cause. Some agents do this when their
-  infrastructure fails.
+  infrastructure fails. If the run sets Gym's `dispatch_budget_s`, these attempts are left out of the results
+  instead, because Helix can't tell them from attempts that Gym never started.
 
 ### Add a patched build
 

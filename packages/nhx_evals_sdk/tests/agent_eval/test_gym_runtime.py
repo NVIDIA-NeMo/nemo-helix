@@ -1931,11 +1931,17 @@ def test_trials_read_rewards_by_the_gym_that_wrote_them(tmp_path: Path, gym_0_7:
 
 
 @pytest.mark.parametrize(
-    ("gym_0_7", "hydra_params", "added"),
-    [(True, {}, True), (True, {"dispatch_budget_s": 60}, False), (False, {}, False)],
+    ("gym_0_7", "hydra_params", "output", "added"),
+    [
+        (True, {}, "", True),
+        (True, {"dispatch_budget_s": 60}, "", False),
+        # A budget from a Gym config file shows only in what Gym prints.
+        (True, {}, "Dispatch budget: 1 min. New rollouts stop being dispatched with under 1 min left.", False),
+        (False, {}, "", False),
+    ],
 )
 async def test_an_attempt_that_gym_0_7_did_not_record_is_a_failed_trial(
-    tmp_path: Path, gym_0_7: bool, hydra_params: dict[str, Any], added: bool
+    tmp_path: Path, gym_0_7: bool, hydra_params: dict[str, Any], output: str, added: bool
 ) -> None:
     tasks, index_map = _two_tasks_and_map(tmp_path)
     rollouts = tmp_path / "rollouts.jsonl"
@@ -1948,7 +1954,7 @@ async def test_an_attempt_that_gym_0_7_did_not_record_is_a_failed_trial(
     for name, rows in written.items():
         (tmp_path / f"{name}.jsonl").write_text("".join(f"{json.dumps(row)}\n" for row in rows))
     gym = tmp_path / "gym"
-    gym.write_text("#!/bin/sh\n")
+    gym.write_text(f"#!/bin/sh\necho {shlex.quote(output)}\n")
     gym.chmod(0o755)
     progress = AsyncMock()
     runner = GymAgentTaskRunner(config=_config(hydra_params=hydra_params), progress=progress)
