@@ -23,7 +23,7 @@ import {
   type TableContentProps as KuiTableContentProps,
   useInnerDataViewContext,
 } from '@nemo/common/src/components/DataView';
-import { getColumnWidths } from '@nemo/common/src/components/DataView/internal/hooks/useResizableColumns';
+import { getColumnWidths } from '@nemo/common/src/components/DataView/internal/hooks/resizeable-columns';
 import { ReorderableColumnHeader } from '@nemo/common/src/components/StudioDataView/components/ReorderableTableContent/ReorderableColumnHeader';
 import { ReorderableTableBody } from '@nemo/common/src/components/StudioDataView/components/ReorderableTableContent/ReorderableTableBody';
 import { getColumnOrder } from '@nemo/common/src/components/StudioDataView/components/ReorderableTableContent/utils';

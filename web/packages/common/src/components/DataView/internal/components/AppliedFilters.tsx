@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { ColumnFilter } from '@nemo/common/src/components/DataView/internal/ColumnFilter';
-import { useInnerDataViewContext } from '@nemo/common/src/components/DataView/internal/context';
+import { ColumnFilter } from '@nemo/common/src/components/DataView/internal/components/ColumnFilter';
+import { useInnerDataViewContext } from '@nemo/common/src/components/DataView/internal/state/context';
 import type {
   FilterValue,
   IntentionalAny,

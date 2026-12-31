@@ -9871,7 +9871,7 @@ declare module '@tanstack/react-table' {
   }
 }
 //#endregion
-//#region src/components/DataView/internal/AppliedFilters.d.ts
+//#region src/components/DataView/internal/components/AppliedFilters.d.ts
 /**
  * Displays the list of applied filters in the DataView. Should be rendered below the toolbar.
  */
@@ -9882,7 +9882,7 @@ declare function ColumnFilterTag({ column, value }: {
   value: FilterValue | string[];
 }): JSX$1.Element | null;
 //#endregion
-//#region src/components/DataView/internal/BulkActions.d.ts
+//#region src/components/DataView/internal/components/BulkActions.d.ts
 interface DataViewBulkActionsProps<TData> {
   /**
    * Function that returns a React node to render. Called with the selected rows and the table.
@@ -9906,7 +9906,7 @@ interface DataViewBulkActionsProps<TData> {
  */
 declare function BulkActions<TData>({ children, onCancel }: DataViewBulkActionsProps<TData>): JSX$1.Element;
 //#endregion
-//#region src/components/DataView/internal/cells/CopyCell.d.ts
+//#region src/components/DataView/internal/components/cells/CopyCell.d.ts
 type CellComponent<TData, TValue> = (ctx: CellContext<TData, TValue>) => TSFixMe;
 /**
  * Plugin cell that renders a copy button. Can wrap other cells, or be used directly as a cell.
@@ -9919,7 +9919,7 @@ type CellComponent<TData, TValue> = (ctx: CellContext<TData, TValue>) => TSFixMe
  */
 declare function CopyCell<TData, TValue>(cellOrContext: CellComponent<TData, TValue> | CellContext<TData, TValue>): TSFixMe;
 //#endregion
-//#region src/components/DataView/internal/useDataViewState.d.ts
+//#region src/components/DataView/internal/state/useDataViewState.d.ts
 /**
  * A hook to be used with the DataView component to manage state and access table state.
  *
@@ -10005,7 +10005,7 @@ declare function useDataViewState(defaultState?: {
 };
 type DataViewState = ReturnType<typeof useDataViewState>;
 //#endregion
-//#region src/components/DataView/internal/context.d.ts
+//#region src/components/DataView/internal/state/context.d.ts
 interface DataViewContextStore {
   autoCellTooltips: boolean;
   data: unknown[];
@@ -10027,7 +10027,7 @@ declare const DataViewContext: import("react").Provider<DataViewContextStore>;
  */
 declare function useInnerDataViewContext(): DataViewContextStore;
 //#endregion
-//#region src/components/DataView/internal/StatusResult.d.ts
+//#region src/components/DataView/internal/components/StatusResult.d.ts
 type TableStatusState = Pick<ReturnType<typeof useInnerDataViewContext>, 'isDataViewEmptyState' | 'isDataViewErrorState' | 'table' | 'state'>;
 interface StatusResultProps extends Partial<StatusMessageProps> {
   /** Render a custom error state. */
@@ -10040,7 +10040,7 @@ interface StatusResultProps extends Partial<StatusMessageProps> {
 }
 declare function StatusResult({ renderErrorState, renderEmptyState, ...props }: StatusResultProps): JSX$1.Element | null;
 //#endregion
-//#region src/components/DataView/internal/CustomContent.d.ts
+//#region src/components/DataView/internal/components/CustomContent.d.ts
 interface CustomContentProps<TData> extends Pick<StatusResultProps, 'renderErrorState' | 'renderEmptyState'> {
   children: (args: {
     rows: Row<TData>[];
@@ -10056,7 +10056,7 @@ interface CustomContentProps<TData> extends Pick<StatusResultProps, 'renderError
  */
 declare function CustomContent<TData>({ children, renderEmptyState, renderErrorState, renderLoadingState, value }: CustomContentProps<TData>): JSX$1.Element | null;
 //#endregion
-//#region src/components/DataView/internal/cells/DateCell.d.ts
+//#region src/components/DataView/internal/components/cells/DateCell.d.ts
 interface DateCellProps {
   format?: string;
 }
@@ -10075,7 +10075,7 @@ declare function DateCell<TData, TValue>(cellOrContext: DateCellProps | CellCont
 declare const DEFAULT_DEBOUNCE_MS = 500;
 export declare const JOB_POLLING_INTERVAL_MS = 5000;
 //#endregion
-//#region src/components/DataView/internal/DebouncedTextInput.d.ts
+//#region src/components/DataView/internal/components/DebouncedTextInput.d.ts
 interface DebouncedTextInputProps extends TextInputProps {
   /**
    * The number of milliseconds to debounce the onValueChange handler.
@@ -10086,13 +10086,13 @@ interface DebouncedTextInputProps extends TextInputProps {
 /** A TextInput component with a debounced onValueChange handler. */
 declare function DebouncedTextInput({ debounce, onValueChange, value: initialValue, ...props }: DebouncedTextInputProps): JSX$1.Element;
 //#endregion
-//#region src/components/DataView/internal/cells/DefaultCell.d.ts
+//#region src/components/DataView/internal/components/cells/DefaultCell.d.ts
 /**
  * The default cell rendered for columns. Renders the value or a dash if the value is undefined.
  */
 declare function DefaultCell<TData, TValue>(cellContext: CellContext<TData, TValue>): (NoInfer<TValue> & {}) | '-';
 //#endregion
-//#region src/components/DataView/internal/DownloadButton.d.ts
+//#region src/components/DataView/internal/components/DownloadButton.d.ts
 interface DownloadButtonFileContent {
   content: string;
   mimeType: string;
@@ -10123,7 +10123,7 @@ interface DownloadButtonProps extends Omit<ButtonProps, 'onClick'> {
  */
 declare function DownloadButton({ filename, prepareDownload, onClick, children, ...props }: DownloadButtonProps): JSX$1.Element;
 //#endregion
-//#region src/components/DataView/internal/EditColumnsMenu.d.ts
+//#region src/components/DataView/internal/components/EditColumnsMenu.d.ts
 interface EditColumnsMenuProps extends Pick<DropdownRootProps, 'size'>, Omit<DropdownTriggerProps, 'children' | 'size'> {
   /** Content to render inside the dropdown trigger, before the columns. */
   children?: ReactNode;
@@ -10135,7 +10135,7 @@ interface EditColumnsMenuProps extends Pick<DropdownRootProps, 'size'>, Omit<Dro
  */
 declare function EditColumnsMenu({ children, size, slotContent, ...props }: EditColumnsMenuProps): JSX$1.Element;
 //#endregion
-//#region src/components/DataView/internal/FilterMenu.d.ts
+//#region src/components/DataView/internal/components/FilterMenu/FilterMenu.d.ts
 /**
  * FilterMenu component used to display the filter menu in the data view. Should be rendered
  * inside a `DataView.Toolbar` component.
@@ -10147,11 +10147,11 @@ declare function FilterMenu({ children, closeOnFilterChange, disabled, size, ...
   size?: 'small' | 'medium' | 'large';
 } & Omit<DropdownTriggerProps, 'children'>): JSX$1.Element;
 //#endregion
-//#region src/components/DataView/internal/cells/LoadingCell.d.ts
+//#region src/components/DataView/internal/components/cells/LoadingCell.d.ts
 /** A plugin cell that renders a loading state. Used for the loading state of a table. */
 declare function LoadingCell(): JSX$1.Element;
 //#endregion
-//#region src/components/DataView/internal/Pagination.d.ts
+//#region src/components/DataView/internal/components/Pagination.d.ts
 interface DataViewPaginationProps extends Omit<PaginationRootProps, 'totalItems'> {
   /**
    * Treat `DataView.Pagination` as only a state provider and pass your own pagination
@@ -10185,7 +10185,7 @@ declare function PaginationStatus({ className, text, ...props }: {
   };
 } & ComponentPropsWithoutRef<'span'>): JSX$1.Element | null;
 //#endregion
-//#region src/components/DataView/internal/RefreshButton.d.ts
+//#region src/components/DataView/internal/components/RefreshButton.d.ts
 /**
  * A refresh button for the table. If the table is fetching data, a spinner is displayed
  * instead. Intended for use within `DataView.Toolbar`.
@@ -10197,7 +10197,7 @@ declare function RefreshButton({ disabled, isFetching, ...props }: {
   onClick: () => void;
 } & Omit<ButtonProps, 'onClick'>): JSX$1.Element;
 //#endregion
-//#region src/components/DataView/internal/cells/RowActionsCell.d.ts
+//#region src/components/DataView/internal/components/cells/RowActionsCell.d.ts
 interface RowActionsCellProps<TData> extends Omit<DropdownProps, 'items'> {
   /** The cell context from tanstack/react-table. */
   ctx: CellContext<TData, unknown>;
@@ -10240,7 +10240,7 @@ type PrebuiltColumns = typeof PREBUILT_COLUMNS;
 type PrebuiltColumnIds = typeof PREBUILT_COLUMN_IDS;
 type MakeColumns<TData> = (columnHelper: ColumnHelper<TData>, prebuiltColumns: typeof PREBUILT_COLUMNS) => ColumnDef<TData, IntentionalAny>[];
 //#endregion
-//#region src/components/DataView/internal/Root.d.ts
+//#region src/components/DataView/internal/components/Root.d.ts
 type DataViewCommonProps<TData> = {
   /**
    * If true, tooltips via the "title" attribute will be automatically added to cells. This will
@@ -10275,7 +10275,7 @@ type DataViewProps<TData> = DataViewCommonProps<TData> & WithDataViewDataMode;
  */
 declare function Root<TData>({ autoCellTooltips, className, children, data: _data, dataMode, makeColumns, reactTableOptions, renderCustomRowExpansion, requestStatus, state, totalCount, loadingRows, ...props }: DataViewProps<TData> & FlexProps): JSX$1.Element;
 //#endregion
-//#region src/components/DataView/internal/cells/RowExpansionCell.d.ts
+//#region src/components/DataView/internal/components/cells/RowExpansionCell.d.ts
 interface RowExpansionCellProps<TData> extends ButtonProps {
   /** The cell context from tanstack/react-table. */
   ctx: CellContext<TData, unknown>;
@@ -10297,7 +10297,7 @@ interface RowExpansionHeaderCellProps<TData> extends ButtonProps {
  */
 declare function RowExpansionHeaderCell<TData>({ children, ctx, ...props }: RowExpansionHeaderCellProps<TData>): false | JSX$1.Element;
 //#endregion
-//#region src/components/DataView/internal/cells/RowSelectionCell.d.ts
+//#region src/components/DataView/internal/components/cells/RowSelectionCell.d.ts
 /**
  * A cell component for the row selection column. Renders the row selection checkbox.
  * Disabled if the row is not selectable.
@@ -10310,7 +10310,7 @@ declare function RowSelectionHeaderCell<TData>({ ctx, ...props }: {
   ctx: HeaderContext<TData, unknown>;
 } & CheckboxProps): JSX$1.Element;
 //#endregion
-//#region src/components/DataView/internal/SearchBar.d.ts
+//#region src/components/DataView/internal/components/SearchBar.d.ts
 interface DataViewSearchBarProps extends Omit<Partial<DebouncedTextInputProps>, 'placeholder'> {
   /**
    * Provide a placeholder that informs the user what they're able to search for.
@@ -10453,7 +10453,7 @@ declare class Virtualizer<TScrollElement extends Element | Window, TItemElement 
   measure: () => void;
 }
 //#endregion
-//#region src/components/DataView/internal/TableContent.d.ts
+//#region src/components/DataView/internal/components/TableContent.d.ts
 interface TableContentProps extends TableRootProps, Pick<StatusResultProps, 'renderEmptyState' | 'renderErrorState'> {
   /** If provided, limits rendering to the number of rows passed. */
   rowLimit?: number;
@@ -10470,7 +10470,7 @@ interface TableContentProps extends TableRootProps, Pick<StatusResultProps, 'ren
  */
 declare const TableContent: import("react").ForwardRefExoticComponent<Omit<TableContentProps, "ref"> & import("react").RefAttributes<HTMLTableElement>>;
 //#endregion
-//#region src/components/DataView/internal/Tabs.d.ts
+//#region src/components/DataView/internal/components/Tabs.d.ts
 interface DeprecatedDataViewTab {
   children?: never;
   /**
@@ -10501,14 +10501,14 @@ declare function Tabs({ tabs, ...props }: {
   tabs: DataViewTab[];
 } & Partial<TabsProps>): JSX$1.Element;
 //#endregion
-//#region src/components/DataView/internal/Toolbar.d.ts
+//#region src/components/DataView/internal/components/Toolbar.d.ts
 /**
  * Renders the main toolbar in the DataView. Contains the search bar, view toggle, refresh
  * button, and other persistent controls.
  */
 declare function Toolbar({ className, children, slotBulkActions, ...props }: TableToolbarProps): JSX$1.Element;
 //#endregion
-//#region src/components/DataView/internal/ViewToggleButton.d.ts
+//#region src/components/DataView/internal/components/ViewToggleButton.d.ts
 interface ViewToggleItem {
   /** The label to display for the view. Rendered when there is enough space. */
   children: string;
@@ -10526,7 +10526,7 @@ declare function ViewToggleButton({ items, ...props }: Omit<ButtonProps, 'childr
   items?: ViewToggleItem[];
 }): JSX$1.Element;
 //#endregion
-//#region src/components/DataView/internal/VirtualizedTableContent.d.ts
+//#region src/components/DataView/internal/components/VirtualizedTableContent.d.ts
 type VirtualizedTableContentProps = Omit<TableContentProps, 'width' | 'virtualizer'> & ({
   /** @deprecated Replace with `maxHeight` */
   height: CSSProperties['height'];
@@ -10589,7 +10589,7 @@ declare function isCellContext<TData, TValue, TOther>(cellOrContext: TOther | Ce
 /** Returns the title to be used for a cell. */
 declare function getCellTitle(cell: Cell<unknown, unknown>): string | undefined;
 //#endregion
-//#region src/components/DataView/internal/cells/TriggerCell.d.ts
+//#region src/components/DataView/internal/components/cells/TriggerCell.d.ts
 type MakeTriggerCellProps<TData> = {
   onSelect: (data: TData, ctx: CellContext<TData, unknown>) => void;
   link?: never;

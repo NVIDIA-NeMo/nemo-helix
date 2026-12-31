@@ -7,7 +7,7 @@ import {
   type IntentionalAny,
   useInnerDataViewContext,
 } from '@nemo/common/src/components/DataView';
-import { getCellStyle } from '@nemo/common/src/components/DataView/internal/hooks/useResizableColumns';
+import { getCellStyle } from '@nemo/common/src/components/DataView/internal/hooks/resizeable-columns';
 import { getHeaderId } from '@nemo/common/src/components/DataView/internal/utils/header-utils';
 import {
   getColumnOrder,

@@ -20,16 +20,16 @@ import {
   useSortable,
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { useInnerDataViewContext } from '@nemo/common/src/components/DataView/internal/context';
-import {
-  getCellStyle,
-  getColumnWidths,
-} from '@nemo/common/src/components/DataView/internal/hooks/useResizableColumns';
 import {
   StatusResult,
   type StatusResultProps,
-} from '@nemo/common/src/components/DataView/internal/StatusResult';
-import { TableColumnHeader } from '@nemo/common/src/components/DataView/internal/TableColumnHeader';
+} from '@nemo/common/src/components/DataView/internal/components/StatusResult';
+import { TableColumnHeader } from '@nemo/common/src/components/DataView/internal/components/TableColumnHeader';
+import {
+  getCellStyle,
+  getColumnWidths,
+} from '@nemo/common/src/components/DataView/internal/hooks/resizeable-columns';
+import { useInnerDataViewContext } from '@nemo/common/src/components/DataView/internal/state/context';
 import type { IntentionalAny } from '@nemo/common/src/components/DataView/internal/types';
 import { getCellTitle } from '@nemo/common/src/components/DataView/internal/utils/cell-utils';
 import { getHeaderId } from '@nemo/common/src/components/DataView/internal/utils/header-utils';
