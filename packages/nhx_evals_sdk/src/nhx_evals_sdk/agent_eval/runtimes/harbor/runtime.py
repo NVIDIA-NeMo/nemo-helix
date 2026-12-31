@@ -1106,20 +1106,22 @@ async def _validate_task_mcp_servers(dataset_path: Path, task_names: Sequence[st
             )
 
 
+_AGENT_CREATING_MODULES = frozenset({"harbor.agents.factory", "nemo_evals.harbor.agent_setup_egress"})
+"""Modules that call an agent's constructor for a trial: Harbor's factory, and the Evals plugin's setup egress
+wrapper, which Harbor creates in the agent's place. Named here because the SDK can't import the plugin."""
+
+
 def _agent_constructor_rejected_mcp_servers(error: BaseException) -> bool:
     """Whether ``error`` is Harbor's call to the agent's constructor failing on its ``mcp_servers`` argument.
 
-    Python raises that error in the caller, so its last frame is in Harbor's agent factory. The message alone
-    doesn't tell: Harbor creates the environment in the same task group, and its constructor, or a call inside
-    either one, can fail with the same words. Those errors end in another module.
-
-    A class can also stand in for the agent and create the real one in its ``__new__``, as the Evals plugin's
-    setup egress wrapper does. That call counts as Harbor's, so ``__new__`` frames are skipped.
+    Python raises that error in the caller, so its last frame is in one of :data:`_AGENT_CREATING_MODULES`. The
+    message alone doesn't tell: Harbor creates the environment in the same task group, and its constructor, or a
+    call inside either one, can fail with the same words. Those errors end in another module.
     """
     if not isinstance(error, TypeError) or "unexpected keyword argument 'mcp_servers'" not in str(error):
         return False
-    frames = [frame for frame, _ in traceback.walk_tb(error.__traceback__) if frame.f_code.co_name != "__new__"]
-    return bool(frames) and frames[-1].f_globals.get("__name__") == "harbor.agents.factory"
+    frames = [frame for frame, _ in traceback.walk_tb(error.__traceback__)]
+    return bool(frames) and frames[-1].f_globals.get("__name__") in _AGENT_CREATING_MODULES
 
 
 def _refuse_agent_without_mcp_servers_argument(errors: ExceptionGroup) -> None:

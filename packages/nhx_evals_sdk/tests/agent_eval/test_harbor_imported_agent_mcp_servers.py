@@ -9,6 +9,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+
+pytest.importorskip("harbor", reason="the agents here subclass Harbor's BaseAgent and run through its Job")
+
 from harbor.agents.base import BaseAgent
 from harbor.agents.capabilities import AgentCapabilities
 from harbor.agents.factory import AgentFactory
@@ -92,18 +95,23 @@ class _NarrowAgent(_Agent):
         super().__init__(logs_dir, model_name, logger, extra_env=extra_env)
 
 
-class _StandInAgent(_Agent):
-    """Creates the real agent in its place, as the Evals plugin's setup egress wrapper does."""
-
-    def __new__(cls, *args: Any, **kwargs: Any) -> Any:
-        return _NarrowAgent(*args, **kwargs)
-
-
 class _BrokenAgent(_McpAgent):
     """Takes MCP servers, but a call it makes with them rejects them."""
 
     def __init__(self, *args: Any, **kwargs: Any):
         raise TypeError("connect() got an unexpected keyword argument 'mcp_servers'")
+
+
+def _connect(*, timeout: int = 0) -> None: ...
+
+
+class _BrokenNewAgent(_McpAgent):
+    """Takes MCP servers, but its ``__new__`` calls a helper that rejects them, so the error ends in ``__new__``."""
+
+    def __new__(cls, *args: Any, mcp_servers: Any = None, **kwargs: Any) -> Any:
+        options = {"mcp_servers": mcp_servers}
+        _connect(**options)
+        return super().__new__(cls)
 
 
 class _AgentWithoutEnv(_McpAgent):
@@ -168,13 +176,12 @@ async def test_an_imported_agent_that_declares_no_mcp_support_fails_each_trial_s
     assert _Agent.given == {}
 
 
-@pytest.mark.parametrize("agent", [_NarrowAgent, _StandInAgent])
 async def test_an_imported_agent_whose_constructor_takes_no_mcp_servers_fails_the_run_saying_so(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, agent: type[_Agent]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Harbor's own error is a task group's, whose message names neither the agent nor the cause."""
     with pytest.raises(ValueError, match=r"does not support MCP servers.*_NarrowAgent.*'mcp_servers'"):
-        await _run(tmp_path, monkeypatch, agent)
+        await _run(tmp_path, monkeypatch, _NarrowAgent)
 
 
 @pytest.mark.parametrize(
@@ -182,6 +189,7 @@ async def test_an_imported_agent_whose_constructor_takes_no_mcp_servers_fails_th
     [
         (_McpAgent, _BrokenEnvironment, r"connect\(\) .* 'mcp_servers'"),
         (_BrokenAgent, _Environment, r"connect\(\) .* 'mcp_servers'"),
+        (_BrokenNewAgent, _Environment, r"connect\(\) .* 'mcp_servers'"),
         (_AgentWithoutEnv, _Environment, "'extra_env'"),
     ],
 )
