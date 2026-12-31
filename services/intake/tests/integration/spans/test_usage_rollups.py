@@ -956,6 +956,78 @@ def test_a_marked_atif_trajectory_doesnt_add_the_calls_the_gateway_recorded(
     assert (session["input_tokens"], session["trace_count"]) == (300, 2)
 
 
+@pytest.mark.parametrize("trial_names_evaluation", [True, False], ids=["trial-named", "trial-unnamed"])
+@pytest.mark.parametrize(
+    ("published_as", "agent_starts_first"),
+    [("otlp", False), ("atif", False), ("atif", True)],
+    ids=["otlp", "atif", "atif-without-timestamps"],
+)
+def test_the_evaluation_row_of_a_trial_with_gateway_calls(
+    client: TestClient,
+    make_otlp_request,
+    published_as: str,
+    agent_starts_first: bool,
+    trial_names_evaluation: bool,
+) -> None:
+    """The gateway's ``trial`` span takes the row from the agent's run if it names the evaluation and starts first.
+
+    It has no input or output and lasts the whole trial. A trajectory without timestamps is published as starting with
+    the job, before any trial. Usage is the same whichever span the row shows.
+    """
+    evaluation_name, session_id = "gateway-row-eval", "gateway-row-trial"
+    _create_evaluation(client, evaluation_name)
+    trial_at = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(days=1)
+    agent_at = trial_at + timedelta(minutes=-1 if agent_starts_first else 2)
+    trial, agent = _gateway_and_agent_traces(session_id, marked=True, evaluation_name=evaluation_name)
+    if not trial_names_evaluation:
+        del trial[0]["attributes"]["nemo.evaluation.name"]
+    for root, started_at, minutes in ((trial[0], trial_at, 10), (agent[0], agent_at, 1)):
+        root["start_time_unix_nano"] = int(started_at.timestamp()) * 1_000_000_000
+        root["end_time_unix_nano"] = root["start_time_unix_nano"] + minutes * 60_000_000_000
+
+    _ingest(client, make_otlp_request, session_id=session_id, trace_id=_trace_id(50), spans=trial)
+    if published_as == "otlp":
+        agent_trace_id = _trace_id(51)
+        agent[0]["attributes"] |= {"input.value": "question", "output.value": "answer"}
+        _ingest(client, make_otlp_request, session_id=session_id, trace_id=agent_trace_id, spans=agent)
+    else:
+        agent_trace_id = session_id
+        response = client.post(
+            ATIF_INGEST,
+            json={
+                "schema_version": "ATIF-v1.7",
+                "session_id": session_id,
+                "agent": {"name": "codex", "version": "1"},
+                "evaluation_context": {"evaluation_name": evaluation_name, "test_case_name": "case"},
+                "extra": {USAGE_SUPERSEDED_ATTRIBUTE: True},
+                "steps": [
+                    {"step_id": 1, "source": "user", "message": "question", "timestamp": agent_at.isoformat()},
+                    {
+                        "step_id": 2,
+                        "source": "agent",
+                        "message": "answer",
+                        "timestamp": (agent_at + timedelta(minutes=1)).isoformat(),
+                        "metrics": {"prompt_tokens": 295, "completion_tokens": 30},
+                    },
+                ],
+            },
+        )
+        assert response.status_code == 201, response.text
+
+    listed = client.get(f"{EVALUATIONS}/{evaluation_name}/sessions")
+    assert listed.status_code == 200, listed.text
+    [row] = listed.json()["data"]
+    evaluation = client.get(f"{EVALUATIONS}/{evaluation_name}")
+    assert evaluation.status_code == 200, evaluation.text
+    shown = (row["trace_id"], row["input"], row["output"], row["latency_ms"])
+    if trial_names_evaluation and not agent_starts_first:
+        assert shown == (_trace_id(50), None, None, 600_000)
+    else:
+        assert shown == (agent_trace_id, "question", "answer", 60_000)
+    assert evaluation.json()["latency_ms"]["mean"] == row["latency_ms"]
+    assert (row["input_tokens"], row["output_tokens"], evaluation.json()["tokens"]["sum"]) == (300, 30, 330)
+
+
 def test_direct_span_ingest_stores_both_attributes_where_the_usage_rule_reads_them(client: TestClient) -> None:
     session_id = "gateway-direct"
     started = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
