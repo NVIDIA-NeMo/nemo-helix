@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
@@ -14,6 +13,7 @@ from nemo_builder_plugin.entities import ContainerImage, Provenance
 from nemo_builder_plugin.settle import JOB_GRACE, JOB_READS, NO_JOB, QUEUE_GONE, settle
 from nemo_helix_plugin.entities import EntityConflictError
 from nemo_helix_plugin.jobs.schemas import HelixJobStatus
+from nhx.testing.concurrency import ConcurrencyProbe
 
 NOW = datetime(2026, 11, 5, 12, 0, tzinfo=UTC)
 DIGEST = "sha256:" + "d" * 64
@@ -124,22 +124,18 @@ class TestHowAReadWrites:
     @pytest.mark.asyncio
     async def test_jobs_are_read_several_at_a_time_but_no_more_than_job_reads(self) -> None:
         """One at a time, a pass over about 100 pending images outran the controller's 90-second health window."""
-        reading = most = 0
+        probe = ConcurrencyProbe()
         asked: list[str] = []
 
         async def slow_status(workspace: str, name: str) -> HelixJobStatus | None:
-            nonlocal reading, most
-            reading += 1
-            most = max(most, reading)
-            asked.append(name)
-            await asyncio.sleep(0.01)
-            reading -= 1
-            return HelixJobStatus.ACTIVE
+            async with probe.overlap(JOB_READS):
+                asked.append(name)
+                return HelixJobStatus.ACTIVE
 
         names = [f"builder-demo-{i}" for i in range(3 * JOB_READS)]
         rows = FakeRows(*(_row(f"img-{i}", job=f"ws-a/{name}") for i, name in enumerate(names)))
         images = await settle(rows, list(rows.rows.values()), slow_status, now=NOW)
-        assert most == JOB_READS
+        assert probe.peak == JOB_READS
         assert sorted(asked) == sorted(names)
         assert [image.status for image in images] == ["pending"] * len(names)
 

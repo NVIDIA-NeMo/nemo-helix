@@ -29,6 +29,7 @@ from unittest.mock import MagicMock
 import pytest
 import sandboxed_gym.host.models as host_models
 import sandboxed_gym.orchestrator as orchestrator
+from nhx.testing.concurrency import ConcurrencyProbe
 from sandboxed_gym.config import BrokerEndpoint
 from sandboxed_gym.host.models import GymHostHandle
 from sandboxed_gym.orchestrator import RolloutTransportError, SandboxedGymSession
@@ -212,24 +213,18 @@ def test_concurrency_is_bounded_by_max_in_flight(monkeypatch: pytest.MonkeyPatch
     Asserts the peak is exactly the limit, not merely under it: a stub that returned instantly
     would never overlap, and the test would pass just as well against unbounded fan-out.
     """
-    lock = threading.Lock()
-    in_flight = 0
-    peak = 0
+    probe = ConcurrencyProbe()
+    pair = threading.Barrier(2, timeout=10)
 
     def _post(self: SandboxedGymSession, chunk: list[dict]) -> list[Any]:
-        nonlocal in_flight, peak
-        with lock:
-            in_flight += 1
-            peak = max(peak, in_flight)
-        time.sleep(0.05)
-        with lock:
-            in_flight -= 1
-        return [{"reward": 1.0}]
+        with probe.track():
+            pair.wait()
+            return [{"reward": 1.0}]
 
     monkeypatch.setattr(SandboxedGymSession, "_post_chunk", _post)
     _session(rollout_chunk_size=1, rollout_max_in_flight=2).run_rollouts([{"id": i} for i in range(8)])
 
-    assert peak == 2
+    assert probe.peak == 2
 
 
 # --------------------------------------------------------------------------------------------

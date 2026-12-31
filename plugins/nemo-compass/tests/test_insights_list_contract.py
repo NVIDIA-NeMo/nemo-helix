@@ -22,6 +22,7 @@ from nemo_helix_plugin.client.errors import NemoHTTPError
 from nemo_helix_plugin.dependencies import get_nemo_client
 from nemo_helix_plugin.entity_client import NemoPaginationInfo, get_entity_client
 from nhx.intake.spans.api.dependencies import get_spans_service
+from nhx.testing.concurrency import ConcurrencyProbe
 
 
 def _insight(name: str, entity_id: str) -> Insight:
@@ -329,15 +330,11 @@ def test_list_insights_leaves_counts_unset_when_intake_cannot_count(upstream_sta
 
 
 def test_counting_bounds_the_in_flight_requests() -> None:
-    in_flight = peak = 0
+    probe = ConcurrencyProbe()
 
     async def intake(request: httpx.Request) -> httpx.Response:
-        nonlocal in_flight, peak
-        in_flight += 1
-        peak = max(peak, in_flight)
-        await asyncio.sleep(0.01)
-        in_flight -= 1
-        return _experiments_page(1)
+        async with probe.overlap(_MAX_CONCURRENT_COUNT_REQUESTS):
+            return _experiments_page(1)
 
     insight_ids = [f"insight-{index}" for index in range(_MAX_CONCURRENT_COUNT_REQUESTS * 4)]
     counts = asyncio.run(
@@ -345,7 +342,7 @@ def test_counting_bounds_the_in_flight_requests() -> None:
     )
 
     assert counts == dict.fromkeys(insight_ids, 1)
-    assert peak == _MAX_CONCURRENT_COUNT_REQUESTS
+    assert probe.peak == _MAX_CONCURRENT_COUNT_REQUESTS
 
 
 def test_counting_stops_issuing_requests_after_the_first_failure() -> None:
