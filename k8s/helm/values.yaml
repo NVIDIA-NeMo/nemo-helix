@@ -443,7 +443,7 @@ networkPolicies:
       enabled: null
       # -- Optional NetworkPolicy port for Envoy metrics scraping. Empty uses envoyProxy.metrics.port.
       port: ""
-      # -- Optional NetworkPolicyPeer entries restricting which pods or namespaces may scrape Envoy metrics. Empty allows scraping from any pod on the read-only metrics port.
+      # -- Optional NetworkPolicyPeer entries restricting which pods or namespaces may scrape Envoy metrics. Empty allows scraping from any pod on the dedicated read-only metrics port, but explicit peers are required when targeting envoyProxy.adminPort.
       peers: []
     # -- Extra NetworkPolicy ingress rules appended to the Envoy proxy policy, for cluster-specific ingress controllers, gateways, monitoring, or debugging pods.
     extraIngress: []

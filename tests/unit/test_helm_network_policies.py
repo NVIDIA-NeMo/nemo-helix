@@ -1353,7 +1353,37 @@ def test_envoy_network_policy_covers_readonly_metrics_when_servicemonitor_enable
     }
     assert disabled_ports == {8080}
 
-    # Custom configOverride + exposeAdminPort=true + serviceMonitor=true opens the admin scrape port (9901).
+    # Custom configOverride + exposeAdminPort=true + serviceMonitor=true must not open admin port 9901
+    # without explicit scraper peers; fail fast until peers are configured or metrics ingress is disabled.
+    unrestricted_admin = subprocess.run(
+        [
+            "helm",
+            "template",
+            "customer",
+            str(CHART),
+            "-n",
+            "helix",
+            "--no-hooks",
+            "--api-versions",
+            VAP_API_VERSION,
+            "-f",
+            str(CHART / "ci/22-envoy-config-override.yaml"),
+            "--set",
+            "networkPolicies.enabled=true",
+            "--set",
+            "envoyProxy.serviceMonitor.enabled=true",
+            "--set",
+            "envoyProxy.service.exposeAdminPort=true",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert unrestricted_admin.returncode != 0
+    assert "will not open Envoy's admin port without explicit peers" in unrestricted_admin.stderr
+
+    # With explicit metrics.peers configured, admin port 9901 is admitted only from those peers.
     override_policies = network_policies(
         render(
             "-f",
@@ -1364,8 +1394,34 @@ def test_envoy_network_policy_covers_readonly_metrics_when_servicemonitor_enable
             "envoyProxy.serviceMonitor.enabled=true",
             "--set",
             "envoyProxy.service.exposeAdminPort=true",
+            "--set-json",
+            "networkPolicies.envoyProxy.metrics.peers=" + json.dumps([prom_peer]),
             namespace="helix",
         )
     )
     override_envoy = override_policies[(None, "customer-nemo-helix-envoy-ingress")]
-    assert {"ports": [{"protocol": "TCP", "port": 9901}]} in override_envoy["spec"]["ingress"]
+    assert {"from": [prom_peer], "ports": [{"protocol": "TCP", "port": 9901}]} in override_envoy["spec"]["ingress"]
+    assert {"ports": [{"protocol": "TCP", "port": 9901}]} not in override_envoy["spec"]["ingress"]
+
+    # Explicitly disabling metrics ingress lets operators manage custom admin scrape rules via extraIngress.
+    override_disabled = network_policies(
+        render(
+            "-f",
+            str(CHART / "ci/22-envoy-config-override.yaml"),
+            "--set",
+            "networkPolicies.enabled=true",
+            "--set",
+            "envoyProxy.serviceMonitor.enabled=true",
+            "--set",
+            "envoyProxy.service.exposeAdminPort=true",
+            "--set",
+            "networkPolicies.envoyProxy.metrics.enabled=false",
+            namespace="helix",
+        )
+    )
+    override_disabled_ports = {
+        p["port"]
+        for rule in override_disabled[(None, "customer-nemo-helix-envoy-ingress")]["spec"]["ingress"]
+        for p in rule.get("ports", [])
+    }
+    assert 9901 not in override_disabled_ports
