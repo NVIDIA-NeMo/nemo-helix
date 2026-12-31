@@ -164,13 +164,13 @@ def _secret_refs(spec: AgentEvalSpec) -> Iterator[tuple[str, str]]:
         for env_name, secret_ref in spec.target.env_secrets.items():
             yield env_name, secret_ref.root
 
-    endpoint = None
     if isinstance(spec.target, ModelTarget):
         endpoint = spec.target.model
+        if endpoint.api_key_secret is not None and endpoint.api_key_env:
+            yield endpoint.api_key_env, endpoint.api_key_secret.root
     elif isinstance(spec.target, AgentTarget):
-        endpoint = spec.target.agent
-    if endpoint is not None and endpoint.api_key_secret is not None and endpoint.api_key_env:
-        yield endpoint.api_key_env, endpoint.api_key_secret.root
+        for env_name, secret_ref in spec.target.agent.iter_secret_refs():
+            yield env_name, secret_ref.root
 
 
 def _gym_version(target: Target | None) -> str | None:

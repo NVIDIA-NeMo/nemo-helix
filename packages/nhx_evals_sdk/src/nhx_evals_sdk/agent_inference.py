@@ -14,11 +14,14 @@ contract and failure behavior.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import math
 import re
 import shutil
-from collections.abc import Awaitable, Callable, Mapping
+import time
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from enum import Enum
 from functools import partial
 from pathlib import Path
@@ -41,6 +44,7 @@ from nhx_evals_sdk.resilience.classifier import endpoint_identity
 from nhx_evals_sdk.templates import render_template
 from nhx_evals_sdk.values.agents import (
     Agent,
+    AgentOAuth2ClientCredentials,
     GenericAgent,
     NatAgentConfig,
     NemoAgentToolkitAgent,
@@ -63,6 +67,115 @@ from nhx_evals_sdk.values.evidence import (
 
 # Default timeout for agent requests (seconds).
 _DEFAULT_TIMEOUT = 120.0
+_OAUTH2_TOKEN_TIMEOUT = 30.0
+
+_OAUTH2_TOKEN_CACHE: dict[tuple[str, str, str, str], tuple[str, float]] = {}
+_OAUTH2_LOCKS: dict[tuple[str, str, str, str], asyncio.Lock] = {}
+
+
+def clear_oauth2_token_cache() -> None:
+    """Clear cached OAuth2 bearer tokens (primarily for tests)."""
+    _OAUTH2_TOKEN_CACHE.clear()
+    _OAUTH2_LOCKS.clear()
+
+
+def _oauth2_cache_key(
+    oauth2: AgentOAuth2ClientCredentials,
+    *,
+    client_id: str,
+    client_secret: str,
+) -> tuple[str, str, str, str]:
+    secret_digest = hashlib.sha256(client_secret.encode("utf-8")).hexdigest()
+    return (oauth2.token_url, client_id, secret_digest, oauth2.scope or "")
+
+
+def _resolve_oauth2_credentials(oauth2: AgentOAuth2ClientCredentials) -> tuple[str, str]:
+    client_id = oauth2.client_id
+    if not client_id:
+        raise RuntimeError(f"Missing OAuth2 client ID environment variable {oauth2.client_id_env!r}")
+    client_secret = oauth2.client_secret
+    if not client_secret:
+        raise RuntimeError(f"Missing OAuth2 client secret environment variable {oauth2.client_secret_env!r}")
+    return client_id, client_secret
+
+
+def _invalidate_oauth2_token(
+    oauth2: AgentOAuth2ClientCredentials,
+    *,
+    client_id: str,
+    client_secret: str,
+) -> None:
+    _OAUTH2_TOKEN_CACHE.pop(
+        _oauth2_cache_key(oauth2, client_id=client_id, client_secret=client_secret),
+        None,
+    )
+
+
+async def _get_oauth2_bearer_token(
+    oauth2: AgentOAuth2ClientCredentials,
+    *,
+    client_id: str,
+    client_secret: str,
+    client: httpx.AsyncClient | None = None,
+) -> str:
+    """Acquire or reuse a cached OAuth2 client_credentials bearer token."""
+    key = _oauth2_cache_key(oauth2, client_id=client_id, client_secret=client_secret)
+    cached = _OAUTH2_TOKEN_CACHE.get(key)
+    if cached is not None and time.monotonic() < cached[1]:
+        return cached[0]
+
+    lock = _OAUTH2_LOCKS.setdefault(key, asyncio.Lock())
+    async with lock:
+        cached = _OAUTH2_TOKEN_CACHE.get(key)
+        if cached is not None and time.monotonic() < cached[1]:
+            return cached[0]
+
+        form_data: dict[str, str] = {"grant_type": "client_credentials"}
+        if oauth2.scope:
+            form_data["scope"] = oauth2.scope
+
+        started = time.monotonic()
+        auth = httpx.BasicAuth(client_id, client_secret)
+        try:
+            if client is not None:
+                response = await client.post(
+                    oauth2.token_url,
+                    auth=auth,
+                    data=form_data,
+                    timeout=_OAUTH2_TOKEN_TIMEOUT,
+                    follow_redirects=False,
+                )
+            else:
+                async with AsyncClient(timeout=_OAUTH2_TOKEN_TIMEOUT, follow_redirects=False) as token_client:
+                    response = await token_client.post(
+                        oauth2.token_url,
+                        auth=auth,
+                        data=form_data,
+                    )
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"OAuth2 token request to {oauth2.token_url} failed: {type(exc).__name__}") from exc
+
+        if response.status_code != 200:
+            raise RuntimeError(f"OAuth2 token endpoint {oauth2.token_url} returned HTTP {response.status_code}")
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise RuntimeError("OAuth2 token endpoint returned invalid JSON") from exc
+
+        token = payload.get("access_token") if isinstance(payload, Mapping) else None
+        if not isinstance(token, str) or not 1 <= len(token) <= 32768 or any(not 33 <= ord(ch) <= 126 for ch in token):
+            raise RuntimeError("OAuth2 token endpoint returned an invalid access_token")
+
+        token_type = str(payload.get("token_type", "Bearer")).lower()
+        ttl = payload.get("expires_in")
+        if token_type != "bearer" or type(ttl) not in (int, float) or not math.isfinite(ttl) or ttl <= 0:
+            raise RuntimeError("OAuth2 token endpoint returned an invalid token_type or expires_in")
+
+        expires_at = started + float(ttl) - min(60.0, float(ttl) / 10.0)
+        if expires_at <= time.monotonic():
+            raise RuntimeError("OAuth2 access token expired during exchange")
+        _OAUTH2_TOKEN_CACHE[key] = (token, expires_at)
+        return token
 
 
 class AgentInvocationStatus(str, Enum):
@@ -330,26 +443,61 @@ async def _invoke_http_agent(
     log = get_logger()
     resolved_api_key = api_key or agent.api_key
     effective_timeout = timeout or _DEFAULT_TIMEOUT
+    oauth2_creds = (
+        _resolve_oauth2_credentials(agent.oauth2) if resolved_api_key is None and agent.oauth2 is not None else None
+    )
+    resolved_secret_headers = agent.resolve_secret_headers()
+    sensitive_header_names = tuple(agent.secret_headers.keys())
 
-    headers: dict[str, str] = {**(default_headers or {}), "Content-Type": "application/json"}
+    headers: dict[str, str] = {
+        **(default_headers or {}),
+        **agent.headers,
+        **resolved_secret_headers,
+        "Content-Type": "application/json",
+    }
     if resolved_api_key:
         headers["Authorization"] = f"Bearer {resolved_api_key}"
 
-    endpoint_key = endpoint_identity(invocation.endpoint, model_id=agent.name, auth_identity=resolved_api_key)
+    auth_identity = resolved_api_key
+    if auth_identity is None and agent.oauth2 is not None:
+        auth_identity = f"oauth2:{agent.oauth2.token_url}:{agent.oauth2.client_id_env}:{agent.oauth2.scope or ''}"
+    endpoint_key = endpoint_identity(invocation.endpoint, model_id=agent.name, auth_identity=auth_identity)
     max_attempts = max(1, (max_retries if max_retries is not None else 0) + 1)
     inference_client = client or new_agent_inference_client(timeout=effective_timeout)
     retain_stream_details = capture_evidence or stream_translator is not None
+    last_request_headers = dict(headers)
+
+    async def _build_request_headers() -> dict[str, str]:
+        nonlocal last_request_headers
+        req_headers = dict(headers)
+        if oauth2_creds is not None and agent.oauth2 is not None:
+            bearer = await _get_oauth2_bearer_token(
+                agent.oauth2,
+                client_id=oauth2_creds[0],
+                client_secret=oauth2_creds[1],
+                client=client,
+            )
+            req_headers["Authorization"] = f"Bearer {bearer}"
+        last_request_headers = req_headers
+        return req_headers
 
     if not invocation.stream:
 
         async def _invoke_post() -> dict[str, Any]:
+            req_headers = await _build_request_headers()
             response = await inference_client.post(
                 invocation.endpoint,
                 json=invocation.payload,
-                headers=headers,
+                headers=req_headers,
                 params=invocation.query_params,
                 timeout=effective_timeout,
             )
+            if response.status_code == 401 and oauth2_creds is not None and agent.oauth2 is not None:
+                _invalidate_oauth2_token(
+                    agent.oauth2,
+                    client_id=oauth2_creds[0],
+                    client_secret=oauth2_creds[1],
+                )
             response.raise_for_status()
             return response.json()
 
@@ -401,16 +549,23 @@ async def _invoke_http_agent(
         aggregate = invocation.response_aggregation == "concat"
         value_parts: list[str] = []
         try:
+            req_headers = await _build_request_headers()
             async with inference_client.stream(
                 "POST",
                 invocation.endpoint,
                 json=invocation.payload,
-                headers=headers,
+                headers=req_headers,
                 params=invocation.query_params,
                 timeout=effective_timeout,
             ) as response:
                 capture.status_code = response.status_code if isinstance(response.status_code, int) else None
                 capture.response_headers = _string_headers(response.headers)
+                if response.status_code == 401 and oauth2_creds is not None and agent.oauth2 is not None:
+                    _invalidate_oauth2_token(
+                        agent.oauth2,
+                        client_id=oauth2_creds[0],
+                        client_secret=oauth2_creds[1],
+                    )
                 response.raise_for_status()
                 async for raw_line in response.aiter_lines():
                     if retain_stream_details:
@@ -488,7 +643,12 @@ async def _invoke_http_agent(
     if capture.final_trajectory is not None:
         response["trajectory"] = capture.final_trajectory
     evidence = (
-        _stream_evidence(capture, invocation.payload, headers)
+        _stream_evidence(
+            capture,
+            invocation.payload,
+            last_request_headers,
+            extra_sensitive_headers=sensitive_header_names,
+        )
         if capture_evidence or stream_translator is not None
         else None
     )
@@ -658,8 +818,19 @@ def _optional_string(value: Any) -> str | None:
     return str(value) if value is not None else None
 
 
-def _redact_headers(headers: dict[str, str]) -> dict[str, str]:
-    sensitive = {"authorization", "cookie", "proxy-authorization", "set-cookie", "x-api-key"}
+def _redact_headers(
+    headers: dict[str, str],
+    *,
+    extra_sensitive: Iterable[str] = (),
+) -> dict[str, str]:
+    sensitive = {
+        "authorization",
+        "cookie",
+        "proxy-authorization",
+        "set-cookie",
+        "x-api-key",
+        *(name.lower() for name in extra_sensitive),
+    }
     return {key: "<redacted>" if key.lower() in sensitive else value for key, value in headers.items()}
 
 
@@ -667,6 +838,8 @@ def _stream_evidence(
     capture: _StreamCapture,
     payload: dict[str, Any],
     headers: dict[str, str],
+    *,
+    extra_sensitive_headers: Iterable[str] = (),
 ) -> CandidateEvidence:
     raw_stream = "\n".join(capture.raw_lines) + ("\n" if capture.raw_lines else "")
     values: dict[str, tuple[str, str, Any]] = {
@@ -677,7 +850,11 @@ def _stream_evidence(
             [frame.model_dump(mode="json") for frame in capture.frames],
         ),
         EVIDENCE_REQUEST_PAYLOAD: (EVIDENCE_REQUEST_PAYLOAD, EVIDENCE_FORMAT_JSON, payload),
-        EVIDENCE_REQUEST_HEADERS: (EVIDENCE_REQUEST_HEADERS, EVIDENCE_FORMAT_JSON, _redact_headers(headers)),
+        EVIDENCE_REQUEST_HEADERS: (
+            EVIDENCE_REQUEST_HEADERS,
+            EVIDENCE_FORMAT_JSON,
+            _redact_headers(headers, extra_sensitive=extra_sensitive_headers),
+        ),
         EVIDENCE_HTTP_METADATA: (
             EVIDENCE_HTTP_METADATA,
             EVIDENCE_FORMAT_JSON,
