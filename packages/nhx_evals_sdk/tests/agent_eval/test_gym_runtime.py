@@ -1837,7 +1837,16 @@ def test_env_vars_can_restore_rays_uv_hook() -> None:
 
 
 def _gym_with_packages(root: Path, *packages: str) -> str:
-    """A ``gym`` on PATH, linked to an environment whose interpreter finds a Gym with these packages."""
+    """Create a fake Gym install under ``root`` and return the path of its ``gym`` command.
+
+    It has the three things ``is_gym_0_7`` looks at:
+
+    - ``site/nemo_gym``: a Gym package holding ``cli`` and each of ``packages``. Pass ``"rollouts"`` for the Gym
+      after 0.7, or nothing for 0.7.
+    - ``venv/bin/python``: a script that starts this test's Python with ``site`` on its import path, then runs the
+      file it is given.
+    - ``gym``: the returned path, a symlink to ``venv/bin/gym``, as a tool installer creates.
+    """
     gym_package = root / "site" / "nemo_gym"
     for package in ("cli", *packages):
         (gym_package / package).mkdir(parents=True)
@@ -1850,6 +1859,7 @@ def _gym_with_packages(root: Path, *packages: str) -> str:
         f"import runpy, sys; sys.path.append({str(gym_package.parent)!r}); "
         "runpy.run_path(sys.argv[1], run_name='__main__')"
     )
+    # Called as `python -P <file>`, so $2 is the file.
     python.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -P -c {shlex.quote(code)} "$2"\n')
     python.chmod(0o755)
     (bin_dir / "gym").write_text("")
@@ -1860,19 +1870,26 @@ def _gym_with_packages(root: Path, *packages: str) -> str:
 
 @pytest.mark.parametrize(("packages", "expected"), [((), True), (("rollouts",), False)])
 def test_gym_0_7_is_told_from_the_next_gym_by_its_files(
-    tmp_path: Path, packages: tuple[str, ...], expected: bool
+    tmp_path: Path, packages: tuple[str, ...], expected: bool, caplog: pytest.LogCaptureFixture
 ) -> None:
-    assert is_gym_0_7(_gym_with_packages(tmp_path, *packages), {}) is expected
+    with caplog.at_level(logging.WARNING):
+        assert is_gym_0_7(_gym_with_packages(tmp_path, *packages), {}) is expected
+
+    # A failed check is also False, but it warns.
+    assert "Could not tell which Gym" not in caplog.text
 
 
 @pytest.mark.parametrize(("installed", "supplied"), [((), ("rollouts",)), (("rollouts",), ())])
 def test_the_gym_that_pythonpath_supplies_decides_whether_it_is_0_7(
-    tmp_path: Path, installed: tuple[str, ...], supplied: tuple[str, ...]
+    tmp_path: Path, installed: tuple[str, ...], supplied: tuple[str, ...], caplog: pytest.LogCaptureFixture
 ) -> None:
     gym = _gym_with_packages(tmp_path / "installed", *installed)
     _gym_with_packages(tmp_path / "supplied", *supplied)
 
-    assert is_gym_0_7(gym, {"PYTHONPATH": str(tmp_path / "supplied" / "site")}) is (supplied == ())
+    with caplog.at_level(logging.WARNING):
+        assert is_gym_0_7(gym, {"PYTHONPATH": str(tmp_path / "supplied" / "site")}) is (supplied == ())
+
+    assert "Could not tell which Gym" not in caplog.text
 
 
 def test_a_gym_that_cannot_be_inspected_keeps_the_current_rules_and_says_so(
