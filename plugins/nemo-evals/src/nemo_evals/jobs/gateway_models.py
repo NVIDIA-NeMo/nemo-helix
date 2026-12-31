@@ -156,9 +156,12 @@ def point_agent_at_gateway_model(
         if adapter is not None
         else model_entity_route_openai_url(base_url=origin, workspace=workspace, name=name)
     ).removesuffix("/v1")
-    env_secrets = config.env_secrets
-    if env.api_key_env not in env_secrets:
-        env_secrets = {**env_secrets, env.api_key_env: SecretRef(GATEWAY_PLACEHOLDER_KEY)}
+    env_secrets = dict(config.env_secrets)
+    key = env_secrets.get(env.api_key_env, SecretRef(GATEWAY_PLACEHOLDER_KEY))
+    # Every variable the agent reads a key from gets the agent's own key, so a credential the target names under the
+    # provider's variable for another purpose is never sent to the gateway.
+    for key_env in env.api_key_envs:
+        env_secrets[key_env] = key
     return config.model_copy(
         update={"env_vars": {**config.env_vars, env.base_url_env: route + env.route_suffix}, "env_secrets": env_secrets}
     )
@@ -186,13 +189,18 @@ def add_gateway_key_placeholder(environment: list[EnvironmentVariable], target: 
     env = target.gateway_agent_env
     if env is None or env.api_key_env in target.env_secrets:
         return environment
-    if any(variable.name == env.api_key_env for variable in environment):
-        raise SecretEnvError(
-            f"{env.api_key_env} is already sourced from a secret in this job, so the agent would be handed it to call "
-            f"the Inference Gateway: put the agent's own key in the target's env_secrets under {env.api_key_env}, or "
-            "use a secret under another name"
-        )
-    return [*environment, EnvironmentVariable(name=env.api_key_env, value=GATEWAY_PLACEHOLDER_KEY)]
+    for key_env in env.api_key_envs:
+        if any(variable.name == key_env for variable in environment):
+            raise SecretEnvError(
+                f"{key_env} is already sourced from a secret in this job, so the agent would be handed it to call "
+                f"the Inference Gateway: put the agent's key in the target's env_secrets under {env.api_key_env}"
+                f"{'' if key_env == env.api_key_env else f' (the agent also reads {key_env}, and takes it from there)'}"
+                ", or use a secret under another name"
+            )
+    return [
+        *environment,
+        *(EnvironmentVariable(name=key_env, value=GATEWAY_PLACEHOLDER_KEY) for key_env in env.api_key_envs),
+    ]
 
 
 def platform_gateway_url_override() -> str | None:

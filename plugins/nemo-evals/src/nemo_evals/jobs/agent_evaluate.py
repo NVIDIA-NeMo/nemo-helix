@@ -1149,7 +1149,7 @@ def _trial_gateway(target: Target | None) -> tuple[ModelRef, list[str]] | None:
     if not isinstance(target, HarborRunnerTarget):
         return None
     if target.gateway_model is not None and target.gateway_agent_env is not None:
-        return target.gateway_model, [target.gateway_agent_env.api_key_env]
+        return target.gateway_model, list(target.gateway_agent_env.api_key_envs)
     if isinstance(target.source, RegisteredAgentSource) and (config := registered_agent_config(target)) is not None:
         route = fabric_gateway_route(config)
         return (route[0], fabric_gateway_key_envs(config)) if route is not None else None
