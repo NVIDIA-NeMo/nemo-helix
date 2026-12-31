@@ -2,9 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { FileContentsWithPath } from '@nemo/common/src/data-store/types';
+import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import type { FilesetFileOutput } from '@nemo/sdk/generated/platform/schema';
+import { getPendingDatasetFileDeletePaths } from '@studio/api/datasets/useDatasetFileDelete';
 import { useDatasetFilesUpload } from '@studio/api/datasets/useDatasetFilesUpload';
 import { renameFile } from '@studio/util/files';
+import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useState } from 'react';
 
 export interface UseFileUploadOptions {
@@ -26,6 +29,8 @@ export interface UseFileUploadResult {
 
 export function useFileUpload(options: UseFileUploadOptions): UseFileUploadResult {
   const { workspace, datasetName, currentFolder, filesList } = options;
+  const queryClient = useQueryClient();
+  const toast = useToast();
   const [pendingDuplicates, setPendingDuplicates] = useState<File[]>([]);
 
   const {
@@ -33,6 +38,23 @@ export function useFileUpload(options: UseFileUploadOptions): UseFileUploadResul
     variables: uploadVariables,
     isPending: isUploading,
   } = useDatasetFilesUpload();
+
+  const excludeDeletingFiles = useCallback(
+    (files: File[]) => {
+      const deletingPaths = getPendingDatasetFileDeletePaths(queryClient, workspace, datasetName);
+      if (!deletingPaths.size) {
+        return files;
+      }
+      const allowed = files.filter((file) => !deletingPaths.has(file.name));
+      if (allowed.length < files.length) {
+        toast.warning(
+          'Some files are being deleted. Wait for deletion to finish before uploading them.'
+        );
+      }
+      return allowed;
+    },
+    [datasetName, queryClient, toast, workspace]
+  );
 
   const handleUpload = useCallback(
     async (files: File[], targetFolder?: string) => {
@@ -44,7 +66,7 @@ export function useFileUpload(options: UseFileUploadOptions): UseFileUploadResul
         }
         return file;
       };
-      const modifiedFiles = files.map(prefixWithFolder);
+      const modifiedFiles = excludeDeletingFiles(files.map(prefixWithFolder));
       const existingPaths = new Set(filesList?.map((f) => f.path) ?? []);
 
       const newFiles = modifiedFiles.filter((file) => !existingPaths.has(file.name));
@@ -58,15 +80,16 @@ export function useFileUpload(options: UseFileUploadOptions): UseFileUploadResul
         setPendingDuplicates(duplicateFiles);
       }
     },
-    [uploadFiles, currentFolder, filesList, workspace, datasetName]
+    [uploadFiles, currentFolder, filesList, workspace, datasetName, excludeDeletingFiles]
   );
 
   const confirmDuplicateUpload = useCallback(async () => {
-    if (pendingDuplicates.length > 0) {
-      await uploadFiles({ workspace, datasetName, files: pendingDuplicates });
-      setPendingDuplicates([]);
+    const files = excludeDeletingFiles(pendingDuplicates);
+    if (files.length > 0) {
+      await uploadFiles({ workspace, datasetName, files });
     }
-  }, [uploadFiles, pendingDuplicates, workspace, datasetName]);
+    setPendingDuplicates([]);
+  }, [uploadFiles, pendingDuplicates, workspace, datasetName, excludeDeletingFiles]);
 
   const cancelDuplicateUpload = useCallback(() => {
     setPendingDuplicates([]);

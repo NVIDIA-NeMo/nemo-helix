@@ -1,0 +1,317 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+import { DEFAULT_WORKSPACE } from '@nemo/common/src/models/constants';
+import {
+  getFilesDownloadFileQueryKey,
+  getFilesListFilesetFilesQueryKey,
+  useFilesDownloadFile,
+} from '@nemo/sdk/generated/platform/files';
+import { queryClient } from '@studio/api/queryClient';
+import { ROUTES } from '@studio/constants/routes';
+import { dataset } from '@studio/mocks/datasets';
+import { customizationFiles } from '@studio/mocks/datasets/files';
+import { mockApiUrl } from '@studio/mocks/mockApiUrl';
+import { server } from '@studio/mocks/node';
+import { FilesetDetailRoute } from '@studio/routes/FilesetDetailRoute';
+import { FilesetDetailTabContent } from '@studio/routes/FilesetDetailRoute/FilesetDetailTabContent';
+import { TestProviders } from '@studio/tests/util/TestProviders';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { act, render, renderHook, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { http, HttpResponse } from 'msw';
+import { createMemoryRouter, RouterProvider } from 'react-router';
+
+const selected = { ...customizationFiles[0], path: 'archive.zip' };
+const unrelated = { ...customizationFiles[1], path: 'unrelated.json' };
+const filesUrl = `/workspaces/${DEFAULT_WORKSPACE}/filesets/${dataset.name}/files`;
+const fileUrl = (path: string) =>
+  mockApiUrl(
+    getFilesDownloadFileQueryKey,
+    DEFAULT_WORKSPACE,
+    dataset.name,
+    encodeURIComponent(path)
+  );
+const conflict = 'File is protected by a retention policy';
+
+function holdDelete() {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const started = vi.fn();
+  return { started, release, gate };
+}
+
+function mockDelete(succeeds: boolean, target = selected, other = unrelated) {
+  const deletion = holdDelete();
+  let files = [target, other];
+  server.use(
+    http.get(mockApiUrl(getFilesListFilesetFilesQueryKey, DEFAULT_WORKSPACE, dataset.name), () =>
+      HttpResponse.json({ data: files })
+    ),
+    http.delete(fileUrl(target.path), async () => {
+      deletion.started();
+      await deletion.gate;
+      if (!succeeds) {
+        return HttpResponse.json({ detail: conflict }, { status: 409 });
+      }
+      files = [other];
+      return HttpResponse.json(target);
+    })
+  );
+  return deletion;
+}
+
+function renderFiles() {
+  const router = createMemoryRouter(
+    [
+      {
+        path: ROUTES.workspace.filesetDetail,
+        element: <FilesetDetailRoute />,
+        children: [
+          { path: ROUTES.workspace.filesetDetailTab, element: <FilesetDetailTabContent /> },
+        ],
+      },
+    ],
+    { initialEntries: [filesUrl] }
+  );
+  return {
+    ...render(
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+      { wrapper: TestProviders }
+    ),
+    router,
+  };
+}
+
+async function confirmDelete(user: ReturnType<typeof userEvent.setup>, path = selected.path) {
+  const dialog = await screen.findByRole('dialog', { name: `Delete file '${path}'?` });
+  await user.click(within(dialog).getByRole('button', { name: 'Delete File' }));
+}
+
+async function openPreviewDelete(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(await screen.findByRole('button', { name: 'Open file actions menu' }));
+  const preview = screen.getByTestId('fileset-files-tab-preview');
+  await user.click(within(preview).getByRole('menuitem', { name: 'Delete' }));
+}
+
+async function deleteFromRow(user: ReturnType<typeof userEvent.setup>, path: string) {
+  const row = await screen.findByRole('row', { name: new RegExp(`Select path ${path}`) });
+  await user.click(within(row).getByTestId('quick-actions-menu-trigger'));
+  await user.click(within(row).getByRole('menuitem', { name: 'Delete' }));
+  await confirmDelete(user, path);
+}
+
+describe('FilesetDetailRoute file deletion', () => {
+  it('optimistically hides only the selected file and restores it after a conflict', async () => {
+    const deletion = mockDelete(false);
+    const { unmount } = renderFiles();
+    const user = userEvent.setup();
+    const selectedLabel = `Select path ${selected.path}`;
+    const unrelatedLabel = `Select path ${unrelated.path}`;
+    try {
+      await user.click(await screen.findByRole('checkbox', { name: selectedLabel }));
+      await user.click(screen.getByRole('button', { name: 'Delete' }));
+      expect(deletion.started).not.toHaveBeenCalled();
+      await confirmDelete(user);
+      await waitFor(() => expect(deletion.started).toHaveBeenCalledOnce());
+
+      expect(screen.queryByRole('checkbox', { name: selectedLabel })).not.toBeInTheDocument();
+      expect(screen.getByRole('checkbox', { name: unrelatedLabel })).toBeVisible();
+
+      deletion.release();
+      expect(await screen.findByRole('checkbox', { name: selectedLabel })).toBeVisible();
+      expect(await screen.findByTestId('mock-toast-error')).toHaveTextContent(conflict);
+      expect(screen.getAllByTestId('mock-toast-error')).toHaveLength(1);
+      expect(screen.getByRole('checkbox', { name: unrelatedLabel })).toBeVisible();
+    } finally {
+      unmount();
+      deletion.release();
+      queryClient.clear();
+    }
+  });
+
+  it('keeps the preview open until the confirmed deletion succeeds', async () => {
+    const deletion = mockDelete(true);
+    const { router, unmount } = renderFiles();
+    const user = userEvent.setup();
+    try {
+      await user.click(await screen.findByText(selected.path));
+      await openPreviewDelete(user);
+      expect(deletion.started).not.toHaveBeenCalled();
+      await confirmDelete(user);
+      await waitFor(() => expect(deletion.started).toHaveBeenCalledOnce());
+
+      expect(new URLSearchParams(router.state.location.search).get('file')).toBe(selected.path);
+      expect(screen.getByTestId('fileset-files-tab-preview')).toBeInTheDocument();
+
+      deletion.release();
+      expect(
+        await screen.findByRole('checkbox', { name: `Select path ${unrelated.path}` })
+      ).toBeVisible();
+      expect(screen.queryByTestId('fileset-files-tab-preview')).not.toBeInTheDocument();
+      expect(new URLSearchParams(router.state.location.search).has('file')).toBe(false);
+      expect(
+        screen.queryByRole('checkbox', { name: `Select path ${selected.path}` })
+      ).not.toBeInTheDocument();
+    } finally {
+      unmount();
+      deletion.release();
+      queryClient.clear();
+    }
+  });
+
+  it('does not reveal a second pending delete when the first delete refetches the list', async () => {
+    const firstDelete = holdDelete();
+    const secondDelete = holdDelete();
+    const refetched = { ...selected, path: 'server-added.zip' };
+    let files = [selected, unrelated];
+    server.use(
+      http.get(mockApiUrl(getFilesListFilesetFilesQueryKey, DEFAULT_WORKSPACE, dataset.name), () =>
+        HttpResponse.json({ data: files })
+      ),
+      http.delete(fileUrl(selected.path), async () => {
+        firstDelete.started();
+        await firstDelete.gate;
+        files = [unrelated, refetched];
+        return HttpResponse.json(selected);
+      }),
+      http.delete(fileUrl(unrelated.path), async () => {
+        secondDelete.started();
+        await secondDelete.gate;
+        return HttpResponse.json({ detail: conflict }, { status: 409 });
+      })
+    );
+    const { unmount } = renderFiles();
+    const user = userEvent.setup();
+    try {
+      await deleteFromRow(user, selected.path);
+      await waitFor(() => expect(firstDelete.started).toHaveBeenCalledOnce());
+      await deleteFromRow(user, unrelated.path);
+      await waitFor(() => expect(secondDelete.started).toHaveBeenCalledOnce());
+
+      firstDelete.release();
+      expect(
+        await screen.findByRole('checkbox', { name: `Select path ${refetched.path}` })
+      ).toBeVisible();
+      expect(
+        screen.queryByRole('checkbox', { name: `Select path ${unrelated.path}` })
+      ).not.toBeInTheDocument();
+
+      secondDelete.release();
+      expect(
+        await screen.findByRole('checkbox', { name: `Select path ${unrelated.path}` })
+      ).toBeVisible();
+    } finally {
+      unmount();
+      firstDelete.release();
+      secondDelete.release();
+      queryClient.clear();
+    }
+  });
+
+  it('blocks upload and Replace for a pending delete without blocking a different file', async () => {
+    const deletion = mockDelete(true);
+    const newFile = { ...unrelated, path: 'new-upload.txt' };
+    const uploadDeletingFile = vi.fn(() => HttpResponse.json(selected));
+    const uploadNewFile = vi.fn(() => HttpResponse.json(newFile));
+    server.use(
+      http.put(fileUrl(selected.path), uploadDeletingFile),
+      http.put(fileUrl(newFile.path), uploadNewFile)
+    );
+    const { unmount } = renderFiles();
+    const user = userEvent.setup();
+    try {
+      await deleteFromRow(user, selected.path);
+      await waitFor(() => expect(deletion.started).toHaveBeenCalledOnce());
+
+      await user.click(screen.getByRole('button', { name: 'Upload File' }));
+      const dialog = await screen.findByRole('dialog', { name: 'Upload files' });
+      await user.upload(within(dialog).getByLabelText('Upload files'), [
+        new File(['replacement'], selected.path),
+        new File(['independent upload'], newFile.path),
+      ]);
+      await user.click(within(dialog).getByRole('button', { name: 'Upload' }));
+
+      await waitFor(() => expect(uploadNewFile).toHaveBeenCalledOnce());
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: 'Upload files' })).not.toBeInTheDocument()
+      );
+      expect(uploadDeletingFile).not.toHaveBeenCalled();
+      expect(screen.queryByRole('button', { name: 'Replace' })).not.toBeInTheDocument();
+
+      deletion.release();
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    } finally {
+      unmount();
+      deletion.release();
+      queryClient.clear();
+    }
+  });
+
+  it('does not close a newer preview when an earlier preview deletion succeeds', async () => {
+    const newer = { ...unrelated, path: 'newer.zip' };
+    const deletion = mockDelete(true, selected, newer);
+    const { router, unmount } = renderFiles();
+    const user = userEvent.setup();
+    try {
+      await user.click(await screen.findByText(selected.path));
+      await openPreviewDelete(user);
+      await confirmDelete(user);
+      await waitFor(() => expect(deletion.started).toHaveBeenCalledOnce());
+
+      await act(async () => router.navigate(`${filesUrl}?file=${newer.path}`));
+      expect(
+        within(screen.getByTestId('fileset-files-tab-preview')).getByText(newer.path)
+      ).toBeVisible();
+      deletion.release();
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+      expect(new URLSearchParams(router.state.location.search).get('file')).toBe(newer.path);
+    } finally {
+      unmount();
+      deletion.release();
+      queryClient.clear();
+    }
+  });
+
+  it('keeps the cached download for a literal percent-encoded filename when deleting a nested file', async () => {
+    const nested = { ...selected, path: 'dir/a.png' };
+    const literal = { ...unrelated, path: 'dir%2Fa.png' };
+    const deletion = mockDelete(true, nested, literal);
+    const cached = new Blob(['cached image'], { type: 'image/png' });
+    queryClient.setQueryData(
+      getFilesDownloadFileQueryKey(DEFAULT_WORKSPACE, dataset.name, literal.path),
+      cached
+    );
+    const { unmount } = renderFiles();
+    const user = userEvent.setup();
+    try {
+      await user.click(await screen.findByText('dir'));
+      await deleteFromRow(user, nested.path);
+      await waitFor(() => expect(deletion.started).toHaveBeenCalledOnce());
+      deletion.release();
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+      const { result } = renderHook(
+        () =>
+          useFilesDownloadFile(DEFAULT_WORKSPACE, dataset.name, literal.path, {
+            query: { enabled: false },
+          }),
+        {
+          wrapper: ({ children }) => (
+            <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+          ),
+        }
+      );
+      expect(result.current.data).toBe(cached);
+    } finally {
+      unmount();
+      deletion.release();
+      queryClient.clear();
+    }
+  });
+});

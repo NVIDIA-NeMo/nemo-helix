@@ -86,12 +86,8 @@ export const FileQuickActions: FC<Props> = ({
       return false;
     }
 
-    try {
-      const response = await mutateAsync({ workspace, datasetName: name, path });
-      return Boolean(response);
-    } catch {
-      return false;
-    }
+    await mutateAsync({ workspace, datasetName: name, path });
+    return true;
   };
 
   const handleViewFile = () => {

@@ -78,19 +78,13 @@ export const FileActions: FC<Props> = ({
       return false;
     }
 
-    try {
-      const response = await deleteFile({
-        workspace,
-        datasetName: filesetName,
-        path: file.path,
-      });
-      if (response) {
-        onDeleteSuccess?.();
-      }
-      return Boolean(response);
-    } catch {
-      return false;
-    }
+    await deleteFile({
+      workspace,
+      datasetName: filesetName,
+      path: file.path,
+    });
+    onDeleteSuccess?.();
+    return true;
   };
 
   const handleRenameSuccess = (newPath: string) => {
