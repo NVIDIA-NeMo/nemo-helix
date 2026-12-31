@@ -18,6 +18,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from nemo_helix_ext.cli.app import app
+from nemo_helix_ext.cli.commands.services.cli import _wait_for_healthy
 from nemo_helix_ext.local.process import (
     ForegroundInstanceError,
     InstanceDescriptor,
@@ -27,7 +28,9 @@ from nemo_helix_ext.local.process import (
     read_descriptor,
     write_descriptor,
 )
+from nhx.common.private_ca import create_ca, issue_server_certificate
 from nhx.platform_runner.config import HelixAppConfig
+from nhx.platform_runner.tls import ListenerTLS
 from typer.testing import CliRunner
 
 runner = CliRunner()
@@ -163,7 +166,121 @@ def test_run_invokes_runner(base_dir: Path):
     assert config.host == "127.0.0.1"
     assert config.port == 9000
     assert config.keep_alive_timeout_seconds == 12
+    assert config.tls is None
     assert kwargs["on_shutdown"] is not None
+
+
+@pytest.fixture
+def tls_pair(tmp_path: Path) -> tuple[str, str]:
+    issued = issue_server_certificate(create_ca("Test CA"), "api", dns_names=["localhost"])
+    (tmp_path / "tls.crt").write_bytes(issued.certificate_pem)
+    (tmp_path / "tls.key").write_bytes(issued.key_pem)
+    return str(tmp_path / "tls.crt"), str(tmp_path / "tls.key")
+
+
+def test_run_passes_tls_files_to_runner(base_dir: Path, tls_pair: tuple[str, str]):
+    mock_module = ModuleType("nhx.platform_runner.run")
+    mock_module.run_platform = MagicMock()
+
+    with (
+        patch.dict("sys.modules", {"nhx.platform_runner.run": mock_module}),
+        patch(f"{_CLI_MODULE}._require_services_extra"),
+        patch(f"{_CLI_MODULE}.check_port_available_for_start", return_value=None),
+        patch(f"{_PROCESS_MODULE}.get_create_time", return_value=1000.0),
+    ):
+        result = runner.invoke(
+            app,
+            ["services", "run", "--instance", "tls-run", "--tls-cert-file", tls_pair[0], "--tls-key-file", tls_pair[1]],
+        )
+
+    assert result.exit_code == 0, result.stderr
+    config = mock_module.run_platform.call_args.kwargs["config"]
+    assert (config.tls.cert_file, config.tls.key_file) == tls_pair
+
+
+@pytest.mark.parametrize("command", ["run", "start"])
+def test_tls_files_are_checked_before_anything_starts(command: str, tmp_path: Path):
+    mock_module = ModuleType("nhx.platform_runner.run")
+    mock_module.run_platform = MagicMock()
+    missing = ["--tls-cert-file", str(tmp_path / "no.crt"), "--tls-key-file", str(tmp_path / "no.key")]
+
+    with (
+        patch.dict("sys.modules", {"nhx.platform_runner.run": mock_module}),
+        patch(f"{_CLI_MODULE}._require_services_extra"),
+        patch(f"{_CLI_MODULE}.check_port_available_for_start", return_value=None),
+        patch(f"{_CLI_MODULE}.start_background") as start_background,
+    ):
+        result = runner.invoke(app, ["services", command, *missing])
+
+    assert result.exit_code == 2
+    assert "TLS certificate or key file not found" in " ".join(result.stderr.split())
+    mock_module.run_platform.assert_not_called()
+    start_background.assert_not_called()
+
+
+@pytest.mark.parametrize("command", ["run", "start"])
+@pytest.mark.parametrize("flag", ["--tls-cert-file", "--tls-key-file"])
+def test_one_tls_file_alone_is_rejected(command: str, flag: str):
+    with (
+        patch(f"{_CLI_MODULE}._require_services_extra"),
+        patch(f"{_CLI_MODULE}.check_port_available_for_start", return_value=None),
+        patch(f"{_CLI_MODULE}.start_background") as start_background,
+    ):
+        result = runner.invoke(app, ["services", command, "--instance", "tls-one", flag, "/tls/file.pem"])
+
+    assert result.exit_code == 2
+    assert "Set both --tls-cert-file and --tls-key-file, or neither" in " ".join(result.stderr.split())
+    start_background.assert_not_called()
+
+
+def test_start_launches_and_probes_over_https(base_dir: Path, tls_pair: tuple[str, str]):
+    mock_proc = MagicMock(pid=33333)
+    mock_proc.poll.return_value = None
+
+    with (
+        patch(f"{_CLI_MODULE}._require_services_extra"),
+        patch(f"{_CLI_MODULE}.check_port_available_for_start", return_value=None),
+        patch(f"{_CLI_MODULE}.start_background", return_value=mock_proc) as start_background,
+        patch(f"{_CLI_MODULE}._wait_for_healthy", return_value=True) as wait,
+    ):
+        result = runner.invoke(
+            app,
+            [
+                "services",
+                "start",
+                "--instance",
+                "tls-start",
+                "--tls-cert-file",
+                tls_pair[0],
+                "--tls-key-file",
+                tls_pair[1],
+            ],
+        )
+
+    assert result.exit_code == 0, result.stderr
+    assert start_background.call_args.args[0].tls.cert_file == tls_pair[0]
+    assert wait.call_args.kwargs["tls"] is True
+
+
+def test_wait_for_healthy_probes_https_with_the_client_ca(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("NHX_CLIENT_SSL_CERT_FILE", "/ca/ca.crt")
+    response = MagicMock(status_code=200)
+
+    with patch(f"{_CLI_MODULE}.http_get", return_value=response) as http_get:
+        assert _wait_for_healthy("0.0.0.0", 8443, timeout=1, tls=True) is True  # noqa: S104
+
+    assert http_get.call_args.args[0] == "https://localhost:8443/status"
+    assert http_get.call_args.kwargs["verify"] == "/ca/ca.crt"
+
+
+def test_wait_for_healthy_stays_plain_http_without_tls():
+    response = MagicMock(status_code=200)
+
+    with patch(f"{_CLI_MODULE}.http_get", return_value=response) as http_get:
+        assert _wait_for_healthy("127.0.0.1", 8080, timeout=1) is True
+
+    assert http_get.call_args.args[0] == "http://127.0.0.1:8080/status"
+    assert "verify" not in http_get.call_args.kwargs
 
 
 @pytest.fixture(autouse=True)
@@ -867,6 +984,68 @@ class TestServicesRestart:
         assert config.host == "127.0.0.1"
         assert config.port == 9000
         assert config.keep_alive_timeout_seconds == 12
+
+    def test_restart_keeps_serving_https(self, base_dir: Path, tls_pair: tuple[str, str]):
+        scope = "restart-tls"
+        fd = acquire_lock(scope, base_dir=base_dir)
+        desc = InstanceDescriptor(
+            pid=os.getpid(),
+            config=HelixAppConfig(
+                scope=scope, host="127.0.0.1", port=9000, tls_cert_file=tls_pair[0], tls_key_file=tls_pair[1]
+            ),
+            mode="background",
+            create_time=1.0,
+        )
+        write_descriptor(desc, base_dir=base_dir)
+        mock_proc = MagicMock(pid=22224)
+        mock_proc.poll.return_value = None
+
+        try:
+            with (
+                patch(f"{_CLI_MODULE}._require_services_extra"),
+                patch(f"{_CLI_MODULE}.check_port_available_for_start", return_value=None),
+                patch(f"{_CLI_MODULE}.stop_instance", return_value=StopResult(stopped_pids=[os.getpid()])),
+                patch(f"{_CLI_MODULE}.start_background", return_value=mock_proc) as mock_start,
+                patch(f"{_CLI_MODULE}._wait_for_healthy", return_value=True) as wait,
+            ):
+                result = runner.invoke(app, ["services", "restart", "--instance", scope])
+        finally:
+            os.close(fd)
+
+        assert result.exit_code == 0, result.stderr
+        assert mock_start.call_args.args[0].tls == ListenerTLS(*tls_pair)
+        assert wait.call_args.kwargs["tls"] is True
+
+    def test_restart_with_a_broken_tls_pair_leaves_the_running_instance_alone(self, base_dir: Path, tmp_path: Path):
+        scope = "restart-bad-tls"
+        fd = acquire_lock(scope, base_dir=base_dir)
+        desc = InstanceDescriptor(
+            pid=os.getpid(),
+            config=HelixAppConfig(
+                scope=scope,
+                host="127.0.0.1",
+                port=9000,
+                tls_cert_file=str(tmp_path / "gone.crt"),
+                tls_key_file=str(tmp_path / "gone.key"),
+            ),
+            mode="background",
+            create_time=1.0,
+        )
+        write_descriptor(desc, base_dir=base_dir)
+
+        try:
+            with (
+                patch(f"{_CLI_MODULE}._require_services_extra"),
+                patch(f"{_CLI_MODULE}.stop_instance") as stop,
+                patch(f"{_CLI_MODULE}.start_background") as mock_start,
+            ):
+                result = runner.invoke(app, ["services", "restart", "--instance", scope])
+        finally:
+            os.close(fd)
+
+        assert result.exit_code == 2
+        stop.assert_not_called()
+        mock_start.assert_not_called()
 
     def test_restart_overrides_previous_keep_alive_timeout(self, base_dir: Path):
         scope = "override-keep-alive-test"

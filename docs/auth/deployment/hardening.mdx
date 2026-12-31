@@ -30,6 +30,17 @@ For the security architecture, see [Security Model](/documentation/access-contro
 
 - [ ] **Strip auth headers from external requests**: Configure your ingress/gateway to remove `X-NHX-Principal-Id`, `X-NHX-Principal-Email`, `X-NHX-Principal-Groups`, `X-NHX-Principal-On-Behalf-Of`, `X-NHX-Principal-On-Behalf-Of-Email`, `X-NHX-Principal-On-Behalf-Of-Groups`, and `X-NHX-Scopes` from all incoming external traffic. See [Gateway Integration](/documentation/access-control/deployment/gateway-integration).
 - [ ] **Enable TLS termination**: Terminate TLS at the ingress or load balancer. Tokens in `Authorization` headers are sent in the clear without TLS.
+- [ ] **Encrypt traffic to the API itself** (optional, `nemo services run`, `start` and `restart` only): To keep tokens encrypted behind the ingress, start the API with a server certificate. The port then serves only HTTPS:
+
+  ```bash
+  nemo services run --host 0.0.0.0 --tls-cert-file /etc/nhx/tls/tls.crt --tls-key-file /etc/nhx/tls/tls.key
+  ```
+
+  - The certificate must name every host clients dial, including `127.0.0.1` (or `::1` when binding `::`), because the platform calls itself.
+  - Set `NHX_CLIENT_SSL_CERT_FILE` to a bundle holding the issuing CA for the `nemo` CLI and the platform's own clients. It replaces the system roots, so append the CA to the public roots if those clients also call a public host such as your identity provider.
+  - Switch everything that checks health or forwards to the API to HTTPS: `nemo --base-url https://…`, `curl --cacert`, the container `HEALTHCHECK`, Helm probes (`httpGet.scheme: HTTPS`) and gateway upstreams. These still use plain HTTP by default and report an HTTPS-only API as down.
+  - Not covered yet: subprocess job log export (set `REQUESTS_CA_BUNDLE` or `OTEL_EXPORTER_OTLP_CERTIFICATE`) and containers that jobs and deployments launch.
+  - The server reads the files at startup: restart it after replacing them. It refuses to start if the certificate and key do not match.
 - [ ] **Consider gateway bearer-auth callout**: To enforce bearer-token validation before requests reach Helix services, configure Envoy `ext_authz` to call `/apis/auth/ext-authz`. See [Gateway Integration](/documentation/access-control/deployment/gateway-integration).
 
 ## Policy Engine

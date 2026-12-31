@@ -951,6 +951,8 @@ def start_background(
         args += ["--config", config.config_path]
     args += ["--host", config.host, "--port", str(config.port)]
     args += ["--keep-alive-timeout-seconds", str(config.keep_alive_timeout_seconds)]
+    if config.tls is not None:
+        args += ["--tls-cert-file", config.tls.cert_file, "--tls-key-file", config.tls.key_file]
     args += ["--instance", config.scope]
 
     env = os.environ.copy()

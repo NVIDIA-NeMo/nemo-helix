@@ -50,6 +50,7 @@ from nhx.platform_runner.registry import (
     get_available_services,
     get_openapi_service_names,
 )
+from nhx.platform_runner.tls import ListenerTLS, check_listener_tls
 from starlette.datastructures import Headers
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
@@ -441,8 +442,13 @@ def run_server(
     keep_alive_timeout_seconds: int = DEFAULT_UVICORN_KEEP_ALIVE_TIMEOUT_SECONDS,
     *,
     controllers_started: bool = False,
+    tls: ListenerTLS | None = None,
 ) -> None:
-    """Run the platform API server."""
+    """Run the platform API server. With `tls`, every TCP listener serves only HTTPS."""
+    if tls is not None:
+        if socket_path:
+            raise ValueError("TLS cannot be combined with a UNIX socket listener.")
+        check_listener_tls(tls)
     auth_config = get_auth_config()
     preflight_embedded_auth_policy_wasm(auth_config)
     app = create_app(services or [], controllers_started=controllers_started)
@@ -458,6 +464,7 @@ def run_server(
             socket_path=socket_path,
             docker_host=docker_host,
             keep_alive_timeout_seconds=keep_alive_timeout_seconds,
+            tls=tls,
         )
     else:
         uvicorn_run(
@@ -466,6 +473,8 @@ def run_server(
             port=port,
             log_config=None,
             timeout_keep_alive=keep_alive_timeout_seconds,
+            ssl_certfile=tls.cert_file if tls else None,
+            ssl_keyfile=tls.key_file if tls else None,
         )
 
 
@@ -477,6 +486,7 @@ def _run_server_on_bound_sockets(
     socket_path: str | None = None,
     docker_host: str | None = None,
     keep_alive_timeout_seconds: int = DEFAULT_UVICORN_KEEP_ALIVE_TIMEOUT_SECONDS,
+    tls: ListenerTLS | None = None,
 ) -> None:
     config = UvicornConfig(
         app,
@@ -484,6 +494,8 @@ def _run_server_on_bound_sockets(
         port=port,
         log_config=None,
         timeout_keep_alive=keep_alive_timeout_seconds,
+        ssl_certfile=tls.cert_file if tls else None,
+        ssl_keyfile=tls.key_file if tls else None,
     )
     with tcp_listener_sockets(host, port, docker_host=docker_host) as sockets:
         uds_socket = None
@@ -493,7 +505,8 @@ def _run_server_on_bound_sockets(
                     app, uds=socket_path, log_config=None, timeout_keep_alive=keep_alive_timeout_seconds
                 ).bind_socket()
                 sockets.append(uds_socket)
-            logger.info("Platform HTTP listeners: %s", [sock.getsockname() for sock in sockets])
+            scheme = "HTTPS" if tls else "HTTP"
+            logger.info("Platform %s listeners: %s", scheme, [sock.getsockname() for sock in sockets])
             asyncio_run(UvicornServer(config).serve(sockets=sockets))
         finally:
             if uds_socket is not None:
@@ -505,8 +518,12 @@ def run_server_with_reload(
     host: str = "0.0.0.0",
     port: int = 8080,
     keep_alive_timeout_seconds: int = DEFAULT_UVICORN_KEEP_ALIVE_TIMEOUT_SECONDS,
+    *,
+    tls: ListenerTLS | None = None,
 ) -> None:
     """Run the platform API server with uvicorn reload enabled."""
+    if tls is not None:
+        check_listener_tls(tls)
     preflight_embedded_auth_policy_wasm(get_auth_config())
     reload_dirs = [
         "packages/nhx_platform/src",
@@ -530,6 +547,8 @@ def run_server_with_reload(
             log_level="warning",
             factory=True,
             timeout_keep_alive=keep_alive_timeout_seconds,
+            ssl_certfile=tls.cert_file if tls else None,
+            ssl_keyfile=tls.key_file if tls else None,
         )
         with tcp_listener_sockets(host, port, docker_host=docker_host) as sockets:
             ChangeReload(config, target=UvicornServer(config).run, sockets=sockets).run()
@@ -545,6 +564,8 @@ def run_server_with_reload(
             log_level="warning",
             factory=True,
             timeout_keep_alive=keep_alive_timeout_seconds,
+            ssl_certfile=tls.cert_file if tls else None,
+            ssl_keyfile=tls.key_file if tls else None,
         )
 
 

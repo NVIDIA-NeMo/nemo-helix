@@ -530,6 +530,7 @@ def test_run_server_can_bind_tcp_and_unix_domain_socket():
         "port": 9999,
         "socket_path": "/tmp/nemo-helix.sock",
         "docker_host": None,
+        "tls": None,
     }
 
 

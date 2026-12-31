@@ -46,11 +46,13 @@ from nemo_helix_ext.local.process import (
     stop_instance,
     write_descriptor,
 )
+from nemo_helix_plugin.client.tls import client_verify_from_env
 from nhx.platform_runner.config import (
     DEFAULT_LOCAL_SERVICES_BIND_HOST,
     DEFAULT_UVICORN_KEEP_ALIVE_TIMEOUT_SECONDS,
     HelixAppConfig,
 )
+from nhx.platform_runner.tls import check_listener_tls
 from psutil import Process
 
 logger = logging.getLogger(__name__)
@@ -107,6 +109,30 @@ def _parse_csv_option(value: str | None) -> list[str] | None:
     return [item for item in value.split(",") if item]
 
 
+_TlsCertFile = Annotated[
+    str | None,
+    typer.Option(
+        "--tls-cert-file",
+        help="PEM certificate (chain) to serve HTTPS with. Needs --tls-key-file; the port then serves only HTTPS.",
+    ),
+]
+_TlsKeyFile = Annotated[
+    str | None,
+    typer.Option("--tls-key-file", help="Unencrypted PEM private key for --tls-cert-file."),
+]
+
+
+def _build_app_config(**fields: object) -> HelixAppConfig:
+    """Build the platform config and check the TLS files now, so a bad value is a usage error, not a late crash."""
+    try:
+        platform_config = HelixAppConfig(**fields)  # ty: ignore[invalid-argument-type]
+        if platform_config.tls is not None:
+            check_listener_tls(platform_config.tls)
+    except ValueError as error:
+        raise typer.BadParameter(str(error)) from None
+    return platform_config
+
+
 def _child_exited(proc: subprocess.Popen[bytes] | None) -> bool:
     """True when a watched launcher has already exited."""
     return proc is not None and proc.poll() is not None
@@ -114,8 +140,10 @@ def _child_exited(proc: subprocess.Popen[bytes] | None) -> bool:
 
 def _status_is_ready(url: str, timeout: float) -> bool:
     """True when ``/status`` returns HTTP 200 within ``timeout`` seconds."""
+    # A private CA is trusted through NHX_CLIENT_SSL_CERT_FILE, as for every other Helix client.
+    options = {"verify": client_verify_from_env()} if url.startswith("https:") else {}
     try:
-        response = http_get(url, timeout=timeout)
+        response = http_get(url, timeout=timeout, **options)
     except httpx.RequestError:
         return False
     return response.status_code == 200
@@ -127,6 +155,8 @@ def _wait_for_healthy(
     timeout: float = _HEALTH_TIMEOUT_SECONDS,
     poll_interval: float = _HEALTH_POLL_INTERVAL,
     proc: subprocess.Popen[bytes] | None = None,
+    *,
+    tls: bool = False,
 ) -> bool:
     """Poll ``/status`` until HTTP 200, the child exits, or the budget is spent.
 
@@ -135,7 +165,7 @@ def _wait_for_healthy(
     final slice is checked once more before reporting failure.
     """
     effective_host = "localhost" if host in ("0.0.0.0", "::") else host  # noqa: S104
-    url = str(httpx.URL(scheme="http", host=effective_host, port=port, path="/status"))
+    url = str(httpx.URL(scheme="https" if tls else "http", host=effective_host, port=port, path="/status"))
     deadline = monotonic() + timeout
     while True:
         if _child_exited(proc):
@@ -383,6 +413,8 @@ def run_services(
             help="Seconds Uvicorn keeps idle HTTP connections open.",
         ),
     ] = DEFAULT_UVICORN_KEEP_ALIVE_TIMEOUT_SECONDS,
+    tls_cert_file: _TlsCertFile = None,
+    tls_key_file: _TlsKeyFile = None,
     instance: Annotated[
         str | None,
         typer.Option(
@@ -400,7 +432,7 @@ def run_services(
 
     _ensure_port_available(host, port, scope, base_dir=base_dir)
 
-    platform_config = HelixAppConfig(
+    platform_config = _build_app_config(
         services=_parse_csv_option(services),
         service_group=service_group,
         controllers=_parse_csv_option(controllers),
@@ -412,6 +444,8 @@ def run_services(
         port=port,
         keep_alive_timeout_seconds=keep_alive_timeout_seconds,
         state_root=base_dir,
+        tls_cert_file=tls_cert_file,
+        tls_key_file=tls_key_file,
     )
     require_docker_for_default_local(platform_config)
 
@@ -509,6 +543,8 @@ def start_services(
             help="Seconds Uvicorn keeps idle HTTP connections open.",
         ),
     ] = DEFAULT_UVICORN_KEEP_ALIVE_TIMEOUT_SECONDS,
+    tls_cert_file: _TlsCertFile = None,
+    tls_key_file: _TlsKeyFile = None,
     instance: Annotated[
         str | None,
         typer.Option(
@@ -549,7 +585,7 @@ def start_services(
 
     _ensure_port_available(host, port, scope, base_dir=base_dir)
 
-    platform_config = HelixAppConfig(
+    platform_config = _build_app_config(
         services=_parse_csv_option(services),
         service_group=service_group,
         controllers=_parse_csv_option(controllers),
@@ -561,6 +597,8 @@ def start_services(
         port=port,
         keep_alive_timeout_seconds=keep_alive_timeout_seconds,
         state_root=base_dir,
+        tls_cert_file=tls_cert_file,
+        tls_key_file=tls_key_file,
     )
     require_docker_for_default_local(platform_config)
 
@@ -568,7 +606,7 @@ def start_services(
     proc = start_background(platform_config)
     group = _saved_process_group(proc)
 
-    if not _wait_for_healthy(host, port, timeout=ready_timeout, proc=proc):
+    if not _wait_for_healthy(host, port, timeout=ready_timeout, proc=proc, tls=platform_config.tls is not None):
         _fail_not_ready(proc, scope=scope, base_dir=base_dir, timeout=ready_timeout, group=group)
 
     typer.echo(f"Platform services started (pid {proc.pid}, scope {scope})")
@@ -700,6 +738,8 @@ def restart_services(
             help="Seconds Uvicorn keeps idle HTTP connections open. Defaults to the previous value or 10.",
         ),
     ] = None,
+    tls_cert_file: _TlsCertFile = None,
+    tls_key_file: _TlsKeyFile = None,
     instance: Annotated[
         str | None,
         typer.Option(
@@ -780,7 +820,15 @@ def restart_services(
         )
     )
 
-    platform_config = HelixAppConfig(
+    # Keep serving HTTPS after a restart: a TLS instance must never come back on plain HTTP.
+    effective_tls_cert_file = (
+        tls_cert_file if tls_cert_file is not None else (previous_config.tls_cert_file if previous_config else None)
+    )
+    effective_tls_key_file = (
+        tls_key_file if tls_key_file is not None else (previous_config.tls_key_file if previous_config else None)
+    )
+
+    platform_config = _build_app_config(
         services=effective_services,
         service_group=effective_service_group,
         controllers=effective_controllers,
@@ -792,6 +840,8 @@ def restart_services(
         port=effective_port,
         keep_alive_timeout_seconds=effective_keep_alive_timeout_seconds,
         state_root=base_dir,
+        tls_cert_file=effective_tls_cert_file,
+        tls_key_file=effective_tls_key_file,
     )
     # Preflight before stop so a missing Docker daemon does not tear down a healthy instance.
     require_docker_for_default_local(platform_config)
@@ -809,7 +859,9 @@ def restart_services(
     proc = start_background(platform_config)
     group = _saved_process_group(proc)
 
-    if not _wait_for_healthy(effective_host, effective_port, timeout=ready_timeout, proc=proc):
+    if not _wait_for_healthy(
+        effective_host, effective_port, timeout=ready_timeout, proc=proc, tls=platform_config.tls is not None
+    ):
         _fail_not_ready(proc, scope=scope, base_dir=base_dir, timeout=ready_timeout, group=group)
 
     typer.echo(f"Platform services restarted (pid {proc.pid})")
@@ -862,7 +914,9 @@ def status_services(
         except ValueError:
             uptime = "unknown"
 
-    healthy = _wait_for_healthy(desc.config.host, desc.config.port, timeout=3, poll_interval=0.5)
+    healthy = _wait_for_healthy(
+        desc.config.host, desc.config.port, timeout=3, poll_interval=0.5, tls=desc.config.tls is not None
+    )
     health_str = "healthy" if healthy else "unhealthy"
 
     typer.echo(f"Scope:    {desc.config.scope}")
