@@ -6,6 +6,7 @@
 import logging
 from collections.abc import Awaitable, Callable
 
+from nemo_helix_plugin.client.errors import PermissionDeniedError
 from nemo_helix_plugin.models.backends import (
     GenericHTTPBackendConfig,
     ModelProviderBackendConfig,
@@ -190,6 +191,26 @@ class ModelProviderService:
             )
             return None
 
+    async def get_provider_entity_by_id(self, workspace: str, provider_id: str) -> ModelProviderEntity:
+        """Resolve the provider ID within the requested workspace."""
+        try:
+            entity = await self.entity_client.get_by_id(ModelProviderEntity, provider_id)
+        except (EntityNotFoundError, PermissionDeniedError):
+            raise EntityNotFoundError("Provider not found") from None
+        if entity.workspace != workspace:
+            raise EntityNotFoundError("Provider not found")
+        return entity
+
+    async def get_model_provider_by_id(self, workspace: str, provider_id: str) -> ModelProvider:
+        return _entity_to_schema(await self.get_provider_entity_by_id(workspace, provider_id))
+
+    async def delete_model_provider_by_id(self, workspace: str, provider_id: str, expected_db_version: int) -> None:
+        entity = await self.get_provider_entity_by_id(workspace, provider_id)
+        if entity.db_version != expected_db_version:
+            raise EntityConflictError("Provider changed since it was read")
+        await self.entity_client.delete_by_id(ModelProviderEntity, entity.id, expected_db_version=expected_db_version)
+        await self._cleanup_model_entities(entity, f"{entity.workspace}/{entity.name}")
+
     async def list_model_providers(
         self,
         workspace: str,
@@ -308,13 +329,17 @@ class ModelProviderService:
     async def patch_model_provider(
         self,
         workspace: str,
-        name: str,
+        provider_id: str,
         request: PatchModelProviderRequest,
+        *,
+        expected_db_version: int,
         auth_context: AuthContext | None = None,
         authorize_connection: Callable[[ModelProviderBackendConfig], Awaitable[None]] | None = None,
     ) -> ModelProvider:
         """Merge and authorize against one entity snapshot, then persist with its CAS version."""
-        entity = await self.entity_client.get(ModelProviderEntity, workspace=workspace, name=name)
+        entity = await self.get_provider_entity_by_id(workspace, provider_id)
+        if entity.db_version != expected_db_version:
+            raise EntityConflictError("Provider changed since it was read")
         try:
             connection = request.resolve_connection(entity.backend_type, entity.connection_config)
             # The API model repeats the stored connection in these older top-level fields. Drop them

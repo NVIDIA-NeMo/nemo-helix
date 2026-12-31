@@ -16,7 +16,9 @@ from nhx.core.auth.app.scope_families import with_scope_families
 def test_provider_patch_uses_existing_provider_update_permission(role, allowed, method):
     data = yaml.safe_load((Path(__file__).parents[1] / "src/nhx/core/auth/assets/static-authz.yaml").read_text())
     methods = data["authz"]["endpoints"]["/apis/models/v2/workspaces/{workspace}/providers/{name}"]
-    assert methods["patch"] == methods["put"]
+    patch = data["authz"]["endpoints"]["/apis/models/v2/workspaces/{workspace}/providers/by-id/{provider_id}"]
+    assert "patch" not in methods
+    assert patch["patch"] == methods["put"]
     data["authz"]["principals"] = {"user": {"workspaces": {"team": [role]}}}
     set_policy_data(with_scope_families(data))
     result = evaluate(
@@ -24,7 +26,20 @@ def test_provider_patch_uses_existing_provider_update_permission(role, allowed, 
         {
             "principal_id": "user",
             "method": method,
-            "path": "/apis/models/v2/workspaces/team/providers/provider",
+            "path": (
+                "/apis/models/v2/workspaces/team/providers/by-id/provider-id"
+                if method == "PATCH"
+                else "/apis/models/v2/workspaces/team/providers/provider"
+            ),
         },
     )
     assert result["allowed"] is allowed
+
+
+def test_provider_uid_read_and_delete_keep_existing_provider_permissions():
+    data = yaml.safe_load((Path(__file__).parents[1] / "src/nhx/core/auth/assets/static-authz.yaml").read_text())
+    endpoints = data["authz"]["endpoints"]
+    legacy = endpoints["/apis/models/v2/workspaces/{workspace}/providers/{name}"]
+    by_id = endpoints["/apis/models/v2/workspaces/{workspace}/providers/by-id/{provider_id}"]
+    assert by_id["get"] == legacy["get"]
+    assert by_id["delete"] == legacy["delete"]

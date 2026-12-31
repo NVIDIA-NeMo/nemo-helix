@@ -166,8 +166,9 @@ def prepare_provider_write(
     else:
         try:
             create_fields = _request_properties(document, _PROVIDER_PATH, "post")
-            update_path = _PROVIDER_PATH + "/{name}"
-            patch_available = "patch" in document["paths"][update_path]
+            patch_path = _PROVIDER_PATH + "/by-id/{provider_id}"
+            patch_available = "patch" in document["paths"].get(patch_path, {})
+            update_path = patch_path if patch_available else _PROVIDER_PATH + "/{name}"
             update_fields = _request_properties(document, update_path, "patch" if patch_available else "put")
             if _supports_nested_http(document, create_fields) and _supports_nested_http(document, update_fields):
                 api = ProviderConnectionAPI.NESTED_PATCH if patch_available else ProviderConnectionAPI.NESTED_PUT
@@ -190,6 +191,12 @@ def prepare_provider_write(
         existing = client.get_provider(name=name, workspace=workspace).data()
     except NotFoundError:
         existing = None
+    if (
+        api == ProviderConnectionAPI.NESTED_PATCH
+        and existing is not None
+        and (not existing.id or existing.db_version is None)
+    ):
+        raise ValueError("The provider response is missing its ID or revision; no secret was changed.")
     fields = update_fields if existing is not None else create_fields
     if default_extra_headers and "default_extra_headers" not in fields:
         raise ValueError("Server does not support the selected provider headers; no secret was changed.")

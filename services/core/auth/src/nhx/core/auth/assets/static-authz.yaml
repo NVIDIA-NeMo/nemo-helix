@@ -3106,6 +3106,29 @@ authz:
         scopes:
         - models:write
         - platform:write
+    /apis/models/v2/workspaces/{workspace}/providers/by-id/{provider_id}:
+      delete:
+        direct:
+          actor_perms:
+          - inference.providers.delete
+        delegated:
+          actor_perms: []
+          subject_perms:
+          - inference.providers.delete
+        scopes:
+        - models:write
+        - platform:write
+      get:
+        direct:
+          actor_perms:
+          - inference.providers.read
+        delegated:
+          actor_perms: []
+          subject_perms:
+          - inference.providers.read
+        scopes:
+        - models:read
+        - platform:read
       patch:
         direct:
           actor_perms:

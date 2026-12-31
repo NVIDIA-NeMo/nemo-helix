@@ -94,6 +94,17 @@ def test_language_policy_covers_authored_samples_and_default_curl(spec):
     assert shlex.split(curl["code"].replace("\\\n", ""))[4] == "http://localhost:8080/example"
 
 
+def test_delete_provider_samples_send_the_observed_revision(spec):
+    path = "/apis/models/v2/workspaces/{workspace}/providers/by-id/{provider_id}"
+    operation = spec["paths"][path]["delete"]
+    examples = operation["x-fern-examples"][0]["code-samples"]
+    assert {sample["sdk"] for sample in examples} == {"curl", "python", "javascript"}
+    for sample in examples:
+        prefix = "//" if sample["sdk"] == "javascript" else "#"
+        assert f"{prefix} Replace 1 with the db_version returned when you read the provider." in sample["code"]
+        assert "?expected_db_version=1" in sample["code"]
+
+
 def _exec_with_fake_requests(source: str, request: Mock) -> None:
     """Run a Python sample whose ``import requests`` resolves to a fake, inside the sample only."""
     real_import = builtins.__import__

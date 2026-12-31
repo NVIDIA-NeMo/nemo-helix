@@ -98,7 +98,8 @@ async def test_patch_provider_client_preserves_omission_and_explicit_null(asynch
 
     def handle(request):
         assert request.method == "PATCH"
-        assert request.url.path == "/apis/models/v2/workspaces/team/providers/provider"
+        assert request.url.path == "/apis/models/v2/workspaces/team/providers/by-id/provider-id"
+        assert request.url.params["expected_db_version"] == "7"
         assert json.loads(request.content) == expected
         return httpx.Response(
             200,
@@ -115,9 +116,15 @@ async def test_patch_provider_client_preserves_omission_and_explicit_null(asynch
     if asynchronous:
         async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http:
             client = AsyncModelsClient(base_url="http://test", http_client=http)
-            result = (await client.patch_provider(workspace="team", name="provider", body=body)).data()
+            result = (
+                await client.patch_provider(
+                    workspace="team", provider_id="provider-id", body=body, query_params={"expected_db_version": 7}
+                )
+            ).data()
     else:
         with httpx.Client(transport=httpx.MockTransport(handle)) as http:
             client = ModelsClient(base_url="http://test", http_client=http)
-            result = client.patch_provider(workspace="team", name="provider", body=body).data()
+            result = client.patch_provider(
+                workspace="team", provider_id="provider-id", body=body, query_params={"expected_db_version": 7}
+            ).data()
     assert result.name == "provider"
