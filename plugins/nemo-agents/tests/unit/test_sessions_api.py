@@ -73,7 +73,7 @@ async def _persist_session(session: AgentSession) -> AgentSession:
     return session
 
 
-def _list_response(*sessions: AgentSession) -> MagicMock:
+def _list_response(*sessions: AgentSession | AgentDeployment) -> MagicMock:
     response = MagicMock()
     response.data = list(sessions)
     response.pagination = NemoPaginationInfo(
@@ -115,6 +115,7 @@ class TestCreateSession:
         assert body["session_uuid"] == SESSION_UUID
         assert body["name"] == "session-one"
         assert body["deployment_id"] == "deployment-id"
+        assert body["agent"] == "fabric-agent"
         assert body["status"] == "active"
         assert body["created_by"] == OWNER_PRINCIPAL_ID
         mock_entity_client.find_one.assert_awaited_once_with(
@@ -208,6 +209,53 @@ class TestListSessions:
         assert mock_entity_client.list.await_args.kwargs["filter_obj"] == {
             "deployment_id": "deployment-id",
             "created_by": OWNER_PRINCIPAL_ID,
+        }
+
+    def test_list_filters_by_agent_without_deployments(self, client: TestClient, mock_entity_client: AsyncMock) -> None:
+        mock_entity_client.list.side_effect = [_list_response(), _list_response(_make_session())]
+
+        response = client.get(f"{BASE}?filter[agent]=fabric-agent")
+
+        assert response.status_code == 200
+        sessions_call = mock_entity_client.list.await_args
+        assert sessions_call.args == (AgentSession,)
+        assert sessions_call.kwargs["filter_operation"] is None
+        assert sessions_call.kwargs["filter_obj"] == {
+            "agent": "fabric-agent",
+            "created_by": OWNER_PRINCIPAL_ID,
+        }
+
+    def test_list_by_agent_includes_its_deployments_sessions(
+        self, client: TestClient, mock_entity_client: AsyncMock
+    ) -> None:
+        first_page = _list_response(_make_deployment(deployment_id="dep-1"))
+        first_page.pagination.total_pages = 2
+        mock_entity_client.list.side_effect = [
+            first_page,
+            _list_response(_make_deployment(deployment_id="dep-2")),
+            _list_response(_make_session()),
+        ]
+
+        response = client.get(f"{BASE}?filter[agent]=fabric-agent&filter[status]=expired")
+
+        assert response.status_code == 200
+        first_call, second_call, sessions_call = mock_entity_client.list.await_args_list
+        for page, call in enumerate((first_call, second_call), start=1):
+            assert call.args == (AgentDeployment,)
+            assert call.kwargs["workspace"] == "default"
+            assert call.kwargs["filter_obj"] == {"agent": "fabric-agent"}
+            assert call.kwargs["page"] == page
+        assert sessions_call.kwargs["filter_operation"].to_dict() == {
+            "$and": [
+                {
+                    "$or": [
+                        {"data.agent": {"$eq": "fabric-agent"}},
+                        {"data.deployment_id": {"$in": ["dep-1", "dep-2"]}},
+                    ]
+                },
+                {"data.status": {"$eq": "expired"}},
+                {"created_by": {"$eq": OWNER_PRINCIPAL_ID}},
+            ]
         }
 
     def test_list_filters_by_status(self, client: TestClient, mock_entity_client: AsyncMock) -> None:

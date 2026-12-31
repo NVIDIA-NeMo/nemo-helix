@@ -538,6 +538,10 @@ class AgentSession(EntityMetadata):
         min_length=1,
         description="Immutable ID of the AgentDeployment this session belongs to.",
     )
+    agent: str = Field(
+        default="",
+        description="Name of the Agent this session's deployment was created for. Empty when unknown.",
+    )
     status: SessionLifecycleStatus = Field(default="active", description="Session lifecycle status.")
     first_active_at: datetime | None = Field(default=None, description="UTC timestamp of first accepted invocation.")
     last_active_at: datetime | None = Field(

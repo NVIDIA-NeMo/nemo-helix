@@ -10,7 +10,6 @@ import { StatusBadge, type StatusConfigEntry } from '@nemo/common/src/components
 import { useRowLinks } from '@nemo/common/src/hooks/useRowNavigation';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import { useAgentsListSessions } from '@nemo/sdk/generated/agents/agent-sessions';
-import type { AgentDeployment } from '@nemo/sdk/generated/agents/schema/AgentDeployment';
 import type { AgentSession } from '@nemo/sdk/generated/agents/schema/AgentSession';
 import type { SessionFilter } from '@nemo/sdk/generated/agents/schema/SessionFilter';
 import { SessionStatus } from '@nemo/sdk/generated/agents/schema/SessionStatus';
@@ -93,14 +92,12 @@ const makeColumns: IntakeTelemetryDataViewProps<AgentSession>['makeColumns'] = (
 interface AgentSessionsTableProps {
   workspace: string;
   agentName: string;
-  deployment?: AgentDeployment;
   slotEndPortalTargetId?: string;
 }
 
 export const AgentSessionsTable: FC<AgentSessionsTableProps> = ({
   workspace,
   agentName,
-  deployment,
   slotEndPortalTargetId,
 }) => {
   const dataViewState = useStudioDataViewState();
@@ -113,12 +110,12 @@ export const AgentSessionsTable: FC<AgentSessionsTableProps> = ({
     {
       filter: {
         ...(dataViewState.apiFilter.filter as SessionFilter | undefined),
-        deployment_id: deployment?.id,
+        agent: agentName,
       },
       page: pageIndex + 1,
       page_size: pageSize,
     },
-    { query: { enabled: !!deployment, placeholderData: keepPreviousData } }
+    { query: { placeholderData: keepPreviousData } }
   );
 
   if (error && !data) {
@@ -133,7 +130,7 @@ export const AgentSessionsTable: FC<AgentSessionsTableProps> = ({
       {...rowLinks}
       attributes={{
         DataViewRoot: {
-          data: deployment ? (data?.data ?? []) : [],
+          data: data?.data ?? [],
           totalCount: data?.pagination?.total_results,
           requestStatus: isLoading || isPlaceholderData ? 'loading' : undefined,
         },

@@ -267,7 +267,7 @@ export const ENTITY_EMPTY_STATES: Record<EmptyStateEntityKey, EmptyStateDescript
   },
   agentSessions: {
     heading: 'No sessions yet',
-    subheading: 'Your chats with this deployment appear here once you start one from the Chat tab.',
+    subheading: 'Your chats with this agent appear here once you start one from the Chat tab.',
   },
   telemetrySpans: {
     heading: 'No spans yet',

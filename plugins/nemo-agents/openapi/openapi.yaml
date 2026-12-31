@@ -2856,8 +2856,8 @@ paths:
       tags:
       - Agent Sessions
       summary: List Sessions
-      description: List the current principal's sessions, optionally filtered by deployment
-        ID.
+      description: List the current principal's sessions, optionally filtered by agent
+        or deployment ID.
       operationId: list_sessions_apis_agents_v2_workspaces__workspace__sessions_get
       parameters:
       - name: workspace
@@ -3946,6 +3946,12 @@ components:
           minLength: 1
           title: Deployment Id
           description: Immutable ID of the AgentDeployment this session belongs to.
+        agent:
+          type: string
+          title: Agent
+          description: Name of the Agent this session's deployment was created for.
+            Empty when unknown.
+          default: ''
         status:
           allOf:
           - $ref: '#/components/schemas/SessionStatus'
@@ -6701,6 +6707,10 @@ components:
         deployment_id:
           description: Filter to sessions for this deployment ID.
           title: Deployment Id
+          type: string
+        agent:
+          description: Filter to sessions for this agent, across all of its deployments.
+          title: Agent
           type: string
         status:
           allOf:

@@ -6,7 +6,6 @@ import {
   encodeColumnFiltersParam,
   FILTERS_SEARCH_PARAM,
 } from '@nemo/common/src/hooks/useStudioDataViewState/columnFiltersParam';
-import type { AgentDeployment } from '@nemo/sdk/generated/agents/schema/AgentDeployment';
 import { Button, Flex, SegmentedControl } from '@nvidia/foundations-react-core';
 import { IntakeSpansTable } from '@studio/components/IntakeLists/IntakeSpansTable';
 import { IntakeTracesTable } from '@studio/components/IntakeLists/IntakeTracesTable';
@@ -21,7 +20,6 @@ const TOOLBAR_PORTAL_ID = 'traces-tab-toolbar';
 interface TracesTabProps {
   workspace: string;
   agentName?: string;
-  deployment?: AgentDeployment;
   onImportTraces: () => void;
 }
 
@@ -32,12 +30,7 @@ const isTracesView = (value: string | null): value is TracesView =>
   VIEWS.some((view) => view === value);
 
 /** The agent's traces, spans (`?view=spans`) or chat sessions (`?view=sessions`); absent means traces. */
-export const TracesTab: FC<TracesTabProps> = ({
-  workspace,
-  agentName,
-  deployment,
-  onImportTraces,
-}) => {
+export const TracesTab: FC<TracesTabProps> = ({ workspace, agentName, onImportTraces }) => {
   const [searchParams, setSearchParams] = useSearchParams();
   const viewParam = searchParams.get(VIEW_SEARCH_PARAM);
   const view: TracesView = isTracesView(viewParam) ? viewParam : 'traces';
@@ -85,7 +78,6 @@ export const TracesTab: FC<TracesTabProps> = ({
       <AgentSessionsTable
         workspace={workspace}
         agentName={agentName}
-        deployment={deployment}
         slotEndPortalTargetId={TOOLBAR_PORTAL_ID}
       />
     ),
