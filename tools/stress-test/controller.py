@@ -434,6 +434,9 @@ def _step_jobs(
         for job in jobs:
             if matches_step(job.name, prefix):
                 if job.name in found:
+                    if found[job.name][0] == workspace:
+                        # Offset pages can repeat a job when new jobs shift the listing mid-scan.
+                        continue
                     raise ClusterWriteError(f"job {job.name} appears in multiple workspaces")
                 found[job.name] = (workspace, job, observed_at)
     return found
