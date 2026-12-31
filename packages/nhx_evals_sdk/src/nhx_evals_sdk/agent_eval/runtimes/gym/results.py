@@ -113,7 +113,7 @@ _NG_FAILURE_PREFIX = "_ng_failure_"
 #: exception, so this holds the cause that the transport message only gives the status of.
 _NG_FAILURE_RESPONSE_BODY = "_ng_failure_response_body"
 #: Cap on each reason in ``TrialError.message``. The message goes onto the trace's root span, and Intake takes
-#: no span over its request limit. ``metadata["gym_failure_record"]`` keeps the full text.
+#: no span over its request limit. The Gym file the trial links to keeps the full text.
 _MAX_FAILURE_REASON_CHARS = 8192
 
 
@@ -467,13 +467,20 @@ def _rollout_evidence(
 
 
 def _reached_the_model(response: object) -> bool:
-    """Whether a failed attempt's ``response`` holds any output or token usage. Gym can write an empty one."""
+    """Whether a failed attempt's ``response`` proves a model call: it reports tokens or holds a tool call.
+
+    Text alone proves nothing. Some Gym agents, such as Stirrup, answer for an attempt that never ran with a
+    message giving the reason.
+    """
     if not isinstance(response, Mapping):
-        return bool(response)
+        return False
     usage = response.get("usage")
     counts = [usage.get(key) for key in _TOKEN_USAGE_KEYS] if isinstance(usage, Mapping) else []
-    return bool(response.get("output") or response.get("output_text")) or any(
-        isinstance(count, (int, float)) and count > 0 for count in counts
+    if any(isinstance(count, (int, float)) and count > 0 for count in counts):
+        return True
+    output = response.get("output")
+    return isinstance(output, list) and any(
+        isinstance(item, Mapping) and item.get("type") == "function_call" for item in output
     )
 
 

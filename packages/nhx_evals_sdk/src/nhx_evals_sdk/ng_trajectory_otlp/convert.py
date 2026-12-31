@@ -38,6 +38,9 @@ _SPAN_ID_BYTES = 8
 _PROMPT_TOKEN_KEYS = ("input_tokens", "prompt_tokens")
 _COMPLETION_TOKEN_KEYS = ("output_tokens", "completion_tokens")
 
+# Categories Gym gives a call that did answer: it ran out of output tokens, or Gym could not read the reply back.
+_ANSWERED_CATEGORIES = frozenset({"incomplete", "capture_parse_error"})
+
 
 def recorded_model_calls(
     record: Mapping[str, Any], captured: Sequence[Mapping[str, Any]] = ()
@@ -242,11 +245,13 @@ def _captured_llm_span(call: Mapping[str, Any], *, trace_id: bytes, parent_id: b
         span.start_time_unix_nano = start
     if (end := _nanos(call.get("completed_at"))) is not None:
         span.end_time_unix_nano = end
+    # A call that timed out has no HTTP status, and a stream that broke off keeps its 200, so the category counts too.
     status = call.get("status_code")
-    if isinstance(status, int) and not 200 <= status < 300:
+    category = call.get("error_category")
+    category = category if isinstance(category, str) else ""
+    if (isinstance(status, int) and not 200 <= status < 300) or (category and category not in _ANSWERED_CATEGORIES):
         span.status.code = Status.STATUS_CODE_ERROR
-        if isinstance(category := call.get("error_category"), str):
-            span.status.message = category
+        span.status.message = category
     return span
 
 

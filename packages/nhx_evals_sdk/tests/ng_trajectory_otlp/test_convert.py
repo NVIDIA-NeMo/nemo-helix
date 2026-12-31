@@ -319,15 +319,29 @@ def test_a_captured_call_reports_its_own_tokens_including_the_cached_ones() -> N
     assert attributes["nemo.gym.latency_ttft_ms"] == pytest.approx(12.5)
 
 
-def test_a_failed_model_call_marks_its_span_an_error() -> None:
-    span = [
-        s
-        for s in _spans({"response": {}}, model_calls=[_capture(status_code=503, error_category="upstream")])
-        if _kind(s) == "LLM"
-    ][0]
+@pytest.mark.parametrize(
+    ("status_code", "category"),
+    [
+        pytest.param(503, "upstream_error", id="http-error"),
+        pytest.param(503, "", id="http-error-without-category"),
+        pytest.param(None, "timeout", id="no-reply"),
+        pytest.param(200, "stream_truncated", id="stream-broke-off"),
+    ],
+)
+def test_a_failed_model_call_marks_its_span_an_error(status_code: int | None, category: str) -> None:
+    capture = _capture(status_code=status_code, error_category=category or None)
+    span = [s for s in _spans({"response": {}}, model_calls=[capture]) if _kind(s) == "LLM"][0]
 
     assert span.status.code == Status.STATUS_CODE_ERROR
-    assert span.status.message == "upstream"
+    assert span.status.message == category
+
+
+@pytest.mark.parametrize("category", [None, "incomplete", "capture_parse_error"])
+def test_a_model_call_that_answered_is_not_an_error(category: str | None) -> None:
+    capture = _capture(status_code=200, error_category=category)
+    span = [s for s in _spans({"response": {}}, model_calls=[capture]) if _kind(s) == "LLM"][0]
+
+    assert span.status.code == Status.STATUS_CODE_UNSET
 
 
 def test_without_a_capture_the_rollout_still_yields_one_untimed_model_call() -> None:

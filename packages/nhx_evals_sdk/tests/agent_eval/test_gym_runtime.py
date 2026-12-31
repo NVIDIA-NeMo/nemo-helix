@@ -815,12 +815,27 @@ async def test_an_attempt_that_failed_only_in_grading_keeps_the_trace_of_its_res
 
 
 @pytest.mark.asyncio
+async def test_a_failed_attempt_keeps_the_trace_its_agent_declared(tmp_path: Path) -> None:
+    trace = write_answer_trace(tmp_path, "The declared answer.")
+    declared = _fabric_result({"name": "trace", "kind": "otlp", "path": str(trace)})
+
+    spans = await _failed_trial_spans(tmp_path, {"fabric_result": declared}, [{"model_call_id": "c0"}])
+
+    assert spans is not None
+    assert "model call" not in {span.name for span in spans}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "record",
     [
         pytest.param({}, id="no-response"),
         pytest.param({"response": {"output": []}}, id="empty-response"),
         pytest.param({"response": {"output": [], "usage": {"input_tokens": 0, "output_tokens": 0}}}, id="zero-usage"),
+        pytest.param(
+            {"response": {"output": [{"type": "message", "content": [{"type": "output_text", "text": "Skipped: x"}]}]}},
+            id="agent-wrote-the-reason-as-its-answer",
+        ),
     ],
 )
 async def test_an_attempt_that_failed_before_its_first_call_claims_no_trace(
