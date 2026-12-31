@@ -5,11 +5,13 @@
 
 import asyncio
 import hashlib
+import importlib.util
 import json
 import re
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -53,6 +55,7 @@ from nemo_helix_plugin.client.errors import NotFoundError, PermissionDeniedError
 from nemo_helix_plugin.job_context import JobContext
 from nemo_helix_plugin.jobs.exceptions import HelixJobCompilationError
 from nemo_helix_plugin.jobs.types import HelixJobAttemptResponse, HelixJobSpec, HelixJobStatus, StoredJobSpec
+from nhx.core.entities.initialize import _find_alembic_ini
 from nhx_evals_sdk.agent_eval.results import AgentEvalResult, AgentEvalSummary
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, AgentEvalTrialStatus, AgentOutput
 
@@ -376,6 +379,18 @@ def test_a_job_stored_with_its_tasks_in_a_file_replies_with_their_count_and_the_
     assert reply["frozen_tasks"] == {"ref": FILE_REF, "digest": hashlib.sha256(body).hexdigest()}
 
 
+def _runner_target_migration() -> ModuleType:
+    """The Entity Store migration that moves stored targets to the shape Evals reads."""
+    ini = _find_alembic_ini()
+    assert ini is not None
+    [path] = (ini.parent / "alembic" / "versions").glob("*_move_stored_runner_targets_to_source.py")
+    spec = importlib.util.spec_from_file_location("runner_target_migration", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 @pytest.mark.parametrize(
     ("target", "source"),
     [
@@ -393,32 +408,21 @@ def test_a_job_stored_with_its_tasks_in_a_file_replies_with_their_count_and_the_
         ),
     ],
 )
-def test_flat_targets_are_upgraded_only_when_reading_a_stored_job(
+def test_a_job_stored_with_a_flat_target_opens_once_migrated(
     harbor_spec: AgentEvalSpec, target: dict, source: dict
 ) -> None:
     stored = harbor_spec.model_dump(mode="json")
     stored["target"] = {**target, "env_secrets": {"KEY": "default/key"}}
-    original = json.dumps(stored)
-    with pytest.raises(ValueError):
-        AgentEvalSpec.model_validate(stored)
+    with pytest.raises(ValueError, match="target.source"):
+        AgentEvaluatorJob.model_validate({"name": JOB, "workspace": "default", "spec": stored})
 
-    job = AgentEvaluatorJob.model_validate({"name": JOB, "workspace": "default", "spec": stored})
-    loaded = load_attempt_tasks(stored, ctx=_ctx())
-    retry = AgentEvalSpec.model_validate(loaded.config)
+    migrated = _runner_target_migration()._migrated({"spec": stored})
 
-    assert job.spec.target == retry.target
-    assert retry.model_dump(mode="json", exclude_none=True)["target"]["source"] == source
-    assert retry.model_dump(mode="json")["target"]["env_secrets"] == {"KEY": "default/key"}
-    assert json.dumps(stored) == original
-
-
-def test_stored_jobs_with_conflicting_source_and_flat_fields_are_not_reinterpreted(harbor_spec: AgentEvalSpec) -> None:
-    stored = harbor_spec.model_dump(mode="json")
-    stored["target"]["agent_name"] = "codex"
-    with pytest.raises(ValueError, match="agent_name"):
-        AgentEvalOutputSpec.model_validate(stored)
-    with pytest.raises(ValueError, match="agent_name"):
-        AgentEvalSpec.model_validate(load_attempt_tasks(stored, ctx=_ctx()).config)
+    assert migrated is not None
+    job = AgentEvaluatorJob.model_validate({"name": JOB, "workspace": "default", **migrated})
+    reply = job.spec.model_dump(mode="json", exclude_none=True)
+    assert reply["target"]["source"] == source
+    assert reply["target"]["env_secrets"] == {"KEY": "default/key"}
 
 
 def test_a_job_stored_with_its_tasks_inline_replies_with_them_alone(harbor_spec: AgentEvalSpec) -> None:
