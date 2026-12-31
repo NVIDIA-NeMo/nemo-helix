@@ -576,7 +576,19 @@ def test_validate_model_never_sends_the_workspace_key_to_a_custom_endpoint(
     ]
 
 
-@pytest.mark.parametrize("ref", ["my-key", "other/my-key"])
+@pytest.mark.parametrize("ref", ["a" * 64, "a" * 64 + "/my-key", "default/" + "a" * 64, "a" * 65537])
+def test_validate_model_rejects_oversized_secret_reference(client, monkeypatch: pytest.MonkeyPatch, ref: str) -> None:
+    resolve = AsyncMock(side_effect=httpx.InvalidURL("URL too long"))
+    monkeypatch.setattr(manifests_module, "resolve_probe_model_keys", resolve)
+
+    response = client.post(f"{PREFIX}/model-config/validate", json={"base_url": "", "api_key_secret": ref})
+
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", "api_key_secret"]
+    resolve.assert_not_awaited()
+
+
+@pytest.mark.parametrize("ref", ["my-key", "other/my-key", "a" * 63, "a" * 63 + "/" + "b" * 63])
 def test_validate_model_passes_a_named_secret_through(client, monkeypatch: pytest.MonkeyPatch, ref: str) -> None:
     resolve = AsyncMock(return_value={ref: "synthetic-secret"})
     monkeypatch.setattr(manifests_module, "resolve_probe_model_keys", resolve)
