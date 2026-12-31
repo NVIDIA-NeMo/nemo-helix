@@ -6,6 +6,7 @@
 from dataclasses import dataclass
 
 from nemo_helix_plugin.models.types import CreateModelProviderRequest
+from nhx.common.config import get_platform_config
 
 
 @dataclass(frozen=True)
@@ -17,6 +18,9 @@ class PlatformProvider:
 
     def registration(self) -> CreateModelProviderRequest:
         return CreateModelProviderRequest(name=self.name, host_url=self.host_url, api_key_secret_name=self.secret_name)
+
+    def uses_platform_secret(self) -> bool:
+        return get_platform_config().ngc_api_key_secret == f"{self.workspace}/{self.secret_name}"
 
 
 NVIDIA_BUILD = PlatformProvider(
