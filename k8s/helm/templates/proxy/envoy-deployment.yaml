@@ -83,6 +83,10 @@ spec:
               containerPort: {{ .Values.envoyProxy.service.port }}
             - name: admin
               containerPort: {{ .Values.envoyProxy.adminPort }}
+            {{- if include "nhx-envoy.metricsEnabled" . }}
+            - name: metrics
+              containerPort: {{ include "nhx-envoy.metricsPort" . | int }}
+            {{- end }}
           volumeMounts:
             - name: config
               mountPath: /etc/envoy

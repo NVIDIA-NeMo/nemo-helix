@@ -122,6 +122,7 @@ spec:
               kind: Service
               metadata:
                 name: nhx-np-tls-gateway
+                namespace: nhx-np-gateway
               spec:
                 selector:
                   app: nhx-np-tls-gateway
@@ -135,6 +136,7 @@ spec:
               kind: Pod
               metadata:
                 name: nhx-np-tls-gateway
+                namespace: nhx-np-gateway
                 labels:
                   app: nhx-np-tls-gateway
               spec:
@@ -146,6 +148,9 @@ spec:
                 containers:
                   - name: tls-proxy
                     image: docker.io/library/python:3.12-alpine
+                    env:
+                      - name: ENVOY_UPSTREAM
+                        value: (join('', ['http://nemo-helix-envoy.', $namespace, '.svc.cluster.local:8080']))
                     ports:
                       - name: https
                         containerPort: 443
@@ -163,13 +168,16 @@ spec:
                       - -c
                       - |
                         import http.server
+                        import os
                         import ssl
                         import urllib.error
                         import urllib.request
 
+                        upstream = os.environ["ENVOY_UPSTREAM"]
+
                         class ProxyHandler(http.server.BaseHTTPRequestHandler):
                             def do_GET(self):
-                                url = f"http://nemo-helix-envoy:8080{self.path}"
+                                url = f"{upstream}{self.path}"
                                 try:
                                     with urllib.request.urlopen(url, timeout=5) as resp:
                                         body = resp.read()
@@ -193,6 +201,7 @@ spec:
             apiVersion: v1
             kind: Pod
             name: nhx-np-tls-gateway
+            namespace: nhx-np-gateway
             for:
               condition:
                 name: Ready
@@ -380,7 +389,7 @@ spec:
                       - "8"
                       - --max-time
                       - "8"
-                      - https://nhx-np-tls-gateway:443/health/ready
+                      - https://nhx-np-tls-gateway.nhx-np-gateway.svc.cluster.local:443/health/ready
         - wait:
             apiVersion: v1
             kind: Pod
@@ -425,7 +434,7 @@ spec:
                       - "8"
                       - --max-time
                       - "8"
-                      - (join('', ['https://nhx-np-tls-gateway.', $namespace, '.svc.cluster.local:443/health/ready']))
+                      - https://nhx-np-tls-gateway.nhx-np-gateway.svc.cluster.local:443/health/ready
         - wait:
             apiVersion: v1
             kind: Pod
@@ -472,7 +481,7 @@ spec:
                       - "8"
                       - --max-time
                       - "8"
-                      - (join('', ['https://nhx-np-tls-gateway.', $namespace, '.svc.cluster.local:443/health/ready']))
+                      - https://nhx-np-tls-gateway.nhx-np-gateway.svc.cluster.local:443/health/ready
         - wait:
             apiVersion: v1
             kind: Pod
@@ -519,7 +528,7 @@ spec:
                       - "8"
                       - --max-time
                       - "8"
-                      - (join('', ['https://nhx-np-tls-gateway.', $namespace, '.svc.cluster.local:443/health/ready']))
+                      - https://nhx-np-tls-gateway.nhx-np-gateway.svc.cluster.local:443/health/ready
         - wait:
             apiVersion: v1
             kind: Pod
@@ -567,7 +576,7 @@ spec:
                       - "8"
                       - --max-time
                       - "8"
-                      - (join('', ['https://nhx-np-tls-gateway.', $namespace, '.svc.cluster.local:443/health/ready']))
+                      - https://nhx-np-tls-gateway.nhx-np-gateway.svc.cluster.local:443/health/ready
         - wait:
             apiVersion: v1
             kind: Pod
@@ -678,7 +687,7 @@ spec:
                       - "8"
                       - --max-time
                       - "8"
-                      - (join('', ['https://nhx-np-tls-gateway.', $namespace, '.svc.cluster.local:443/health/ready']))
+                      - https://nhx-np-tls-gateway.nhx-np-gateway.svc.cluster.local:443/health/ready
         - wait:
             apiVersion: v1
             kind: Pod
@@ -725,7 +734,7 @@ spec:
                       - "8"
                       - --max-time
                       - "8"
-                      - (join('', ['https://nhx-np-tls-gateway.', $namespace, '.svc.cluster.local:443/health/ready']))
+                      - https://nhx-np-tls-gateway.nhx-np-gateway.svc.cluster.local:443/health/ready
         - wait:
             apiVersion: v1
             kind: Pod
@@ -1037,7 +1046,7 @@ spec:
         - script:
             content: |
               set -eu
-              ip="$(kubectl -n "$NAMESPACE" get service nhx-np-tls-gateway -o jsonpath='{.spec.clusterIP}')"
+              ip="$(kubectl -n nhx-np-gateway get service nhx-np-tls-gateway -o jsonpath='{.spec.clusterIP}')"
               [ -n "$ip" ]
               case "$ip" in *:*) ip="[$ip]" ;; esac
               printf '%s' "$ip"
@@ -1123,12 +1132,12 @@ spec:
                       - --cacert
                       - /etc/tls/tls.crt
                       - --resolve
-                      - (join('', ['nhx-np-tls-gateway.', $namespace, '.svc.cluster.local:443:', $tlsGatewayClusterIP]))
+                      - (join('', ['nhx-np-tls-gateway.nhx-np-gateway.svc.cluster.local:443:', $tlsGatewayClusterIP]))
                       - --connect-timeout
                       - "8"
                       - --max-time
                       - "8"
-                      - (join('', ['https://nhx-np-tls-gateway.', $namespace, '.svc.cluster.local:443/health/ready']))
+                      - https://nhx-np-tls-gateway.nhx-np-gateway.svc.cluster.local:443/health/ready
         - wait:
             apiVersion: v1
             kind: Pod
@@ -1330,3 +1339,121 @@ spec:
                     state:
                       terminated:
                         exitCode: 28
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-cross-ns-denied-envoy
+                namespace: nhx-np-gateway
+                labels:
+                  app: nhx-np-unlabelled-probe
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: curl
+                    image: curlimages/curl:8.11.1
+                    command:
+                      - curl
+                      - -sS
+                      - --connect-timeout
+                      - "8"
+                      - --max-time
+                      - "8"
+                      - (join('', ['http://nemo-helix-envoy.', $namespace, '.svc.cluster.local:8080/health/ready']))
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-cross-ns-denied-envoy
+            namespace: nhx-np-gateway
+            for:
+              jsonPath:
+                path: "{.status.phase}"
+                value: Failed
+            timeout: 2m
+        - assert:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-cross-ns-denied-envoy
+                namespace: nhx-np-gateway
+              status:
+                phase: Failed
+                containerStatuses:
+                  - name: curl
+                    state:
+                      terminated:
+                        exitCode: 28
+
+    - name: assert cross-namespace envoy read-only metrics scrape works while admin remains unreachable
+      try:
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-envoy-metrics-scrape
+                namespace: nhx-np-gateway
+                labels:
+                  app: nhx-np-metrics-scraper
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: python
+                    image: docker.io/library/python:3.12-alpine
+                    env:
+                      - name: ENVOY_HOST
+                        value: (join('', ['nemo-helix-envoy.', $namespace, '.svc.cluster.local']))
+                      - name: ENVOY_METRICS_HOST
+                        value: (join('', ['nemo-helix-envoy-metrics.', $namespace, '.svc.cluster.local']))
+                    command:
+                      - python
+                      - -c
+                      - |
+                        import os
+                        import socket
+                        import urllib.error
+                        import urllib.request
+
+                        host = os.environ["ENVOY_HOST"]
+                        metrics_host = os.environ["ENVOY_METRICS_HOST"]
+
+                        # 1. GET /stats/prometheus on the dedicated ClusterIP metrics service (9902) succeeds.
+                        with urllib.request.urlopen(f"http://{metrics_host}:9902/stats/prometheus", timeout=8) as resp:
+                            body = resp.read().decode("utf-8", errors="replace")
+                            assert resp.status == 200, f"expected 200, got {resp.status}"
+                            assert "envoy_" in body, "expected Envoy Prometheus metrics payload"
+
+                        # 2. Admin endpoints like /config_dump are rejected with 404 on the metrics listener.
+                        try:
+                            urllib.request.urlopen(f"http://{metrics_host}:9902/config_dump", timeout=8)
+                            raise AssertionError("expected 404 for /config_dump on metrics listener")
+                        except urllib.error.HTTPError as err:
+                            assert err.code == 404, f"expected 404 for /config_dump, got {err.code}"
+
+                        # 3. Non-GET methods on /stats/prometheus are rejected with 404.
+                        post_req = urllib.request.Request(f"http://{metrics_host}:9902/stats/prometheus", method="POST")
+                        try:
+                            urllib.request.urlopen(post_req, timeout=8)
+                            raise AssertionError("expected 404 for POST /stats/prometheus on metrics listener")
+                        except urllib.error.HTTPError as err:
+                            assert err.code == 404, f"expected 404 for POST /stats/prometheus, got {err.code}"
+
+                        # 4. Main Envoy Service does not expose metrics (9902) or admin (9901).
+                        for blocked_port in (9901, 9902):
+                            try:
+                                with socket.create_connection((host, blocked_port), timeout=5):
+                                    raise AssertionError(f"expected main Envoy service port {blocked_port} to be unreachable")
+                            except OSError:
+                                pass
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-envoy-metrics-scrape
+            namespace: nhx-np-gateway
+            for:
+              jsonPath:
+                path: "{.status.phase}"
+                value: Succeeded
+            timeout: 2m

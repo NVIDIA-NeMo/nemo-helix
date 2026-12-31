@@ -437,6 +437,14 @@ networkPolicies:
     tlsEndpoint:
       # -- Enable ingress from networkPolicies.tlsEndpoint.peers when networkPolicies.tlsEndpoint.enabled is true and peers are configured. Null (auto) allows ingress whenever Envoy is enabled (covering standard Envoy gateway mode and direct_bearer_ingress cutovers); set false when Envoy itself terminates TLS or to override.
       enabled: null
+    # -- Allow Prometheus or monitoring scrapers to reach Envoy's dedicated read-only metrics listener (envoyProxy.metrics.port, serving only GET /stats/prometheus).
+    metrics:
+      # -- Enable ingress to Envoy's read-only metrics port. Null (auto) enables ingress whenever envoyProxy.metrics is active (including when envoyProxy.serviceMonitor.enabled is true); set true or false to override.
+      enabled: null
+      # -- Optional NetworkPolicy port for Envoy metrics scraping. Empty uses envoyProxy.metrics.port.
+      port: ""
+      # -- Optional NetworkPolicyPeer entries restricting which pods or namespaces may scrape Envoy metrics. Empty allows scraping from any pod on the dedicated read-only metrics port, but explicit peers are required when targeting envoyProxy.adminPort.
+      peers: []
     # -- Extra NetworkPolicy ingress rules appended to the Envoy proxy policy, for cluster-specific ingress controllers, gateways, monitoring, or debugging pods.
     extraIngress: []
 
@@ -1937,8 +1945,16 @@ envoyProxy:
     # -- Annotations for the Envoy service.
     annotations: {}
 
-  # -- Envoy Admin port
+  # -- Envoy Admin port (loopback-only unless envoyProxy.service.exposeAdminPort is true)
   adminPort: 9901
+
+  # -- Dedicated read-only Envoy metrics listener serving only GET /stats/prometheus.
+  # @default -- Auto-enabled when envoyProxy.serviceMonitor.enabled is true on TCP port 9902.
+  metrics:
+    # -- Enable the read-only Envoy metrics listener and dedicated ClusterIP metrics Service. Null (auto) enables it whenever envoyProxy.serviceMonitor.enabled is true for the stock bootstrap; set true to expose read-only metrics without a ServiceMonitor CRD (or when your custom configOverride provides a listener on envoyProxy.metrics.port), or false to disable.
+    enabled: null
+    # -- Port for the dedicated read-only Envoy metrics listener.
+    port: 9902
 
   # -- Timeouts for proxying to long-lived streams (e.g. inference gateway). Use "0s" to disable a timeout.
   # @default -- Tuned for streaming; increase or set to "0s" if requests are cut off.
@@ -2028,7 +2044,7 @@ envoyProxy:
   # Example: ["--concurrency", "4"]
   extraArgs: []
 
-  # -- Full Envoy config override. Bootstrap ConfigMaps are retained across upgrades, rollbacks and uninstall; remove unused revisions manually when no pods or ReplicaSets need them.
+  # -- Full Envoy config override. Bootstrap ConfigMaps are retained across upgrades, rollbacks and uninstall; remove unused revisions manually when no pods or ReplicaSets need them. If envoyProxy.serviceMonitor.enabled is true with configOverride, either provide a metrics listener on envoyProxy.metrics.port (default 9902) and set envoyProxy.metrics.enabled=true, or set envoyProxy.service.exposeAdminPort=true to scrape the admin port.
   configOverride: ""
 
   # -- Additional volume mounts to add to the Envoy container.

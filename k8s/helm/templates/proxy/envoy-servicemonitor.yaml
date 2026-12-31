@@ -24,14 +24,14 @@ metadata:
 spec:
   selector:
     matchLabels:
-      app.kubernetes.io/component: nhx-envoy
+      app.kubernetes.io/component: {{ ternary "nhx-envoy-metrics" "nhx-envoy" (ne (include "nhx-envoy.metricsEnabled" .) "") }}
       {{- include "nemo-helix.selectorLabels" . | nindent 6 }}
   namespaceSelector:
     matchNames:
       - {{ .Release.Namespace }}
   endpoints:
-    # Envoy admin /stats/prometheus endpoint for Prometheus metrics
-    - port: admin
+    # Dedicated read-only Envoy metrics listener (or admin port for custom configOverride with exposeAdminPort=true)
+    - port: {{ include "nhx-envoy.serviceMonitorPortName" . }}
       path: /stats/prometheus
       {{- with .Values.envoyProxy.serviceMonitor.interval }}
       interval: {{ . }}

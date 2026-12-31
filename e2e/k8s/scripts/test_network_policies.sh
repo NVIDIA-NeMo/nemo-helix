@@ -92,7 +92,7 @@ ensure_tls_gateway_cert() {
         -out "${tls_tmp_dir}/tls.crt" \
         -days 1 \
         -subj "/CN=nhx-np-tls-gateway" \
-        -addext "subjectAltName=DNS:nhx-np-tls-gateway,DNS:nhx-np-tls-gateway.${NAMESPACE},DNS:nhx-np-tls-gateway.${NAMESPACE}.svc,DNS:nhx-np-tls-gateway.${NAMESPACE}.svc.cluster.local" \
+        -addext "subjectAltName=DNS:nhx-np-tls-gateway,DNS:nhx-np-tls-gateway.${NAMESPACE},DNS:nhx-np-tls-gateway.${NAMESPACE}.svc,DNS:nhx-np-tls-gateway.${NAMESPACE}.svc.cluster.local,DNS:nhx-np-tls-gateway.nhx-np-gateway,DNS:nhx-np-tls-gateway.nhx-np-gateway.svc,DNS:nhx-np-tls-gateway.nhx-np-gateway.svc.cluster.local" \
         >/dev/null 2>&1
 }
 
@@ -169,15 +169,17 @@ run_chainsaw_suite "${CHAINSAW_TEST_DIR}" "${CHAINSAW_REPORT_NAME}"
 log_info "Default NetworkPolicy Chainsaw smoke test passed"
 
 tls_peer_json="[{\"namespaceSelector\":{\"matchLabels\":{\"kubernetes.io/metadata.name\":\"${NAMESPACE}\"}},\"podSelector\":{\"matchLabels\":{\"app\":\"nhx-np-tls-gateway\"}}}]"
+envoy_tls_peer_json='[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"nhx-np-gateway"}},"podSelector":{"matchLabels":{"app":"nhx-np-tls-gateway"}}}]'
 
 if [ "${NETWORK_POLICY_TEST_WORKLOAD_IDENTITY_TLS}" = "true" ] && [ -d "${CHAINSAW_TLS_TEST_DIR}" ]; then
     log_info "Preparing workload-identity HTTPS NetworkPolicy smoke phase (multi-namespace + builder)"
     ensure_tls_gateway_cert
 
-    for extra_ns in nhx-np-jobs nhx-np-deployments; do
+    for extra_ns in nhx-np-gateway nhx-np-jobs nhx-np-deployments; do
         kubectl create namespace "${extra_ns}" --dry-run=client -o yaml | kubectl apply -f -
     done
     apply_tls_secret_in_namespace "${NAMESPACE}"
+    apply_tls_secret_in_namespace "nhx-np-gateway"
     apply_tls_secret_in_namespace "nhx-np-jobs"
     apply_tls_secret_in_namespace "nhx-np-deployments"
 
@@ -185,7 +187,7 @@ if [ "${NETWORK_POLICY_TEST_WORKLOAD_IDENTITY_TLS}" = "true" ] && [ -d "${CHAINS
         --namespace "${NAMESPACE}" \
         --reuse-values \
         -f "${REPO_ROOT}/e2e/k8s/values/network-policies-workload-identity.yaml" \
-        --set-json "networkPolicies.tlsEndpoint.peers=${tls_peer_json}"
+        --set-json "networkPolicies.tlsEndpoint.peers=${envoy_tls_peer_json}"
 
     # Helm creates nhx-np-builds via builder.enabled=true; populate the CA secret after upgrade.
     apply_tls_secret_in_namespace "nhx-np-builds"

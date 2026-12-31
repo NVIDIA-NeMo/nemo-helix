@@ -1,0 +1,25 @@
+{{/*
+SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+SPDX-License-Identifier: Apache-2.0
+*/}}
+
+{{- if and (include "nemo-helix.authEnabled" .) .Values.envoyProxy.enabled (include "nhx-envoy.metricsEnabled" .) }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "nhx-envoy.metricsServicename" . }}
+  labels:
+    app.kubernetes.io/component: nhx-envoy-metrics
+    {{- include "nemo-helix.labels" . | nindent 4 }}
+spec:
+  {{- include "nemo-helix.serviceIpFamilies" . | nindent 2 }}
+  type: ClusterIP
+  ports:
+    - name: metrics
+      port: {{ include "nhx-envoy.metricsPort" . | int }}
+      targetPort: metrics
+      protocol: TCP
+  selector:
+    app.kubernetes.io/component: nhx-envoy
+    {{- include "nemo-helix.selectorLabels" . | nindent 4 }}
+{{- end }}
