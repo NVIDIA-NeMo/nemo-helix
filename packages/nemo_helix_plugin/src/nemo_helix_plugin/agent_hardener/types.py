@@ -9,6 +9,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Literal, NotRequired, TypedDict
 
+from nemo_helix_plugin.entity_naming import NAME_MAX_LENGTH
 from nemo_helix_plugin.jobs.schemas import HelixJobStatus
 from nemo_helix_plugin.jobs.types import validate_output_location
 from nemo_helix_plugin.schema import DatetimeFilter, Filter, StringFilter
@@ -545,8 +546,21 @@ class ValidateModelRequest(BaseModel):
     model: str | None = Field(default=None, description="Model name to verify against the endpoint's model list.")
     base_url: str = Field(description="OpenAI-compatible endpoint to probe (`GET {base_url}/models`).")
     api_key_secret: str | None = Field(
-        default=None, description="Secret name holding the provider key; omitted probes without auth."
+        default=None,
+        max_length=2 * NAME_MAX_LENGTH + 1,
+        description=(
+            "Secret name or workspace/name reference holding the provider key. "
+            f"Each name can be at most {NAME_MAX_LENGTH} characters. "
+            "Omit to use the provisioned inference key when available."
+        ),
     )
+
+    @field_validator("api_key_secret")
+    @classmethod
+    def validate_api_key_secret_length(cls, value: str | None) -> str | None:
+        if value is not None and any(len(part) > NAME_MAX_LENGTH for part in value.split("/", 1)):
+            raise ValueError(f"Secret and workspace names must each be at most {NAME_MAX_LENGTH} characters")
+        return value
 
 
 class ValidateModelResponse(BaseModel):

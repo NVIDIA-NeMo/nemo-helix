@@ -4180,9 +4180,11 @@ components:
           description: OpenAI-compatible endpoint to probe (`GET {base_url}/models`).
         api_key_secret:
           title: Api Key Secret
-          description: Secret name holding the provider key; omitted probes without
-            auth.
+          description: Secret name or workspace/name reference holding the provider
+            key. Each name can be at most 63 characters. Omit to use the provisioned
+            inference key when available.
           type: string
+          maxLength: 127
       type: object
       required:
       - base_url
