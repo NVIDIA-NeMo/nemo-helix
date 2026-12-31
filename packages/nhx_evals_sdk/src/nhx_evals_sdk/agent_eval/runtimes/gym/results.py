@@ -63,7 +63,7 @@ from nhx_evals_sdk.agent_eval.usage_keys import (
 )
 from nhx_evals_sdk.metrics.protocol import Metric
 from nhx_evals_sdk.metrics.utils import as_finite_float
-from nhx_evals_sdk.ng_trajectory_otlp import rollout_to_resource_spans
+from nhx_evals_sdk.ng_trajectory_otlp import recorded_model_calls, rollout_to_resource_spans
 from nhx_evals_sdk.ng_trajectory_otlp.convert import response_output_text
 from nhx_evals_sdk.values.evidence import (
     EVIDENCE_FORMAT_OTLP,
@@ -112,6 +112,9 @@ _NG_FAILURE_PREFIX = "_ng_failure_"
 #: What the server answered a failed ``/run`` with. A NeMo Gym server answers 500 with its handler's
 #: exception, so this holds the cause that the transport message only gives the status of.
 _NG_FAILURE_RESPONSE_BODY = "_ng_failure_response_body"
+#: Cap on each reason in ``TrialError.message``. The message goes onto the trace's root span, and Intake takes
+#: no span over its request limit. The Gym file the trial links to keeps the full text.
+_MAX_FAILURE_REASON_CHARS = 8192
 
 
 def _first_text(record: Mapping[str, Any], keys: Sequence[str]) -> str | None:
@@ -131,7 +134,7 @@ def _diagnostic_text(value: Any, *, reply: bool = False) -> str | None:
     if reply and isinstance(value, str):
         try:
             decoded = json.loads(value)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):  # json also refuses huge numbers and deep nesting
             decoded = None
         if isinstance(decoded, str):
             value = decoded
@@ -152,8 +155,8 @@ def _failure_message(record: Mapping[str, Any]) -> str | None:
     parts: list[str] = []
     for key in (*_FAILURE_MESSAGE_KEYS, _NG_FAILURE_RESPONSE_BODY):
         text = _diagnostic_text(record.get(key), reply=key == _NG_FAILURE_RESPONSE_BODY)
-        if text is not None and text not in parts:
-            parts.append(text)
+        if text is not None and (reason := text[:_MAX_FAILURE_REASON_CHARS]) not in parts:
+            parts.append(reason)
     return "\n".join(parts) or None
 
 
@@ -401,20 +404,27 @@ def _declared_fabric_trace(
 def _rollout_evidence(
     record: Mapping[str, Any],
     *,
-    rollouts_path: Path,
+    records_path: Path,
     task_id: str,
     trial_id: str,
     run_id: str,
     capture_dir: Path | None = None,
+    failed: bool = False,
 ) -> CandidateEvidence:
-    """The rollouts file every trial shares, plus this rollout's own trace.
+    """The Gym output file the record came from, plus this rollout's own trace.
 
     A declared trace file wins over the projection built from the rollout record. The trace is
     registered under the format-qualified key as well as the plain one, so a metric asking for
     ``format="otlp"`` and one asking for whatever is primary reach the same handle.
+
+    ``failed`` marks a record from the failures sidecar. It says why the attempt failed, so its trace comes
+    from what Gym kept of the attempt: the model calls captured before it stopped, or its response when only
+    grading failed. With neither, no trace is claimed: the projection would show a model call nobody made.
     """
     descriptors: dict[str, EvidenceDescriptor] = {
-        "rollouts": EvidenceDescriptor(kind="filesystem", format="file", ref=str(rollouts_path))
+        "rollout_failures" if failed else "rollouts": EvidenceDescriptor(
+            kind="filesystem", format="file", ref=str(records_path)
+        )
     }
     capture_path = _capture_path(record, capture_dir)
     if capture_path is not None:
@@ -422,8 +432,9 @@ def _rollout_evidence(
         descriptors[NG_TRAJECTORY_EVIDENCE] = EvidenceDescriptor(
             kind="filesystem", format="file", ref=str(capture_path)
         )
-    if capture_dir is not None and capture_path is None:
+    if capture_dir is not None and capture_path is None and not failed:
         # Capture is requested by the runner, so a missing file is a misconfigured run whichever trace wins.
+        # A failed attempt is the exception: it may have stopped before its first call.
         logger.warning(
             "No model-call capture for trial %s under %s; its trace will carry no per-call timing.",
             trial_id,
@@ -431,13 +442,15 @@ def _rollout_evidence(
         )
     otlp, atif = _declared_fabric_trace(
         record.get(FABRIC_RESULT_KEY),
-        run_dir=rollouts_path.parent,
+        run_dir=records_path.parent,
         trial={"task_index": record.get(NG_TASK_INDEX), "rollout_index": record.get(NG_ROLLOUT_INDEX)},
     )
     if otlp is not None:
         register_trace_evidence(descriptors, atif=atif, otlp=otlp)
         return CandidateEvidence(descriptors=descriptors)
-    model_calls = _read_model_calls(capture_path, trial_id=trial_id)
+    model_calls = recorded_model_calls(record, _read_model_calls(capture_path, trial_id=trial_id))
+    if failed and not model_calls and not _reached_the_model(record.get("response")):
+        return CandidateEvidence(descriptors=descriptors)
     resource_spans = _rollout_resource_spans(
         record, task_id=task_id, trial_id=trial_id, run_id=run_id, model_calls=model_calls
     )
@@ -451,6 +464,29 @@ def _rollout_evidence(
         descriptors[EVIDENCE_TRACE] = trace
         descriptors[f"{EVIDENCE_TRACE}:{EVIDENCE_FORMAT_OTLP}"] = trace
     return CandidateEvidence(descriptors=descriptors)
+
+
+def _reached_the_model(response: object) -> bool:
+    """Whether a failed attempt's ``response`` proves a model call: it reports tokens or holds a tool call.
+
+    Text alone proves nothing. Some Gym agents, such as Stirrup, answer for an attempt that never ran with a
+    message giving the reason.
+    """
+    if not isinstance(response, Mapping):
+        return False
+    usage = response.get("usage")
+    counts = [usage.get(key) for key in _TOKEN_USAGE_KEYS] if isinstance(usage, Mapping) else []
+    if any(isinstance(count, (int, float)) and count > 0 for count in counts):
+        return True
+    output = response.get("output")
+    return isinstance(output, list) and any(
+        isinstance(item, Mapping) and item.get("type") == "function_call" for item in output
+    )
+
+
+def _without_reward(record: Mapping[str, Any]) -> dict[str, Any]:
+    """``record`` for a trial that reports no reward, so its trace shows none either."""
+    return {key: value for key, value in record.items() if key != "reward"}
 
 
 def _rollout_resource_spans(
@@ -470,7 +506,7 @@ def _rollout_resource_spans(
         return rollout_to_resource_spans(
             record, run_id=run_id, rollout_id=trial_id, task_id=task_id, model_calls=model_calls
         )
-    except (TypeError, ValueError) as error:
+    except (TypeError, ValueError, OverflowError, RecursionError) as error:
         # A trace is a second view of a result Gym already reported; losing it must not lose the
         # trial, whose reward and output stand on their own.
         logger.warning("Could not build an OTLP trace for trial %s: %s", trial_id, error)
@@ -1023,8 +1059,8 @@ def trials_from_rollouts(
                 output=AgentOutput(response=record.get("response"), metadata={"agent_ref": record.get("agent_ref")}),
                 evidence=_rollout_evidence(
                     # The trace must not carry a reward the trial withholds, such as a masked placeholder.
-                    record if metadata["reward"] is not None else {k: v for k, v in record.items() if k != "reward"},
-                    rollouts_path=rollouts_path,
+                    record if metadata["reward"] is not None else _without_reward(record),
+                    records_path=rollouts_path,
                     task_id=task_id,
                     trial_id=trial_id,
                     run_id=run_id,
@@ -1039,7 +1075,6 @@ def trials_from_rollouts(
     failures_path = failures_path_for(rollouts_path)
     unattributed_failures = 0
     if failures_path.exists():
-        failures_file = EvidenceDescriptor(kind="filesystem", format="file", ref=str(failures_path))
         # tolerant: a truncated line in the abnormal-termination sidecar must not sink the good trials.
         # Work that never started cannot supersede a retry, satisfy coverage or count against pass@k.
         failures = [row for row in read_jsonl(failures_path, tolerant=True) if not is_undispatched(row)]
@@ -1052,14 +1087,9 @@ def trials_from_rollouts(
                 unattributed_failures += 1
                 continue
             raw_rollout_index = record.get(NG_ROLLOUT_INDEX)
-            descriptors = {"rollout_failures": failures_file}
-            capture_path = _capture_path(record, capture_dir)
-            if capture_path is not None:
-                # By reference only: an OTLP trace would move publication off the ATIF fallback, which
-                # records the run's agent identity.
-                descriptors[NG_TRAJECTORY_EVIDENCE] = EvidenceDescriptor(
-                    kind="filesystem", format="file", ref=str(capture_path)
-                )
+            trial_id = _rollout_trial_id(
+                task_id, raw_rollout_index, synth_seq, missing_label="fail", attempt=record.get(NG_ATTEMPT_INDEX)
+            )
             error = TrialError(
                 type=_first_text(record, _FAILURE_TYPE_KEYS) or UNKNOWN_ERROR_TYPE,
                 message=_failure_message(record),
@@ -1067,19 +1097,21 @@ def trials_from_rollouts(
             omitted = record.get(GYM_OMITTED_KEY) is True and record.get(NG_FAILURE_CLASS) == "skipped"
             trials.append(
                 AgentEvalTrial(
-                    id=_rollout_trial_id(
-                        task_id,
-                        raw_rollout_index,
-                        synth_seq,
-                        missing_label="fail",
-                        attempt=record.get(NG_ATTEMPT_INDEX),
-                    ),
+                    id=trial_id,
                     task_id=task_id,
                     status=AgentEvalTrialStatus.FAILED,
                     output=AgentOutput(
                         response=record.get("response"), metadata={"agent_ref": record.get("agent_ref")}
                     ),
-                    evidence=CandidateEvidence(descriptors=descriptors),
+                    evidence=_rollout_evidence(
+                        _without_reward(record),
+                        records_path=failures_path,
+                        task_id=task_id,
+                        trial_id=trial_id,
+                        run_id=run_id,
+                        capture_dir=capture_dir,
+                        failed=True,
+                    ),
                     error=error,
                     measurements=_usage_measurements(record),
                     metadata={

@@ -95,6 +95,7 @@ from nhx_evals_sdk.metrics.protocol import CandidateOutput, DatasetRow, MetricIn
 from nhx_evals_sdk.values import SecretRef
 from nhx_evals_sdk.values.evidence import EVIDENCE_FORMAT_ATIF, EVIDENCE_FORMAT_OTLP, EVIDENCE_TRACE
 from nhx_evals_sdk.values.otlp import final_output_text
+from opentelemetry.proto.trace.v1.trace_pb2 import Span
 from pydantic import ValidationError
 
 from packages.nhx_evals_sdk.tests.agent_eval._otlp_testkit import write_answer_trace
@@ -650,6 +651,11 @@ def test_failures_sidecar_yields_failed_trials(tmp_path: Path) -> None:
             id="json-scalar-reply",
         ),
         pytest.param(
+            {"_ng_failure_class": "agent_run_error", "_ng_failure_response_body": "9" * 5000},
+            TrialError(type="agent_run_error", message="9" * 5000),
+            id="reply-json-refuses",
+        ),
+        pytest.param(
             {"_ng_failure_class": "judge_failed", "_ng_failure_judge_error": "judge 503"},
             TrialError(type="judge_failed", message="judge 503"),
             id="gym-0.5-judge-failsafe",
@@ -679,6 +685,11 @@ def test_failures_sidecar_yields_failed_trials(tmp_path: Path) -> None:
             TrialError(type="ClientResponseError", message='{"status": 503}\n503'),
             id="structured-agent-error-kept",
         ),
+        pytest.param(
+            {"error": "x" * 10_000, "_ng_failure_message": "503"},
+            TrialError(type=UNKNOWN_ERROR_TYPE, message="x" * 8192 + "\n503"),
+            id="long-reason-cut",
+        ),
     ],
 )
 def test_a_failed_attempt_keeps_its_diagnostic_and_model_calls(
@@ -702,9 +713,144 @@ def test_a_failed_attempt_keeps_its_diagnostic_and_model_calls(
     # The record keeps every diagnostic verbatim, including what the error drops or is too odd to hold.
     assert trial.metadata[GYM_FAILURE_RECORD] == failure
     assert trial.evidence is not None
-    # No OTLP trace: that would move publication off the ATIF fallback, which records the agent identity.
-    assert trial.evidence.descriptors.keys() == {"rollout_failures", "ng_trajectory"}
+    assert trial.evidence.descriptors.keys() == {"rollout_failures", "ng_trajectory", "trace", "trace:otlp"}
     assert trial.evidence.require("rollout_failures").ref == str(failures)
+
+
+async def _failed_trial_spans(
+    tmp_path: Path, record: dict[str, Any], calls: list[dict[str, Any]], *, bad_line: bytes = b""
+) -> list[Span] | None:
+    """The spans in the trace of one failed attempt, or None when the trial claims no trace."""
+    tasks = discover_gym_tasks(EXAMPLE)
+    _, index_map = _index_map(tasks, tmp_path)
+    bundle = tmp_path / "rollouts.jsonl"
+    bundle.write_text("", encoding="utf-8")
+    failure = {NG_TASK_INDEX: 0, NG_ROLLOUT_INDEX: 0, "_ng_failure_class": "agent_run_error", **record}
+    (tmp_path / "rollouts_failures.jsonl").write_text(json.dumps(failure) + "\n", encoding="utf-8")
+    captures = model_call_capture_dir(tmp_path)
+    captures.mkdir(parents=True)
+    if calls:
+        lines = "".join(json.dumps(call) + "\n" for call in calls)
+        (captures / "0-0.capture.jsonl").write_bytes(lines.encode() + bad_line)
+
+    (trial,) = trials_from_rollouts(bundle, tasks, index_map, capture_dir=captures, run_id="default-run")
+
+    assert trial.status == AgentEvalTrialStatus.FAILED
+    assert trial.evidence is not None
+    if EVIDENCE_TRACE not in trial.evidence.descriptors:
+        return None
+    handle = await trial.evidence.trace(EVIDENCE_TRACE, format=EVIDENCE_FORMAT_OTLP)
+    return [
+        span for resource in await handle.resource_spans() for scope in resource.scope_spans for span in scope.spans
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("embedded", [False, True], ids=["capture-file", "in-the-record"])
+async def test_a_failed_attempt_s_trace_shows_the_model_calls_it_made(tmp_path: Path, embedded: bool) -> None:
+    calls = [
+        {
+            "model_call_id": f"c{n}",
+            "started_at": 1788534870.0 + n,
+            "completed_at": 1788534870.5 + n,
+            "status_code": 200,
+            "response": {"usage": {"input_tokens": 5 + n, "output_tokens": 2}},
+        }
+        for n in range(2)
+    ]
+
+    # Gym can score a failed attempt zero, but the trial reports no reward, so the trace may not either.
+    record: dict[str, Any] = {"reward": 0.0}
+    if embedded:
+        record["ng_model_call_capture"] = {"calls": calls}
+    spans = await _failed_trial_spans(tmp_path, record, [] if embedded else calls)
+
+    assert spans is not None
+    root, *children = spans
+    assert not root.parent_span_id
+    assert "nemo.gym.reward" not in {attribute.key for attribute in root.attributes}
+    assert (root.start_time_unix_nano, root.end_time_unix_nano) == (1788534870_000_000_000, 1788534871_500_000_000)
+    assert [
+        attribute.value.int_value
+        for span in children
+        for attribute in span.attributes
+        if attribute.key == "gen_ai.usage.input_tokens"
+    ] == [5, 6]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad_line",
+    [
+        pytest.param('{"model_call_id": "c1", "request": "\u65e5'.encode()[:-1], id="cut-off-inside-a-character"),
+        pytest.param(b'{"model_call_id": "c1", "size": %b}' % (b"9" * 5000), id="a-number-json-refuses"),
+        pytest.param(b"null\n", id="not-an-object"),
+    ],
+)
+async def test_a_capture_line_that_holds_no_call_costs_only_that_call(tmp_path: Path, bad_line: bytes) -> None:
+    whole = {"model_call_id": "c0", "status_code": 200, "response": {"usage": {"input_tokens": 5, "output_tokens": 2}}}
+
+    spans = await _failed_trial_spans(tmp_path, {}, [whole], bad_line=bad_line)
+
+    assert spans is not None
+    assert len(spans) == 2  # the attempt and its one whole call
+
+
+@pytest.mark.asyncio
+async def test_a_call_no_trace_can_hold_does_not_cost_the_trial(tmp_path: Path) -> None:
+    assert await _failed_trial_spans(tmp_path, {}, [{"latency_ttft_ms": 10**400}]) is None
+
+
+@pytest.mark.asyncio
+async def test_an_attempt_that_failed_only_in_grading_keeps_the_trace_of_its_response(tmp_path: Path) -> None:
+    # The agent answered and the judge failed, so Gym's failure record still holds the whole response.
+    response = {
+        "usage": {"input_tokens": 12, "output_tokens": 3},
+        "output": [
+            {"type": "function_call", "call_id": "c1", "name": "calculator", "arguments": "{}"},
+            {"type": "message", "content": [{"type": "output_text", "text": "4"}]},
+        ],
+    }
+
+    spans = await _failed_trial_spans(tmp_path, {"_ng_failure_class": "judge_failed", "response": response}, [])
+
+    assert spans is not None
+    assert [span.name for span in spans[1:]] == ["model call", "calculator"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_attempt_keeps_the_trace_its_agent_declared(tmp_path: Path) -> None:
+    trace = write_answer_trace(tmp_path, "The declared answer.")
+    declared = _fabric_result({"name": "trace", "kind": "otlp", "path": str(trace)})
+
+    spans = await _failed_trial_spans(tmp_path, {"fabric_result": declared}, [{"model_call_id": "c0"}])
+
+    assert spans is not None
+    assert "model call" not in {span.name for span in spans}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "record",
+    [
+        pytest.param({}, id="no-response"),
+        pytest.param({"response": {"output": []}}, id="empty-response"),
+        pytest.param({"response": {"output": [], "usage": {"input_tokens": 0, "output_tokens": 0}}}, id="zero-usage"),
+        pytest.param(
+            {"response": {"output": [{"type": "message", "content": [{"type": "output_text", "text": "Skipped: x"}]}]}},
+            id="agent-wrote-the-reason-as-its-answer",
+        ),
+    ],
+)
+async def test_an_attempt_that_failed_before_its_first_call_claims_no_trace(
+    tmp_path: Path, record: dict[str, Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING, logger=_GYM_RESULTS_LOG):
+        # Converting the record alone would show a model call nobody made.
+        assert await _failed_trial_spans(tmp_path, record, []) is None
+
+    # Nothing is wrong with the capture: there was no call to record.
+    assert not [record for record in caplog.records if "model-call capture" in record.message]
 
 
 def test_ensure_fresh_output_rejects_reused_dir(tmp_path: Path) -> None:
