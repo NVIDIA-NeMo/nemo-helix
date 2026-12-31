@@ -38,8 +38,10 @@ export const EditableValue: FC<EditableValueProps> = ({
   const queryClient = useQueryClient();
   const { mutate, isPending } = useAgentsUpdateAgent({
     mutation: {
-      onSuccess: (agent) => {
-        queryClient.setQueryData(getAgentsGetAgentQueryKey(workspace, agentName), agent);
+      onSuccess: async (agent) => {
+        const queryKey = getAgentsGetAgentQueryKey(workspace, agentName);
+        await queryClient.cancelQueries({ queryKey });
+        queryClient.setQueryData(queryKey, agent);
         void queryClient.invalidateQueries({ queryKey: getAgentsListAgentsQueryKey(workspace) });
         setDraft(null);
         toast.success('Agent updated. Existing deployments keep their current config.');

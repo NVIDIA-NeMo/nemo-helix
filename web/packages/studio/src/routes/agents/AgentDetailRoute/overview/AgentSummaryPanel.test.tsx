@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { getAgentsGetAgentQueryKey } from '@nemo/sdk/generated/agents/agents';
 import type { Agent } from '@nemo/sdk/generated/agents/schema/Agent';
 import { useModelsListProviders } from '@nemo/sdk/generated/platform/model-providers';
 import { AgentSummaryPanel } from '@studio/routes/agents/AgentDetailRoute/overview/AgentSummaryPanel';
-import { render, screen, waitFor } from '@studio/tests/util/render';
+import { act, render, screen, waitFor } from '@studio/tests/util/render';
+import { useQuery } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 
@@ -143,15 +145,32 @@ describe('AgentSummaryPanel', () => {
       config: { models: { default: { provider: 'openai', model: 'gpt-4o' } } },
     } as unknown as Agent;
 
+    const savedAgent = { ...agent, description: 'New description' };
+    const getAgent = vi.fn();
+
+    const QueriedPanel = () => {
+      const { data, refetch } = useQuery<Agent>({
+        queryKey: getAgentsGetAgentQueryKey('ws', 'calc'),
+        queryFn: getAgent,
+      });
+      return (
+        <>
+          <button onClick={() => void refetch()}>Refetch</button>
+          <AgentSummaryPanel workspace="ws" agent={data} modelNames={['gpt-4o']} />
+        </>
+      );
+    };
+
     beforeEach(() => {
-      updateAgent.mockReset().mockResolvedValue(agent);
+      updateAgent.mockReset().mockResolvedValue(savedAgent);
+      getAgent.mockReset().mockResolvedValue(agent);
     });
 
-    it('saves a new description', async () => {
+    it('saves and shows a new description', async () => {
       const user = userEvent.setup();
-      render(<AgentSummaryPanel workspace="ws" agent={agent} modelNames={['gpt-4o']} />);
+      render(<QueriedPanel />);
 
-      await user.click(screen.getByRole('button', { name: 'Edit description' }));
+      await user.click(await screen.findByRole('button', { name: 'Edit description' }));
       expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
       const input = screen.getByRole('textbox', { name: 'Description' });
       await user.clear(input);
@@ -166,6 +185,27 @@ describe('AgentSummaryPanel', () => {
         })
       );
       expect(await screen.findByRole('button', { name: 'Edit description' })).toBeInTheDocument();
+      expect(screen.getByText('New description')).toBeInTheDocument();
+    });
+
+    it('keeps the saved description when an older fetch finishes late', async () => {
+      const user = userEvent.setup();
+      render(<QueriedPanel />);
+
+      await user.click(await screen.findByRole('button', { name: 'Edit description' }));
+      let finishFetch: (agent: Agent) => void = () => {};
+      getAgent.mockReturnValue(new Promise<Agent>((resolve) => (finishFetch = resolve)));
+      await user.click(screen.getByRole('button', { name: 'Refetch' }));
+      await user.type(screen.getByRole('textbox', { name: 'Description' }), '!');
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+      expect(await screen.findByText('New description')).toBeInTheDocument();
+
+      await act(async () => {
+        finishFetch(agent);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+
+      expect(screen.getByText('New description')).toBeInTheDocument();
     });
 
     it('keeps the draft open when saving fails', async () => {
