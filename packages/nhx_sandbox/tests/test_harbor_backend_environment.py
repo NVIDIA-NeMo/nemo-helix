@@ -610,6 +610,14 @@ def test_an_allowlist_task_may_not_extend_the_trusted_allowlist(tmp_path: Path, 
         _environment(tmp_path, NetworkMode.ALLOWLIST, ["example.com"])
 
 
+def test_an_allowlist_task_may_extend_the_trusted_allowlist_when_the_operator_allows_it(
+    tmp_path: Path, backend: FakeBackend
+) -> None:
+    environment = _environment(tmp_path, NetworkMode.ALLOWLIST, ["example.com"], allow_task_egress_extension=True)
+
+    assert "example.com" in environment.egress_policy().model_dump_json()
+
+
 # -- commands -------------------------------------------------------------------------------------------------------
 
 

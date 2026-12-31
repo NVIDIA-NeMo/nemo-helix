@@ -359,6 +359,19 @@ def test_allowlist_task_cannot_extend_the_trusted_allowlist(tmp_path: Path, serv
     assert server.creates == []
 
 
+async def test_allowlist_task_may_extend_the_trusted_allowlist_when_the_operator_allows_it(
+    tmp_path: Path, server: Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(egress, "_resolve_host", lambda target: ())
+    environment = _environment(
+        tmp_path, server, NetworkMode.ALLOWLIST, ["*.nvidia.com", "pypi.org"], allow_task_egress_extension=True
+    )
+
+    await environment._create_sandbox()
+
+    assert {"target": "pypi.org", "action": "allow"} in _policy_sent(server)["egress"]
+
+
 def test_advertises_static_allowlist_support(tmp_path: Path, server: Server) -> None:
     """Harbor sees allowlist support for every entry form, but no dynamic policy changes."""
     capabilities = _environment(tmp_path, server, NetworkMode.PUBLIC).capabilities

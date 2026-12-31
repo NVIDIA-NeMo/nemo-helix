@@ -46,6 +46,14 @@ def test_only_an_allowlist_policy_can_have_uncovered_hosts(mode):
     assert uncovered_allowlist_hosts(NetworkPolicy(network_mode=mode), ()) == []
 
 
+def test_an_operator_may_let_a_task_extend_the_trusted_hosts():
+    asked = allowlist("pypi.org", "*.wikipedia.org")
+    assert uncovered_allowlist_hosts(asked, TRUSTED) == ["pypi.org"]
+    assert uncovered_allowlist_hosts(asked, TRUSTED, allow_extension=True) == []
+    # The sandbox still gets only the task's own hosts: extension refuses nothing, and adds no operator host.
+    assert egress_targets(asked, TRUSTED) == ("pypi.org", "*.wikipedia.org")
+
+
 def test_the_declared_network_capabilities_rule_out_changing_a_sandboxes_network():
     """Harbor refuses a phase policy that differs from its sandbox's baseline unless this is declared True."""
     declared = network_capabilities()

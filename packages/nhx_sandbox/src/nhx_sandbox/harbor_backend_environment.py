@@ -271,6 +271,7 @@ class SandboxBackendEnvironment(BaseEnvironment):
         backend: str,
         backend_options: dict[str, Any] | None = None,
         trusted_allowed_hosts: list[str] | None = None,
+        allow_task_egress_extension: bool = False,
         resolver_addresses: list[str] | None = None,
         ready_timeout_sec: float = DEFAULT_READY_TIMEOUT_SEC,
         sandbox_timeout_sec: float | None = None,
@@ -294,6 +295,7 @@ class SandboxBackendEnvironment(BaseEnvironment):
         self._backend_name = backend
         self._backend_options = dict(backend_options or {})
         self._trusted_allowed_hosts = tuple(trusted_allowed_hosts or ())
+        self._allow_task_egress_extension = allow_task_egress_extension
         self._resolver_addresses = tuple(resolver_addresses) if resolver_addresses is not None else None
         self._ready_timeout_sec = ready_timeout_sec
         self._sandbox_timeout_sec = sandbox_timeout_sec
@@ -387,10 +389,14 @@ class SandboxBackendEnvironment(BaseEnvironment):
         if network_policy.network_mode != NetworkMode.ALLOWLIST:
             return
 
-        outside = sorted(
-            host
-            for host in network_policy.allowed_hosts
-            if not any(egress_target_covers(trusted, host) for trusted in self._trusted_allowed_hosts)
+        outside = (
+            []
+            if self._allow_task_egress_extension
+            else sorted(
+                host
+                for host in network_policy.allowed_hosts
+                if not any(egress_target_covers(trusted, host) for trusted in self._trusted_allowed_hosts)
+            )
         )
         if outside:
             raise ValueError(

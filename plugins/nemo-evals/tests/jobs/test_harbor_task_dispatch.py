@@ -779,6 +779,7 @@ def test_a_backend_profile_runs_on_the_backend_with_the_runs_limits(task_spec, t
         "sandbox_timeout_sec": 30_600,
         "sandbox_expires_at": task_spec.execution_deadline_at.isoformat(),
         "trusted_allowed_hosts": ["igw.svc.cluster.local"],
+        "allow_task_egress_extension": False,
         "agent_channel_hosts": [],
         "platform_egress": False,
         "enforce_disk_limit": True,

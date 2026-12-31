@@ -411,3 +411,19 @@ async def test_a_member_deleted_after_it_was_authorized_is_a_422(preview, taskse
     response = await preview()
 
     assert response.status_code == 422
+
+
+def test_a_profile_that_allows_task_egress_extension_leaves_no_host_uncovered(sandbox_platform):
+    task = {"environment": {"network_mode": "allowlist", "allowed_hosts": ["pypi.org"]}}
+    assert network(sandbox_platform, task).sandboxes[0].uncovered_hosts == ["pypi.org"]
+
+    data = harbor().model_dump()
+    data["sandbox_profiles"]["harbor-web"]["allow_task_egress_extension"] = True
+    policy = resolve_sandbox_policy(
+        HarborTaskJobsConfig.model_validate(data), sandbox_platform, SandboxSelection(profile="harbor-web")
+    )
+    result = task_sandbox_network("default/checked", 0, TaskConfig.model_validate(task), policy)
+
+    assert policy.allow_task_egress_extension is True
+    assert result.refused is False
+    assert result.sandboxes[0].uncovered_hosts == [] and "pypi.org" in result.sandboxes[0].allowed_hosts

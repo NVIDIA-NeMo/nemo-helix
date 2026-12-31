@@ -196,6 +196,7 @@ def _setup_environment(
     environment._agent_channel_hosts = (IGW,)
     environment._agent_setup_hosts = setup
     environment._trusted_allowed_hosts = trusted
+    environment._allow_task_egress_extension = False
     environment._resolver_addresses = ()
     environment._egress_verification = "strict"
     environment._services = None

@@ -93,6 +93,32 @@ class RestrictedProfileAccess:
             )
         raise RestrictedSandboxProfileError(profile, workspace, reason)
 
+    async def require_request_egress(self, workspace: str) -> None:
+        """Refuse a request's own ``execution.sandbox.egress_allow`` unless the caller was granted the permission.
+
+        Added hosts widen what the run's sandboxes may reach on any profile, so they need the same grant a
+        restricted profile does.
+
+        Raises:
+            RestrictedSandboxProfileError: The caller holds no grant, or no grant can exist because
+                authentication is off.
+        """
+        if await self.granted(workspace):
+            return
+        permission = RestrictedSandboxPerms.RESTRICTED.id
+        if self.auth_enabled:
+            reason = (
+                f"execution.sandbox.egress_allow needs {permission} in workspace {workspace!r}. Ask a workspace "
+                f"admin to grant role {RESTRICTED_SANDBOX_ROLE}, or omit it"
+            )
+        else:
+            reason = (
+                "execution.sandbox.egress_allow adds hosts to a profile's egress, and authentication is off in "
+                f"this deployment, so no caller can be granted {permission}. Omit it, or ask the operator to add "
+                "the hosts to the profile"
+            )
+        raise RestrictedSandboxProfileError("execution.sandbox.egress_allow", workspace, reason)
+
 
 def get_restricted_profile_access(request: Request) -> RestrictedProfileAccess:
     """FastAPI dependency: the restricted-profile check bound to the request's caller."""

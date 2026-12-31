@@ -56,15 +56,23 @@ def resolve_sandbox_policy(
     if profile is None:
         names = ", ".join(sorted(harbor.sandbox_profiles))
         raise SandboxPolicyError(f"unknown execution.sandbox.profile {profile_name!r}; this deployment offers: {names}")
-    overrides = ResourceOverrides.model_validate(selection.model_dump(exclude={"profile"}))
+    overrides = ResourceOverrides.model_validate(selection.model_dump(include=set(ResourceOverrides.model_fields)))
     _check_overrides(overrides, profile, profile_name)
+    limits = _request_limits(selection, profile, profile_name)
+    if selection.egress_allow and profile.platform_egress:
+        raise SandboxPolicyError(
+            f"execution.sandbox.egress_allow can't apply on sandbox profile {profile_name!r}: it uses its "
+            "platform's network rules (platform_egress), which no listed host would change"
+        )
+    frozen = {"request_egress_allow": selection.egress_allow, **limits}
 
     # A backend profile runs wherever its backend does, so the platform's OpenSandbox server plays no part.
     if profile.backend is not None:
         return ResolvedHarborSandboxPolicy(
-            **profile.model_dump(exclude={"connection", "egress_verification"}),
+            **profile.model_dump(exclude={"connection", "egress_verification", *limits}),
             profile=profile_name,
             resource_overrides=overrides,
+            **frozen,
         )
 
     # Any other profile runs on the platform's OpenSandbox server, whose address the plan keeps.
@@ -79,11 +87,36 @@ def resolve_sandbox_policy(
         protocol=protocol,
     )
     return ResolvedHarborSandboxPolicy(
-        **profile.model_dump(exclude={"connection"}),
+        **profile.model_dump(exclude={"connection", *limits}),
         profile=profile_name,
         connection=connection,
         resource_overrides=overrides,
+        **frozen,
     )
+
+
+def _request_limits(
+    selection: SandboxSelection, profile: HarborSandboxProfileConfig, profile_name: str
+) -> dict[str, int]:
+    """The lifetime and unschedulable timeout to freeze: the profile's, or the request's when it asks for less.
+
+    Raises:
+        SandboxPolicyError: The request asks for more than the profile allows.
+    """
+    frozen: dict[str, int] = {}
+    for field in ("max_sandbox_lifetime_s", "unschedulable_after_s"):
+        operator, asked = getattr(profile, field), getattr(selection, field)
+        if asked is not None and asked > operator:
+            raise SandboxPolicyError(
+                f"execution.sandbox.{field}={asked} exceeds sandbox profile {profile_name!r}'s {field}={operator}"
+            )
+        frozen[field] = operator if asked is None else asked
+    if frozen["max_sandbox_lifetime_s"] <= profile.scoring_reserve_s:
+        raise SandboxPolicyError(
+            f"execution.sandbox.max_sandbox_lifetime_s={frozen['max_sandbox_lifetime_s']} leaves no time before "
+            f"sandbox profile {profile_name!r}'s scoring_reserve_s={profile.scoring_reserve_s}"
+        )
+    return frozen
 
 
 def _check_overrides(overrides: ResourceOverrides, profile: HarborSandboxProfileConfig, profile_name: str) -> None:

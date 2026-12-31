@@ -692,7 +692,8 @@ class TasksetRunService:
 
         The sandbox profile is frozen with the request's resource overrides. A profile the operator marked
         restricted needs the caller's permission in ``workspace``, whether the request named it or it is the
-        default. An omitted dispatcher profile is the operator's first ``dispatcher_profiles`` entry.
+        default; so does a request that adds its own ``egress_allow`` hosts, on any profile. An omitted
+        dispatcher profile is the operator's first ``dispatcher_profiles`` entry.
 
         Raises:
             TasksetRunResolutionError: Runs are off, the profile or dispatcher profile can't be used, or a
@@ -709,6 +710,8 @@ class TasksetRunService:
             raise TasksetRunResolutionError(str(exc)) from exc
         if policy.restricted:
             await self._restricted_profiles.require(policy.profile, workspace)
+        if policy.request_egress_allow:
+            await self._restricted_profiles.require_request_egress(workspace)
         profile = req.execution.dispatcher_profile or harbor.dispatcher_profiles[0]
         if profile not in harbor.dispatcher_profiles:
             allowed = ", ".join(harbor.dispatcher_profiles)
