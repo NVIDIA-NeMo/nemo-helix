@@ -7,11 +7,17 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import data_designer.config as dd
+import httpx
 import pytest
 from data_designer_nemo.errors import NDDInvalidConfigError
+from fastapi import FastAPI
 from nemo_data_designer_plugin.functions.retrieval_preview import RetrievalPreviewFrame, RetrievalPreviewFunction
 from nemo_data_designer_plugin.jobs.retrieval_spec import RetrievalGenerateJobConfig, RetrievalPreviewSpec
+from nemo_data_designer_plugin.service import DataDesignerService
+from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
+from nemo_helix_plugin.dependencies import get_nemo_client, get_sync_nemo_client
 from nemo_helix_plugin.functions.frames import Done, Error
+from nemo_helix_plugin.functions.routes import add_function_routes
 
 
 def _generate_config(tmp_path) -> RetrievalGenerateJobConfig:
@@ -225,3 +231,67 @@ async def test_retrieval_preview_raises_invalid_config_for_unresolvable_provider
                 spec, ctx=ctx, sdk=Mock(), async_sdk=AsyncMock(), is_local=True
             ):
                 pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provider", "models_status", "models_detail", "preview_status", "preview_detail"),
+    [
+        pytest.param(
+            "Bad!",
+            422,
+            [{"type": "string_pattern_mismatch", "loc": ["path", "name"], "input": "Bad!"}],
+            422,
+            "Malformed model provider 'Bad!'",
+            id="invalid-provider-name",
+        ),
+        pytest.param(
+            "missing", 404, "Provider missing", 422, "Cannot access provider 'missing'", id="missing-provider"
+        ),
+        pytest.param("example", 503, "Models unavailable", 500, "Models unavailable", id="models-unavailable"),
+        pytest.param("example", 422, "Entity lookup failed", 500, "Entity lookup failed", id="models-dependency-422"),
+    ],
+)
+async def test_retrieval_preview_provider_lookup_errors(
+    provider: str, models_status: int, models_detail: object, preview_status: int, preview_detail: str
+) -> None:
+    models_requests: list[httpx.Request] = []
+
+    def respond_to_models(request: httpx.Request) -> httpx.Response:
+        models_requests.append(request)
+        return httpx.Response(models_status, json={"detail": models_detail})
+
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(respond_to_models)) as models_http,
+        AsyncNemoClient(base_url="http://models", http_client=models_http) as async_client,
+    ):
+        with NemoClient(base_url="http://models") as sync_client:
+            app = FastAPI(exception_handlers=DataDesignerService().get_exception_handlers())
+            app.dependency_overrides[get_nemo_client] = lambda: async_client
+            app.dependency_overrides[get_sync_nemo_client] = lambda: sync_client
+            app.include_router(
+                add_function_routes(RetrievalPreviewFunction), prefix="/apis/data-designer/v2/workspaces/{workspace}"
+            )
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://preview") as http:
+                response = await http.post(
+                    "/apis/data-designer/v2/workspaces/default/retrieval-preview",
+                    json={
+                        "generate": {
+                            "provider": provider,
+                            "artifact_extraction_model": "",
+                            "qa_generation_model": "",
+                            "quality_judge_model": "",
+                            "embed_model": "",
+                            "corpus": "",
+                        }
+                    },
+                )
+
+    assert response.status_code == preview_status, response.text
+    assert preview_detail in response.json()["detail"]
+    if provider == "Bad!":
+        assert not models_requests
+    else:
+        assert [(r.method, r.url.path) for r in models_requests] == [
+            ("GET", f"/apis/models/v2/workspaces/default/providers/{provider}")
+        ]
