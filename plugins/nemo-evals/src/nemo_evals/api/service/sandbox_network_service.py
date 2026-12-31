@@ -82,7 +82,10 @@ def task_sandbox_network(
         key = (network_policy.network_mode.value, tuple(network_policy.allowed_hosts))
         if key not in cache:
             allowed = sandbox_egress_targets(network_policy, trusted, policy.agent_channel)
-            cache[key] = (list(dict.fromkeys(allowed)), uncovered_allowlist_hosts(network_policy, trusted))
+            uncovered = uncovered_allowlist_hosts(
+                network_policy, trusted, allow_extension=policy.allow_task_egress_extension
+            )
+            cache[key] = (list(dict.fromkeys(allowed)), uncovered)
         return cache[key]
 
     plan = task_network_plan(config)

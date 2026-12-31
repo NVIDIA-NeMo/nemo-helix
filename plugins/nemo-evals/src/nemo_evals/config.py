@@ -117,6 +117,14 @@ class HarborSandboxProfileConfig(BaseModel):
     unschedulable_after_s: int = Field(default=600, ge=1)
     stale_attempt_cleanup_timeout_s: int = Field(default=300, ge=1)
     image_reference_mode: Literal["digest", "tag"] = "digest"
+    allow_task_egress_extension: bool = Field(
+        default=False,
+        description=(
+            "Let an allowlist task's task.toml ask for hosts this profile's egress_allow (plus a request's) doesn't "
+            "cover: its sandbox then reaches those hosts as well as its own. Off, such a task is refused, so a task "
+            "may narrow the profile's hosts but never extend them. Turn on only for tasks you trust."
+        ),
+    )
     max_cpus: int | None = Field(
         default=None, gt=0, description="Largest execution.sandbox.cpus a request may ask for; None means no ceiling."
     )

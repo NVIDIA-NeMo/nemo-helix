@@ -82,13 +82,14 @@ Host format: hostname, `*.` wildcard hostname, IP or CIDR. No port.
 | `egress_allow` | `[]` | Hosts the sandbox of a `public` or `allowlist` task may reach. Everything else is denied |
 | `agent_channel` | `[]` | Hosts the sandbox of a `no-network` or `allowlist` task may also reach, so its agent can call a model through the Inference Gateway. Empty: `no-network` tasks reach nothing; `allowlist` tasks reach only their own hosts |
 | `agent_setup_egress` | `[]` | Hosts added to the sandbox's policy only while the agent installs itself. Removed before the agent runs; processes started during setup that still hold an outside connection are killed |
+| `allow_task_egress_extension` | `false` | Let an `allowlist` task ask for hosts `egress_allow` doesn't cover: its sandbox then reaches them as well as its own. Off, the trial fails, so a task may narrow the profile's hosts but never extend them. Turn on only for tasks you trust |
 | `egress_verification` | `strict` | After creating a sandbox, evals reads back its egress policy. `strict` and `default_action`: the trial fails if the policy can't be read or its default isn't deny. `strict` also fails it if a requested rule is missing or the sandbox allows a host that wasn't requested. `default_action` only logs those. Use `default_action` only if `strict` fails on rules the sandbox reformatted. `"off"`, in quotes: nothing is read back; see [Clusters without an egress sidecar](#clusters-without-an-egress-sidecar) |
 
 How the profile combines with the network mode in the task's `task.toml`:
 
 - `public` (Harbor's default) → the sandbox reaches `egress_allow` only.
 - `allowlist` → the sandbox reaches the task's `allowed_hosts` plus `agent_channel`.
-  - Every `allowed_hosts` entry must be covered by an `egress_allow` entry, otherwise the trial fails with `Tasks may narrow the trusted allowlist but not extend it`. A profile entry covers:
+  - Unless `allow_task_egress_extension` is on, every `allowed_hosts` entry must be covered by an `egress_allow` entry, otherwise the trial fails with `Tasks may narrow the trusted allowlist but not extend it`. A profile entry covers:
     - the same host, after lowercasing and IP normalization;
     - for `*.wikipedia.org`: its subdomains at any depth, such as `en.wikipedia.org`, but not `wikipedia.org` itself;
     - for a CIDR such as `10.0.0.0/8`: the addresses and ranges inside it, in the same IP family, such as `10.1.2.3` or `10.1.0.0/16`.
@@ -217,6 +218,20 @@ Anyone who can read a workspace can list the deployment's profiles with `nemo ev
 - With taskset runs off (`platformConfig.evals.runs.harbor: null`), the list is empty.
 - Users can also preview what each task of a stored taskset would reach under a profile, with `nemo evals runs sandbox-profiles network <profile> --taskset <taskset>`. It applies the [combination rules above](#network) and reports tasks whose trials would be refused: `allowlist` hosts the profile doesn't cover, and a phase that asks for a different network than its sandbox starts with. See [Preview a taskset's network](/documentation/evaluate-models/agent-eval/harbor-kubernetes#preview-a-tasksets-network).
 - The same list is at `GET /apis/evals/v2/workspaces/{workspace}/agent-evaluate/sandbox-profiles` and, in Python, `Evaluator.taskset_runs.sandbox_profiles.list()`.
+
+### What users can change per run
+
+A request's `execution.sandbox` can override a profile for one run, within what the profile allows:
+
+- `cpus`, `memory_mb`, `storage_mb`: up to the profile's ceilings.
+- `max_sandbox_lifetime_s`, `unschedulable_after_s`: lower than the profile's value, never higher. A lifetime at or below the profile's `scoring_reserve_s` is refused.
+- `egress_allow`: hosts added to the profile's `egress_allow` for this run. It never removes a profile host. Entries are hostnames, `*.` wildcards, IPs or CIDRs with no port; a bare `*` or a `/0` range is refused.
+
+Because `egress_allow` widens what a run's sandboxes can reach, it needs the restricted-profile permission on any profile, not only a `restricted` one (see [Restricted sandbox profiles](#restricted-sandbox-profiles)). With authentication off nobody can hold the permission, so a request that sets it is refused: add the hosts to the profile instead. It is also refused on a profile that uses `platform_egress`, where no listed host would apply.
+
+<Warning>
+With `allow_task_egress_extension` on, a task's `allowed_hosts` is not bounded by the profile: a task may ask for any host, wildcard or CIDR, and its sandbox reaches it. Turn it on only for tasksets you trust.
+</Warning>
 
 ## Restricted sandbox profiles
 

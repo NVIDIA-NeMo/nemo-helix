@@ -274,3 +274,45 @@ async def test_the_route_answers_403_with_the_code_and_tells_the_sdk_not_to_retr
     assert response.json()["detail"].startswith("restricted_sandbox_profile: 'harbor-open' needs ")
     assert response.headers["x-should-retry"] == "false"
     assert not await runs(entity_store)
+
+
+@pytest.fixture
+def egress_request(request_body):
+    request_body["execution"]["sandbox"] = {"egress_allow": ["api.openai.com"]}
+    return request_body
+
+
+async def test_request_egress_needs_the_permission_even_on_an_unrestricted_profile(
+    service, egress_request, entity_store
+):
+    use(service, FakeAuthClient(bindings={"default": {"user:alice": ["Editor"]}}))
+
+    with pytest.raises(RestrictedSandboxProfileError, match="execution.sandbox.egress_allow needs"):
+        await submit(service, egress_request)
+
+    assert await runs(entity_store) == []
+
+
+async def test_request_egress_is_refused_for_every_caller_with_authentication_off(service, egress_request):
+    use(service, FakeAuthClient(auth_enabled=False))
+
+    with pytest.raises(RestrictedSandboxProfileError, match="authentication is off"):
+        await submit(service, egress_request)
+
+
+async def test_a_granted_caller_adds_egress_and_the_plan_keeps_it_apart(service, egress_request, run_store):
+    use(service, FakeAuthClient(bindings={"default": {"user:alice": ["Admin"]}}))
+
+    outcome = await submit(service, egress_request)
+
+    plan = await run_store.load_plan(await run_store.find("default", outcome.status.run_id))
+    assert plan.sandbox_policy.request_egress_allow == ("api.openai.com",)
+    assert "api.openai.com" not in plan.sandbox_policy.egress_allow
+
+
+async def test_a_request_without_egress_asks_for_no_permission(service, request_body):
+    auth = use(service, FakeAuthClient(bindings={"default": {"user:alice": ["Editor"]}}))
+
+    outcome = await submit(service, request_body)
+
+    assert outcome.created and auth.asked == []

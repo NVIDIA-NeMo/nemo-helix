@@ -397,6 +397,7 @@ def configure_runtime(
         "sandbox_timeout_sec": policy.max_sandbox_lifetime_s,
         "sandbox_expires_at": deadline.isoformat(),
         "trusted_allowed_hosts": trusted_hosts(policy),
+        "allow_task_egress_extension": policy.allow_task_egress_extension,
         AGENT_CHANNEL_HOSTS_KWARG: list(policy.agent_channel),
         "agent_setup_hosts": agent_setup_hosts(policy, agent_preinstalled=spec.environment.agent_preinstalled),
         "egress_verification": policy.egress_verification,
@@ -468,6 +469,7 @@ def _backend_runtime(
         "sandbox_expires_at": deadline.isoformat(),
         # What they may reach.
         "trusted_allowed_hosts": [*policy.egress_allow, *policy.request_egress_allow],
+        "allow_task_egress_extension": policy.allow_task_egress_extension,
         AGENT_CHANNEL_HOSTS_KWARG: list(policy.agent_channel),
         "platform_egress": policy.platform_egress,
         # How big they are.

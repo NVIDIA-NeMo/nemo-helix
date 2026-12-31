@@ -429,3 +429,77 @@ def test_platform_egress_needs_a_backend():
     """platform_egress on an OpenSandbox profile would be ignored, so it's refused."""
     with pytest.raises(ValidationError, match="platform_egress need a backend"):
         HarborTaskJobsConfig.model_validate({"sandbox_profiles": {"harbor-standard": {"platform_egress": True}}})
+
+
+def test_request_egress_is_frozen_apart_from_the_profile_hosts(harbor_config, sandbox_platform):
+    policy = resolve_sandbox_policy(
+        harbor_config,
+        sandbox_platform,
+        SandboxSelection(egress_allow=("api.openai.com", "*.example.org", "10.0.0.0/8")),
+    )
+    assert policy.request_egress_allow == ("api.openai.com", "*.example.org", "10.0.0.0/8")
+    assert policy.egress_allow == resolve_sandbox_policy(harbor_config, sandbox_platform).egress_allow
+
+
+@pytest.mark.parametrize(
+    "host",
+    ["https://api.openai.com", "api.openai.com:443", "api.openai.com/v1", "", "a b", "*", "*.", "foo*bar", "**.com"],
+)
+def test_request_egress_entries_take_only_hosts_wildcards_ips_and_cidrs(host):
+    with pytest.raises(ValidationError, match="must be a hostname"):
+        SandboxSelection(egress_allow=(host,))
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0/0", "::/0"])
+def test_request_egress_refuses_a_range_that_allows_everything(host):
+    with pytest.raises(ValidationError, match="every destination"):
+        SandboxSelection(egress_allow=(host,))
+
+
+def test_request_egress_is_written_canonically_and_deduplicated():
+    selection = SandboxSelection(egress_allow=("API.OpenAI.com.", "api.openai.com", "10.1.2.3/8", "::1"))
+    assert selection.egress_allow == ("api.openai.com", "10.0.0.0/8", "::1")
+
+
+def test_request_egress_is_refused_on_a_profile_under_platform_network_rules(sandbox_platform):
+    config = on_backend(platform_egress=True, egress_allow=[])
+    with pytest.raises(SandboxPolicyError, match="egress_allow can't apply.*platform_egress"):
+        resolve_sandbox_policy(config, sandbox_platform, SandboxSelection(egress_allow=("api.openai.com",)))
+
+
+def test_request_lifetimes_may_only_lower_the_profile_values(harbor_config, sandbox_platform):
+    operator = resolve_sandbox_policy(harbor_config, sandbox_platform)
+    lowered = resolve_sandbox_policy(
+        harbor_config, sandbox_platform, SandboxSelection(max_sandbox_lifetime_s=7200, unschedulable_after_s=60)
+    )
+    assert (lowered.max_sandbox_lifetime_s, lowered.unschedulable_after_s) == (7200, 60)
+    assert operator.max_sandbox_lifetime_s > 7200
+    for field, value in (
+        ("max_sandbox_lifetime_s", operator.max_sandbox_lifetime_s + 1),
+        ("unschedulable_after_s", operator.unschedulable_after_s + 1),
+    ):
+        with pytest.raises(SandboxPolicyError, match=f"execution.sandbox.{field}={value} exceeds"):
+            resolve_sandbox_policy(harbor_config, sandbox_platform, SandboxSelection.model_validate({field: value}))
+
+
+def test_a_request_lifetime_must_leave_room_for_scoring(harbor_config, sandbox_platform):
+    reserve = harbor_config.sandbox_profiles["harbor-standard"].scoring_reserve_s
+    resolve_sandbox_policy(harbor_config, sandbox_platform, SandboxSelection(max_sandbox_lifetime_s=reserve + 1))
+    with pytest.raises(SandboxPolicyError, match="leaves no time before.*scoring_reserve_s"):
+        resolve_sandbox_policy(harbor_config, sandbox_platform, SandboxSelection(max_sandbox_lifetime_s=reserve))
+
+
+def test_unset_overrides_stay_out_of_the_request_body():
+    """An older client's request keeps its digest: only a field it set appears."""
+    assert SandboxSelection(cpus=4).model_dump(mode="json") == {
+        "profile": None,
+        "cpus": 4,
+        "memory_mb": None,
+        "storage_mb": None,
+    }
+    assert SandboxSelection(max_sandbox_lifetime_s=7200, egress_allow=("a.com",)).model_dump(
+        mode="json", exclude_none=True
+    ) == {
+        "egress_allow": ["a.com"],
+        "max_sandbox_lifetime_s": 7200,
+    }

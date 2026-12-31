@@ -35,12 +35,15 @@ def network_capabilities() -> dict[str, bool]:
     }
 
 
-def uncovered_allowlist_hosts(policy: NetworkPolicy, trusted_hosts: Sequence[str]) -> list[str]:
+def uncovered_allowlist_hosts(
+    policy: NetworkPolicy, trusted_hosts: Sequence[str], *, allow_extension: bool = False
+) -> list[str]:
     """The hosts an ``allowlist`` policy asks for that no trusted host covers, sorted; empty in any other mode.
 
-    A task may narrow the trusted hosts but not extend them, so a sandbox whose policy has any is refused.
+    A task may narrow the trusted hosts but not extend them, so a sandbox whose policy has any is refused. With
+    ``allow_extension`` (the operator's ``allow_task_egress_extension``) a task may extend them: none is uncovered.
     """
-    if policy.network_mode != NetworkMode.ALLOWLIST:
+    if allow_extension or policy.network_mode != NetworkMode.ALLOWLIST:
         return []
     return sorted(
         host

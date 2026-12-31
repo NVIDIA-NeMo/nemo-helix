@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# What the cluster's OpenSandbox setup is, recorded before Harbor taskset-run provider work starts.
+# Operator-owned: every value below is a placeholder until the deployment operator fills it in
+# from the live cluster. Nothing here has been verified.
+cluster: TODO
+opensandbox:
+  server_version: TODO            # e.g. as deployed from k8s/helm/examples/opensandbox
+  sandbox_create_timeout_seconds: TODO   # server config; unschedulable_after_s < this < connection.request_timeout_s
+  template_fields_honored: []     # which pod-level fields of harbor-cpu reach a live sandbox pod (kubectl get pod -o yaml)
+  image_reference_mode: TODO      # digest | tag (tag when the cluster enforces signed-image admission)
+  sdk_version: TODO               # Python `opensandbox` client
+  namespace: TODO                 # = the Jobs namespace
+  templates: []                   # e.g. [harbor-cpu]
+  api_key_scopes: TODO            # can a read-only key list sandboxes?
+  ttl_supported: TODO
+  server_service: TODO            # = platform sandbox_server_domain
+  controller_shared: TODO         # one cluster-wide controller + CRDs, one server per Jobs namespace?
+  server_rbac: TODO               # must include pods/exec (get, create) and pods/log (get) for the compose extension
+  extensions: []                  # e.g. [compose]
+  egress_sidecar_image: TODO      # pulled by every sandbox pod
+  dispatcher_pull_secret: TODO    # pulls the dispatcher image
+  sandbox_pull_secret: TODO       # template imagePullSecrets: pulls agent, verifier and service images
+egress_allowlist: []
+registry_retention: TODO

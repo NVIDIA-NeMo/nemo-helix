@@ -9969,11 +9969,41 @@ components:
           - harbor-standard
           type: string
           minLength: 1
+        egress_allow:
+          items:
+            type: string
+          type: array
+          title: Egress Allow
+          description: 'Hosts added to the profile''s egress_allow for this run: hostname,
+            *.wildcard, IP or CIDR, no port. Never replaces the profile''s hosts.
+            Needs the restricted-profile permission, since it widens egress.'
+          default: []
+        max_sandbox_lifetime_s:
+          title: Max Sandbox Lifetime S
+          description: Shorter sandbox TTL than the profile's; above it, or below
+            its scoring reserve, is refused.
+          type: integer
+          exclusiveMinimum: 0.0
+        unschedulable_after_s:
+          title: Unschedulable After S
+          description: Shorter unschedulable timeout than the profile's; above it
+            is refused.
+          type: integer
+          exclusiveMinimum: 0.0
       additionalProperties: false
       type: object
       title: SandboxSelection
       description: '``execution.sandbox``: an operator sandbox profile by name, and
-        resource overrides within its ceilings.'
+        overrides within its ceilings.
+
+
+        Resource, lifetime and timeout overrides stay within the profile''s maximums.
+        ``egress_allow`` adds hosts to
+
+        the profile''s, so it widens what the run''s sandboxes may reach: submit asks
+        for the restricted-profile
+
+        permission whenever it''s set, whatever the profile.'
     SecretRef:
       type: string
       pattern: ^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)?$

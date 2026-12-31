@@ -47,6 +47,7 @@ Replace `REPLACE_WITH_RELEASE_NAMESPACE` in the server values before install.
 | `opensandbox-server.yaml` | Shared-kernel server (no `[secure_runtime]`) |
 | `opensandbox-server-kata-qemu.yaml` | Kata QEMU server (`[secure_runtime] type=kata`) |
 | `batchsandbox-template.yaml` | ConfigMap — exclude control-plane; pull Secret name `nvcrimagepullsecret`; [Harbor directories](#harbor-directories) |
+| `batchsandbox-template-harbor-cpu.yaml` | ConfigMap — `harbor-cpu`: the default template plus pod-level seccomp `RuntimeDefault` and no blanket toleration; mount it instead of the default for Harbor taskset runs |
 | `batchsandbox-template-kata-qemu.yaml` | ConfigMap — example Kata node selectors; same pull Secret name; [Harbor directories](#harbor-directories) |
 | `opensandbox-ext-rbac.yaml` | Role — `pods/exec` and `pods/log` in the release namespace for the [Compose services](#compose-services) extension; apply it once per [tenant namespace](#multi-tenant-servers) |
 

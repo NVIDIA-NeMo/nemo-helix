@@ -9,9 +9,11 @@ resolver: it picks a profile by name (the operator's default when the request na
 applies the request's resource overrides within the profile's ceilings.
 """
 
+import ipaddress
+import re
 from typing import Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 ResourceClass = Literal["cpu", "gpu"]
 
@@ -62,8 +64,42 @@ class ResourceOverrides(BaseModel):
     storage_mb: int | None = Field(default=None, gt=0)
 
 
+_HOST_LABEL = re.compile(r"^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?$")
+
+
+def check_egress_target(target: str) -> str:
+    """A host, ``*.`` wildcard, IP or CIDR as an ``egress_allow`` entry, in its canonical spelling.
+
+    Hostnames are lowercased and lose a trailing dot; an IP or CIDR is written the way ``ipaddress`` prints it. A
+    wildcard is ``*.`` followed by a hostname, and an entry that would allow every destination (a bare ``*``, a
+    ``/0`` range) is refused.
+
+    Raises:
+        ValueError: The entry isn't one of those: it is empty, carries a scheme, path, port or whitespace, or
+            would allow every destination.
+    """
+    entry = target.strip().rstrip(".").lower()
+    try:
+        network = ipaddress.ip_network(entry, strict=False)
+    except ValueError:
+        pass
+    else:
+        if network.prefixlen == 0:
+            raise ValueError(f"egress host {target!r} would allow every destination")
+        return entry if "/" not in entry else str(network)
+    name = entry[2:] if entry.startswith("*.") else entry
+    if not name or not all(_HOST_LABEL.match(label) for label in name.split(".")):
+        raise ValueError(f"egress host {target!r} must be a hostname, *.wildcard, IP or CIDR: no scheme, path or port")
+    return entry
+
+
 class SandboxSelection(ResourceOverrides):
-    """``execution.sandbox``: an operator sandbox profile by name, and resource overrides within its ceilings."""
+    """``execution.sandbox``: an operator sandbox profile by name, and overrides within its ceilings.
+
+    Resource, lifetime and timeout overrides stay within the profile's maximums. ``egress_allow`` adds hosts to
+    the profile's, so it widens what the run's sandboxes may reach: submit asks for the restricted-profile
+    permission whenever it's set, whatever the profile.
+    """
 
     profile: str | None = Field(
         default=None,
@@ -74,6 +110,31 @@ class SandboxSelection(ResourceOverrides):
         ),
         examples=["harbor-standard"],
     )
+    egress_allow: tuple[str, ...] = Field(
+        default=(),
+        exclude_if=lambda value: not value,  # an unset field stays out of the request, so its digest is unchanged
+        description=(
+            "Hosts added to the profile's egress_allow for this run: hostname, *.wildcard, IP or CIDR, no port. "
+            "Never replaces the profile's hosts. Needs the restricted-profile permission, since it widens egress."
+        ),
+    )
+    max_sandbox_lifetime_s: int | None = Field(
+        default=None,
+        gt=0,
+        exclude_if=lambda value: value is None,  # unset stays out of the request, so its digest is unchanged
+        description="Shorter sandbox TTL than the profile's; above it, or below its scoring reserve, is refused.",
+    )
+    unschedulable_after_s: int | None = Field(
+        default=None,
+        gt=0,
+        exclude_if=lambda value: value is None,
+        description="Shorter unschedulable timeout than the profile's; above it is refused.",
+    )
+
+    @field_validator("egress_allow")
+    @classmethod
+    def _egress_entries(cls, hosts: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(check_egress_target(host) for host in hosts))
 
 
 class ResolvedHarborSandboxPolicy(BaseModel):

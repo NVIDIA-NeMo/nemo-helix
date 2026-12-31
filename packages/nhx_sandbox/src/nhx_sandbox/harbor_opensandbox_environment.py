@@ -217,6 +217,8 @@ class NemoOpenSandboxEnvironment(BaseEnvironment):
         metadata: Labels for every sandbox, such as the ownership labels cleanup selects on.
         trusted_allowed_hosts: Destinations trials may reach, as hostnames, ``*.`` wildcard
             hostnames, IP addresses, or CIDRs. Supplied by the runner, not the task.
+        allow_task_egress_extension: Whether an ``allowlist`` task may ask for hosts outside
+            ``trusted_allowed_hosts``. Off, such a task is refused.
         resolver_addresses: Nameservers to keep reachable. ``None`` uses the runner's own
             ``/etc/resolv.conf``, which in-cluster is the resolver sandboxes share.
         egress_verification: How strictly to compare the applied policy with the requested one;
@@ -268,6 +270,7 @@ class NemoOpenSandboxEnvironment(BaseEnvironment):
         health_check_poll_interval_sec: float = DEFAULT_HEALTH_CHECK_POLL_INTERVAL_SEC,
         metadata: dict[str, str] | None = None,
         trusted_allowed_hosts: list[str] | None = None,
+        allow_task_egress_extension: bool = False,
         resolver_addresses: list[str] | None = None,
         egress_verification: EgressVerificationMode = "strict",
         enforce_disk_limit: bool = True,
@@ -308,6 +311,7 @@ class NemoOpenSandboxEnvironment(BaseEnvironment):
         self._health_check_poll_interval_sec = health_check_poll_interval_sec
         self._metadata = dict(metadata or {})
         self._trusted_allowed_hosts = tuple(trusted_allowed_hosts or ())
+        self._allow_task_egress_extension = allow_task_egress_extension
         self._resolver_addresses = tuple(resolver_addresses) if resolver_addresses is not None else None
         self._image_entrypoints = dict(image_entrypoints or {})
         self._runtime: SandboxRuntime = runtime
@@ -406,7 +410,11 @@ class NemoOpenSandboxEnvironment(BaseEnvironment):
     def validate_network_policy_support(self, network_policy: NetworkPolicy | None = None) -> None:
         """Run Harbor's checks, then reject ``allowlist`` tasks that ask for hosts outside the trusted allowlist."""
         super().validate_network_policy_support(network_policy)
-        outside = uncovered_allowlist_hosts(network_policy or self._network_policy, self._trusted_allowed_hosts)
+        outside = uncovered_allowlist_hosts(
+            network_policy or self._network_policy,
+            self._trusted_allowed_hosts,
+            allow_extension=self._allow_task_egress_extension,
+        )
         if outside:
             raise ValueError(
                 f"Task requests egress to {outside}, which the trusted allowlist for this run does not "
