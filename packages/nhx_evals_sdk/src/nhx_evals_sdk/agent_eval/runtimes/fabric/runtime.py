@@ -420,6 +420,12 @@ class FabricAgentRuntime:
         codex_home: Path | None = None
         codex_env: dict[str, str] | None = None
         try:
+            # Read per task, like the adapters do, and inside the guarded block: a variable that is gone by now
+            # fails this task and not the whole run. A model's key can also be named by ``api_key_env`` alone.
+            run.secrets = (
+                *env_secret_values(self._env_secrets, self._secret_resolver).values(),
+                *_common.model_key_values(self._config),
+            )
             # Inside the guarded block: a port it cannot bind costs this trial its trace, like any
             # other per-task failure, rather than aborting every task in the gather.
             trace_receiver = self._start_trace_receiver(evidence_dir)
@@ -475,15 +481,19 @@ class FabricAgentRuntime:
                     workspace_dir=workspace_dir,
                 )
 
-            result = await wait_for(
-                # ``Fabric.run`` folds the per-invocation input + request id into a ``RunRequest``.
-                client.run(
-                    task_config,
-                    base_dir=self._base_dir,
-                    request=RunRequest(input=task.agent_prompt(), request_id=task.id),
-                ),
-                timeout=self._timeout_s,
-            )
+            try:
+                result = await wait_for(
+                    # ``Fabric.run`` folds the per-invocation input + request id into a ``RunRequest``.
+                    client.run(
+                        task_config,
+                        base_dir=self._base_dir,
+                        request=RunRequest(input=task.agent_prompt(), request_id=task.id),
+                    ),
+                    timeout=self._timeout_s,
+                )
+            except TimeoutError as exc:
+                # ``wait_for`` gives no text. A timeout inside Fabric arrives as a ``FabricRuntimeError`` instead.
+                raise TimeoutError(f"fabric run timed out after {self._timeout_s}s") from exc
             run.result = _common.ResultView.from_result(result)
         except Exception as exc:  # noqa: BLE001 - a task failure must not abort the whole run
             run.error = exc
@@ -522,10 +532,12 @@ class FabricAgentRuntime:
         if run.error is not None or run.result is None:
             return self._failed_trial(
                 task,
+                run,
                 evidence_dir,
                 run.error if run.error is not None else RuntimeError("Fabric produced no result"),
                 extra_metadata={**run.metadata, **skill_metadata},
                 measurements=measurements,
+                atif_path=atif_path,
             )
         return self._to_trial(task, run, run.result, evidence_dir, atif_path=atif_path, measurements=measurements)
 
@@ -568,7 +580,13 @@ class FabricAgentRuntime:
 
         if result.status != "succeeded":
             return self._failed_trial(
-                task, evidence_dir, result.failure(), extra_metadata=base_metadata, measurements=measurements
+                task,
+                run,
+                evidence_dir,
+                result.failure(),
+                extra_metadata=base_metadata,
+                measurements=measurements,
+                atif_path=atif_path,
             )
 
         evidence = self._evidence(run, result, result_path, evidence_dir, atif_path=atif_path)
@@ -633,10 +651,12 @@ class FabricAgentRuntime:
     def _failed_trial(
         self,
         task: AgentEvalTask,
+        run: _common.TaskRun,
         evidence_dir: Path,
         error: Exception | Mapping[str, Any],
         extra_metadata: Mapping[str, Any] | None = None,
         measurements: TrialMeasurements | None = None,
+        atif_path: Path | None = None,
     ) -> AgentEvalTrial:
         return _common.build_failed_trial(
             task,
@@ -646,6 +666,9 @@ class FabricAgentRuntime:
             trial_id_suffix=self._runtime_name,
             extra_metadata=extra_metadata,
             measurements=measurements,
+            atif=atif_path,
+            otlp=otlp_trace_path(evidence_dir),
+            secrets=run.secrets,
         )
 
     def _start_trace_receiver(self, evidence_dir: Path) -> OTLPReceiver | None:

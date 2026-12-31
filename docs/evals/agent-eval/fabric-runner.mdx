@@ -170,8 +170,6 @@ for trial in result.trials:
     print("Status:", trial.status)
     if trial.error is not None:
         print("Error:", trial.error)
-    elif trial.metadata.get("error"):
-        print("Error:", trial.metadata["error"])
     if trial.output is not None:
         print("Answer:", trial.output.output_text)
 for score in result.summary.scores.scores:
@@ -385,6 +383,14 @@ workspace = trial.evidence.descriptors["workspace"]
 # workspace.ref is a directory — what the agent left behind, including any seeded files
 ```
 
+A trial that stops on an error or a timeout has `error` instead of these: the error type and message as
+JSON, with the values of `env_secrets` and of each model's `api_key_env` variable replaced by `<redacted>`.
+With trajectory capture on, it still has the `trace` of what the agent did, if the harness wrote one.
+Metrics don't run on such a trial, so read its trace from `trial.evidence`, as above.
+
+Only `error` is cleaned this way. The trace and the other files in the trial's folder are kept as they
+were, so they can still hold a key that the harness or one of its tools printed.
+
 The `workspace` tree is what lets a metric grade artifacts the agent produced on disk, and `trace`
 is what lets it grade the process. See
 [Writing Metrics](/documentation/evaluate-models/agent-eval/writing-metrics) for reading evidence,
@@ -520,9 +526,9 @@ runtime = FabricAgentRuntime(
 together with `sandbox`; `image` is rejected without it. `env_secrets` works in both modes.
 
 Both modes lay evidence out the same way under the per-task directory and expose the same `result`,
-`trace`, and `workspace` evidence, so the same metrics score either. Sandbox trials additionally carry
-`logs` (the harness's stderr and the OTLP receiver log) and record `image` and `sandbox_provider` in
-their metadata.
+`trace`, and `workspace` evidence, so the same metrics score either. Completed sandbox trials
+additionally carry `logs` (the harness's stderr and the OTLP receiver log), and all sandbox trials record
+`image` and `sandbox_provider` in their metadata.
 
 In the default sandbox image, tasks can write generated files to `/workspace/scratch`. For example,
 `/workspace/scratch/video.mp4` is retained as `artifacts/scratch/video.mp4` in the task's evidence

@@ -16,16 +16,23 @@ producing a block Fabric ignores.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping
+import os
+import re
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
+from urllib.parse import quote_plus
 
 from nhx_evals_sdk.agent_eval.runtimes.fabric.otlp_writer import otlp_endpoint_fields
 from nhx_evals_sdk.agent_eval.runtimes.fabric.skills import SkillProvenance
-from nhx_evals_sdk.agent_eval.runtimes.trace_evidence import ArtifactView, declared_artifacts
+from nhx_evals_sdk.agent_eval.runtimes.trace_evidence import (
+    ArtifactView,
+    declared_artifacts,
+    register_trace_evidence,
+)
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalTask
-from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, AgentEvalTrialStatus, TrialMeasurements
+from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, AgentEvalTrialStatus, TrialError, TrialMeasurements
 from nhx_evals_sdk.values.evidence import (
     EVIDENCE_FORMAT_ATIF,
     EVIDENCE_FORMAT_OTLP,
@@ -45,6 +52,12 @@ ATOF_FILENAME = "events.atof.jsonl"
 #: ATIF ``agent.version``. Reports the agent *framework* rather than a real version; the resolved
 #: nemo-fabric version would be the better answer.
 FABRIC_AGENT_VERSION = "fabric"
+#: How much of a failure's text ``TrialError.message`` keeps. A sandbox failure quotes the harness's whole
+#: stderr, and the message is printed in the run summary and sent to Intake. ``error.json`` has the full text.
+_MAX_ERROR_MESSAGE_CHARS = 8192
+#: A shorter value stays in a failure's text. It is a placeholder such as ``x``, and replacing it would cut up
+#: ordinary words.
+_MIN_SECRET_CHARS = 4
 
 
 def to_mapping(config: Any) -> dict[str, Any]:
@@ -238,6 +251,8 @@ class TaskRun:
 
     workspace_dir: Path
     relay_dir: Path
+    #: The values of the credentials the run declares, which a failure's text must not repeat.
+    secrets: tuple[str, ...] = field(default=(), repr=False)
     skill_provenances: list[SkillProvenance] = field(default_factory=list)
     #: Workspace-relative skill bundles copied in for a workspace-rooted harness; removed after the run.
     relocated_skills: list[str] = field(default_factory=list)
@@ -256,6 +271,53 @@ def _mapping_list(value: object) -> list[Mapping[str, Any]]:
     return [cast(Mapping[str, Any], item) for item in value if isinstance(item, Mapping)]
 
 
+def model_key_values(config: Mapping[str, Any]) -> tuple[str, ...]:
+    """The values of the variables that the models' ``api_key_env`` names, from the config's own environment and ours."""
+    configured = (config.get("environment") or {}).get("env") or {}
+    names = [role.get("api_key_env") for role in config.get("models", {}).values()]
+    return tuple(str(env[name]) for name in names for env in (configured, os.environ) if name and name in env)
+
+
+def _redact(text: str, secrets: Iterable[str]) -> str:
+    """Replace the secrets in ``text``, also where a URL, JSON or a Python repr changed how they look.
+
+    A client refuses a key that ends in a line break and prints the break escaped, so each value is looked for
+    without the whitespace around it. Which characters are percent-encoded in a URL depends on the client, so each
+    character is looked for every way.
+    """
+    values = {stripped for secret in secrets if len(stripped := secret.strip()) >= _MIN_SECRET_CHARS}
+    # Longest first, so a secret that contains a shorter one is removed whole.
+    for value in sorted(values, key=len, reverse=True):
+        text = re.sub("".join(map(_any_form, value)), "<redacted>", text)
+    return text
+
+
+def _any_form(char: str) -> str:
+    """A pattern for a character as it is, as a URL has it, or escaped as in JSON or a Python repr."""
+    # An environment variable can hold a byte that is not UTF-8, which Python reads as a surrogate escape.
+    raw = char.encode(errors="surrogateescape")
+    forms = {
+        char,
+        quote_plus(char, safe="", errors="surrogateescape"),  # a space as ``+``
+        json.dumps(char)[1:-1],
+        # A repr escapes an apostrophe only when the text also has a double quote, so add one and cut it off again.
+        repr(char + '"')[1:-2],
+        repr(raw + b'"')[2:-2],
+    }
+    # A client may percent-encode any character, and write ``%2b`` or ``%2B``.
+    percent_encoded = "".join(f"%(?i:{byte:02x})" for byte in raw)
+    return f"(?:{'|'.join([*map(re.escape, forms), percent_encoded])})"
+
+
+def _shorten(text: str) -> str:
+    """Cut a long text in the middle: an exception names itself first, and a harness's stderr ends with the cause."""
+    omitted = len(text) - _MAX_ERROR_MESSAGE_CHARS
+    if omitted <= 0:
+        return text
+    half = _MAX_ERROR_MESSAGE_CHARS // 2
+    return f"{text[:half]}\n... ({omitted} characters omitted) ...\n{text[-half:]}"
+
+
 def build_failed_trial(
     task: AgentEvalTask,
     evidence_dir: Path,
@@ -265,28 +327,37 @@ def build_failed_trial(
     trial_id_suffix: str,
     extra_metadata: Mapping[str, Any] | None = None,
     measurements: TrialMeasurements | None = None,
+    atif: Path | None = None,
+    otlp: Path | None = None,
+    secrets: Iterable[str] = (),
 ) -> AgentEvalTrial:
     """Persist ``error.json`` and build a FAILED trial with the standard error evidence + metadata.
 
     ``error`` is either a raised exception or a Fabric error mapping (``stage``/``code``/``message``).
+    ``atif`` and ``otlp`` are the traces the run left behind, filed as they are for a completed trial:
+    an agent that stopped early has usually recorded what it did up to that point.
+    ``secrets`` are values the harness was given and may have printed. They are taken out of the error's text,
+    which the run summary and Intake show.
     """
     if isinstance(error, Mapping):
-        error_type = str(error.get("code") or error.get("stage") or "FabricError")
+        # A trial error needs a non-blank type, and a blank code must not cost the whole batch.
+        error_type = str(error.get("code") or error.get("stage") or "").strip() or "FabricError"
         error_message = str(error.get("message") or error)
     else:
         error_type = error.__class__.__name__
         error_message = str(error)
+    error_message = _redact(error_message, secrets)
     error_path = evidence_dir / "error.json"
     error_path.write_text(json.dumps({"error_type": error_type, "error": error_message}) + "\n", encoding="utf-8")
+    descriptors = {"error": EvidenceDescriptor(kind="error", format="json", ref=str(error_path))}
+    register_trace_evidence(descriptors, atif=atif, otlp=otlp)
     return AgentEvalTrial(
         id=f"{task.id}:{trial_id_suffix}",
         task_id=task.id,
         status=AgentEvalTrialStatus.FAILED,
         output=None,
-        evidence=CandidateEvidence(
-            descriptors={"error": EvidenceDescriptor(kind="error", format="json", ref=str(error_path))},
-            metadata={"runtime": runtime_name},
-        ),
+        evidence=CandidateEvidence(descriptors=descriptors, metadata={"runtime": runtime_name}),
+        error=TrialError(type=error_type, message=_shorten(error_message) or None),
         measurements=measurements if measurements is not None else TrialMeasurements(),
         metadata={
             **(dict(extra_metadata) if extra_metadata else {}),

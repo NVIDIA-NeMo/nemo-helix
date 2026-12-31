@@ -29,7 +29,7 @@ from nhx_evals_sdk.agent_eval.runtimes.sandbox.base import (
     SandboxStatus,
 )
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig, AgentEvalTask
-from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, AgentEvalTrialStatus
+from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, AgentEvalTrialStatus, TrialError
 from nhx_evals_sdk.values.common import SecretRef
 
 from packages.nhx_evals_sdk.tests.agent_eval._otlp_testkit import write_answer_trace
@@ -301,6 +301,7 @@ async def test_early_failure_trial_carries_image_metadata(tmp_path: Path) -> Non
     provider = _BrokenProvider()
     (trial,) = await _run(_runtime(provider, image="doc-tools:1.0"), [_task()], tmp_path)
     assert trial.status == AgentEvalTrialStatus.FAILED
+    assert trial.error == TrialError(type="RuntimeError", message="sandbox died mid-download")
     assert trial.metadata["image"] == "doc-tools:1.0"
     assert trial.metadata["runtime"] == "fabric"
 
@@ -312,8 +313,36 @@ async def test_no_run_result_fails_trial(tmp_path: Path) -> None:
     assert trial.status == AgentEvalTrialStatus.FAILED
     assert trial.evidence is not None
     assert trial.evidence.require("error").kind == "error"
+    assert "trace" not in trial.evidence.descriptors  # nothing was captured, so nothing is claimed
     assert "stderr-boom" in str(trial.metadata.get("error"))
     assert provider.closed == 1
+
+
+async def test_a_failure_does_not_repeat_a_secret_the_harness_printed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _ChangingEnv(_FakeProvider):
+        async def exec(self, handle: SandboxHandle, command: str, **kwargs: object) -> SandboxExecResult:
+            # The sandbox got the value at setup. What the variable holds by the time the trial fails is irrelevant.
+            monkeypatch.delenv("RESOLVED_SECRET")
+            return await super().exec(handle, command, **kwargs)
+
+    monkeypatch.setenv("RESOLVED_SECRET", "boom")  # the fake harness prints "stderr-boom"
+    runtime = _runtime(
+        _ChangingEnv(return_code=1, write_result=False),
+        env_secrets={"NVIDIA_API_KEY": SecretRef(root="nvidia-build-api-key")},
+        secret_resolver=_FakeEnvSource(),
+    )
+
+    (trial,) = await _run(runtime, [_task()], tmp_path)
+
+    # The message reaches the run summary and Intake, and the same text is in the metadata and in error.json.
+    message = "fabric run failed in the sandbox: stderr-<redacted>"
+    assert trial.error is not None and trial.error.message == message
+    assert trial.metadata["error"] == message
+    assert trial.evidence is not None
+    error_file = Path(trial.evidence.require("error").ref or "")
+    assert json.loads(error_file.read_text(encoding="utf-8"))["error"] == message
 
 
 async def test_fabric_error_status_fails_trial(tmp_path: Path) -> None:
@@ -321,14 +350,56 @@ async def test_fabric_error_status_fails_trial(tmp_path: Path) -> None:
     (trial,) = await _run(_runtime(provider), [_task()], tmp_path)
     assert trial.status == AgentEvalTrialStatus.FAILED
     assert trial.metadata["error"] == "nope"
+    assert trial.error is not None and (trial.error.type, trial.error.message) == ("E", "nope")
+    assert trial.evidence is not None
+    assert trial.evidence.require("trace").format == "atif"
 
 
 async def test_exec_timeout_with_stale_success_file_fails(tmp_path: Path) -> None:
     # Finding #1: a timed-out / SIGKILLed exec that still left a status=succeeded file must NOT be COMPLETED.
-    provider = _FakeProvider(error_type="timeout", return_code=125, status="succeeded")
+    provider = _FakeProvider(error_type="timeout", return_code=125, status="succeeded", otlp_answer="so far")
     (trial,) = await _run(_runtime(provider), [_task()], tmp_path)
     assert trial.status == AgentEvalTrialStatus.FAILED
+    # The harness's own output says nothing about the time, so the error has to.
+    message = "fabric run timed out in the sandbox after 600s: stderr-boom"
+    assert trial.error == TrialError(type="TimeoutError", message=message)
     assert provider.closed == 1
+    # The trace came back with the rest of /out, so the trial keeps it.
+    assert trial.evidence is not None
+    assert trial.evidence.require("trace").format == "otlp"
+    assert trial.evidence.require("trace:atif").ref is not None
+
+
+@pytest.mark.parametrize(
+    ("error_type", "expected"),
+    [
+        ("timeout", TrialError(type="TimeoutError", message="fabric run timed out in the sandbox after 600s")),
+        ("ExecutionError", TrialError(type="RuntimeError", message="fabric run failed in the sandbox: stderr-boom")),
+    ],
+)
+async def test_a_silent_harness_leaves_the_provider_to_explain_a_failure_but_not_a_timeout(
+    tmp_path: Path, error_type: str, expected: TrialError
+) -> None:
+    class _SilentHarness(_FakeProvider):
+        async def download_dir(self, handle: SandboxHandle, source_dir: str, target_dir: Path) -> None:
+            await super().download_dir(handle, source_dir, target_dir)
+            (target_dir / "logs" / "fabric-stderr.txt").write_text("\n", encoding="utf-8")
+
+    # "stderr-boom" is now what the provider says. About a timeout it only repeats the limit and quotes our command.
+    (trial,) = await _run(_runtime(_SilentHarness(error_type=error_type, return_code=1)), [_task()], tmp_path)
+
+    assert trial.error == expected
+
+
+async def test_a_timeout_is_still_named_when_the_files_cannot_be_copied_out(tmp_path: Path) -> None:
+    class _BrokenDownload(_FakeProvider):
+        async def download_dir(self, handle: SandboxHandle, source_dir: str, target_dir: Path) -> None:
+            raise RuntimeError("docker cp failed")
+
+    (trial,) = await _run(_runtime(_BrokenDownload(error_type="timeout", return_code=125)), [_task()], tmp_path)
+
+    message = "fabric run timed out in the sandbox after 600s, and its files could not be copied out: docker cp failed"
+    assert trial.error == TrialError(type="TimeoutError", message=message)
 
 
 async def test_non_object_result_fails(tmp_path: Path) -> None:
