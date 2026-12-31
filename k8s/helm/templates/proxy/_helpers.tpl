@@ -64,3 +64,52 @@ Create the name of the Envoy service account to use
 {{- default "default" .Values.envoyProxy.serviceAccount.name }}
 {{- end }}
 {{- end }}
+
+{{/*
+Whether the dedicated read-only Envoy metrics listener is enabled.
+Auto-enables when envoyProxy.serviceMonitor.enabled is true unless explicitly overridden.
+*/}}
+{{- define "nhx-envoy.metricsEnabled" -}}
+{{- $metrics := .Values.envoyProxy.metrics | default dict -}}
+{{- $serviceMonitor := .Values.envoyProxy.serviceMonitor | default dict -}}
+{{- if kindIs "bool" $metrics.enabled -}}
+{{- if $metrics.enabled -}}true{{- end -}}
+{{- else if $serviceMonitor.enabled -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
+Port for the dedicated read-only Envoy metrics listener.
+*/}}
+{{- define "nhx-envoy.metricsPort" -}}
+{{- $metrics := .Values.envoyProxy.metrics | default dict -}}
+{{- default 9902 $metrics.port -}}
+{{- end -}}
+
+{{/*
+Validate Envoy dedicated read-only metrics listener settings.
+*/}}
+{{- define "nhx-envoy.validateMetricsConfig" -}}
+{{- if and (include "nemo-helix.authEnabled" .) .Values.envoyProxy.enabled (not .Values.envoyProxy.configOverride) -}}
+{{- $metrics := .Values.envoyProxy.metrics | default dict -}}
+{{- $serviceMonitor := .Values.envoyProxy.serviceMonitor | default dict -}}
+{{- if and $serviceMonitor.enabled (kindIs "bool" $metrics.enabled) (not $metrics.enabled) -}}
+{{- fail "envoyProxy.serviceMonitor.enabled requires envoyProxy.metrics.enabled not to be false (ServiceMonitor scrapes the dedicated read-only metrics port)" -}}
+{{- end -}}
+{{- if include "nhx-envoy.metricsEnabled" . -}}
+{{- $metricsPort := include "nhx-envoy.metricsPort" . | int -}}
+{{- $servicePort := .Values.envoyProxy.service.port | int -}}
+{{- $adminPort := .Values.envoyProxy.adminPort | int -}}
+{{- if or (le $metricsPort 0) (gt $metricsPort 65535) -}}
+{{- fail (printf "envoyProxy.metrics.port (%d) must be a valid TCP port (1-65535)" $metricsPort) -}}
+{{- end -}}
+{{- if eq $metricsPort $servicePort -}}
+{{- fail (printf "envoyProxy.metrics.port (%d) must differ from envoyProxy.service.port (%d)" $metricsPort $servicePort) -}}
+{{- end -}}
+{{- if eq $metricsPort $adminPort -}}
+{{- fail (printf "envoyProxy.metrics.port (%d) must differ from envoyProxy.adminPort (%d)" $metricsPort $adminPort) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}

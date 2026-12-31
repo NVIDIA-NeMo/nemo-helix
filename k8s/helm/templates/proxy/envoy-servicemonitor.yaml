@@ -30,8 +30,8 @@ spec:
     matchNames:
       - {{ .Release.Namespace }}
   endpoints:
-    # Envoy admin /stats/prometheus endpoint for Prometheus metrics
-    - port: admin
+    # Dedicated read-only Envoy metrics listener proxying GET /stats/prometheus
+    - port: metrics
       path: /stats/prometheus
       {{- with .Values.envoyProxy.serviceMonitor.interval }}
       interval: {{ . }}

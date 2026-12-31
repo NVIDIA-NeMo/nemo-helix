@@ -2,11 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Overlay for the NetworkPolicy Chainsaw smoke test exercising workload identity auth
-# with a TLS-terminating proxy forwarding HTTPS :443 to Envoy :8080, builder namespace
-# isolation, and multi-namespace jobs/deployments while blocking direct workload -> API traffic.
+# with a cross-namespace TLS-terminating proxy forwarding HTTPS :443 to Envoy :8080,
+# dedicated read-only Envoy metrics scraping on :9902, builder namespace isolation,
+# and multi-namespace jobs/deployments while blocking direct workload -> API traffic.
 platformConfig:
   platform:
-    base_url: https://nhx-np-tls-gateway:443
+    base_url: https://nhx-np-tls-gateway.nhx-np-gateway.svc.cluster.local:443
   auth:
     enabled: true
     policy_decision_point_provider: embedded
@@ -15,8 +16,13 @@ platformConfig:
       workload:
         client_id: nhx-np-smoke
 
+ingress:
+  enabled: true
+
 envoyProxy:
   enabled: true
+  metrics:
+    enabled: true
 
 platformSeedJob:
   enabled: false
@@ -35,7 +41,7 @@ networkPolicies:
     peers:
       - namespaceSelector:
           matchLabels:
-            kubernetes.io/metadata.name: nemo-helix
+            kubernetes.io/metadata.name: nhx-np-gateway
         podSelector:
           matchLabels:
             app: nhx-np-tls-gateway

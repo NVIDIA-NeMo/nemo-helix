@@ -261,7 +261,18 @@ In-cluster `networkPolicies.tlsEndpoint.peers` are automatically admitted to
 Envoy ingress when Envoy is enabled (`networkPolicies.envoyProxy.tlsEndpoint`,
 default `null`), and to Platform API ingress when `auth.direct_bearer_ingress`
 is enabled (`networkPolicies.api.tlsEndpoint`, default `null`), without
-duplicating them in `extraIngress`. Managed job egress to the OpenSandbox
+duplicating them in `extraIngress`. When a chart-managed route (`ingress`,
+`httpRoute`, or `openshiftRoute`) routes traffic to Envoy and
+`networkPolicies.envoyProxy.enabled` is true, Helm fails fast unless external
+gateway peers are configured in `networkPolicies.tlsEndpoint.peers` or
+`networkPolicies.envoyProxy.extraIngress` (or Envoy isolation is disabled via
+`networkPolicies.envoyProxy.enabled=false`) so upgrades cannot silently break
+existing routes. Enabling `envoyProxy.serviceMonitor.enabled` (or
+`envoyProxy.metrics.enabled`) exposes a dedicated read-only Envoy metrics
+listener (`envoyProxy.metrics.port`, serving only `GET /stats/prometheus` while
+keeping the admin interface on loopback) and automatically opens that port in
+`networkPolicies.envoyProxy.metrics` (with optional `peers` scoping or
+`enabled: false` override). Managed job egress to the OpenSandbox
 server (`networkPolicies.jobs.opensandbox`, default `null`) is automatically
 enabled when `sandboxClusterCapable` is true. Setting any auto-resolved toggle
 to `true` or `false` overrides the automatic behavior.

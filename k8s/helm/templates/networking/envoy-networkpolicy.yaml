@@ -15,6 +15,15 @@ SPDX-License-Identifier: Apache-2.0
 {{- $envoyTlsEndpoint := $envoy.tlsEndpoint | default dict -}}
 {{- $envoyTlsEndpointEnabled := ternary $envoyTlsEndpoint.enabled true (kindIs "bool" $envoyTlsEndpoint.enabled) -}}
 {{- $tlsEndpointAllowed := and $tlsEndpointEnabled (gt (len $tlsEndpointPeers) 0) $envoyTlsEndpointEnabled -}}
+{{- $envoyExtraIngress := $envoy.extraIngress | default list -}}
+{{- $routeEnabled := or ((.Values.ingress | default dict).enabled) ((.Values.httpRoute | default dict).enabled) ((.Values.openshiftRoute | default dict).enabled) -}}
+{{- if and $routeEnabled (not (or $tlsEndpointAllowed (gt (len $envoyExtraIngress) 0))) -}}
+{{- fail "networkPolicies.envoyProxy is enabled while ingress, httpRoute, or openshiftRoute routes traffic to Envoy, but no external gateway peers are configured. Configure networkPolicies.tlsEndpoint.peers (with networkPolicies.tlsEndpoint.enabled=true and networkPolicies.envoyProxy.tlsEndpoint.enabled!=false), add a rule in networkPolicies.envoyProxy.extraIngress, or set networkPolicies.envoyProxy.enabled=false." -}}
+{{- end -}}
+{{- $envoyMetrics := $envoy.metrics | default dict -}}
+{{- $metricsAllowed := ternary $envoyMetrics.enabled (ne (include "nhx-envoy.metricsEnabled" .) "") (kindIs "bool" $envoyMetrics.enabled) -}}
+{{- $metricsPort := default (include "nhx-envoy.metricsPort" . | int) $envoyMetrics.port -}}
+{{- $metricsPeers := $envoyMetrics.peers | default list -}}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -28,7 +37,7 @@ spec:
       {{- include "nemo-helix.selectorLabels" . | nindent 6 }}
   policyTypes:
     - Ingress
-  {{- if or $sameReleasePodsAllowed $tlsEndpointAllowed $envoy.extraIngress }}
+  {{- if or $sameReleasePodsAllowed $tlsEndpointAllowed $metricsAllowed $envoyExtraIngress }}
   ingress:
     {{- if $sameReleasePodsAllowed }}
     - from:
@@ -46,7 +55,20 @@ spec:
         - protocol: TCP
           port: {{ $envoyPort }}
     {{- end }}
-    {{- with $envoy.extraIngress }}
+    {{- if $metricsAllowed }}
+    {{- if gt (len $metricsPeers) 0 }}
+    - from:
+        {{- toYaml $metricsPeers | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: {{ $metricsPort }}
+    {{- else }}
+    - ports:
+        - protocol: TCP
+          port: {{ $metricsPort }}
+    {{- end }}
+    {{- end }}
+    {{- with $envoyExtraIngress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
   {{- end }}

@@ -1101,3 +1101,199 @@ def test_jobs_opensandbox_egress_auto_enables_with_sandbox_cluster_capable() -> 
         )
     )
     assert opensandbox_peer not in egress_peers(opted_out[(None, "customer-nemo-helix-jobs-egress")])
+
+
+@pytest.mark.parametrize(
+    "route_args",
+    [
+        ["--set", "ingress.enabled=true"],
+        ["--set", "httpRoute.enabled=true", "--set", "httpRoute.parentRefs[0].name=edge-gateway"],
+        ["--set", "openshiftRoute.enabled=true"],
+    ],
+    ids=["ingress", "http-route", "openshift-route"],
+)
+def test_envoy_network_policy_fails_fast_when_route_enabled_without_gateway_peers(route_args: list[str]) -> None:
+    base_args = [
+        "helm",
+        "template",
+        "customer",
+        str(CHART),
+        "-n",
+        "helix",
+        "--no-hooks",
+        "--api-versions",
+        VAP_API_VERSION,
+        "--set",
+        "networkPolicies.enabled=true",
+        "--set",
+        "platformConfig.auth.enabled=true",
+        *route_args,
+    ]
+    # Upgrading with a chart-managed route pointing at Envoy and no gateway peers must fail fast
+    # rather than silently isolating Envoy from the external Ingress/Gateway controller.
+    result = subprocess.run(base_args, capture_output=True, text=True, check=False, timeout=60)
+    assert result.returncode != 0
+    assert "no external gateway peers are configured" in result.stderr
+
+    # Configuring only tlsEndpoint.ipBlocks (egress-only) still does not admit an ingress controller to Envoy.
+    ipblock_only = subprocess.run(
+        [*base_args, "--set-json", 'networkPolicies.tlsEndpoint.ipBlocks=[{"cidr":"10.20.30.40/32"}]'],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert ipblock_only.returncode != 0
+    assert "no external gateway peers are configured" in ipblock_only.stderr
+
+    # Disabling envoyProxy.tlsEndpoint when tlsEndpoint.peers is the only peer source also fails fast.
+    disabled_envoy_tls = subprocess.run(
+        [
+            *base_args,
+            "--set-json",
+            'networkPolicies.tlsEndpoint.peers=[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"ingress-nginx"}},"podSelector":{"matchLabels":{"app.kubernetes.io/component":"controller"}}}]',
+            "--set",
+            "networkPolicies.envoyProxy.tlsEndpoint.enabled=false",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert disabled_envoy_tls.returncode != 0
+    assert "no external gateway peers are configured" in disabled_envoy_tls.stderr
+
+    # Supplying a controller in another namespace via tlsEndpoint.peers satisfies the check and admits it on TCP 8080.
+    cross_ns_peer = {
+        "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "gateway-system"}},
+        "podSelector": {"matchLabels": {"app.kubernetes.io/name": "envoy-gateway"}},
+    }
+    via_tls_endpoint = network_policies(
+        render(
+            "--set",
+            "networkPolicies.enabled=true",
+            "--set",
+            "platformConfig.auth.enabled=true",
+            "--set-json",
+            "networkPolicies.tlsEndpoint.peers=" + json.dumps([cross_ns_peer]),
+            *route_args,
+            namespace="helix",
+        )
+    )
+    envoy_policy = via_tls_endpoint[(None, "customer-nemo-helix-envoy-ingress")]
+    assert any(
+        cross_ns_peer in rule.get("from", []) and {"protocol": "TCP", "port": 8080} in rule.get("ports", [])
+        for rule in envoy_policy["spec"]["ingress"]
+    )
+
+    # Supplying an explicit extraIngress rule for a controller in another namespace also satisfies the check.
+    extra_ingress_rule = {
+        "from": [cross_ns_peer],
+        "ports": [{"protocol": "TCP", "port": 8080}],
+    }
+    via_extra_ingress = network_policies(
+        render(
+            "--set",
+            "networkPolicies.enabled=true",
+            "--set",
+            "platformConfig.auth.enabled=true",
+            "--set-json",
+            "networkPolicies.envoyProxy.extraIngress=" + json.dumps([extra_ingress_rule]),
+            *route_args,
+            namespace="helix",
+        )
+    )
+    assert extra_ingress_rule in via_extra_ingress[(None, "customer-nemo-helix-envoy-ingress")]["spec"]["ingress"]
+
+    # Explicitly disabling Envoy ingress isolation also lets the upgrade proceed without an Envoy NetworkPolicy.
+    opted_out = network_policies(
+        render(
+            "--set",
+            "networkPolicies.enabled=true",
+            "--set",
+            "platformConfig.auth.enabled=true",
+            "--set",
+            "networkPolicies.envoyProxy.enabled=false",
+            *route_args,
+            namespace="helix",
+        )
+    )
+    assert (None, "customer-nemo-helix-envoy-ingress") not in opted_out
+
+
+def test_envoy_network_policy_covers_readonly_metrics_when_servicemonitor_enabled() -> None:
+    # Default (serviceMonitor disabled): no metrics rule and no admin port rule.
+    default_policies = network_policies(
+        render(
+            "--set",
+            "networkPolicies.enabled=true",
+            "--set",
+            "platformConfig.auth.enabled=true",
+            namespace="helix",
+        )
+    )
+    default_envoy = default_policies[(None, "customer-nemo-helix-envoy-ingress")]
+    default_ports = {p["port"] for rule in default_envoy["spec"]["ingress"] for p in rule.get("ports", [])}
+    assert default_ports == {8080}
+
+    # Enabling envoyProxy.serviceMonitor automatically opens the dedicated read-only metrics port (9902),
+    # while keeping admin port 9901 closed.
+    sm_policies = network_policies(
+        render(
+            "--set",
+            "networkPolicies.enabled=true",
+            "--set",
+            "platformConfig.auth.enabled=true",
+            "--set",
+            "envoyProxy.serviceMonitor.enabled=true",
+            namespace="helix",
+        )
+    )
+    sm_envoy = sm_policies[(None, "customer-nemo-helix-envoy-ingress")]
+    assert {"ports": [{"protocol": "TCP", "port": 9902}]} in sm_envoy["spec"]["ingress"]
+    sm_ports = {p["port"] for rule in sm_envoy["spec"]["ingress"] for p in rule.get("ports", [])}
+    assert 9901 not in sm_ports
+
+    # Operators can restrict metrics scraping to specific Prometheus peers and customize the port.
+    prom_peer = {
+        "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "monitoring"}},
+        "podSelector": {"matchLabels": {"app.kubernetes.io/name": "prometheus"}},
+    }
+    scoped_policies = network_policies(
+        render(
+            "--set",
+            "networkPolicies.enabled=true",
+            "--set",
+            "platformConfig.auth.enabled=true",
+            "--set",
+            "envoyProxy.serviceMonitor.enabled=true",
+            "--set",
+            "envoyProxy.metrics.port=9910",
+            "--set-json",
+            "networkPolicies.envoyProxy.metrics.peers=" + json.dumps([prom_peer]),
+            namespace="helix",
+        )
+    )
+    scoped_envoy = scoped_policies[(None, "customer-nemo-helix-envoy-ingress")]
+    assert {"from": [prom_peer], "ports": [{"protocol": "TCP", "port": 9910}]} in scoped_envoy["spec"]["ingress"]
+
+    # Operators can disable the automatic metrics ingress rule explicitly.
+    disabled_metrics = network_policies(
+        render(
+            "--set",
+            "networkPolicies.enabled=true",
+            "--set",
+            "platformConfig.auth.enabled=true",
+            "--set",
+            "envoyProxy.serviceMonitor.enabled=true",
+            "--set",
+            "networkPolicies.envoyProxy.metrics.enabled=false",
+            namespace="helix",
+        )
+    )
+    disabled_ports = {
+        p["port"]
+        for rule in disabled_metrics[(None, "customer-nemo-helix-envoy-ingress")]["spec"]["ingress"]
+        for p in rule.get("ports", [])
+    }
+    assert disabled_ports == {8080}
