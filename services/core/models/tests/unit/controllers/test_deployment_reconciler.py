@@ -26,7 +26,7 @@ from nhx.core.models.controllers.backends.deployments_plugin.backend import Depl
 from nhx.core.models.controllers.backends.deployments_plugin.naming import entity_names
 from nhx.core.models.controllers.backends.registry import BackendRegistry
 from nhx.core.models.controllers.context import ModelContext
-from nhx.core.models.controllers.deployment_reconciler import ModelDeploymentReconciler
+from nhx.core.models.controllers.deployment_reconciler import ModelDeploymentReconciler, ProviderRegistrationError
 from nhx.core.models.controllers.entity_cache import ModelEntityCache
 from nhx.core.models.schemas import ModelDeployment
 
@@ -63,6 +63,7 @@ def _created_provider(*, workspace, body):
                 "id": "created-id",
                 "name": body.name,
                 "model_deployment_id": body.model_deployment_id,
+                "model_deployment_uid": body.model_deployment_uid,
             }
         )
     )
@@ -154,6 +155,7 @@ def make_deployment():
         **kwargs,
     ):
         deployment = MagicMock(spec=spec) if spec else MagicMock()
+        deployment.id = "deployment-id"
         deployment.workspace = workspace
         deployment.name = name
         deployment.entity_version = entity_version
@@ -419,10 +421,10 @@ async def test_ensure_model_provider_creates_when_not_exists(reconciler, make_de
     assert f"{model_provider_id.workspace}/{model_provider_id.name}" == "test-ns/test-deployment"
 
     # Verify retrieve was called to check existence
-    reconciler._models_client.get_provider.assert_called_once_with(
-        name="test-deployment",
-        workspace="test-ns",
-    )
+    assert reconciler._models_client.get_provider.await_args_list == [
+        call(name="test-deployment_deployment-id", workspace="test-ns"),
+        call(name="test-deployment", workspace="test-ns"),
+    ]
 
     assert _request_body_call(reconciler._models_client.create_provider) == {
         "workspace": "test-ns",
@@ -432,45 +434,25 @@ async def test_ensure_model_provider_creates_when_not_exists(reconciler, make_de
         "description": "Auto-created provider for deployment test-deployment",
         "project": "test-project",
         "model_deployment_id": "test-ns/test-deployment",
+        "model_deployment_uid": "deployment-id",
         "status": "READY",
     }
 
 
 @pytest.mark.asyncio
-@patch("nhx.core.models.controllers.deployment_reconciler.uuid4")
-async def test_ensure_model_provider_handles_name_collision(mock_uuid, reconciler, make_deployment):
-    """Test that ensure_model_provider creates provider with UUID suffix when name collision occurs."""
-    # Mock UUID to return predictable value
-    mock_uuid_obj = MagicMock()
-    mock_uuid_obj.hex = "abcdef1234567890"
-    mock_uuid.return_value = mock_uuid_obj
+async def test_provider_registration_name_collision_cannot_adopt_a_foreign_provider(reconciler, make_deployment):
+    deployment = make_deployment(workspace="ws")
+    foreign_provider = _linked_provider("ws").model_copy(
+        update={"name": "test-deployment_deployment-id", "model_deployment_id": "ws/other"}
+    )
+    client = reconciler._models_client
+    client.get_provider.return_value = _ModelResponse(foreign_provider)
 
-    # Mock provider exists (retrieve succeeds on first call - collision)
-    mock_provider = MagicMock()
-    reconciler._models_client.get_provider = AsyncMock(return_value=_ModelResponse(mock_provider))
-    reconciler._models_client.create_provider = AsyncMock(side_effect=_created_provider)
+    with pytest.raises(ProviderRegistrationError, match="occupied by a provider for another deployment"):
+        await reconciler._ensure_model_provider(deployment, "https://host.example")
 
-    deployment = make_deployment(workspace="test-ns", project="test-project")
-
-    host_url = "http://test-ns/test-deployment"
-    model_provider_id = await reconciler._ensure_model_provider(deployment, host_url)
-
-    # Verify UUID suffix was applied
-    assert f"{model_provider_id.workspace}/{model_provider_id.name}" == "test-ns/test-deployment_abcdef12"
-
-    # Verify retrieve was called to check existence
-    reconciler._models_client.get_provider.assert_called_once()
-
-    assert _request_body_call(reconciler._models_client.create_provider) == {
-        "workspace": "test-ns",
-        "name": "test-deployment_abcdef12",
-        "host_url": "http://test-ns/test-deployment",
-        "api_key_secret_name": None,
-        "description": "Auto-created provider for deployment test-deployment",
-        "project": "test-project",
-        "model_deployment_id": "test-ns/test-deployment",
-        "status": "READY",
-    }
+    client.create_provider.assert_not_called()
+    client.patch_provider.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -481,6 +463,7 @@ async def test_ensure_model_provider_reuses_existing_when_already_set(reconciler
     mock_provider.name = "existing-provider"
     mock_provider.workspace = "test-ns"
     mock_provider.model_deployment_id = "test-ns/test-deployment"
+    mock_provider.model_deployment_uid = None
     mock_provider.http_config.api_key_secret_name = None
     mock_provider.host_url = "http://test-ns/test-deployment"
     mock_provider.http_config.host_url = mock_provider.host_url
@@ -694,7 +677,13 @@ async def test_secret_provider_repairs_link_without_modifying_foreign_provider(
         backend_config=GenericHTTPBackendConfig(host_url=foreign_host, api_key_secret_name="foreign-key"),
     )
     service = reconciler._models_client
-    service.get_provider.return_value = _ModelResponse(provider)
+
+    async def get_provider(*, name, workspace):
+        if (workspace, name) == (provider.workspace, provider.name):
+            return _ModelResponse(provider)
+        raise _status_error(404, "Not found")
+
+    service.get_provider.side_effect = get_provider
     delegated = delegated_provider_client.return_value.models_client
 
     update = DeploymentStatusUpdate(status="READY", host_url="https://host", api_key_secret_name="foreign-key")
@@ -709,7 +698,9 @@ async def test_secret_provider_repairs_link_without_modifying_foreign_provider(
     assert request["workspace"] == "ws"
     assert request["model_deployment_id"] == "ws/test-deployment"
     assert request["api_key_secret_name"] == update.api_key_secret_name
-    assert request["name"] != provider.name
+    assert request["name"] == (
+        "test-deployment_deployment-id_replacement" if foreign_workspace == "ws" else "test-deployment"
+    )
     status = _deployment_status_call(service.update_deployment_status)
     assert status["status"] == "READY"
     assert status["model_provider_id"] == f"ws/{request['name']}"
@@ -864,11 +855,75 @@ async def test_secret_provider_write_retries_before_reporting_ready(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("secret_name", [None, "provider-key"])
+@pytest.mark.parametrize("name_occupied", [False, True])
+async def test_ready_write_failure_recovers_existing_provider_on_next_poll(
+    reconciler, make_deployment, delegated_provider_client, secret_name, name_occupied
+):
+    deployment = make_deployment(workspace="ws", status="PENDING", auth_context=AuthContext(principal_id="alice"))
+    client = reconciler._models_client
+    writer = delegated_provider_client.return_value.models_client if secret_name else client
+    providers: dict[str, ModelProvider] = {}
+    if name_occupied:
+        providers[deployment.name] = _linked_provider(deployment.workspace).model_copy(
+            update={"model_deployment_uid": "another-version"}
+        )
+
+    async def load_provider(*, workspace, name):
+        assert workspace == deployment.workspace
+        if name not in providers:
+            raise _status_error(404, "Not found")
+        return _ModelResponse(providers[name])
+
+    async def create_provider(*, workspace, body):
+        provider = _linked_provider(workspace).model_copy(
+            update={
+                "name": body.name,
+                "model_deployment_uid": body.model_deployment_uid,
+                "backend_config": GenericHTTPBackendConfig(
+                    host_url=body.host_url, api_key_secret_name=body.api_key_secret_name
+                ),
+            }
+        )
+        providers[body.name] = provider
+        return _ModelResponse(provider)
+
+    client.get_provider.side_effect = load_provider
+    writer.create_provider = AsyncMock(side_effect=create_provider)
+    client.update_deployment_status.side_effect = [_status_error(503, "Unavailable"), _ModelResponse()]
+    update = DeploymentStatusUpdate(status="READY", host_url="https://host.example", api_key_secret_name=secret_name)
+
+    await reconciler._reconcile_individual_deployment(deployment, AsyncMock(), "monitor", status_update=update)
+
+    client.update_deployment_status.assert_awaited_once()
+    assert _deployment_status_call(client.update_deployment_status)["status"] == "READY"
+    assert deployment.model_provider_uid is None
+    if name_occupied:
+        del providers[deployment.name]
+
+    await reconciler._reconcile_individual_deployment(deployment, AsyncMock(), "monitor", status_update=update)
+
+    writer.create_provider.assert_awaited_once()
+    assert client.update_deployment_status.await_count == 2
+    linked = _deployment_status_call(client.update_deployment_status)
+    assert linked["status"] == "READY"
+    assert linked["model_provider_uid"] == "provider-id"
+    assert linked["model_provider_id"] == (
+        "ws/test-deployment_deployment-id" if name_occupied else "ws/test-deployment"
+    )
+    if secret_name:
+        patch_call = _request_body_call(writer.patch_provider)
+        assert patch_call["provider_id"] == "provider-id"
+        assert patch_call["expected_db_version"] == 7
+
+
+@pytest.mark.asyncio
 async def test_server_disappearing_before_first_registration_uses_pending_timeout(
     reconciler, mock_client, mock_backend_registry, delegated_provider_client, time_machine
 ):
     now = datetime.now(timezone.utc)
     deployment = ModelDeploymentDTO(
+        id="deployment-id",
         name="test-deployment",
         workspace="ws",
         config="test-config",
@@ -987,6 +1042,7 @@ async def test_ensure_model_provider_updates_when_host_url_changes(reconciler, m
     mock_provider.name = "existing-provider"
     mock_provider.workspace = "test-ns"
     mock_provider.model_deployment_id = "test-ns/test-deployment"
+    mock_provider.model_deployment_uid = None
     mock_provider.host_url = "http://old-host/test-deployment"
     mock_provider.http_config.host_url = mock_provider.host_url
     mock_provider.http_config.api_key_secret_name = None
@@ -1036,6 +1092,7 @@ async def test_ensure_model_provider_sets_the_backend_reported_api_key_secret(re
     existing.name = "existing"
     existing.workspace = "test-ns"
     existing.model_deployment_id = "test-ns/test-deployment"
+    existing.model_deployment_uid = None
     existing.http_config.host_url = "http://host"
     existing.http_config.api_key_secret_name = None
     reconciler._models_client.get_provider = AsyncMock(return_value=_ModelResponse(existing))
@@ -1072,6 +1129,7 @@ async def test_ensure_model_provider_creates_new_when_existing_not_found(reconci
 
     assert reconciler._models_client.get_provider.await_args_list == [
         call(name="missing-provider", workspace="test-ns"),
+        call(name="test-deployment_deployment-id_replacement", workspace="test-ns"),
         call(name="test-deployment", workspace="test-ns"),
     ]
 
@@ -1083,6 +1141,7 @@ async def test_ensure_model_provider_creates_new_when_existing_not_found(reconci
         "description": "Auto-created provider for deployment test-deployment",
         "project": "test-project",
         "model_deployment_id": "test-ns/test-deployment",
+        "model_deployment_uid": "deployment-id",
         "status": "READY",
     }
 
@@ -1308,6 +1367,7 @@ async def test_full_deployment_lifecycle_with_provider_management(reconciler, mo
         "description": "Auto-created provider for deployment test-deployment",
         "project": "test-project",
         "model_deployment_id": "test-ns/test-deployment",
+        "model_deployment_uid": "deployment-id",
         "status": "READY",
     }
 
@@ -1318,11 +1378,13 @@ async def test_full_deployment_lifecycle_with_provider_management(reconciler, mo
     # Step 3: Delete deployment (READY -> DELETED)
     # The deployment should now have the model_provider_id set from when it was READY
     deployment.status = "DELETING"
-    deployment.model_provider_id = "test-ns/test-deployment"
+    deployment.model_provider_id = ready_call["model_provider_id"]
     deployment.model_provider_uid = "created-id"
     assert ready_call["model_provider_uid"] == "created-id"
     reconciler._models_client.get_provider_by_id = AsyncMock(
-        return_value=_ModelResponse(_linked_provider("test-ns").model_copy(update={"id": "created-id"}))
+        return_value=_ModelResponse(
+            _linked_provider("test-ns").model_copy(update={"id": "created-id", "name": "test-deployment"})
+        )
     )
     await reconciler._reconcile_individual_deployment(
         deployment, lambda d: mock_backend.delete_model_deployment(d.workspace, d.name), "delete"

@@ -187,6 +187,12 @@ class ModelProvider(EntityBase, ModelProviderConnection):
         description="Optional reference to the ModelDeployment ID if this provider was auto-created for a deployment.",
         max_length=constants.MAX_LENGTH_255,
     )
+    model_deployment_uid: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=constants.MAX_LENGTH_255,
+        description="Immutable ID of the deployment version that registered this provider.",
+    )
     default_extra_body: dict[str, Any] | None = Field(
         default=None,
         description="Default body parameters for inference requests. Can be overridden by user requests.",

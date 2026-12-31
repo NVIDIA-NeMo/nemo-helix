@@ -15828,6 +15828,13 @@ components:
             is being auto-created for a deployment
           type: string
           maxLength: 255
+        model_deployment_uid:
+          title: Model Deployment Uid
+          description: Immutable ID of the deployment version that registered this
+            provider.
+          type: string
+          maxLength: 255
+          minLength: 1
         status:
           allOf:
           - $ref: '#/components/schemas/ModelProviderStatus'
@@ -23755,6 +23762,13 @@ components:
             was auto-created for a deployment
           type: string
           maxLength: 255
+        model_deployment_uid:
+          title: Model Deployment Uid
+          description: Immutable ID of the deployment version that registered this
+            provider.
+          type: string
+          maxLength: 255
+          minLength: 1
         auth_context:
           allOf:
           - $ref: '#/components/schemas/AuthContextOutput'

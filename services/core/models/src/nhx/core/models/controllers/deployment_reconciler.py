@@ -8,10 +8,16 @@ from datetime import datetime, timedelta, timezone
 from enum import Enum, auto
 from logging import getLogger
 from typing import Awaitable, Callable, Optional
-from uuid import uuid4
 
 from nemo_helix_plugin.client.client import AsyncNemoClient
-from nemo_helix_plugin.client.errors import ConflictError, NotFoundError
+from nemo_helix_plugin.client.errors import (
+    ConflictError,
+    NemoHTTPError,
+    NemoResponseValidationError,
+    NemoTransportError,
+    NotFoundError,
+)
+from nemo_helix_plugin.models.backends import GenericHTTPBackendConfig
 from nemo_helix_plugin.models.client import AsyncModelsClient
 from nemo_helix_plugin.models.types import (
     CreateModelProviderRequest,
@@ -25,6 +31,7 @@ from nemo_helix_plugin.models.types import (
 from nhx.common.auth import AuthContext
 from nhx.common.client_factory import get_async_nemo_client
 from nhx.common.config import get_auth_config
+from nhx.common.entities.constants import MAX_LENGTH_255
 from nhx.common.entities.utils import parse_entity_ref
 from nhx.core.models.config import ControllerConfig
 from nhx.core.models.controllers.backends.backends import DeploymentStatusUpdate, ServiceBackend
@@ -461,6 +468,7 @@ class ModelDeploymentReconciler:
             f"(version: {deployment.entity_version}, status: {deployment.status}) - action: {action_description}"
         )
 
+        provider: ModelProvider | None = None
         try:
             # Use pre-fetched status if provided, otherwise call the backend
             if status_update is None:
@@ -512,6 +520,13 @@ class ModelDeploymentReconciler:
             logger.debug(f"Deployment status conflict: {e}")
             return
         except Exception as e:
+            if provider is not None and (
+                isinstance(e, (NemoTransportError, NemoResponseValidationError))
+                or isinstance(e, NemoHTTPError)
+                and (e.status_code in (408, 429) or e.status_code >= 500)
+            ):
+                logger.warning("Could not record READY for %s. Will retry.", model_deployment_id, exc_info=True)
+                return
             logger.exception(f"Failed to {action_description} deployment {model_deployment_id}: {e}")
             try:
                 await self._update_deployment_status(
@@ -746,21 +761,23 @@ class ModelDeploymentReconciler:
         return AsyncModelsClient.from_client(client)
 
     @staticmethod
-    def _provider_matches_deployment(deployment: ModelDeployment, provider: ModelProvider) -> bool:
-        if provider.workspace != deployment.workspace:
+    def _provider_serves_deployment(deployment: ModelDeployment, provider: ModelProvider) -> bool:
+        if provider.workspace != deployment.workspace or not provider.model_deployment_id:
             return False
-        if deployment.model_provider_uid:
-            if provider.id != deployment.model_provider_uid:
-                return False
-        elif f"{provider.workspace}/{provider.name}" != deployment.model_provider_id:
-            return False
-        if not provider.model_deployment_id:
+        if provider.model_deployment_uid is not None and provider.model_deployment_uid != deployment.id:
             return False
         try:
             association = parse_entity_ref(provider.model_deployment_id, default_workspace=provider.workspace)
         except ValueError:
             return False
         return (association.workspace, association.name) == (deployment.workspace, deployment.name)
+
+    def _provider_matches_deployment(self, deployment: ModelDeployment, provider: ModelProvider) -> bool:
+        if deployment.model_provider_uid:
+            linked = provider.id == deployment.model_provider_uid
+        else:
+            linked = f"{provider.workspace}/{provider.name}" == deployment.model_provider_id
+        return linked and self._provider_serves_deployment(deployment, provider)
 
     async def find_deployment_provider(self, deployment: ModelDeployment) -> ModelProvider | None:
         """Read the authoritative provider, using the exact name only for legacy deployments."""
@@ -836,8 +853,6 @@ class ModelDeploymentReconciler:
                 raise ProviderRegistrationError("Cannot retain a Secret without a provider linked to the deployment")
 
         if existing_provider is not None:
-            if not existing_provider.id:
-                raise ProviderRegistrationError("Deployment provider is missing its ID")
             try:
                 current = existing_provider.http_config
             except ValueError:
@@ -847,39 +862,52 @@ class ModelDeploymentReconciler:
                     model_deployment_id,
                 )
             else:
-                secret_name = api_key_secret_name or current.api_key_secret_name
-                if current.host_url != host_url or secret_name != current.api_key_secret_name:
-                    if existing_provider.db_version is None:
-                        raise ProviderRegistrationError("A provider ID and revision are required for a patch")
-                    request = (
-                        PatchModelProviderRequest(host_url=host_url, api_key_secret_name=secret_name)
-                        if secret_name != current.api_key_secret_name
-                        else PatchModelProviderRequest(host_url=host_url)
-                    )
-                    client = self._provider_write_client(deployment, secret_name)
-                    await client.patch_provider(
-                        provider_id=existing_provider.id,
-                        workspace=deployment.workspace,
-                        query_params={"expected_db_version": existing_provider.db_version},
-                        body=request,
-                    )
-                return existing_provider
+                return await self._update_http_provider(
+                    deployment, existing_provider, current, host_url, api_key_secret_name
+                )
 
-        # This is the first time we're seeing the deployment, so we need to create a new model provider
-        # Determine the provider name (handle collisions if necessary)
-        provider_name = deployment.name
+        if not deployment.id:
+            raise ProviderRegistrationError("Deployment ID is required to register a provider")
+        suffix = deployment.id
+        if deployment.model_provider_uid:
+            suffix += f"_{deployment.model_provider_uid}"
+        elif deployment.model_provider_id:
+            suffix += "_replacement"
         provider_workspace = deployment.workspace
+        max_name_length = MAX_LENGTH_255 - len(provider_workspace) - 1
+        prefix_length = max_name_length - len(suffix) - 1
+        fallback_name = f"{deployment.name[:prefix_length]}_{suffix}" if prefix_length >= 0 else None
+        # Check the fallback first in case the default name became free after an interrupted write.
+        provider_name = deployment.name if len(deployment.name) <= max_name_length else None
+        for name in (fallback_name, provider_name):
+            if name is None:
+                continue
+            try:
+                recovered = (await self._models_client.get_provider(name=name, workspace=provider_workspace)).data()
+            except NotFoundError:
+                continue
+            if name == provider_name:
+                provider_name = None
+            if (
+                recovered.name == name
+                and recovered.model_deployment_uid == deployment.id
+                and self._provider_serves_deployment(deployment, recovered)
+            ):
+                try:
+                    current = recovered.http_config
+                except ValueError:
+                    if name == fallback_name:
+                        raise
+                    continue
+                return await self._update_http_provider(
+                    deployment, recovered, current, host_url, api_key_secret_name, recovered=True
+                )
+            if name == fallback_name:
+                raise ProviderRegistrationError("Registration name is occupied by a provider for another deployment")
 
-        try:
-            await self._models_client.get_provider(name=provider_name, workspace=provider_workspace)
-            unique_suffix = uuid4().hex[:8]
-            provider_name = f"{deployment.name}_{unique_suffix}"
-            logger.info(
-                f"ModelProvider {provider_workspace}/{deployment.name} already exists, "
-                f"using unique name: {provider_name}"
-            )
-        except NotFoundError:
-            logger.debug(f"Creating ModelProvider {provider_workspace}/{provider_name} for deployment")
+        provider_name = provider_name or fallback_name
+        if provider_name is None:
+            raise ProviderRegistrationError("Deployment reference is too long to register a provider")
 
         client = self._provider_write_client(deployment, api_key_secret_name)
         created = (
@@ -892,6 +920,7 @@ class ModelDeploymentReconciler:
                     description=f"Auto-created provider for deployment {deployment.name}",
                     project=deployment.project,
                     model_deployment_id=model_deployment_id,
+                    model_deployment_uid=deployment.id,
                     status=ModelProviderStatus.READY,
                 ),
             )
@@ -900,6 +929,37 @@ class ModelDeploymentReconciler:
             raise ProviderRegistrationError("Created deployment provider is missing its ID")
         logger.info("Created ModelProvider %s for %s", created.id, model_deployment_id)
         return created
+
+    async def _update_http_provider(
+        self,
+        deployment: ModelDeployment,
+        provider: ModelProvider,
+        current: GenericHTTPBackendConfig,
+        host_url: str,
+        api_key_secret_name: str | None,
+        *,
+        recovered: bool = False,
+    ) -> ModelProvider:
+        if not provider.id:
+            raise ProviderRegistrationError("Deployment provider is missing its ID")
+        secret_name = api_key_secret_name or current.api_key_secret_name
+        # A recovered Secret-backed provider must be authorized as the deployment account.
+        if current.host_url != host_url or secret_name != current.api_key_secret_name or (recovered and secret_name):
+            if provider.db_version is None:
+                raise ProviderRegistrationError("A provider revision is required for a patch")
+            request = (
+                PatchModelProviderRequest(host_url=host_url, api_key_secret_name=secret_name)
+                if secret_name != current.api_key_secret_name
+                else PatchModelProviderRequest(host_url=host_url)
+            )
+            client = self._provider_write_client(deployment, secret_name)
+            await client.patch_provider(
+                provider_id=provider.id,
+                workspace=deployment.workspace,
+                query_params={"expected_db_version": provider.db_version},
+                body=request,
+            )
+        return provider
 
     async def _delete_model_provider(self, deployment: ModelDeployment) -> None:
         provider = await self.find_deployment_provider(deployment)

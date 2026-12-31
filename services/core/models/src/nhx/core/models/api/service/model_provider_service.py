@@ -104,6 +104,7 @@ def _entity_to_schema(entity: ModelProviderEntity) -> ModelProvider:
         required_extra_body=entity.required_extra_body,
         required_extra_headers=entity.required_extra_headers,
         model_deployment_id=entity.model_deployment_id,
+        model_deployment_uid=entity.model_deployment_uid,
         auth_context=entity.auth_context,
         auth_header_format=connection.auth_header_format if isinstance(connection, GenericHTTPBackendConfig) else None,
         calls_back_as_caller=entity.calls_back_as_caller,
@@ -155,6 +156,7 @@ class ModelProviderService:
             required_extra_body=request.required_extra_body,
             required_extra_headers=request.required_extra_headers,
             model_deployment_id=request.model_deployment_id,
+            model_deployment_uid=request.model_deployment_uid,
             calls_back_as_caller=request.calls_back_as_caller,
             status=request.status if request.status is not None else ModelProviderStatus.CREATED,
             status_message=request.status_message if request.status_message is not None else "Model provider created",
@@ -397,6 +399,8 @@ class ModelProviderService:
         existing_entity.default_extra_headers = request.default_extra_headers
         existing_entity.required_extra_body = request.required_extra_body
         existing_entity.required_extra_headers = request.required_extra_headers
+        if existing_entity.model_deployment_id != request.model_deployment_id:
+            existing_entity.model_deployment_uid = None
         existing_entity.model_deployment_id = request.model_deployment_id
         if request.calls_back_as_caller is not None:
             existing_entity.calls_back_as_caller = request.calls_back_as_caller
@@ -528,7 +532,8 @@ class ModelProviderService:
         if request.expected_db_version is not None and request.expected_db_version != entity.db_version:
             raise EntityConflictError("Provider changed during discovery; discard the stale status update")
 
-        if request.model_deployment_id is not None:
+        if request.model_deployment_id is not None and entity.model_deployment_id != request.model_deployment_id:
+            entity.model_deployment_uid = None
             entity.model_deployment_id = request.model_deployment_id
         if request.served_models is not None:
             entity.served_models = request.served_models
