@@ -53,15 +53,27 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
     The header is also propagated to downstream service calls via otel_headers_context.
     """
 
-    def __init__(self, app, logger_name: str = "nhx.request", *, trust_internal_header: bool = True):
+    def __init__(
+        self,
+        app,
+        logger_name: str = "nhx.request",
+        *,
+        trust_internal_header: bool = True,
+        internal_header_port: int | None = None,
+    ):
         super().__init__(app)
         self.trust_internal_header = trust_internal_header
+        self.internal_header_port = internal_header_port
         self.logger = logging.getLogger(logger_name)
 
     async def dispatch(self, request: Request, call_next) -> Response:
         start_time = time.time()
 
-        internal_header_value = request.headers.get(INTERNAL_REQUEST_HEADER) if self.trust_internal_header else None
+        server = request.scope.get("server")
+        trust_marker = self.trust_internal_header and (
+            self.internal_header_port is None or (server and server[1] == self.internal_header_port)
+        )
+        internal_header_value = request.headers.get(INTERNAL_REQUEST_HEADER) if trust_marker else None
         is_internal = bool(internal_header_value)
 
         token = None

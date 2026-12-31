@@ -362,15 +362,16 @@ def create_app(
             app.state.service_configs[type(service_instance._service_config)] = service_instance._service_config
 
     # Register last so even service-contributed middleware and public routes see sanitized input.
-    if auth_config.direct_bearer_ingress:
+    controller_only = (bool(controller_run_funcs) or controllers_started) and not services
+    ports = None if controller_only else auth_config.listener_ports
+    if auth_config.direct_bearer_ingress or ports is not None:
         # A separate controller pod serves runner health, not service APIs. Keep
         # the ingress guard even there; do not require it to embed Auth to start.
-        controller_only = (bool(controller_run_funcs) or controllers_started) and not services
         if not controller_only and not any(service.name == "auth" for service in services):
-            raise ValueError("auth.direct_bearer_ingress requires the embedded auth service on the API listener")
+            raise ValueError("Direct or split ingress requires the embedded auth service on the API listener")
         from nhx.core.auth.direct_ingress import DirectBearerIngressMiddleware
 
-        app.add_middleware(DirectBearerIngressMiddleware)
+        app.add_middleware(DirectBearerIngressMiddleware, ports=ports, direct_on_http=auth_config.direct_bearer_ingress)
     app.add_exception_handler(Exception, platform_global_exception_handler)
     return app
 
@@ -448,7 +449,11 @@ def run_server(
     app = create_app(services or [], controllers_started=controllers_started)
     # Keep the logger outside the guard so it also records rejected requests, but
     # never classify direct-listener traffic using a caller-supplied marker.
-    setup_fastapi_instrumentations(app, trust_internal_header=not auth_config.direct_bearer_ingress)
+    setup_fastapi_instrumentations(
+        app,
+        trust_internal_header=not auth_config.direct_bearer_ingress,
+        internal_header_port=auth_config.listener_ports.http if auth_config.listener_ports else None,
+    )
     docker_host = docker_listener_host(host)
     if socket_path or docker_host or ":" in host:
         _run_server_on_bound_sockets(

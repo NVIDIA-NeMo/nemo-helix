@@ -77,6 +77,8 @@ Configuration for the Auth Service.
 auth:
   # Master switch for authorization. If False, all requests are allowed. | default: False
   enabled: false
+  # Enforce bearer-only authentication on the internal HTTPS API listener while retaining the configured HTTP policy. Matches the server's local socket; does not open listeners or terminate TLS.
+  listener_ports:
   # Use the platform API monolith as the bearer ingress. Reject unsigned identity headers and disable gateway callouts. Requires workload token exchange; configured OIDC web sessions are resolved in-process. | default: False
   direct_bearer_ingress: false
   # Base URL for the Policy Decision Point (auth service or external OPA). | default: 'http://localhost:8080'
