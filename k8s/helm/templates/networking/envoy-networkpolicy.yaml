@@ -67,7 +67,9 @@ spec:
         - protocol: TCP
           port: {{ $metricsPort }}
     {{- else }}
-    - ports:
+    - from:
+        - namespaceSelector: {}
+      ports:
         - protocol: TCP
           port: {{ $metricsPort }}
     {{- end }}

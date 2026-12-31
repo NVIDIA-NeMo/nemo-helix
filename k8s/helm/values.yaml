@@ -1951,7 +1951,7 @@ envoyProxy:
   # -- Dedicated read-only Envoy metrics listener serving only GET /stats/prometheus.
   # @default -- Auto-enabled when envoyProxy.serviceMonitor.enabled is true on TCP port 9902.
   metrics:
-    # -- Enable the read-only Envoy metrics listener and Service port. Null (auto) enables it whenever envoyProxy.serviceMonitor.enabled is true for the stock bootstrap; set true to expose read-only metrics without a ServiceMonitor CRD (or when your custom configOverride provides a listener on envoyProxy.metrics.port), or false to disable.
+    # -- Enable the read-only Envoy metrics listener and dedicated ClusterIP metrics Service. Null (auto) enables it whenever envoyProxy.serviceMonitor.enabled is true for the stock bootstrap; set true to expose read-only metrics without a ServiceMonitor CRD (or when your custom configOverride provides a listener on envoyProxy.metrics.port), or false to disable.
     enabled: null
     # -- Port for the dedicated read-only Envoy metrics listener.
     port: 9902

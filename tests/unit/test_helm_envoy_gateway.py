@@ -140,6 +140,7 @@ def test_envoy_metrics_listener_is_omitted_by_default() -> None:
 
     service = next(obj for obj in objects if obj["kind"] == "Service" and obj["metadata"]["name"].endswith("-envoy"))
     assert [port["name"] for port in service["spec"]["ports"]] == ["proxy"]
+    assert not any(obj["kind"] == "Service" and obj["metadata"]["name"].endswith("-envoy-metrics") for obj in objects)
 
     deployment = next(
         obj for obj in objects if obj["kind"] == "Deployment" and obj["metadata"]["name"].endswith("-envoy")
@@ -199,9 +200,18 @@ def test_envoy_dedicated_readonly_metrics_listener_preserves_loopback_admin(
     ]
     assert endpoint == {"address": "127.0.0.1", "port_value": 9901}
 
+    # Main Envoy Service stays proxy-only so LoadBalancer/NodePort never publishes metrics.
     service = next(obj for obj in objects if obj["kind"] == "Service" and obj["metadata"]["name"].endswith("-envoy"))
-    service_ports = {port["name"]: port["port"] for port in service["spec"]["ports"]}
-    assert service_ports == {"proxy": 8080, "metrics": 9902}
+    assert {port["name"]: port["port"] for port in service["spec"]["ports"]} == {"proxy": 8080}
+
+    # Metrics is published on a dedicated ClusterIP Service targeting the Envoy pods.
+    metrics_service = next(
+        obj for obj in objects if obj["kind"] == "Service" and obj["metadata"]["name"].endswith("-envoy-metrics")
+    )
+    assert metrics_service["spec"]["type"] == "ClusterIP"
+    assert metrics_service["metadata"]["labels"]["app.kubernetes.io/component"] == "nhx-envoy-metrics"
+    assert metrics_service["spec"]["selector"]["app.kubernetes.io/component"] == "nhx-envoy"
+    assert {port["name"]: port["port"] for port in metrics_service["spec"]["ports"]} == {"metrics": 9902}
 
     deployment = next(
         obj for obj in objects if obj["kind"] == "Deployment" and obj["metadata"]["name"].endswith("-envoy")
@@ -214,11 +224,33 @@ def test_envoy_dedicated_readonly_metrics_listener_preserves_loopback_admin(
     service_monitors = [obj for obj in objects if obj["kind"] == "ServiceMonitor"]
     if expect_servicemonitor:
         assert len(service_monitors) == 1
+        assert service_monitors[0]["spec"]["selector"]["matchLabels"]["app.kubernetes.io/component"] == (
+            "nhx-envoy-metrics"
+        )
         assert service_monitors[0]["spec"]["endpoints"] == [
             {"port": "metrics", "path": "/stats/prometheus", "interval": "30s", "scheme": "http"}
         ]
     else:
         assert service_monitors == []
+
+
+def test_envoy_loadbalancer_service_never_publishes_metrics_port() -> None:
+    objects = _render_chart(
+        "--set",
+        "platformConfig.auth.enabled=true",
+        "--set",
+        "envoyProxy.service.type=LoadBalancer",
+        "--set",
+        "envoyProxy.serviceMonitor.enabled=true",
+    )
+    main_svc = next(obj for obj in objects if obj["kind"] == "Service" and obj["metadata"]["name"].endswith("-envoy"))
+    metrics_svc = next(
+        obj for obj in objects if obj["kind"] == "Service" and obj["metadata"]["name"].endswith("-envoy-metrics")
+    )
+    assert main_svc["spec"]["type"] == "LoadBalancer"
+    assert [port["name"] for port in main_svc["spec"]["ports"]] == ["proxy"]
+    assert metrics_svc["spec"]["type"] == "ClusterIP"
+    assert {port["name"]: port["port"] for port in metrics_svc["spec"]["ports"]} == {"metrics": 9902}
 
 
 def test_envoy_metrics_listener_handles_ipv6_and_dual_stack_fallback() -> None:
@@ -302,6 +334,7 @@ def test_envoy_servicemonitor_with_config_override_handles_admin_and_custom_metr
         "envoyProxy.service.exposeAdminPort=true",
     )
     admin_sm = next(obj for obj in admin_objects if obj["kind"] == "ServiceMonitor")
+    assert admin_sm["spec"]["selector"]["matchLabels"]["app.kubernetes.io/component"] == "nhx-envoy"
     assert admin_sm["spec"]["endpoints"] == [
         {"port": "admin", "path": "/stats/prometheus", "interval": "30s", "scheme": "http"}
     ]
@@ -309,8 +342,11 @@ def test_envoy_servicemonitor_with_config_override_handles_admin_and_custom_metr
         obj for obj in admin_objects if obj["kind"] == "Service" and obj["metadata"]["name"].endswith("-envoy")
     )
     assert {port["name"] for port in admin_svc["spec"]["ports"]} == {"proxy", "admin"}
+    assert not any(
+        obj["kind"] == "Service" and obj["metadata"]["name"].endswith("-envoy-metrics") for obj in admin_objects
+    )
 
-    # With configOverride + explicit envoyProxy.metrics.enabled=true, ServiceMonitor targets the metrics port.
+    # With configOverride + explicit envoyProxy.metrics.enabled=true, ServiceMonitor targets the metrics Service.
     metrics_objects = _render_chart(
         *override_args,
         "--set",
@@ -319,13 +355,21 @@ def test_envoy_servicemonitor_with_config_override_handles_admin_and_custom_metr
         "envoyProxy.metrics.enabled=true",
     )
     metrics_sm = next(obj for obj in metrics_objects if obj["kind"] == "ServiceMonitor")
+    assert metrics_sm["spec"]["selector"]["matchLabels"]["app.kubernetes.io/component"] == "nhx-envoy-metrics"
     assert metrics_sm["spec"]["endpoints"] == [
         {"port": "metrics", "path": "/stats/prometheus", "interval": "30s", "scheme": "http"}
     ]
-    metrics_svc = next(
+    main_svc = next(
         obj for obj in metrics_objects if obj["kind"] == "Service" and obj["metadata"]["name"].endswith("-envoy")
     )
-    assert {port["name"]: port["port"] for port in metrics_svc["spec"]["ports"]} == {"proxy": 8080, "metrics": 9902}
+    assert {port["name"] for port in main_svc["spec"]["ports"]} == {"proxy"}
+    metrics_svc = next(
+        obj
+        for obj in metrics_objects
+        if obj["kind"] == "Service" and obj["metadata"]["name"].endswith("-envoy-metrics")
+    )
+    assert metrics_svc["spec"]["type"] == "ClusterIP"
+    assert {port["name"]: port["port"] for port in metrics_svc["spec"]["ports"]} == {"metrics": 9902}
 
     # With configOverride + serviceMonitor=true and neither metrics.enabled=true nor exposeAdminPort=true, fail fast.
     if shutil.which("helm") is None:

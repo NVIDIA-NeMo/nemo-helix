@@ -10,6 +10,13 @@ Create a named Envoy service name which can be included from parent chart
 {{- printf "%s-envoy" ( include "nemo-helix.fullname" . | trunc 57 ) }}
 {{- end }}
 
+{{/*
+Dedicated ClusterIP Service name for Envoy's read-only metrics listener.
+*/}}
+{{- define "nhx-envoy.metricsServicename" -}}
+{{- include "nemo-helix.suffixedName" (dict "root" . "suffix" "-envoy-metrics") -}}
+{{- end -}}
+
 {{/* A ConfigMap name may be a DNS subdomain: keep the full release-specific
 name and put the digest in its own label. */}}
 {{- define "nhx-envoy.bootstrapName" -}}

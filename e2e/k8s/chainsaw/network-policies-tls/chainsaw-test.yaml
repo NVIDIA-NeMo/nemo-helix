@@ -1405,6 +1405,8 @@ spec:
                     env:
                       - name: ENVOY_HOST
                         value: (join('', ['nemo-helix-envoy.', $namespace, '.svc.cluster.local']))
+                      - name: ENVOY_METRICS_HOST
+                        value: (join('', ['nemo-helix-envoy-metrics.', $namespace, '.svc.cluster.local']))
                     command:
                       - python
                       - -c
@@ -1415,34 +1417,36 @@ spec:
                         import urllib.request
 
                         host = os.environ["ENVOY_HOST"]
+                        metrics_host = os.environ["ENVOY_METRICS_HOST"]
 
-                        # 1. GET /stats/prometheus on the dedicated read-only metrics port (9902) succeeds.
-                        with urllib.request.urlopen(f"http://{host}:9902/stats/prometheus", timeout=8) as resp:
+                        # 1. GET /stats/prometheus on the dedicated ClusterIP metrics service (9902) succeeds.
+                        with urllib.request.urlopen(f"http://{metrics_host}:9902/stats/prometheus", timeout=8) as resp:
                             body = resp.read().decode("utf-8", errors="replace")
                             assert resp.status == 200, f"expected 200, got {resp.status}"
                             assert "envoy_" in body, "expected Envoy Prometheus metrics payload"
 
                         # 2. Admin endpoints like /config_dump are rejected with 404 on the metrics listener.
                         try:
-                            urllib.request.urlopen(f"http://{host}:9902/config_dump", timeout=8)
+                            urllib.request.urlopen(f"http://{metrics_host}:9902/config_dump", timeout=8)
                             raise AssertionError("expected 404 for /config_dump on metrics listener")
                         except urllib.error.HTTPError as err:
                             assert err.code == 404, f"expected 404 for /config_dump, got {err.code}"
 
                         # 3. Non-GET methods on /stats/prometheus are rejected with 404.
-                        post_req = urllib.request.Request(f"http://{host}:9902/stats/prometheus", method="POST")
+                        post_req = urllib.request.Request(f"http://{metrics_host}:9902/stats/prometheus", method="POST")
                         try:
                             urllib.request.urlopen(post_req, timeout=8)
                             raise AssertionError("expected 404 for POST /stats/prometheus on metrics listener")
                         except urllib.error.HTTPError as err:
                             assert err.code == 404, f"expected 404 for POST /stats/prometheus, got {err.code}"
 
-                        # 4. Envoy admin port (9901) remains unreachable over the network.
-                        try:
-                            with socket.create_connection((host, 9901), timeout=5):
-                                raise AssertionError("expected Envoy admin port 9901 to be unreachable")
-                        except OSError:
-                            pass
+                        # 4. Main Envoy Service does not expose metrics (9902) or admin (9901).
+                        for blocked_port in (9901, 9902):
+                            try:
+                                with socket.create_connection((host, blocked_port), timeout=5):
+                                    raise AssertionError(f"expected main Envoy service port {blocked_port} to be unreachable")
+                            except OSError:
+                                pass
         - wait:
             apiVersion: v1
             kind: Pod

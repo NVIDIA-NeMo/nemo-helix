@@ -28,12 +28,6 @@ spec:
       targetPort: admin
       protocol: TCP
     {{- end }}
-    {{- if include "nhx-envoy.metricsEnabled" . }}
-    - name: metrics
-      port: {{ include "nhx-envoy.metricsPort" . | int }}
-      targetPort: metrics
-      protocol: TCP
-    {{- end }}
   selector:
     app.kubernetes.io/component: nhx-envoy
     {{- include "nemo-helix.selectorLabels" . | nindent 4 }}

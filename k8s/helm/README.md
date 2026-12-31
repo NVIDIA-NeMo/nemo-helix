@@ -536,7 +536,7 @@ For the complete default values, see [values.yaml](values.yaml).
 | envoyProxy.image.digest | string | `""` | Optional image digest. When set, the Envoy image renders as repository@digest. |
 | envoyProxy.livenessProbe | object | [See values.yaml](values.yaml#L1979) | Liveness probe for the Envoy container (admin interface /ready). |
 | envoyProxy.metrics | object | [See values.yaml](values.yaml#L1953) | Dedicated read-only Envoy metrics listener serving only GET /stats/prometheus. |
-| envoyProxy.metrics.enabled | string | `nil` | Enable the read-only Envoy metrics listener and Service port. Null (auto) enables it whenever envoyProxy.serviceMonitor.enabled is true for the stock bootstrap; set true to expose read-only metrics without a ServiceMonitor CRD (or when your custom configOverride provides a listener on envoyProxy.metrics.port), or false to disable. |
+| envoyProxy.metrics.enabled | string | `nil` | Enable the read-only Envoy metrics listener and dedicated ClusterIP metrics Service. Null (auto) enables it whenever envoyProxy.serviceMonitor.enabled is true for the stock bootstrap; set true to expose read-only metrics without a ServiceMonitor CRD (or when your custom configOverride provides a listener on envoyProxy.metrics.port), or false to disable. |
 | envoyProxy.metrics.port | int | `9902` | Port for the dedicated read-only Envoy metrics listener. |
 | envoyProxy.nodeSelector | object | `{}` | Node selector configuration for the Envoy pods. |
 | envoyProxy.podAnnotations | object | `{}` | Annotations to add to the Envoy service pod. |

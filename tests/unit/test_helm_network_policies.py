@@ -1291,8 +1291,8 @@ def test_envoy_network_policy_covers_readonly_metrics_when_servicemonitor_enable
     default_ports = {p["port"] for rule in default_envoy["spec"]["ingress"] for p in rule.get("ports", [])}
     assert default_ports == {8080}
 
-    # Enabling envoyProxy.serviceMonitor automatically opens the dedicated read-only metrics port (9902),
-    # while keeping admin port 9901 closed.
+    # Enabling envoyProxy.serviceMonitor automatically opens the dedicated read-only metrics port (9902)
+    # to in-cluster pods across namespaces (not external/non-pod sources), while keeping admin port 9901 closed.
     sm_policies = network_policies(
         render(
             "--set",
@@ -1305,7 +1305,10 @@ def test_envoy_network_policy_covers_readonly_metrics_when_servicemonitor_enable
         )
     )
     sm_envoy = sm_policies[(None, "customer-nemo-helix-envoy-ingress")]
-    assert {"ports": [{"protocol": "TCP", "port": 9902}]} in sm_envoy["spec"]["ingress"]
+    assert {"from": [{"namespaceSelector": {}}], "ports": [{"protocol": "TCP", "port": 9902}]} in sm_envoy["spec"][
+        "ingress"
+    ]
+    assert {"ports": [{"protocol": "TCP", "port": 9902}]} not in sm_envoy["spec"]["ingress"]
     sm_ports = {p["port"] for rule in sm_envoy["spec"]["ingress"] for p in rule.get("ports", [])}
     assert 9901 not in sm_ports
 
