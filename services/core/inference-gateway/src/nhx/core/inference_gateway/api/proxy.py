@@ -19,7 +19,6 @@ from fastapi import status as http_status
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from multidict import CIMultiDict, CIMultiDictProxy
 from nemo_helix_plugin.client.client import AsyncNemoClient
-from nemo_helix_plugin.client.errors import NotFoundError as ClientNotFoundError
 from nemo_helix_plugin.inference_middleware import (
     SYSTEMONE_PATH,
     BackendFormat,
@@ -32,7 +31,6 @@ from nemo_helix_plugin.inference_middleware import (
 from nemo_helix_plugin.inference_middleware_models import VirtualModel
 from nemo_helix_plugin.models.backends import GenericHTTPBackendConfig
 from nemo_helix_plugin.refs import ENTITY_REF_PATTERN
-from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 from nhx.common.entities.utils import format_adapter_composite, parse_adapters_suffix, parse_model_entity_ref
 from nhx.core.inference_gateway.api.adapter_warmup import wait_for_adapter_warmup
 from nhx.core.inference_gateway.api.authz import enforce_model_ref_access
@@ -1064,7 +1062,7 @@ async def virtual_model_raw_proxy(
     if (
         isinstance(connection, GenericHTTPBackendConfig)
         and connection.api_key_secret_name
-        and not provider_info.secret_value
+        and not provider_info.current_secret_value
     ):
         raise_unresolved_provider_secret(provider.workspace, provider.name)
     if _is_systemone_path(trailing_uri) or resolve_backend_format(entity, virtual_model) is BackendFormat.SYSTEMONE:
@@ -1081,12 +1079,18 @@ async def virtual_model_raw_proxy(
             request_body={},
         )
 
+    body = await request.body()
+    secret_value = provider_info.current_secret_value
+    if not provider_info.matches_request(provider) or (
+        isinstance(connection, GenericHTTPBackendConfig) and connection.api_key_secret_name and not secret_value
+    ):
+        raise_unresolved_provider_secret(provider.workspace, provider.name)
     next_request_info = await build_provider_request(
         request,
         provider,
         trailing_uri,
-        secret_value=provider_info.secret_value,
-        body=await request.body(),
+        secret_value=secret_value,
+        body=body,
         context_headers=context_headers(provider, request.headers, gateway_seal()),
     )
     response = await proxy_request(
@@ -1264,7 +1268,7 @@ async def virtual_model_proxy(
         ctx.backend_format = backend_format
         resolved_served_model_name, resolved_model_provider_info = resolved_model_entity.model_providers[0]
         provider = resolved_model_provider_info.model_provider
-        secret_value = resolved_model_provider_info.secret_value
+        secret_value = resolved_model_provider_info.current_secret_value
         connection = provider.connection_config
 
         # Context used to enrich the 424 message when the upstream provider
@@ -1371,6 +1375,11 @@ async def virtual_model_proxy(
                 path=proxy_path,
             )
 
+            secret_value = resolved_model_provider_info.current_secret_value
+            if not resolved_model_provider_info.matches_request(provider) or (
+                isinstance(connection, GenericHTTPBackendConfig) and connection.api_key_secret_name and not secret_value
+            ):
+                raise_unresolved_provider_secret(provider.workspace, provider.name)
             next_request_info = await build_provider_request(
                 request,
                 provider,
@@ -1495,41 +1504,3 @@ async def virtual_model_proxy(
             pending.append(post_response_task)
 
     return final_response
-
-
-async def retrieve_secret_value(workspace: str, secret_name: str, client: AsyncNemoClient) -> str:
-    """
-    Retrieve a raw API key from the Platform Secrets service.
-
-    Args:
-        workspace: The workspace containing the secret
-        secret_name: The name of the secret to retrieve
-        client: The async platform client used to reach the secrets service
-
-    Returns:
-        The raw secret string (e.g., "sk-ant-...")
-
-    Raises:
-        HTTPException: If the secret is not found or there's an error retrieving it
-    """
-    try:
-        logger.debug(f"Retrieving API key from secrets service: {workspace}/{secret_name}")
-        secrets = AsyncSecretsClient.from_client(client)
-        response = (await secrets.access_secret(name=secret_name, workspace=workspace)).data()
-        api_key = response.value
-
-        if not api_key:
-            logger.error(f"API key secret found but data is empty: {workspace}/{secret_name}")
-            raise HTTPException(status_code=500, detail=f"API key secret is empty: {workspace}/{secret_name}")
-
-        logger.debug(f"Successfully retrieved API key from secret {workspace}/{secret_name}")
-        return api_key
-    except ClientNotFoundError as e:
-        logger.error(f"API key secret not found: {workspace}/{secret_name}")
-        raise HTTPException(status_code=500, detail=f"API key secret not found: {workspace}/{secret_name}") from e
-    except HTTPException:
-        # Re-raise HTTPException as-is
-        raise
-    except Exception as e:
-        logger.exception(f"Error retrieving API key: {workspace}/{secret_name}")
-        raise HTTPException(status_code=500, detail=f"Failed to retrieve API key: {e}") from e

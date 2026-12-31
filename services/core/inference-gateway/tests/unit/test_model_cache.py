@@ -3,14 +3,14 @@
 
 """Tests for model cache functionality."""
 
+import asyncio
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-from fastapi import HTTPException
 from nemo_helix_plugin.inference_middleware import BackendFormat
-from nemo_helix_plugin.models.types import ModelMetadata, ModelReasoning, ServedModelMapping
+from nemo_helix_plugin.models.types import AuthContext, ModelMetadata, ModelReasoning, ServedModelMapping
 from nhx.core.inference_gateway.api import model_cache as model_cache_module
 from nhx.core.inference_gateway.api.backend_format import resolve_backend_format
 from nhx.core.inference_gateway.api.middleware_registry import MiddlewareRegistry
@@ -47,22 +47,22 @@ async def test_connection_refresh_never_publishes_old_credential_for_new_host(mo
     provider = new_model_infos()[0].model_provider
     provider.api_key_secret_name = "old-key"
     provider.served_models = [ServedModelMapping(model_entity_id="default/model", served_model_name="upstream")]
-    old = ModelProviderInfo(model_provider=provider, secret_value="old-secret", secret_value_updated_at=datetime.now())
+    old = ModelProviderInfo(model_provider=provider, secret_value="old-secret")
     cache.update_model_info(old)
     cache.rebuild_model_entity_map_if_changed([provider])
     replacement = provider.model_copy(update={"host_url": "https://new.example", "api_key_secret_name": new_secret})
 
     observed_connections = []
 
-    async def fetch_secret(**kwargs):
+    async def fetch_secret(*args, **kwargs):
         visible = cache.get_from_provider("default", "new")
         observed_connections.append((visible.model_provider.host_url, visible.secret_value) if visible else None)
-        raise HTTPException(status_code=404, detail="missing new key")
+        raise model_cache_module.ProviderCredentialError("missing new key")
 
     fetch = AsyncMock(side_effect=fetch_secret)
-    monkeypatch.setattr(model_cache_module, "retrieve_secret_value", fetch)
+    monkeypatch.setattr(model_cache_module, "resolve_provider_api_key", fetch)
     await refresh_model_cache(cache, AsyncMock(return_value=[replacement]), Mock())
-    assert observed_connections == ([("http://localhost:8080", "old-secret")] if new_secret else [])
+    assert observed_connections == ([("http://localhost:8080", None)] if new_secret else [])
     refreshed = cache.get_from_provider("default", "new")
     assert refreshed is not None
     assert refreshed.model_provider.host_url == "https://new.example"
@@ -1076,6 +1076,17 @@ def _provider_with_secret(secret_name: str = "missing-key") -> ModelProvider:
     )
 
 
+def test_request_comparison_uses_the_effective_connection():
+    legacy = _provider_with_secret()
+    info = ModelProviderInfo(model_provider=legacy)
+    nested = legacy.model_copy(
+        update={"backend_config": legacy.connection_config, "host_url": None, "api_key_secret_name": None}
+    )
+    assert info.matches_request(nested)
+    changed = nested.connection_config.model_copy(update={"host_url": "https://other.example"})
+    assert not info.matches_request(nested.model_copy(update={"backend_config": changed}))
+
+
 @pytest.mark.asyncio
 async def test_refresh_secret_backs_off_after_failure(mock_client, caplog):
     """A provider whose secret is missing is not re-fetched on every refresh cycle, and logs no traceback."""
@@ -1085,17 +1096,20 @@ async def test_refresh_secret_backs_off_after_failure(mock_client, caplog):
     async def provider_getter():
         return [provider]
 
-    missing = AsyncMock(side_effect=HTTPException(status_code=500, detail="API key secret not found: test/missing-key"))
-    with patch.object(model_cache_module, "retrieve_secret_value", missing):
+    missing = AsyncMock(side_effect=model_cache_module.ProviderCredentialError("synthetic-sensitive-detail"))
+    with patch.object(model_cache_module, "resolve_provider_api_key", missing):
         await refresh_model_cache(cache, provider_getter, client=mock_client)
         await refresh_model_cache(cache, provider_getter, client=mock_client)
         await refresh_model_cache(cache, provider_getter, client=mock_client)
 
     assert missing.await_count == 1
-    assert cache.get_from_provider("test", "provider1").secret_refresh_failed_at is not None
-    warnings = [r for r in caplog.records if "Failed to update secret cache" in r.getMessage()]
+    info = cache.get_from_provider("test", "provider1")
+    assert info is not None
+    assert info.secret_refresh_failed_at is not None
+    warnings = [r for r in caplog.records if "Failed to read Secret for model provider" in r.getMessage()]
     assert len(warnings) == 1
     assert warnings[0].exc_info is None
+    assert "synthetic-sensitive-detail" not in caplog.text
 
 
 @pytest.mark.asyncio
@@ -1106,42 +1120,45 @@ async def test_refresh_secret_retries_after_backoff_and_clears_failure(mock_clie
     async def provider_getter():
         return [provider]
 
-    failing = AsyncMock(side_effect=HTTPException(status_code=500, detail="API key secret not found"))
-    with patch.object(model_cache_module, "retrieve_secret_value", failing):
+    failing = AsyncMock(side_effect=model_cache_module.ProviderCredentialError("Secret unavailable"))
+    with patch.object(model_cache_module, "resolve_provider_api_key", failing):
         await refresh_model_cache(cache, provider_getter, client=mock_client)
 
     info = cache.get_from_provider("test", "provider1")
+    assert info is not None
     info.secret_refresh_failed_at = datetime.now() - timedelta(
         seconds=model_cache_module.SECRET_REFRESH_FAILURE_BACKOFF_SEC + 1
     )
 
-    with patch.object(model_cache_module, "retrieve_secret_value", AsyncMock(return_value="sk-new")):
+    with patch.object(model_cache_module, "resolve_provider_api_key", AsyncMock(return_value="sk-new")):
         await refresh_model_cache(cache, provider_getter, client=mock_client)
 
     info = cache.get_from_provider("test", "provider1")
+    assert info is not None
     assert info.secret_value == "sk-new"
     assert info.secret_refresh_failed_at is None
 
 
 @pytest.mark.asyncio
-async def test_refresh_secret_keeps_cached_value_on_failure(mock_client):
+async def test_refresh_secret_evicts_cached_value_on_failure(mock_client):
     cache = ModelCache()
     provider = _provider_with_secret()
 
     async def provider_getter():
         return [provider]
 
-    with patch.object(model_cache_module, "retrieve_secret_value", AsyncMock(return_value="sk-old")):
+    with patch.object(model_cache_module, "resolve_provider_api_key", AsyncMock(return_value="sk-old")):
         await refresh_model_cache(cache, provider_getter, client=mock_client)
 
     info = cache.get_from_provider("test", "provider1")
+    assert info is not None
     info.secret_refresh_failed_at = None
-    boom = AsyncMock(side_effect=HTTPException(status_code=500, detail="Failed to retrieve API key"))
-    with patch.object(model_cache_module, "retrieve_secret_value", boom):
+    boom = AsyncMock(side_effect=model_cache_module.ProviderCredentialError("Secret unavailable"))
+    with patch.object(model_cache_module, "resolve_provider_api_key", boom):
         await refresh_model_cache(cache, provider_getter, client=mock_client)
 
     boom.assert_awaited_once()
-    assert cache.get_from_provider("test", "provider1").secret_value == "sk-old"
+    assert info.secret_value is None
 
 
 @pytest.mark.asyncio
@@ -1153,17 +1170,19 @@ async def test_refresh_secret_retries_immediately_when_secret_name_changes(mock_
     async def provider_getter():
         return providers
 
-    failing = AsyncMock(side_effect=HTTPException(status_code=500, detail="API key secret not found"))
-    with patch.object(model_cache_module, "retrieve_secret_value", failing):
+    failing = AsyncMock(side_effect=model_cache_module.ProviderCredentialError("Secret unavailable"))
+    with patch.object(model_cache_module, "resolve_provider_api_key", failing):
         await refresh_model_cache(cache, provider_getter, client=mock_client)
 
     providers[:] = [_provider_with_secret("fixed-key")]
     fixed = AsyncMock(return_value="sk-fixed")
-    with patch.object(model_cache_module, "retrieve_secret_value", fixed):
+    with patch.object(model_cache_module, "resolve_provider_api_key", fixed):
         await refresh_model_cache(cache, provider_getter, client=mock_client)
 
     info = cache.get_from_provider("test", "provider1")
-    assert fixed.await_args.kwargs["secret_name"] == "fixed-key"
+    assert info is not None
+    assert fixed.await_args is not None
+    assert fixed.await_args.args[0].api_key_secret_name == "fixed-key"
     assert info.secret_value == "sk-fixed"
     assert info.secret_refresh_failed_at is None
     assert info.secret_refresh_failed_name is None
@@ -1178,12 +1197,13 @@ async def test_refresh_secret_failure_retry_is_not_blocked_by_longer_ttl(mock_cl
     async def provider_getter():
         return [provider]
 
-    failing = AsyncMock(side_effect=HTTPException(status_code=500, detail="API key secret not found"))
-    with patch.object(model_cache_module, "retrieve_secret_value", failing):
+    failing = AsyncMock(side_effect=model_cache_module.ProviderCredentialError("Secret unavailable"))
+    with patch.object(model_cache_module, "resolve_provider_api_key", failing):
         await refresh_model_cache(cache, provider_getter, client=mock_client)
         assert failing.await_count == 1
 
         info = cache.get_from_provider("test", "provider1")
+        assert info is not None
         info.secret_refresh_failed_at = datetime.now() - timedelta(
             seconds=model_cache_module.SECRET_REFRESH_FAILURE_BACKOFF_SEC + 1
         )
@@ -1201,7 +1221,7 @@ async def test_refresh_secret_success_honors_ttl(mock_client):
         return [provider]
 
     ok = AsyncMock(return_value="sk-ok")
-    with patch.object(model_cache_module, "retrieve_secret_value", ok):
+    with patch.object(model_cache_module, "resolve_provider_api_key", ok):
         await refresh_model_cache(cache, provider_getter, client=mock_client)
         await refresh_model_cache(cache, provider_getter, client=mock_client)
 
@@ -1225,7 +1245,259 @@ async def test_switch_to_aws_clears_cached_http_secret_without_resolving_credent
         }
     )
     fetch = AsyncMock()
-    monkeypatch.setattr(model_cache_module, "retrieve_secret_value", fetch)
+    monkeypatch.setattr(model_cache_module, "resolve_provider_api_key", fetch)
     await refresh_model_cache(cache, AsyncMock(return_value=[updated]), Mock())
-    assert cache.get_from_provider("default", "new").secret_value is None
+    refreshed = cache.get_from_provider("default", "new")
+    assert refreshed is not None and refreshed.secret_value is None
     fetch.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ttl,expected_reuse", [(20, 20), (0, 3)])
+async def test_provider_key_expires_even_if_the_provider_list_is_unavailable(mock_client, ttl, expected_reuse):
+    cache = ModelCache(secret_value_ttl=ttl, refresh_interval=3)
+    provider = _provider_with_secret()
+    getter = AsyncMock(return_value=[provider])
+    with (
+        patch.object(model_cache_module, "resolve_provider_api_key", AsyncMock(return_value="synthetic-key")),
+        patch.object(model_cache_module, "monotonic", return_value=100) as clock,
+    ):
+        await refresh_model_cache(cache, getter, client=mock_client)
+        info = cache.get_from_provider("test", "provider1")
+        assert info is not None
+        assert info.current_secret_value == "synthetic-key"
+
+        getter.side_effect = RuntimeError("Models unavailable")
+        with pytest.raises(model_cache_module.ModelProviderRefreshError):
+            await refresh_model_cache(cache, getter, client=mock_client)
+        clock.return_value = 100 + expected_reuse
+        assert info.current_secret_value is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        {"id": "replacement-provider"},
+        {"required_extra_headers": {"X-Region": "other"}},
+        {"enabled_models": ["different-model"]},
+        {"auth_context": AuthContext(principal_id="creator", service_attributes={"models": {"revision": "new"}})},
+        {"auth_header_format": "X-Key: <auth_secret>"},
+        {"calls_back_as_caller": True},
+        {"host_url": "https://other.example.com"},
+        {"api_key_secret_name": "other-key"},
+        {"api_key_secret_name": None},
+    ],
+)
+async def test_provider_change_invalidates_key_before_resolving_the_new_destination(mock_client, replacement):
+    cache = ModelCache(secret_value_ttl=60)
+    provider = _provider_with_secret("synthetic-reference")
+    provider.auth_context = AuthContext(principal_id="creator", service_attributes={"models": {"revision": "old"}})
+    getter = AsyncMock(return_value=[provider])
+    with patch.object(model_cache_module, "resolve_provider_api_key", AsyncMock(return_value="synthetic-key")):
+        await refresh_model_cache(cache, getter, client=mock_client)
+
+    info = cache.get_from_provider("test", "provider1")
+    assert info is not None
+    getter.return_value = [provider.model_copy(update=replacement)]
+
+    observed_keys = []
+
+    async def fail_read(*args, **kwargs):
+        observed_keys.append(info.current_secret_value)
+        raise model_cache_module.ProviderCredentialError("Secret unavailable")
+
+    with patch.object(model_cache_module, "resolve_provider_api_key", side_effect=fail_read):
+        await refresh_model_cache(cache, getter, client=mock_client)
+    assert observed_keys == ([None] if getter.return_value[0].api_key_secret_name else [])
+    assert info.current_secret_value is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("denied", [False, True])
+async def test_provider_refresh_starts_before_expiry_and_denial_evicts_key(mock_client, denied):
+    cache = ModelCache(secret_value_ttl=6, refresh_interval=3)
+    provider = _provider_with_secret()
+    provider.calls_back_as_caller = True
+    getter = AsyncMock(return_value=[provider])
+    refresh_started = asyncio.Event()
+    complete_refresh = asyncio.Event()
+
+    async def refresh(*args, **kwargs):
+        refresh_started.set()
+        await complete_refresh.wait()
+        if denied:
+            raise model_cache_module.ProviderCredentialError("Secret access was revoked")
+        return "synthetic-rotated"
+
+    with (
+        patch.object(model_cache_module, "resolve_provider_api_key", AsyncMock(return_value="synthetic-key")),
+        patch.object(model_cache_module, "monotonic", return_value=100) as clock,
+    ):
+        await refresh_model_cache(cache, getter, client=mock_client)
+        info = cache.get_from_provider("test", "provider1")
+        assert info is not None
+        getter.return_value = [
+            provider.model_copy(
+                update={
+                    "status_message": "discovered",
+                    "db_version": 2,
+                    "updated_at": provider.updated_at + timedelta(seconds=1),
+                    "served_models": [ServedModelMapping(model_entity_id="test/model", served_model_name="upstream")],
+                }
+            )
+        ]
+        clock.return_value = 104
+
+        with patch.object(model_cache_module, "resolve_provider_api_key", side_effect=refresh):
+            pending = asyncio.create_task(refresh_model_cache(cache, getter, client=mock_client))
+            try:
+                await asyncio.wait_for(refresh_started.wait(), timeout=5)
+                assert info.current_secret_value == "synthetic-key"
+                assert cache.router_keys() == {"test/provider1": "synthetic-key"}
+                assert info.secret_expires_at == 106
+            finally:
+                complete_refresh.set()
+                await pending
+            assert info.model_provider.status_message == "discovered"
+
+        assert info.current_secret_value == (None if denied else "synthetic-rotated")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ttl", [0, 3])
+async def test_renewals_meet_deadlines_while_discovery_is_blocked(monkeypatch, mock_client, ttl):
+    cache = ModelCache(secret_value_ttl=ttl, refresh_interval=3)
+    providers = [_provider_with_secret().model_copy(update={"name": f"p{i}"}) for i in range(4)]
+    clock = Mock(return_value=0.0)
+    reads = asyncio.Queue()
+    pauses = asyncio.Queue()
+    metadata_started = asyncio.Event()
+
+    async def blocked_metadata():
+        metadata_started.set()
+        await asyncio.Event().wait()
+
+    async def pause(delay):
+        if delay == 3:
+            return
+        release = asyncio.Event()
+        pauses.put_nowait((delay, release))
+        await release.wait()
+
+    async def read(provider, *args, **kwargs):
+        result = asyncio.get_running_loop().create_future()
+        reads.put_nowait((provider.name, result))
+        return await result
+
+    monkeypatch.setattr(model_cache_module, "monotonic", clock)
+    monkeypatch.setattr(model_cache_module, "_async_pause", pause)
+    monkeypatch.setattr(model_cache_module, "resolve_provider_api_key", read)
+    task = asyncio.create_task(
+        refresh_model_cache_task(
+            cache, AsyncMock(return_value=providers), mock_client, 3, model_entity_getter=blocked_metadata
+        )
+    )
+    try:
+        async with asyncio.timeout(5):
+            for cycle in range(3):
+                batch = dict([await reads.get() for _ in providers])
+                assert set(batch) == {provider.name for provider in providers}
+                clock.return_value = cycle * 1.5 + 1
+                for name, result in reversed(batch.items()):
+                    if cycle:
+                        assert cache.get_from_provider("test", name).current_secret_value == f"key-{cycle - 1}"
+                    result.set_result(f"key-{cycle}")
+                waits = [await pauses.get() for _ in providers]
+                await metadata_started.wait()
+                assert all(delay == 0.5 for delay, _ in waits)
+                assert list(cache.workspace_name_provider_map) == [("test", p.name) for p in providers]
+                for p in providers:
+                    assert cache.get_from_provider("test", p.name).current_secret_value == f"key-{cycle}"
+                if cycle < 2:
+                    clock.return_value += 0.5
+                    for _, release in waits:
+                        release.set()
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+
+@pytest.mark.asyncio
+async def test_provider_reads_are_bounded_and_keep_routing_order(monkeypatch, mock_client):
+    cache = ModelCache()
+    providers = [_provider_with_secret().model_copy(update={"name": f"p{i}"}) for i in range(4)]
+    started = asyncio.Queue()
+    release = asyncio.Event()
+
+    async def read(provider, *args, **kwargs):
+        started.put_nowait(provider.name)
+        await release.wait()
+        return "key"
+
+    monkeypatch.setattr(model_cache_module, "MAX_CONCURRENT_SECRET_READS", 2)
+    monkeypatch.setattr(model_cache_module, "resolve_provider_api_key", read)
+    task = asyncio.create_task(refresh_model_cache(cache, AsyncMock(return_value=providers), mock_client))
+    try:
+        async with asyncio.timeout(5):
+            assert [await started.get(), await started.get()] == ["p0", "p1"]
+            assert started.empty()
+    finally:
+        release.set()
+        await task
+    assert started.qsize() == 2
+    assert list(cache.workspace_name_provider_map) == [("test", p.name) for p in providers]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["replace", "delete", "deny"])
+async def test_renewal_stops_on_provider_change_or_denial(monkeypatch, mock_client, change):
+    cache = ModelCache()
+    provider = _provider_with_secret()
+    getter = AsyncMock(return_value=[provider])
+    renewals = model_cache_module._ProviderRenewals(cache, mock_client)
+    renewing = asyncio.Event()
+    release = asyncio.Event()
+    calls = []
+
+    async def read(snapshot, *args, **kwargs):
+        calls.append(snapshot.host_url)
+        if len(calls) == 1:
+            return "first-key"
+        if len(calls) == 2:
+            renewing.set()
+            await release.wait()
+            raise model_cache_module.ProviderCredentialError("denied")
+        return "replacement-key"
+
+    monkeypatch.setattr(model_cache_module, "resolve_provider_api_key", read)
+    monkeypatch.setattr(model_cache_module, "_async_pause", AsyncMock(return_value=None))
+    try:
+        async with asyncio.timeout(5):
+            await refresh_model_cache(cache, getter, mock_client, renewals=renewals)
+            await renewing.wait()
+            info = cache.get_from_provider("test", provider.name)
+            assert info is not None
+            task = renewals.tasks[("test", provider.name)]
+            if change == "deny":
+                release.set()
+                await task
+                assert info.current_secret_value is None
+                await refresh_model_cache(cache, getter, mock_client, renewals=renewals)
+                assert len(calls) == 2
+                assert not renewals.tasks
+            else:
+                replacement = provider.model_copy(update={"host_url": "https://new.example"})
+                getter.return_value = [] if change == "delete" else [replacement]
+                monkeypatch.setattr(model_cache_module, "_async_pause", asyncio.sleep)
+                await refresh_model_cache(cache, getter, mock_client, renewals=renewals)
+                assert task.cancelled()
+                if change == "delete":
+                    assert info.current_secret_value is None
+                    assert not renewals.tasks
+                else:
+                    assert info.current_secret_value == "replacement-key"
+                    assert calls[-1] == replacement.host_url
+    finally:
+        await renewals.close()

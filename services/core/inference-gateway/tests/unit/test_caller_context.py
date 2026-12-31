@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 from collections.abc import Iterator
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 import pytest
@@ -25,7 +26,7 @@ from nhx.core.inference_gateway.api.caller_context import (
 )
 from nhx.core.inference_gateway.api.caller_context_middleware import GATEWAY_PATH_PREFIX, CallerContextMiddleware
 from nhx.core.inference_gateway.api.dependencies import global_virtual_model_cache
-from nhx.core.inference_gateway.api.model_cache import ModelCache
+from nhx.core.inference_gateway.api.model_cache import ModelCache, refresh_model_cache
 from nhx.core.inference_gateway.api.virtual_model_cache import VirtualModelCache
 from nhx.core.inference_gateway.config import InferenceGatewayConfig
 from pydantic import ValidationError
@@ -207,7 +208,80 @@ def test_a_routers_key_that_reaches_a_handler_is_refused_even_with_its_context(
     mock_proxy_client.request.assert_not_called()
 
 
-async def _seen_through_middleware(headers: list[tuple[bytes, bytes]], path: str = GATEWAY_PATH) -> dict | int:
+@pytest.mark.parametrize("failure", ["expiry", "denial", "replacement", "cold"])
+async def test_unavailable_router_key_fails_closed(model_cache: ModelCache, router: str, failure: str) -> None:
+    info = model_cache.get_from_provider("default", "tot")
+    assert info is not None
+    context = CallerContextSeal(KEY).seal(router, CALLER)
+    sealed = (CALLER_CONTEXT_HEADER.encode(), context.encode())
+    key = (b"authorization", f"Bearer {ROUTER_KEY}".encode())
+
+    async def check_refusals() -> None:
+        assert await _seen_through_middleware([sealed], cache=model_cache) == 403
+        assert await _seen_through_middleware([key, sealed], cache=model_cache) == 403
+        if failure != "cold":
+            assert await _seen_through_middleware([key], cache=model_cache) == 403
+            with pytest.raises(HTTPException) as exc:
+                refuse_router_keys({"x-api-key": ROUTER_KEY}, model_cache.router_keys())
+            assert exc.value.status_code == 403
+
+    if failure == "cold":
+        info.secret_value = None
+    elif failure == "expiry":
+        info.secret_expires_at = 0
+    else:
+        provider = info.model_provider.model_copy()
+        if failure == "replacement":
+            provider.id = "replacement"
+
+        during_refresh = []
+
+        async def deny(*args, **kwargs) -> None:
+            if failure == "replacement":
+                during_refresh.append(await _seen_through_middleware([sealed], cache=model_cache))
+                during_refresh.append(await _seen_through_middleware([key], cache=model_cache))
+            raise PermissionError
+
+        with patch("nhx.core.inference_gateway.api.model_cache.resolve_provider_api_key", side_effect=deny):
+            await refresh_model_cache(model_cache, AsyncMock(return_value=[provider]), Mock())
+        if failure == "replacement":
+            assert during_refresh == [403, 403]
+        assert info.secret_value is None
+    await check_refusals()
+    assert info.secret_value is None
+
+
+async def test_expired_router_requires_the_refreshed_key(model_cache: ModelCache, router: str) -> None:
+    info = model_cache.get_from_provider("default", "tot")
+    assert info is not None
+    context = CallerContextSeal(KEY).seal(router, CALLER)
+    sealed = (CALLER_CONTEXT_HEADER.encode(), context.encode())
+    info.secret_expires_at = 0
+    assert await _seen_through_middleware([sealed], cache=model_cache) == 403
+
+    with patch("nhx.core.inference_gateway.api.model_cache.resolve_provider_api_key", return_value="fresh-key"):
+        await refresh_model_cache(model_cache, AsyncMock(return_value=[info.model_provider]), Mock())
+
+    assert caller_headers({CALLER_CONTEXT_HEADER: context}, model_cache.router_keys(), CallerContextSeal(KEY)) == {}
+    seen = await _seen_through_middleware([sealed, (b"x-api-key", b"fresh-key")], cache=model_cache)
+    assert isinstance(seen, dict)
+    assert seen["authorization"] == f"Bearer {CALLER}"
+
+
+async def test_intentionally_keyless_router_accepts_context(model_cache: ModelCache, router: str) -> None:
+    info = model_cache.get_from_provider("default", "tot")
+    assert info is not None
+    info.model_provider.api_key_secret_name = None
+    info.secret_value = None
+    context = CallerContextSeal(KEY).seal(router, CALLER)
+    seen = await _seen_through_middleware([(CALLER_CONTEXT_HEADER.encode(), context.encode())], cache=model_cache)
+    assert isinstance(seen, dict)
+    assert seen["authorization"] == f"Bearer {CALLER}"
+
+
+async def _seen_through_middleware(
+    headers: list[tuple[bytes, bytes]], path: str = GATEWAY_PATH, *, cache: ModelCache | None = None
+) -> dict | int:
     """The headers the app behind the middleware receives, or the status the middleware answers with itself."""
     seen: dict[str, str] = {}
 
@@ -216,7 +290,9 @@ async def _seen_through_middleware(headers: list[tuple[bytes, bytes]], path: str
         await PlainTextResponse("ok")(scope, receive, send)
 
     middleware = CallerContextMiddleware(
-        app, router_keys=lambda: {"default/tot": ROUTER_KEY}, seal=lambda: CallerContextSeal(KEY)
+        app,
+        router_keys=cache.router_keys if cache else lambda: {"default/tot": ROUTER_KEY},
+        seal=lambda: CallerContextSeal(KEY),
     )
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=middleware), base_url="http://testserver") as client:
         response = await client.get(path, headers=headers)

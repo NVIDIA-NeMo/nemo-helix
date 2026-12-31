@@ -162,7 +162,29 @@ def test_provider_proxy_inlines_fileset_images(
         assert data == expected
 
 
-def test_provider_proxy_keeps_connection_snapshot_during_fileset_resolution(
+@pytest.mark.parametrize("keyed", [False, True])
+def test_provider_proxy_allows_status_change_during_fileset_resolution(
+    client: TestClient, mock_proxy_client, model_cache: ModelCache, monkeypatch: pytest.MonkeyPatch, keyed
+):
+    info = model_cache.get_from_provider("default", "ollama")
+    assert info is not None
+    info.model_provider.api_key_secret_name = "key" if keyed else None
+    info.secret_value = "synthetic-key" if keyed else None
+
+    async def refresh_during_resolve(body, **kwargs):
+        info.model_provider = info.model_provider.model_copy(update={"status_message": "discovered", "db_version": 2})
+
+    monkeypatch.setattr(providers, "resolve_fileset_images", refresh_during_resolve)
+    response = client.post(
+        "/v2/workspaces/default/provider/ollama/-/v1/chat/completions",
+        json={"model": "upstream", "messages": [{"role": "user", "content": [_FILESET_IMAGE]}]},
+    )
+    assert info.model_provider.status_message == "discovered"
+    assert response.status_code == 200
+    mock_proxy_client.request.assert_called_once()
+
+
+def test_provider_proxy_rejects_connection_change_during_fileset_resolution(
     client: TestClient, mock_proxy_client, model_cache: ModelCache, monkeypatch: pytest.MonkeyPatch
 ):
     info = model_cache.get_from_provider("default", "ollama")
@@ -200,13 +222,9 @@ def test_provider_proxy_keeps_connection_snapshot_during_fileset_resolution(
         "/v2/workspaces/default/provider/ollama/-/v1/chat/completions",
         json={"model": "upstream", "messages": [{"role": "user", "content": [_FILESET_IMAGE]}]},
     )
-    assert response.status_code == 200
-    upstream = mock_proxy_client.request.call_args.kwargs
-    assert str(upstream["url"]) == "https://old.example/v1/chat/completions"
-    assert upstream["headers"]["X-Old"] == "old-secret"
-    assert upstream["headers"]["X-Config"] == "old"
-    assert "X-New" not in upstream["headers"]
-    assert context_providers == [original_provider]
+    assert response.status_code == 424
+    mock_proxy_client.request.assert_not_called()
+    assert context_providers == []
 
 
 def test_provider_proxy_with_default_extra_body(client: TestClient, mock_proxy_client, model_cache: ModelCache):

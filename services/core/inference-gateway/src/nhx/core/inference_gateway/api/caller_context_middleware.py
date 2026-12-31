@@ -12,6 +12,7 @@ from nhx.core.inference_gateway.api import dependencies
 from nhx.core.inference_gateway.api.caller_context import (
     CALLER_CONTEXT_HEADER,
     CallerContextSeal,
+    RouterKey,
     caller_headers,
     gateway_seal,
 )
@@ -22,7 +23,7 @@ GATEWAY_PATH_PREFIX = "/apis/inference-gateway/"
 _CREDENTIAL_HEADERS = ("authorization", "x-api-key")
 
 
-def _router_keys() -> Mapping[str, str | None]:
+def _router_keys() -> Mapping[str, RouterKey]:
     model_cache = dependencies._MODEL_CACHE
     return model_cache.router_keys() if model_cache is not None else {}
 
@@ -38,7 +39,7 @@ class CallerContextMiddleware:
         self,
         app: ASGIApp,
         *,
-        router_keys: Callable[[], Mapping[str, str | None]] = _router_keys,
+        router_keys: Callable[[], Mapping[str, RouterKey]] = _router_keys,
         seal: Callable[[], CallerContextSeal] = gateway_seal,
     ) -> None:
         self._app = app
