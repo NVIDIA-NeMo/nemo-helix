@@ -41,6 +41,7 @@ class EvaluationSessionRow:
     cost_total_usd: float | None
     evaluator_scores: dict[str, float] = field(default_factory=dict)
     failed_evaluators: list[str] = field(default_factory=list)
+    evaluator_result_session_ids: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

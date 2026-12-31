@@ -58,6 +58,7 @@ def _session_record(session_id: str) -> dict[str, Any]:
         "cached_tokens": 2,
         "cost_total_usd": 0.01,
         "evaluator_scores": {"reward": 0.9},
+        "evaluator_result_session_ids": ["session-of-row", "attempt-of-row"],
     }
 
 
@@ -92,6 +93,7 @@ async def test_list_sessions_maps_rows_and_binds_all_request_values() -> None:
     assert page.total == 1
     assert [row.session_id for row in page.rows] == ["session-a"]
     assert page.rows[0].evaluator_scores == {"reward": 0.9}
+    assert page.rows[0].evaluator_result_session_ids == ["attempt-of-row", "session-of-row"]
     assert executor.tables == [
         ClickHouseTable.TRACE_INDEX,
         ClickHouseTable.SPANS,

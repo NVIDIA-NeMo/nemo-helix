@@ -187,6 +187,46 @@ describe('EvaluationSessionsDataView', () => {
     expect(resultsRequests[0]).toContain('status%5D=FAILED');
   });
 
+  it("finds the reason on the sessions that hold the results when the row shows the agent's own trace", async () => {
+    // Intake answers by session, and has nothing for the agent's session that the row shows.
+    const reasonBySession = new Map([
+      ['job-1:case-1', 'judge endpoint unreachable'],
+      ['agent-attempt-1', 'judge reply was not valid JSON'],
+    ]);
+    server.use(
+      http.get(SESSIONS_URL, () =>
+        HttpResponse.json({
+          ...mockSessionsPage,
+          data: [
+            {
+              ...mockSession,
+              session_id: 'agent-attempt-2',
+              evaluator_scores: {},
+              failed_evaluators: ['judge.accuracy'],
+              evaluator_result_session_ids: [...reasonBySession.keys()],
+            },
+          ],
+        })
+      ),
+      http.get(
+        `${PLATFORM_BASE_URL}/apis/intake/v2/workspaces/:workspace/evaluator-results`,
+        ({ request }) => {
+          const sessionId = new URL(request.url).searchParams.get('filter[session_id]') ?? '';
+          const comment = reasonBySession.get(sessionId);
+          return HttpResponse.json({
+            data: comment ? [{ session_id: sessionId, status: 'FAILED', comment }] : [],
+          });
+        }
+      )
+    );
+    renderDataView();
+
+    await userEvent.hover((await screen.findAllByText('Failed'))[0]);
+
+    expect(await screen.findByText('judge endpoint unreachable')).toBeInTheDocument();
+    expect(screen.getByText('judge reply was not valid JSON')).toBeInTheDocument();
+  });
+
   it('requests experiment sessions in preview mode', async () => {
     renderDataView();
 

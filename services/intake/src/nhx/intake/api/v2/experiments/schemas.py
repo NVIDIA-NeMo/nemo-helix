@@ -688,6 +688,14 @@ class EvaluationSessionResponse(BaseModel):
         default_factory=list,
         description="Evaluators that recorded a FAILED result for this session (ran, produced no value).",
     )
+    evaluator_result_session_ids: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Sessions that hold the evaluator results behind evaluator_scores and failed_evaluators. Usually just "
+            "session_id, but when an agent's own trace is shown in place of the eval job's copy of the test case, the "
+            "results are on the copy and possibly on the agent's other attempts."
+        ),
+    )
 
     @classmethod
     def from_row(
@@ -716,4 +724,5 @@ class EvaluationSessionResponse(BaseModel):
             cost_total_usd=row.cost_total_usd,
             evaluator_scores=row.evaluator_scores,
             failed_evaluators=row.failed_evaluators,
+            evaluator_result_session_ids=row.evaluator_result_session_ids,
         )
