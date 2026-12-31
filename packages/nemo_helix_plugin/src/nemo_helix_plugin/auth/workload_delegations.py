@@ -89,7 +89,7 @@ class WorkloadDelegationScope(WorkloadDelegationLookupScope):
 class WorkloadDelegationEntity(NemoEntity, entity_type=WORKLOAD_DELEGATION_ENTITY_TYPE):
     """Auth-owned delegation record used to mint delegated workload tokens.
 
-    Docker job controllers bind ``docker_container_id`` once before startup.
+    Docker controllers bind ``docker_container_id`` once before startup.
     Cleanup verifies that association against Docker's actual container ID;
     token exchange continues to require the opaque secret proof.
     """
@@ -118,6 +118,7 @@ class WorkloadDelegationEntity(NemoEntity, entity_type=WORKLOAD_DELEGATION_ENTIT
     auth_context: AuthContext
     bound_reference_name: str | None = None
     bound_reference_value: str | None = None
+    deployment_id: str | None = Field(default=None, min_length=1)
     docker_container_id: str | None = Field(default=None, min_length=1)
     opaque_subject_token_hash: str | None = None
     expires_at: datetime
@@ -351,6 +352,29 @@ class WorkloadDelegationStore:
         if existing.docker_container_id == container_id:
             return existing
         return await self._entity_client.update(bound)
+
+    async def adopt_docker_deployment(
+        self, grant: WorkloadDelegationEntity, *, deployment_id: str, container_id: str
+    ) -> WorkloadDelegationEntity:
+        """Bind the exact legacy version whose mounted proof the controller verified."""
+        _require_non_empty(deployment_id, "deployment_id")
+        _require_non_empty(container_id, "docker_container_id")
+        if (
+            not grant.id
+            or grant.job_id is not None
+            or grant.deployment_id is not None
+            or grant.docker_container_id is not None
+            or grant.revoked_at is not None
+            or not grant.opaque_subject_token_hash
+            or grant.bound_reference_name
+            or grant.bound_reference_value
+        ):
+            raise WorkloadDelegationConflictError("expected an unbound Docker deployment grant")
+        bound = grant.model_copy(update={"deployment_id": deployment_id, "docker_container_id": container_id})
+        try:
+            return await self._entity_client.update(bound)
+        except (NemoEntityConflictError, NemoEntityNotFoundError) as exc:
+            raise WorkloadDelegationConflictError("Docker grant changed during adoption") from exc
 
     async def revoke_for_docker_container(self, delegation_id: str, container_id: str) -> None:
         """Delete a grant only if its stored container association matches Docker's actual ID."""
