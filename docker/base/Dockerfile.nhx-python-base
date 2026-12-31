@@ -18,6 +18,10 @@ ARG NHX_PYTHON_IMAGE=python:3.13.18-slim-trixie
 # nhx-python-deps-base relies on that to keep its third-party install cached.
 FROM ${NHX_PYTHON_IMAGE} AS nhx-python-toolchain
 
+# A pinned Python tag stops getting rebuilds once the next patch release is out, and the registry cache
+# keeps this layer until something changes its key. docker-bake.hcl sets this ARG to the current week, so
+# builds pick up Debian security updates at least once a week.
+ARG NHX_OS_PACKAGES_WEEK=
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
     build-essential \
     ca-certificates \
