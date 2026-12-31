@@ -77,23 +77,37 @@ class HelixCluster:
         return True
 
     def jobs(self, prefix: str) -> list[JobView]:
-        found: list[JobView] = []
         query: ListJobsQueryParams = {
             "page_size": 100,
             "filter": json.dumps({"name": {FilterOperator.STARTS_WITH: prefix}}),
         }
-        for job in self._jobs.list_jobs(workspace=self.workspace, query_params=query).items():
-            if (
-                job.source == "stress-test"
-                and job.name.startswith(prefix)
-                and any(
-                    env.name == "STRESS_RUN_KEY" and env.value == self.run_key
-                    for step in job.platform_spec.steps
-                    for env in step.environment or []
-                )
-            ):
-                found.append(JobView(name=job.name, status=_status_text(job.status)))
-        return found
+        for _ in range(5):
+            found: dict[str, JobView] = {}
+            expected_total: int | None = None
+            raw_count = 0
+            shrank = False
+            for page in self._jobs.list_jobs(workspace=self.workspace, query_params=query).pages():
+                total = page.metadata.get("total_results") if isinstance(page.metadata, dict) else None
+                if isinstance(total, int):
+                    if expected_total is None:
+                        expected_total = total
+                    elif total < expected_total:
+                        shrank = True
+                raw_count += len(page.items)
+                for job in page.items:
+                    if (
+                        job.source == "stress-test"
+                        and job.name.startswith(prefix)
+                        and any(
+                            env.name == "STRESS_RUN_KEY" and env.value == self.run_key
+                            for step in job.platform_spec.steps
+                            for env in step.environment or []
+                        )
+                    ):
+                        found.setdefault(job.name, JobView(name=job.name, status=_status_text(job.status)))
+            if not shrank and (expected_total is None or raw_count >= expected_total):
+                return list(found.values())
+        raise ContextError(f"job listing for {prefix} shrank during pagination; retry after deletions settle")
 
     def cancel(self, name: str) -> None:
         try:
