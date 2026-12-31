@@ -1675,7 +1675,7 @@ async def test_update_job_status_from_step_emits_job_run_telemetry_on_terminal_t
     assert event.session_id == "session-123"
     assert event.event.task_status == "completed"
     assert event.event.job_type == "custom"
-    assert event.event.model == "defined"
+    assert event.event.model == "undefined"
     assert event.event.input_tokens == 3
     assert event.event.output_tokens == 5
 

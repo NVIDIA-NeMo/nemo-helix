@@ -102,8 +102,14 @@ def command_tool_category(command: str) -> ToolCategory:
 _JOB_TOOL_CATEGORIES: dict[str, ToolCategory] = {
     "agent": "agents",
     "agents": "agents",
+    "agents-plugin-execute": "agents",
+    "agents-plugin-package": "agents",
+    "agent-hardener": "other",
     "anonymizer": "anonymizer",
+    "anonymizer-plugin": "anonymizer",
     "audit": "garak",
+    "auditor": "garak",
+    "builder": "other",
     "garak": "garak",
     "customization": "post-training",
     "post-training": "post-training",
@@ -115,11 +121,43 @@ _JOB_TOOL_CATEGORIES: dict[str, ToolCategory] = {
     "safe-synthesizer": "safe-synthesizer",
     "agent-optimization": "agent-optimization",
     "agent-optimization-plugin-run-strategy": "agent-optimization",
+    "user-sim": "other",
 }
 
 
+# Hugging Face organizations that publish base models. A repo name is sent only under one of these.
+# This checks the publisher only. The post-training task also requires that the Hub reported the repo
+# as public before it passes a name on. Add a publisher here to have its models named.
+PUBLIC_MODEL_PUBLISHERS = frozenset(
+    {
+        "apple",
+        "baai",
+        "bigcode",
+        "codellama",
+        "deepseek-ai",
+        "facebook",
+        "google",
+        "google-bert",
+        "huggingfacetb",
+        "ibm-granite",
+        "intfloat",
+        "meta-llama",
+        "microsoft",
+        "mistralai",
+        "nvidia",
+        "openai",
+        "qwen",
+        "sentence-transformers",
+        "tiiuae",
+        "unsloth",
+    }
+)
+
+
 def job_tool_category(source: str, plugins: list[str]) -> ToolCategory:
-    categories = {_JOB_TOOL_CATEGORIES[label] for label in [source, *plugins] if label in _JOB_TOOL_CATEGORIES}
+    # Plugins name each job collection "<plugin>.<job>"; the category belongs to the plugin.
+    labels = [label.split(".", 1)[0] for label in [source, *plugins]]
+    categories = {_JOB_TOOL_CATEGORIES[label] for label in labels if label in _JOB_TOOL_CATEGORIES}
     # Do not arbitrarily attribute a composite workload to one of its tools.
     return next(iter(categories)) if len(categories) == 1 else "unknown"
 
