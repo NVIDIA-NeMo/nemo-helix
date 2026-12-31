@@ -74,6 +74,8 @@ def main(server: str) -> None:
             NHX_ENVIRONMENT_PACKAGE_REQUIRED="true",
             NHX_REUSE_IMAGE_GYM_INSTALL="true",
         )
+        # The host works this out as it starts; this script calls the bootstrap directly.
+        host._GYM_0_7 = host._is_gym_0_7(host._gym_package_dir(sys.path))
         supervisor, _, _ = host.bootstrap_gym_host()
         try:
             venv = work / "gym_venvs" / "resources_servers" / server / ".venv"

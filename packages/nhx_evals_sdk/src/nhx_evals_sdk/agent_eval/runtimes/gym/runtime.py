@@ -71,6 +71,9 @@ from nhx_evals_sdk.values.results import AggregateScore
 
 logger = logging.getLogger(__name__)
 
+#: What Gym prints at the start of a collection that has a dispatch budget.
+_DISPATCH_BUDGET = "Dispatch budget: "
+
 OUTPUT_DIR_ENV = "NHX_GYM_OUTPUT_DIR"
 """Names the directory, under the run's work dir, where Gym servers write outputs to keep with the run."""
 OUTPUT_SUBDIR = "outputs"
@@ -443,8 +446,12 @@ class GymAgentTaskRunner:
                 f"--- last {LOG_TAIL_LINES} line(s) ---\n{tail}"
             )
         # Gym also leaves out attempts that its dispatch budget never started. Those didn't fail, so with a budget the
-        # two can't be told apart.
-        if self._gym_0_7 and cfg.hydra_params.get("dispatch_budget_s") is None:
+        # two can't be told apart. A Gym config file can set the budget too, and Gym prints the one it uses.
+        if (
+            self._gym_0_7
+            and cfg.hydra_params.get("dispatch_budget_s") is None
+            and not _printed_dispatch_budget(stdout_log)
+        ):
             add_unrecorded_attempts(output_path)
             if follower is not None:
                 await follower.report_new()
@@ -639,6 +646,12 @@ def _clip_line(line: str) -> str:
     tail = kept // 3
     omitted = len(line) - head - tail
     return f"{line[:head]} ... ({omitted} characters omitted) ... {line[-tail:]}"
+
+
+def _printed_dispatch_budget(stdout_log: Path) -> bool:
+    """Whether Gym printed a dispatch budget. Reads by line, because a long collection's log can be large."""
+    with stdout_log.open(encoding="utf-8", errors="replace") as log:
+        return any(line.startswith(_DISPATCH_BUDGET) for line in log)
 
 
 def startup_output_excerpt(env_log_text: str) -> str:

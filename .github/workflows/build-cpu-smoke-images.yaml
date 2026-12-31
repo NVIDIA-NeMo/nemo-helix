@@ -9,7 +9,7 @@ on:
   workflow_call:
     inputs:
       family:
-        description: Bake image family (api, tasks, build-tools, gym-host, or cpu for legacy checkouts).
+        description: Bake image family (api, tasks, build-tools, gym-host, gym-0-7-1, or cpu for legacy checkouts).
         required: true
         type: string
       write_cache:
@@ -158,7 +158,7 @@ jobs:
           # scheduled caller build without publishing.
           publish_images="${PUBLISH}"
           case "$FAMILY" in
-            api|tasks|build-tools|gym-host|cpu) target="docker-$FAMILY" ;;
+            api|tasks|build-tools|gym-host|gym-0-7-1|cpu) target="docker-$FAMILY" ;;
             *) printf 'Unknown Docker image family: %s\n' "$FAMILY" >&2; exit 1 ;;
           esac
           if [[ "$publish_images" == true ]]; then

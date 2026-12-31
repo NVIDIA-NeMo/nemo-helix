@@ -277,7 +277,8 @@ keys in the underlying YAML when targeting the CLI.
 Rows built from `responses_create_params` require an object response and a finite JSON number
 for `reward`. Only `execute_only: true` allows an absent reward. A present reward must still be
 numeric, including zero. Strings, booleans and null are invalid. Native Gym taskset rows, which
-carry a `task_id` mapping and `task_input`, are not supported yet.
+carry a `task_id` mapping and `task_input`, are not supported yet. These are the rules of the default Gym.
+[Gym 0.7.1](/documentation/evaluate-models/agent-eval/gym-sandbox-configuration#offer-gym-071) checks less.
 
 | Use case | Previously accepted | Return now |
 | --- | --- | --- |

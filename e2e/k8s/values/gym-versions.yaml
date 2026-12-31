@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Offers Gym 0.7.1 beside the default Gym, for the Gym e2e tests that run the same evaluation on both. Layer it
+# on kind.yaml. The images are the ones the docker-gym-0-7-1 bake group builds for the platform's own tag.
+platformConfig:
+  evals:
+    gym_versions:
+      "0.7.1":
+        gym_revision: 52f85817b769b111746753356914f1ed1f15c263
+        tasks_image: '{{ .Values.platformConfig.platform.image_registry }}/nhx-gym-tasks:{{ .Values.platformConfig.platform.image_tag }}-gym-0.7.1'
+        host_image: '{{ .Values.platformConfig.platform.image_registry }}/nhx-gym-host:{{ .Values.platformConfig.platform.image_tag }}-gym-0.7.1'

@@ -247,6 +247,7 @@ def test_cpu_smoke_image_build_is_required_in_ci_without_e2e_opt_in() -> None:
         "build-task-images": ("tasks", "cpu-tasks"),
         "build-tooling-images": ("build-tools", "cpu-build-tools"),
         "build-gym-host-image": ("gym-host", "cpu-gym-host"),
+        "build-gym-0-7-1-images": ("gym-0-7-1", "gym-0-7-1"),
     }
     for job_id, (family, filter_name) in families.items():
         job = ci["jobs"][job_id]
@@ -257,7 +258,9 @@ def test_cpu_smoke_image_build_is_required_in_ci_without_e2e_opt_in() -> None:
         assert job_id in ci["jobs"]["post-merge-image-status"]["needs"]
         assert job_id in e2e["jobs"]["post-merge-e2e-status"]["needs"]
         assert job["uses"] == e2e_job["uses"] == "./.github/workflows/build-cpu-smoke-images.yaml"
-        assert job["with"] == {**e2e_job["with"], "write_cache": True}
+        # The Gym 0.7.1 images start from the default images' caches and keep none of their own.
+        cache = {} if family == "gym-0-7-1" else {"write_cache": True}
+        assert job["with"] == {**e2e_job["with"], **cache}
         assert job["with"]["family"] == family
         assert job["permissions"] == e2e_job["permissions"]
 

@@ -8,6 +8,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).parent.parent.parent
 WORKSPACE_SLICES = ("automodel", "customizer", "rl", "unsloth")
@@ -34,10 +35,22 @@ CVE_PACKAGE_FLOORS = (
             Path("docker/rl/Dockerfile.nhx-rl-base"),
         ),
     ),
-    ("virtualenv", "21.14.13", (Path("docker/locks/nhx-gym-tasks/pyproject.toml"),)),
+    (
+        "virtualenv",
+        "21.14.13",
+        (Path("docker/locks/nhx-gym-tasks/pyproject.toml"), Path("docker/locks/nhx-gym-tasks-0.7.1/pyproject.toml")),
+    ),
     # 21.19.0 also drops the pip 26.0.1 seed wheel that image scanners report as pip's advisory.
-    ("virtualenv", "21.19.0", (Path("docker/locks/nhx-gym-host/pyproject.toml"),)),
-    ("grpcio", "1.84.1", (Path("docker/locks/nhx-gym-host/pyproject.toml"),)),
+    (
+        "virtualenv",
+        "21.19.0",
+        (Path("docker/locks/nhx-gym-host/pyproject.toml"), Path("docker/locks/nhx-gym-host-0.7.1/pyproject.toml")),
+    ),
+    (
+        "grpcio",
+        "1.84.1",
+        (Path("docker/locks/nhx-gym-host/pyproject.toml"), Path("docker/locks/nhx-gym-host-0.7.1/pyproject.toml")),
+    ),
     (
         "notebook",
         "7.6.3",
@@ -58,7 +71,11 @@ CVE_PACKAGE_FLOORS = (
             Path("docker/rl/Dockerfile.nhx-rl-base"),
         ),
     ),
-    ("mlflow-skinny", "3.17.2", (Path("docker/locks/nhx-gym-tasks/pyproject.toml"),)),
+    (
+        "mlflow-skinny",
+        "3.17.2",
+        (Path("docker/locks/nhx-gym-tasks/pyproject.toml"), Path("docker/locks/nhx-gym-tasks-0.7.1/pyproject.toml")),
+    ),
     # Automodel 0.7.0's `tracking` extra requires mlflow-skinny 3.16.1, above the CVE floor.
     ("mlflow-skinny", "3.16.1", (Path("docker/automodel/Dockerfile.nhx-automodel-base"),)),
     (
@@ -70,6 +87,7 @@ CVE_PACKAGE_FLOORS = (
             Path("docker/Dockerfile.nhx-unsloth-training"),
             Path("docker/rl/Dockerfile.nhx-rl-base"),
             Path("docker/locks/nhx-gym-tasks/pyproject.toml"),
+            Path("docker/locks/nhx-gym-tasks-0.7.1/pyproject.toml"),
         ),
     ),
 )
@@ -166,7 +184,7 @@ def test_distributed_image_cve_package_specs_use_reviewed_floor(
     assert all(spec.startswith(f"{package}>={floor}") for spec in specs)
 
 
-@pytest.mark.parametrize("project", ("nhx-gym-tasks", "nhx-gym-host"))
+@pytest.mark.parametrize("project", ("nhx-gym-tasks", "nhx-gym-host", "nhx-gym-tasks-0.7.1", "nhx-gym-host-0.7.1"))
 def test_gym_locks_resolve_fixed_virtualenv(project: str) -> None:
     """Standalone image locks must not retain the vulnerable Ray dependency."""
     from packaging.version import Version
@@ -374,6 +392,28 @@ def test_gym_images_share_the_pinned_revision_and_ray_support() -> None:
         assert "mlflow" not in packages
         ray_versions.add(packages["ray"]["version"])
     assert len(ray_versions) == 1
+
+
+def test_gym_0_7_1_images_install_one_build_that_the_e2e_deployment_approves() -> None:
+    values = yaml.safe_load((ROOT / "e2e/k8s/values/gym-versions.yaml").read_text())
+    approved = values["platformConfig"]["evals"]["gym_versions"]["0.7.1"]["gym_revision"]
+    for role in ("tasks", "host"):
+        directory = ROOT / f"docker/locks/nhx-gym-{role}-0.7.1"
+        source = _load_pyproject(directory / "pyproject.toml")["tool"]["uv"]["sources"]["nemo-gym"]
+        assert source == {"git": "https://github.com/NVIDIA-NeMo/Gym.git", "rev": approved}
+        packages = {pkg["name"]: pkg for pkg in _load_pyproject(directory / "uv.lock")["package"]}
+        assert packages["nemo-gym"]["version"] == "0.7.1"
+        assert packages["nemo-gym"]["source"]["git"].endswith("#" + approved)
+
+
+@pytest.mark.parametrize(
+    ("dockerfile", "lock"),
+    [("docker/gym-host/Dockerfile", "nhx-gym-host"), ("docker/Dockerfile.nhx-gym-tasks", "nhx-gym-tasks")],
+)
+def test_gym_images_install_the_default_gym_unless_told_otherwise(dockerfile: str, lock: str) -> None:
+    text = (ROOT / dockerfile).read_text()
+    assert f"ARG GYM_LOCK={lock}\n" in text
+    assert "COPY docker/locks/${GYM_LOCK} " in text
 
 
 def test_gym_host_uses_an_immutable_qualified_source_without_runtime_rewrites() -> None:

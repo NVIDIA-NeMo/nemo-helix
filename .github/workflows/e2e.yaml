@@ -175,6 +175,18 @@ jobs:
       publish: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
     secrets: *cpu-image-secrets
 
+  build-gym-0-7-1-images:
+    name: Build Gym 0.7.1 images
+    needs: [eligibility]
+    permissions: *cpu-image-permissions
+    uses: ./.github/workflows/build-cpu-smoke-images.yaml
+    with:
+      family: gym-0-7-1
+      source_sha: ${{ github.event.pull_request.head.sha || github.sha }}
+      image_tag: ${{ github.event_name == 'workflow_dispatch' && inputs.image_tag || '' }}
+      publish: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+    secrets: *cpu-image-secrets
+
   kind-cpu-e2e:
     name: Kind CPU e2e
     needs: [eligibility, build-api-images, build-task-images, build-tooling-images, build-gym-host-image]
@@ -251,10 +263,10 @@ jobs:
 
   kind-gym-e2e:
     name: Kind Gym agent-evaluate e2e
-    needs: [eligibility, build-api-images, build-task-images, build-gym-host-image]
+    needs: [eligibility, build-api-images, build-task-images, build-gym-host-image, build-gym-0-7-1-images]
     if: needs.build-api-images.outputs.publish_images == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: read
@@ -276,18 +288,23 @@ jobs:
           kind-image-pull-user: ${{ github.actor }}
           # Cap Gym at two CPUs so server startup leaves room for the API
           # and PostgreSQL on the four-CPU Kind runner.
-          helm-extra-args: --set-string evals.gymProfile.resources.limits.cpu=2
+          helm-extra-args: >-
+            --set-string evals.gymProfile.resources.limits.cpu=2
+            -f e2e/k8s/values/gym-versions.yaml
           dockerhub-username: ${{ vars.AIRE_DOCKERHUB_USERNAME }}
           dockerhub-token: ${{ secrets.AIRE_DOCKERHUB_ACCESS_TOKEN }}
 
-      - name: Pre-pull Gym task image
+      - name: Pre-pull Gym task images
         shell: bash
         env:
           KIND_IMAGE_PULL_TOKEN: ${{ github.token }}
           KIND_IMAGE_PULL_USER: ${{ github.actor }}
           IMAGE_REGISTRY: ${{ needs.build-api-images.outputs.image_registry }}
           IMAGE_TAG: ${{ needs.build-api-images.outputs.image_tag }}
-        run: e2e/k8s/scripts/prepull_kind_images.sh "${IMAGE_REGISTRY}/nhx-gym-tasks:${IMAGE_TAG}"
+        run: |
+          e2e/k8s/scripts/prepull_kind_images.sh \
+            "${IMAGE_REGISTRY}/nhx-gym-tasks:${IMAGE_TAG}" \
+            "${IMAGE_REGISTRY}/nhx-gym-tasks:${IMAGE_TAG}-gym-0.7.1"
 
       - name: Run GRPO sandbox workspace permissions regression
         shell: bash
@@ -304,6 +321,7 @@ jobs:
       - name: Run Gym agent-evaluate e2e test
         shell: bash
         env:
+          NHX_E2E_GYM_VERSION: "0.7.1"
           _TYPER_FORCE_DISABLE_TERMINAL: "1"
           E2E_SERVICES_LOG_DIR: ${{ runner.temp }}/e2e-services-logs
         run: |
@@ -336,13 +354,13 @@ jobs:
   # tests in kind-gym-e2e cannot share it.
   kind-gym-sandbox-e2e:
     name: Kind sandboxed Gym agent-evaluate e2e
-    needs: [eligibility, build-api-images, build-task-images, build-gym-host-image]
+    needs: [eligibility, build-api-images, build-task-images, build-gym-host-image, build-gym-0-7-1-images]
     if: needs.build-api-images.outputs.publish_images == 'true'
     runs-on: ubuntu-latest
     # Each test may take up to 35 minutes. This covers cluster setup and one test
     # running to its own timeout, so a single hung test ends with pytest's diagnostics and not on
     # this limit. Two hung tests would reach it first.
-    timeout-minutes: 75
+    timeout-minutes: 90
     permissions:
       contents: read
       packages: read
@@ -369,18 +387,21 @@ jobs:
           dockerhub-username: ${{ vars.AIRE_DOCKERHUB_USERNAME }}
           dockerhub-token: ${{ secrets.AIRE_DOCKERHUB_ACCESS_TOKEN }}
           install-opensandbox: "true"
-          helm-extra-args: -f e2e/k8s/values/gym-sandbox.yaml
+          helm-extra-args: -f e2e/k8s/values/gym-sandbox.yaml -f e2e/k8s/values/gym-versions.yaml
 
-      # OpenSandbox starts the Gym host with IfNotPresent. Pulling the image here keeps that pull
+      # OpenSandbox starts the Gym host with IfNotPresent. Pulling the images here keeps that pull
       # out of the sandbox create wait, where a slow one would fail the job.
-      - name: Pre-pull Gym host image
+      - name: Pre-pull Gym host images
         shell: bash
         env:
           KIND_IMAGE_PULL_TOKEN: ${{ github.token }}
           KIND_IMAGE_PULL_USER: ${{ github.actor }}
           IMAGE_REGISTRY: ${{ needs.build-gym-host-image.outputs.image_registry }}
           IMAGE_TAG: ${{ needs.build-gym-host-image.outputs.image_tag }}
-        run: e2e/k8s/scripts/prepull_kind_images.sh "${IMAGE_REGISTRY}/nhx-gym-host:${IMAGE_TAG}"
+        run: |
+          e2e/k8s/scripts/prepull_kind_images.sh \
+            "${IMAGE_REGISTRY}/nhx-gym-host:${IMAGE_TAG}" \
+            "${IMAGE_REGISTRY}/nhx-gym-host:${IMAGE_TAG}-gym-0.7.1"
 
       - name: Run sandboxed Gym agent-evaluate e2e tests
         shell: bash
@@ -388,6 +409,7 @@ jobs:
           _TYPER_FORCE_DISABLE_TERMINAL: "1"
           E2E_SERVICES_LOG_DIR: ${{ runner.temp }}/e2e-services-logs
           NHX_E2E_SANDBOXED_GYM: "1"
+          NHX_E2E_GYM_VERSION: "0.7.1"
           NHX_E2E_KUBE_CONTEXT: kind-${{ env.KIND_CLUSTER_NAME }}
           NHX_E2E_KUBE_NAMESPACE: ${{ env.RELEASE_NAMESPACE }}
           # The one model endpoint e2e/k8s/values/gym-sandbox.yaml lets a Gym host reach, by the name it allows.
@@ -408,7 +430,7 @@ jobs:
           # green. A test that loses its gym_sandbox_e2e marker is deselected, not skipped, so the count
           # is pinned too: change it when a sandboxed test is added or removed.
           uv run --no-cache .github/scripts/check_junit_no_skips.py \
-            report-kubernetes-gym-sandbox-e2e.xml --label "sandboxed Gym e2e" --expect-tests 3
+            report-kubernetes-gym-sandbox-e2e.xml --label "sandboxed Gym e2e" --expect-tests 4
 
       - name: Finalize Kind sandboxed Gym e2e
         if: always()
@@ -1113,6 +1135,7 @@ jobs:
       - build-task-images
       - build-tooling-images
       - build-gym-host-image
+      - build-gym-0-7-1-images
       - kind-cpu-e2e
       - kind-gym-e2e
       - kind-gym-sandbox-e2e

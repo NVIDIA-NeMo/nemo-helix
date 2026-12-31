@@ -11,6 +11,9 @@ to build one CPU image family. The corresponding `-ci` groups add the smoke
 stages or the DeepAgents E2E image. `docker-cpu` builds the API, tasks, and
 tooling images together. `docker-cpu-ci` also includes Gym host and CI targets.
 
+`docker-gym-0-7-1` builds the Gym task and Gym host images with Gym 0.7.1 instead of the default Gym.
+Their tags end in `-gym-0.7.1`.
+
 Examples:
 
 ```bash

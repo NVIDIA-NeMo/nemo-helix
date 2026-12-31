@@ -444,14 +444,58 @@ Before you add a version, know that:
   custom environment that packages its own `nemo-gym` fails when its Gym host starts, unless that copy is
   identical to the one in the image.
 
+### Offer Gym 0.7.1
+
+The Helix repository has what you need to build images with Gym 0.7.1. Use it for environments written for
+Gym 0.7 that you aren't ready to move to the default Gym.
+
+1. From the source of the Helix release you run, build both images and push them to a registry your cluster
+   can pull from:
+
+   ```bash
+   BUILD_ARCH=linux/amd64 IMAGE_REGISTRY=<your-registry> BAKE_TAG=<tag> docker buildx bake \
+     docker-gym-0-7-1 \
+     --set 'nhx-gym-tasks-0-7-1-docker.output=type=registry' \
+     --set 'nhx-gym-host-0-7-1-docker.output=type=registry'
+   ```
+
+2. List the version. The build adds `-gym-0.7.1` to the tag:
+
+   ```yaml
+   platformConfig:
+     evals:
+       gym_versions:
+         "0.7.1":
+           gym_revision: 52f85817b769b111746753356914f1ed1f15c263
+           tasks_image: <your-registry>/nhx-gym-tasks:<tag>-gym-0.7.1
+           host_image: <your-registry>/nhx-gym-host:<tag>-gym-0.7.1
+   ```
+
+For jobs with `docker: true`, build `nhx-gym-host-podman-docker` with
+`--set 'nhx-gym-host-podman-docker.args.GYM_LOCK=nhx-gym-host-0.7.1'` and list it as `docker_host_image`.
+Give it a `BAKE_TAG` of its own, because this build doesn't add `-gym-0.7.1`.
+
+Three things differ on Gym 0.7.1:
+
+- Replies are checked less. A reward of `true` or `"0.8"` counts as a number, and a reply that has a reward
+  but no `response` is scored. The default Gym reports both as failed attempts.
+- A server that Gym installs when the job starts can't create nested sandboxes. Servers that run from the
+  image's own installation can.
+- When an agent asks Gym not to record an attempt, a job that runs Gym in the job container reports the
+  attempt as failed with the type `not_recorded`, without the cause. Some agents do this when their
+  infrastructure fails. If the run sets Gym's `dispatch_budget_s`, these attempts are left out of the results
+  instead, because Helix can't tell them from attempts that Gym never started.
+
 ### Add a patched build
 
-Build the images from the source of the Helix release you run, with Gym taken from your own repository:
+Build the images from the source of the Helix release you run, with Gym taken from your own repository.
+These steps patch the default Gym. To patch Gym 0.7.1, change the `nhx-gym-tasks-0.7.1` and
+`nhx-gym-host-0.7.1` locks instead, and build the images as in
+[Offer Gym 0.7.1](#offer-gym-071).
 
 1. In `docker/locks/nhx-gym-tasks/pyproject.toml` and `docker/locks/nhx-gym-host/pyproject.toml`, set the
    `git` and `rev` of the `nemo-gym` source to your repository and the full commit. The image build must be
-   able to read the repository without credentials. So must jobs that run Gym in the job container, because
-   each Gym server installs Gym from there when it starts.
+   able to read the repository without credentials.
 2. Update both locks:
 
    ```bash

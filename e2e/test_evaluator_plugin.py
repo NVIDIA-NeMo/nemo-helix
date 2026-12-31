@@ -15,6 +15,7 @@ import json
 import os
 import tarfile
 import time
+import tomllib
 from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
@@ -831,21 +832,48 @@ def _bundle_trials(bundle: Path) -> list[dict[str, Any]]:
 GYM_HEAD_LOOKUP_LOG_TEXT = "from its process's sockets"
 
 
-def _recorded_gym_revision(bundle: Path) -> str | None:
-    """The commit the Gym that ran reported."""
-    metadata = json.loads((bundle / "metadata.json").read_text(encoding="utf-8"))
-    return metadata["target"]["config"].get("gym_revision")
+#: The other Gym version the deployment offers. e2e/k8s/values/gym-versions.yaml adds the one CI uses.
+OTHER_GYM_VERSION = os.environ.get("NHX_E2E_GYM_VERSION")
+
+#: Runs a test on the default Gym, then again with nothing changed but the target's `gym_version`.
+on_each_gym_version = pytest.mark.parametrize(
+    "gym_version",
+    [
+        pytest.param(None, id="default-gym"),
+        pytest.param(
+            OTHER_GYM_VERSION,
+            id="other-gym",
+            marks=pytest.mark.skipif(
+                not OTHER_GYM_VERSION,
+                reason="set NHX_E2E_GYM_VERSION to a version in the deployment's evals.gym_versions, such as 0.7.1",
+            ),
+        ),
+    ],
+)
+
+
+def _assert_ran_on_gym(bundle: Path, gym_version: str | None) -> None:
+    """Fail unless the results name the chosen version and the commit its images were built from."""
+    config = json.loads((bundle / "metadata.json").read_text(encoding="utf-8"))["target"]["config"]
+    if gym_version is None:
+        revision = PINNED_GYM_REVISION
+    else:
+        lock = Path(__file__).resolve().parents[1] / f"docker/locks/nhx-gym-host-{gym_version}/pyproject.toml"
+        revision = tomllib.loads(lock.read_text(encoding="utf-8"))["tool"]["uv"]["sources"]["nemo-gym"]["rev"]
+    assert (config.get("gym_version"), config.get("gym_revision")) == (gym_version, revision)
 
 
 @pytest.mark.gym_e2e
 @pytest.mark.timeout(1800)
+@on_each_gym_version
 def test_gym_agent_evaluate_job_completes(
     client: NemoClient,
     evaluator_client: NemoClient,
     evaluator_workspace: str,
     tmp_path: Path,
+    gym_version: str | None,
 ) -> None:
-    """Submits mcqa as a real agent-evaluate job and verifies it completes with real rewards."""
+    """Submits mcqa as a real agent-evaluate job and verifies it completes with the same rewards on each Gym."""
     model_name = short_unique_name("gym-mcqa")
     _create_ready_mock_model(
         client,
@@ -864,6 +892,7 @@ def test_gym_agent_evaluate_job_completes(
             component="simple_agent", config="responses_api_agents/simple_agent/configs/simple_agent.yaml"
         ),
         resources_server="mcqa",
+        gym_version=gym_version,
         num_repeats=1,
         concurrency=2,
         startup_timeout_s=startup_timeout_s,
@@ -896,7 +925,7 @@ def test_gym_agent_evaluate_job_completes(
         assert sorted(rewards) == [0.0, 1.0]
         # The run also completes if Helix cannot inspect Gym's process and falls back to the startup log.
         _assert_job_logged(evaluator_client, evaluator_workspace, job_name, GYM_HEAD_LOOKUP_LOG_TEXT)
-        assert _recorded_gym_revision(bundle) == PINNED_GYM_REVISION
+        _assert_ran_on_gym(bundle, gym_version)
     finally:
         _cleanup_evaluator_job(evaluator_client, job_name)
 
@@ -1138,6 +1167,7 @@ def _greeting_target(
     collection_timeout_s: float | None = None,
     docker: bool = False,
     self_scoring: bool = False,
+    gym_version: str | None = None,
 ) -> GymRunnerTarget:
     policy_route, policy_model = policy
     # As it starts, the Gym host calls the policy endpoint with this key and refuses to start on a
@@ -1151,6 +1181,7 @@ def _greeting_target(
         ),
         resources_server=None if self_scoring else "greeting_verifier",
         environment=FilesetRef(root=f"{workspace}/{fileset_name}"),
+        gym_version=gym_version,
         num_repeats=1,
         concurrency=2,
         startup_timeout_s=GYM_HOST_STARTUP_TIMEOUT_SECONDS,
@@ -1312,6 +1343,7 @@ def test_gym_agent_scores_rollout_without_resources_server(
 @pytest.mark.gym_sandbox_e2e
 @pytest.mark.timeout(SANDBOXED_GYM_TEST_TIMEOUT_SECONDS)
 @requires_sandboxed_gym
+@on_each_gym_version
 def test_gym_wheels_v1_environment_runs_with_only_its_extras_vendored(
     client: NemoClient,
     evaluator_client: NemoClient,
@@ -1319,6 +1351,7 @@ def test_gym_wheels_v1_environment_runs_with_only_its_extras_vendored(
     sandbox_cluster: SandboxCluster,
     gym_policy_api_key_secret: str,
     tmp_path: Path,
+    gym_version: str | None,
 ) -> None:
     """A wheels-v1 FileSet vendors only what its server adds; Gym and Gym's dependencies come from the image.
 
@@ -1356,7 +1389,9 @@ def test_gym_wheels_v1_environment_runs_with_only_its_extras_vendored(
         _greeting_row(greeting, "execd_refuses"),
     ]
     payloads, labels = _greeting_task_payloads(rows, tmp_path / "greeting-rows.jsonl")
-    target = _greeting_target(evaluator_workspace, fileset_name, policy, gym_policy_api_key_secret)
+    target = _greeting_target(
+        evaluator_workspace, fileset_name, policy, gym_policy_api_key_secret, gym_version=gym_version
+    )
     job_name = _submit_agent_eval_job(
         evaluator_client, evaluator_workspace, {"tasks": payloads, "target": target.model_dump(mode="json")}
     )
@@ -1380,7 +1415,7 @@ def test_gym_wheels_v1_environment_runs_with_only_its_extras_vendored(
         # run, whatever the model replied. `greeting` below 1.0 means the agent's reply lacked the greeting.
         rewards = {labels[trial["task_id"]]: trial["metadata"]["reward"] for trial in trials}
         assert rewards == dict.fromkeys(labels.values(), 1.0)
-        assert _recorded_gym_revision(bundle) == PINNED_GYM_REVISION
+        _assert_ran_on_gym(bundle, gym_version)
 
         summary_path = bundle / "summary.json"
         assert summary_path.is_file(), f"summary.json missing from {bundle}"

@@ -368,6 +368,7 @@ failure message carries its last state as seen there: pod phase, conditions, and
 | `NHX_E2E_INTERNAL_BASE_URL` | Platform API URL as the Gym host reaches it. Use the name `sandbox_policy_base_urls` allows, which is the Service's full DNS name in the example values | `http://nemo-helix-api:8080` |
 | `NHX_E2E_GYM_POLICY_ROUTE` / `NHX_E2E_GYM_POLICY_MODEL` | A real model's base URL (`http://` or `https://`) and name, used instead of the mock. Set both or neither; one alone fails the tests | unset (mock model) |
 | `NHX_E2E_GYM_POLICY_API_KEY_SECRET` | Platform secret holding the model endpoint's key, as `workspace/secret-name`, readable by the user the tests run as. A bare name fails the tests: they submit from a temporary `e2e-eval-*` workspace of their own, where it would be looked up | unset (the tests create a secret holding the placeholder `not-used`) |
+| `NHX_E2E_GYM_VERSION` | A version in the deployment's `evals.gym_versions` that has a lock in `docker/locks`, such as `0.7.1`. Runs the main Gym tests on it as well as on the default Gym. `e2e/k8s/values/gym-versions.yaml` adds it to a cluster | unset (default Gym only) |
 | `NHX_E2E_GYM_DOCKER` | Set to `1`, with `NHX_E2E_SANDBOXED_GYM`, to run the `gym_docker_e2e` test as well. See below | unset (skipped) |
 
 ```bash
@@ -432,14 +433,16 @@ without it.
 **CI.** The `kind-gym-sandbox-e2e` job in `.github/workflows/e2e.yaml` runs these tests on a kind
 cluster of its own, including `test_gym_agent_scores_rollout_without_resources_server`, which uploads
 `e2e/data/gym_self_scoring_env/` and checks the reward returned by the agent itself. The job
-fails if any test skips or if its report does not hold exactly three tests
+fails if any test skips or if its report does not hold exactly four tests
 (`.github/scripts/check_junit_no_skips.py`). Its `setup-kind-cluster` step creates the cluster
 (`setup_local_kind_cpu.sh`), pulls OpenSandbox's images onto the node, installs
 OpenSandbox (`install_opensandbox_minikube.sh` with `batchsandbox-kind-gym-template.yaml`, which ends
 by creating and deleting a sandbox), and installs the platform with `kind.yaml` and
 `gym-sandbox.yaml`.
-The job then pulls `nhx-gym-host` onto the node. `build-cpu-smoke-images` publishes that image with
-the other CI images, from the `docker-cpu-ci` bake group.
+The job then pulls `nhx-gym-host` onto the node, with the default Gym and with Gym 0.7.1.
+`build-cpu-smoke-images` publishes both with the other CI images, from the `docker-gym-host-ci` and
+`docker-gym-0-7-1-ci` bake groups. `gym-versions.yaml` offers 0.7.1 to jobs, and the main test runs once
+on each Gym. `kind-gym-e2e` does the same for Gym in the job container.
 The colocated Gym tests stay in `kind-gym-e2e`: turning on `sandboxed_gym_default` sandboxes every
 Gym target on a cluster.
 
