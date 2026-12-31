@@ -216,7 +216,7 @@ Set `training_type: "partial_sft"` to train only some modules. It runs SFT with 
 |-------|---------|-------|
 | `learning_rate` | `2e-4` (LoRA); `2e-5` when `finetuning_type` is `all_weights` | Unsloth's guidance; see below. |
 | `weight_decay` | `0.0` | L2-style regularization. |
-| `optim` | `"adamw_8bit"` | `"adamw_torch"`, `"adamw_torch_fused"` (Hopper+), `"adamw_8bit"`, `"paged_adamw_8bit"`, `"sgd"`. `adamw_8bit` has the smallest optimizer state and is Unsloth's notebook default. |
+| `optim` | `"adamw_8bit"` | `"adamw_torch"`, `"adamw_torch_fused"`, `"adamw_8bit"`, `"paged_adamw_8bit"`, `"sgd"`. `adamw_8bit` has the smallest optimizer state and is Unsloth's notebook default. |
 | `adam_beta1` | `0.9` | Adam/AdamW beta1. |
 | `adam_beta2` | `0.999` | Adam/AdamW beta2. |
 | `adam_epsilon` | `1e-8` | Adam/AdamW epsilon. |

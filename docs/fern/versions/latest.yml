@@ -263,26 +263,11 @@ navigation:
                 path: ../../customizer/models/data-format.mdx
                 slug: dataset-format
               - page: Nemotron
-                path: ../../customizer/models/llama-nemotron.mdx
-                slug: llama-nemotron
-              - page: Nemotron Vision-Language
-                path: ../../customizer/models/nemotron-vl.mdx
-                slug: nemotron-vl
+                path: ../../customizer/models/nemotron.mdx
+                slug: nemotron
               - page: Embedding
                 path: ../../customizer/models/embedding.mdx
                 slug: embedding
-              - page: GPT-OSS
-                path: ../../customizer/models/gpt-oss.mdx
-                slug: gpt-oss
-              - page: Llama
-                path: ../../customizer/models/llama.mdx
-                slug: llama
-              - page: Mistral
-                path: ../../customizer/models/mistral.mdx
-                slug: mistral
-              - page: Phi
-                path: ../../customizer/models/phi.mdx
-                slug: phi
               - page: Qwen
                 path: ../../customizer/models/qwen.mdx
                 slug: qwen

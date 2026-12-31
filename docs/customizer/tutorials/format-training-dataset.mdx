@@ -130,7 +130,7 @@ For illustrative purposes only, we show an example entry as multi-line JSON.
 <a id="ft-tut-format-dataset-reasoning-considerations"></a>
 ### Reasoning Considerations
 
-[Nemotron models](/documentation/customizer-reference/models/llama-nemotron) support a reasoning mode that controls whether the model shows step-by-step reasoning in its responses. Match the mode to your training data.
+[Nemotron models](/documentation/customizer-reference/models/nemotron) support a reasoning mode that controls whether the model shows step-by-step reasoning in its responses. Match the mode to your training data.
 
 - **Nemotron 3 and 3.5 models** (for example, Nemotron 3.5 Lightning): put reasoning in the assistant turn's `reasoning_content` field and omit it for non-reasoning examples. The chat template's `enable_thinking` flag only controls the prefix for a new generation.
 - **Llama Nemotron models**: use `detailed thinking on` (training data with reasoning) or `detailed thinking off` (training data without reasoning) in the system message.

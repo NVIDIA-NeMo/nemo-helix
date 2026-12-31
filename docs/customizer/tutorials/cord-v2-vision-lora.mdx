@@ -11,11 +11,11 @@ description: ""
   </a>
 </div>
 
-Train a LoRA adapter on receipt images, deploy it, and score the validation split. Row format: [OpenAI Chat Model with Images](/documentation/customizer-reference/models/dataset-format#openai-chat-model-with-images). Model notes: [Nemotron Vision-Language Models](/documentation/customizer-reference/models/nemotron-vl).
+Train a LoRA adapter on receipt images, deploy it, and score the validation split. Row format: [OpenAI Chat Model with Images](/documentation/customizer-reference/models/dataset-format#openai-chat-model-with-images). Model notes: [Nemotron 3.5 Super VL](/documentation/customizer-reference/models/nemotron#model-catalog-nemotron-vl).
 
 `PROFILE` selects the hardware:
 
-- `super-vl`: the upstream Automodel CORD-v2 recipe on one node of 8 GPUs, rank 64, 4 epochs (400 steps on 800 rows at global batch 8). Measured on 8x B200: about 19 minutes of training, and the adapter raises CORD-v2 exact match from 0.00 to 0.47 on 100 validation receipts. Scores, and the one setting that differs from upstream, are on [Nemotron Vision-Language Models](/documentation/customizer-reference/models/nemotron-vl#measured-uplift).
+- `super-vl`: the upstream Automodel CORD-v2 recipe on one node of 8 GPUs, rank 64, 4 epochs (400 steps on 800 rows at global batch 8). Measured on 8x B200: about 19 minutes of training, and the adapter raises CORD-v2 exact match from 0.00 to 0.47 on 100 validation receipts. Scores, and the one setting that differs from upstream, are on [Nemotron 3.5 Super VL](/documentation/customizer-reference/models/nemotron#measured-uplift).
 - `qwen3-vl-8b`: `Qwen/Qwen3-VL-8B-Instruct`, one 48 GB GPU, rank 16, 300/30 rows. Not a Super VL result.
 
 <Tip>
@@ -440,7 +440,7 @@ print(response)
 
 ## 8. Score the validation receipts
 
-Score the first `score_rows` validation receipts (100 for `super-vl`, 20 for `qwen3-vl-8b`) with greedy decoding and thinking off. Use `StringCheckMetric` (`equals`) and `SequenceSimilarityMetric`. Evaluator's ExactMatch and F1 strip the `json2token` tags. Scores are on [Nemotron Vision-Language Models](/documentation/customizer-reference/models/nemotron-vl#measured-uplift).
+Score the first `score_rows` validation receipts (100 for `super-vl`, 20 for `qwen3-vl-8b`) with greedy decoding and thinking off. Use `StringCheckMetric` (`equals`) and `SequenceSimilarityMetric`. Evaluator's ExactMatch and F1 strip the `json2token` tags. Scores are on [Nemotron 3.5 Super VL](/documentation/customizer-reference/models/nemotron#measured-uplift).
 
 ```python
 from nemo_evals.sdk import Evaluator, FilesetRef

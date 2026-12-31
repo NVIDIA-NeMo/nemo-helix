@@ -56,6 +56,10 @@ RUN UV_CACHE_DIR=/root/.cache/uv \
 # Ray worker and Gym server environments keep their own pins. OpenTelemetry also
 # needs a matched release line; see docker/rl/opentelemetry-overrides.txt.
 #
+# fastapi is pinned to the root pyproject's version instead of the frozen one: nhx-common needs
+# >=0.137.2 (fastapi.routing.iter_route_contexts), NeMo-RL locks 0.136.3, and an override beats
+# nhx-common's own requirement. Keep it at the root pyproject's fastapi pin.
+#
 # nemo-sandboxed-gym is not a dependency of nhx-rl. The base skips the published
 # wheel that NeMo-RL's nemo_gym extra pins, so this is the only install. The driver
 # venv gets the in-tree package here. The nemo_gym worker venvs get the same tree
@@ -74,6 +78,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     | grep -E '^[A-Za-z0-9._-]+==' \
     | grep -Ev '^(opentelemetry-|fastapi==)' > /tmp/base-overrides.txt && \
     grep -Ev '^[[:space:]]*(#|$)' /tmp/opentelemetry-overrides.txt >> /tmp/base-overrides.txt && \
+    echo 'fastapi==0.138.0' >> /tmp/base-overrides.txt && \
     UV_CACHE_DIR=/root/.cache/uv \
     uv-glue pip install --python /opt/nemo_rl_venv/bin/python --no-cache \
     --overrides /tmp/base-overrides.txt --constraints /tmp/driver-constraints.txt \

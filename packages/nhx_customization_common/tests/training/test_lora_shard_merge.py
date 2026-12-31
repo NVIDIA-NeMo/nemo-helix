@@ -334,6 +334,43 @@ ARCHITECTURES: dict[str, tuple[dict[str, object], bool]] = {
         },
         True,
     ),
+    # Bolt E4B keeps Gemma 4's vision and audio towers; per-layer inputs and shared KV layers as in its config.
+    "gemma4": (
+        {
+            "text_config": {
+                "model_type": "gemma4_text",
+                **_text_config(
+                    head_dim=8,
+                    global_head_dim=16,
+                    hidden_size_per_layer_input=8,
+                    vocab_size_per_layer_input=96,
+                    num_kv_shared_layers=1,
+                    layer_types=["sliding_attention", "full_attention"],
+                    sliding_window=16,
+                ),
+            },
+            "vision_config": {
+                "model_type": "gemma4_vision",
+                "hidden_size": 32,
+                "intermediate_size": 64,
+                "num_hidden_layers": 1,
+                "num_attention_heads": 4,
+                "num_key_value_heads": 4,
+                "head_dim": 8,
+                "global_head_dim": 8,
+                "position_embedding_size": 64,
+                "use_clipped_linears": True,
+            },
+            "audio_config": {
+                "model_type": "gemma4_audio",
+                "hidden_size": 32,
+                "num_hidden_layers": 1,
+                "num_attention_heads": 4,
+                "output_proj_dims": 32,
+            },
+        },
+        True,
+    ),
 }
 
 # Not documented: GPT-2's Conv1D layers store weights transposed (``fan_in_fan_out``).
@@ -353,17 +390,9 @@ DOCUMENTED_MODELS: dict[str, str] = {
     "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-BF16": "nemotron_h",
     "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16": "nemotron_h",
     "nvidia/NVIDIA-Nemotron-Nano-9B-v2": "nemotron_h",
-    "nvidia/Llama-3.1-Nemotron-Nano-8B-v1": "llama",
-    "meta-llama/Llama-3.2-3B-Instruct": "llama",
-    "meta-llama/Llama-3.2-1B-Instruct": "llama",
-    "meta-llama/Llama-3.1-8B-Instruct": "llama",
-    "microsoft/phi-4": "phi3",
-    "openai/gpt-oss-20b": "gpt_oss",
+    "nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-BF16": "gemma4",
     "Qwen/Qwen2.5-1.5B-Instruct": "qwen2",
     "Qwen/Qwen3-0.6B": "qwen3",
-    "mistralai/Mistral-7B-Instruct-v0.3": "mistral",
-    "mistralai/Ministral-3-3B-Instruct-2512": "mistral3",
-    "mistralai/Ministral-3-3B-Reasoning-2512": "mistral3",
     "Qwen/Qwen3-VL-8B-Instruct": "qwen3_vl",
 }
 REMOTE_CODE_MODELS = {"nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16"}

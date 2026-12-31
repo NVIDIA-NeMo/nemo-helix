@@ -11,8 +11,6 @@ This page provides detailed technical specifications for the embedding model fam
 
 Nemotron 3 Embed 1B is the default retrieval checkpoint and trains with `training.recipe: bi_encoder`. Retrieval quality is measured with `retrieve-eval` on a frozen `eval_beir` split, which reports nDCG and Recall rather than the generation metrics used for chat models. For the full pipeline, see [Embedding Model Customization](/documentation/customizer-reference/tutorials/embedding-customization-job) and [Retrieval SDG](/documentation/design-synthetic-data/retrieval-sdg).
 
-Llama Nemotron Embed 1B v2 is supported as an alternate checkpoint.
-
 ## Nemotron 3 Embed 1B
 
 | Property | Value |
@@ -129,19 +127,3 @@ A ModelProvider attaches shortly after the deployment reaches `READY`, once the 
 For the full recipe, from the NVDocs dump through mining, training, deployment, and evaluation, see [Embedding Model Customization](/documentation/customizer-reference/tutorials/embedding-customization-job).
 
 For triplet JSONL schema, see [Dataset Format Requirements](/documentation/customizer-reference/models/dataset-format).
-
-## Llama Nemotron Embedding 1B v2
-
-An alternate checkpoint for retrieval.
-
-| Property | Value |
-|----------|--------|
-| Default Name | nvidia/llama-nemotron-embed-1b-v2 |
-| Hugging Face | [nvidia/llama-nemotron-embed-1b-v2](https://huggingface.co/nvidia/llama-nemotron-embed-1b-v2) |
-| NIM | [nvidia/llama-nemotron-embed-1b-v2](https://catalog.ngc.nvidia.com/orgs/nim/teams/nvidia/containers/llama-nemotron-embed-1b-v2) (`1.13.0` is a 1.x image; leave `nimLegacy` at the default) |
-| Max sequence length | 8192 |
-| Embedding dimensions | 2048 (Matryoshka: 384, 512, 768, 1024, or 2048) |
-| Finetuning | `all_weights` or `lora_merged` |
-| Model entity | Create it with `--trust-remote-code` (`trust_remote_code: true`). The checkpoint ships its own model code (`llama_bidirec`), and without the flag its model spec never populates. Only an administrator can set the flag, unless the platform config pre-approves the fileset's source. |
-
-This checkpoint uses the same Automodel `bi_encoder` contract; set `export.primary` to whichever artifact its NIM loads from the fileset root. New work should start from Nemotron 3 Embed 1B on Retriever NIM 2.2.0.
