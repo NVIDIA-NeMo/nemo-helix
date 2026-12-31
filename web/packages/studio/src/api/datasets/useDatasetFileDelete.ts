@@ -8,6 +8,7 @@ import {
 } from '@nemo/sdk/generated/platform/files';
 import type { ListFilesetFilesResponse } from '@nemo/sdk/generated/platform/schema';
 import { getDatasetFileContentQueryKey } from '@studio/api/datasets/invalidateDatasetCaches';
+import { getPendingFilesetUploadPaths } from '@studio/api/datasets/useDatasetFilesUpload';
 import {
   type QueryClient,
   useMutation,
@@ -54,8 +55,12 @@ export const useDatasetFileDelete = () => {
 
   return useMutation({
     mutationKey: DELETE_FILE_MUTATION_KEY,
-    mutationFn: ({ workspace, datasetName, path }: DeleteDatasetFileParams) =>
-      filesDeleteFile(workspace, datasetName, path),
+    mutationFn: async ({ workspace, datasetName, path }: DeleteDatasetFileParams) => {
+      if (getPendingFilesetUploadPaths(queryClient, workspace, datasetName).has(path)) {
+        throw new Error(`Wait for '${path}' to finish uploading before deleting it.`);
+      }
+      return filesDeleteFile(workspace, datasetName, path);
+    },
     onSuccess: (_data, { workspace, datasetName, path }) => {
       const listings = { queryKey: getFilesListFilesetFilesQueryKey(workspace, datasetName) };
       queryClient.setQueriesData<ListFilesetFilesResponse>(listings, (page) => {

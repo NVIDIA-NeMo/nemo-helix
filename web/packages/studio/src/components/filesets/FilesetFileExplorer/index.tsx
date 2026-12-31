@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { getErrorMessage } from '@nemo/common/src/api/common/utils';
+import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { Close } from '@nemo/icons/icons';
 import { useFilesRetrieveFileset } from '@nemo/sdk/generated/platform/files';
 import { Button, Flex, Spinner, Stack, Table, Text } from '@nvidia/foundations-react-core';
@@ -62,6 +64,8 @@ export const FilesetFileExplorer: FC<FilesetFileExplorerProps> = ({
       ? filesList?.filter((file) => !hidden.some((pending) => pending.path === file.path))
       : filesList;
   }, [datasetName, filesList, pendingDeletes, workspace]);
+
+  const toast = useToast();
 
   // Folder navigation
   const folderContents = useDatasetNavigator(filesList, currentFolder ?? '');
@@ -139,8 +143,12 @@ export const FilesetFileExplorer: FC<FilesetFileExplorerProps> = ({
   );
 
   // File selection
+  const selectableRows = useMemo(
+    () => rowContents.filter((item) => item.oid !== PENDING_FILE_OID),
+    [rowContents]
+  );
   const { selectedItems, addSelectedItem, removeSelectedItem, clearSelectedItems, selectAllItems } =
-    useFileSelection(rowContents, currentFolder, datasetId);
+    useFileSelection(selectableRows, currentFolder, datasetId);
 
   // Add to folder modal state
   const [addToFolderOpen, setAddToFolderOpen] = useState(false);
@@ -149,22 +157,32 @@ export const FilesetFileExplorer: FC<FilesetFileExplorerProps> = ({
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [stagedUploadFiles, setStagedUploadFiles] = useState<File[]>([]);
 
-  const handleUploadIntent = useCallback((files: File[]) => {
-    setStagedUploadFiles(files);
-    setUploadModalOpen(true);
-  }, []);
+  const handleUploadIntent = useCallback(
+    (files: File[]) => {
+      if (isUploading) {
+        toast.warning('Wait for the current upload to finish before uploading more files.');
+        return;
+      }
+      setStagedUploadFiles(files);
+      setUploadModalOpen(true);
+    },
+    [isUploading, toast]
+  );
 
-  const handleOpenUploadModal = useCallback(() => {
-    setStagedUploadFiles([]);
-    setUploadModalOpen(true);
-  }, []);
+  const handleOpenUploadModal = useCallback(() => handleUploadIntent([]), [handleUploadIntent]);
 
   const handleConfirmUpload = useCallback(
     async (files: File[], destinationFolder: string | undefined) => {
-      await handleUpload(files, destinationFolder);
       setUploadModalOpen(false);
+      clearSelectedItems();
+      try {
+        await handleUpload(files, destinationFolder);
+      } catch (error) {
+        const fallback = 'Failed to upload files.';
+        toast.error(error instanceof Error ? getErrorMessage(error, fallback) : fallback);
+      }
     },
-    [handleUpload]
+    [clearSelectedItems, handleUpload, toast]
   );
 
   // Bulk download (files only)
@@ -184,7 +202,7 @@ export const FilesetFileExplorer: FC<FilesetFileExplorerProps> = ({
   // Table columns
   const { columns, sort, onSortChange } = useFilesetFileExplorerColumns({
     selectedItems,
-    rowContents,
+    rowContents: selectableRows,
     selectAllItems,
     clearSelectedItems,
     sortOrder,

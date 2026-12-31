@@ -6,6 +6,7 @@ import { Trash } from '@nemo/icons/icons';
 import { Button } from '@nvidia/foundations-react-core';
 import { useDatasetFileDelete } from '@studio/api/datasets/useDatasetFileDelete';
 import { useDatasetFilesDelete } from '@studio/api/datasets/useDatasetFilesDelete';
+import { getPendingFilesetUploadPaths } from '@studio/api/datasets/useDatasetFilesUpload';
 import { extractFilePathsFromDirectory } from '@studio/components/filesets/FilesetFileExplorer/extractFilePathsFromDirectory';
 import type { FileSystemNode } from '@studio/components/FilesTable/utils';
 import {
@@ -13,6 +14,7 @@ import {
   getDeleteFilesDescription,
   getDeleteFoldersDescription,
 } from '@studio/constants/filesets';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   cloneElement,
   isValidElement,
@@ -53,6 +55,7 @@ export const BulkDeleteModal: FC<BulkDeleteModalProps> = ({
   slotTrigger,
 }) => {
   const [itemsToDelete, setItemsToDelete] = useState<FileSystemNode[]>([]);
+  const queryClient = useQueryClient();
   const { mutateAsync: deleteFile } = useDatasetFileDelete();
   const { mutateAsync: deleteFiles } = useDatasetFilesDelete();
   const singleFile =
@@ -63,6 +66,18 @@ export const BulkDeleteModal: FC<BulkDeleteModalProps> = ({
       await deleteFile({ workspace, datasetName, path: singleFile.path });
       onConfirmDelete();
       return true;
+    }
+    const pendingPaths = getPendingFilesetUploadPaths(queryClient, workspace, datasetName);
+    for (const path of pendingPaths) {
+      if (
+        itemsToDelete.some((item) =>
+          item.type === 'file'
+            ? path === item.path
+            : path.startsWith(`${item.path.replace(/\/+$/, '')}/`)
+        )
+      ) {
+        throw new Error(`Wait for '${path}' to finish uploading before deleting the selection.`);
+      }
     }
     const directFilePaths = itemsToDelete.filter((i) => i.type === 'file').map((i) => i.path);
     const directoryFilePaths = itemsToDelete

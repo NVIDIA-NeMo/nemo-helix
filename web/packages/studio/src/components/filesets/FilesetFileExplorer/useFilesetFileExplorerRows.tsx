@@ -109,19 +109,21 @@ export function useFilesetFileExplorerRows({
                 )}
               </Flex>
             ),
-            onCellSelect: () => {
-              if (node.type === 'file') {
-                onFileSelect?.(node.path);
-              } else if (node.type === 'directory') {
-                handleUserFolderToggle(node.path);
-              }
-            },
+            onCellSelect:
+              node.oid === PENDING_FILE_OID
+                ? undefined
+                : node.type === 'directory'
+                  ? () => handleUserFolderToggle(node.path)
+                  : onFileSelect && (() => onFileSelect(node.path)),
             attributes: {
               TableDataCell: {
                 // Directories always toggle on click; files only do so when a
                 // view handler is wired up. Skip the pointer cursor for files
                 // without a handler so the row doesn't look interactive.
-                className: node.type === 'directory' || onFileSelect ? 'cursor-pointer' : undefined,
+                className:
+                  node.oid !== PENDING_FILE_OID && (node.type === 'directory' || onFileSelect)
+                    ? 'cursor-pointer'
+                    : undefined,
               },
             },
           },

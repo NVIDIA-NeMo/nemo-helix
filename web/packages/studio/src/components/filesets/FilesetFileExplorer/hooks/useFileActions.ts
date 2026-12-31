@@ -161,58 +161,43 @@ export function useFileActions(options: UseFileActionsOptions): UseFileActionsRe
   }, []);
 
   const { rowContents, treeRows } = useMemo(() => {
-    // When searching, show flat filtered list (no tree)
-    if (searchQuery && filesList) {
-      const baseRows: FileSystemNode[] = filesList
-        .filter((file) => !isGitkeepPath(file.path))
-        .filter((file) => file.path.toLowerCase().includes(searchQuery.toLowerCase()))
-        .map(
-          (file): FileSystemFile => ({
+    const pendingByPath = new Map<string, FileSystemFile>();
+    if ((isUploading || isFilesFetching) && pendingUploads?.length) {
+      for (const file of pendingUploads) {
+        if (file instanceof File) {
+          pendingByPath.set(file.name, {
             type: 'file',
-            path: file.path,
-            size: file.size,
-            oid: file.file_ref,
-          })
-        );
-
-      if ((isUploading || isFilesFetching) && pendingUploads?.length) {
-        const pendingFiles: FileSystemFile[] = pendingUploads
-          .filter((file): file is File => file instanceof File)
-          .map((file) => ({
-            type: 'file',
-            size: file.size,
             path: file.name,
+            size: file.size,
             oid: pendingFileOid,
-          }));
-        baseRows.push(...pendingFiles);
-      }
-
-      const sorted = [...baseRows].sort((a, b) => {
-        if (appliedSortOrder.sortBy === 'name') {
-          return appliedSortOrder.order === 'asc'
-            ? a.path.localeCompare(b.path)
-            : b.path.localeCompare(a.path);
+          });
         }
-        return appliedSortOrder.order === 'asc' ? a.size - b.size : b.size - a.size;
-      });
+      }
+    }
+    const fileEntries = (filesList ?? [])
+      .filter((file) => !pendingByPath.has(file.path))
+      .map(toFileEntry);
+    fileEntries.push(...pendingByPath.values());
+
+    // When searching, apply the same filter to server rows and pending rows.
+    if (searchQuery) {
+      const search = searchQuery.toLowerCase();
+      const sorted = fileEntries
+        .filter((file) => !isGitkeepPath(file.path) && file.path.toLowerCase().includes(search))
+        .map((file): FileSystemFile => ({ ...file, type: 'file' }))
+        .sort((a, b) => {
+          if (appliedSortOrder.sortBy === 'name') {
+            return appliedSortOrder.order === 'asc'
+              ? a.path.localeCompare(b.path)
+              : b.path.localeCompare(a.path);
+          }
+          return appliedSortOrder.order === 'asc' ? a.size - b.size : b.size - a.size;
+        });
 
       return {
         rowContents: sorted,
         treeRows: sorted.map((node) => ({ node, depth: 0 })),
       };
-    }
-
-    // Tree view: build from filesList and flatten with expanded state
-    const fileEntries = (filesList ?? []).map(toFileEntry);
-    if ((isUploading || isFilesFetching) && pendingUploads?.length) {
-      const pendingFiles = pendingUploads
-        .filter((file): file is File => file instanceof File)
-        .map((file) => ({
-          path: file.name,
-          size: file.size,
-          oid: pendingFileOid,
-        }));
-      fileEntries.push(...pendingFiles);
     }
 
     const fileTree = mapFileListToFileTree(fileEntries);
