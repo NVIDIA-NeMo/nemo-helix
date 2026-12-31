@@ -3,16 +3,11 @@
 
 import { zodResolver } from '@hookform/resolvers/zod';
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
-import { fetchAllPages } from '@nemo/common/src/api/fetchAllPages';
 import { ControlledCombobox } from '@nemo/common/src/components/form/ControlledCombobox';
 import { ControlledTextArea } from '@nemo/common/src/components/form/ControlledTextArea';
 import { ControlledTextInput } from '@nemo/common/src/components/form/ControlledTextInput';
 import { FormModal } from '@nemo/common/src/components/FormModal';
 import { sanitizeEntityName, toValidEntityName } from '@nemo/common/src/utils/entityName';
-import {
-  evalsListTasks,
-  getEvalsListTasksQueryKey,
-} from '@nemo/sdk/generated/evals/evals-plugin-tasks-routes';
 import {
   useEvalsCreateTaskset,
   useEvalsReplaceTaskset,
@@ -20,10 +15,10 @@ import {
 import type { Taskset, TasksetInput } from '@nemo/sdk/generated/evals/schema';
 import { Button, Stack } from '@nvidia/foundations-react-core';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
-import { parseTaskRef } from '@studio/routes/evaluation/taskHelpers';
 import { invalidateTasksets } from '@studio/routes/evaluation/tasksets/helpers';
+import { useTaskOptions } from '@studio/routes/evaluation/tasksets/TasksetFormModal/useTaskOptions';
 import { getTasksetDetailRoute } from '@studio/routes/utils';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import type { FC } from 'react';
 import { useForm } from 'react-hook-form';
 import { useNavigate } from 'react-router';
@@ -62,38 +57,6 @@ export const TasksetFormModal: FC<Props> = ({ open, onClose, taskset }) => {
     tasks: taskset?.tasks ?? [],
   };
 
-  // Drained so tasks past the first page stay selectable; keyed under the list key so task
-  // writes invalidate it.
-  const {
-    data: taskNames,
-    isPending: tasksPending,
-    isError: tasksError,
-    refetch: refetchTasks,
-  } = useQuery({
-    queryKey: [...getEvalsListTasksQueryKey(workspace), 'all-names'],
-    queryFn: async () =>
-      (
-        await fetchAllPages((page, page_size) =>
-          evalsListTasks(workspace, { page, page_size, sort: 'name' })
-        )
-      ).map((task) => task.name),
-    enabled: open,
-  });
-
-  // Current members keep their stored (digest-pinned) refs so an edit doesn't silently move them
-  // to latest; tasks added here go in bare and the server pins them to their latest revision.
-  const members = taskset?.tasks ?? [];
-  const memberKeys = new Set(
-    members.map((ref) => {
-      const { workspace: ws, name } = parseTaskRef(ref, workspace);
-      return `${ws}/${name}`;
-    })
-  );
-  const items = [
-    ...members.map((ref) => ({ value: ref, children: parseTaskRef(ref, workspace).name })),
-    ...(taskNames ?? []).filter((name) => !memberKeys.has(`${workspace}/${name}`)),
-  ];
-
   const {
     control,
     handleSubmit,
@@ -104,6 +67,15 @@ export const TasksetFormModal: FC<Props> = ({ open, onClose, taskset }) => {
     resolver: zodResolver(getSchema(taskset?.files_ref ? 0 : 1)),
     defaultValues,
     mode: 'onTouched',
+  });
+
+  // Current members keep their stored (digest-pinned) refs so an edit doesn't silently move them
+  // to latest; tasks added here go in bare and the server pins them to their latest revision.
+  const tasks = useTaskOptions({
+    workspace,
+    members: taskset?.tasks ?? [],
+    selected: watch('tasks'),
+    enabled: open,
   });
 
   const preview = toValidEntityName(watch('name'), '');
@@ -178,22 +150,28 @@ export const TasksetFormModal: FC<Props> = ({ open, onClose, taskset }) => {
           kind="multiple"
           label="Tasks"
           disabled={isSubmitting}
-          loading={tasksPending}
+          loading={tasks.loading}
           slotLoading="Loading tasks…"
-          items={items}
-          placeholder="Select tasks..."
-          emptyStateMessage="No tasks in this workspace."
+          items={tasks.items}
+          inputValue={tasks.search}
+          onInputValueChange={tasks.setSearch}
+          filterMatchFn={tasks.filterMatchFn}
+          onScrollToBottom={tasks.loadMore}
+          placeholder="Search tasks..."
+          emptyStateMessage={
+            tasks.search ? 'No tasks match your search.' : 'No tasks in this workspace.'
+          }
           useControllerProps={{ name: 'tasks', control }}
           formFieldProps={{
             slotHelp: taskset
               ? 'Saving publishes a new revision. Current members stay on their pinned revision; added tasks are pinned to their latest.'
               : 'Each member is pinned to its latest revision when the taskset is created.',
-            ...(tasksError && {
+            ...(tasks.error && {
               status: 'error',
               slotError: (
                 <>
-                  Couldn&apos;t load tasks.{' '}
-                  <Button type="button" kind="tertiary" size="small" onClick={() => refetchTasks()}>
+                  Couldn&apos;t load tasks: {getErrorMessage(tasks.error)}{' '}
+                  <Button type="button" kind="tertiary" size="small" onClick={tasks.retry}>
                     Retry
                   </Button>
                 </>
