@@ -5,11 +5,12 @@ import base64
 import json
 import os
 import shlex
+from collections.abc import Sequence
 from typing import Protocol, runtime_checkable
 
 import httpx
 import pytest
-from nemo_helix_ext.auth.helpers import NHXOIDCConfig, discover_nhx_config
+from nemo_helix_ext.auth.helpers import NHXOIDCConfig, discover_nhx_config, select_advertised_client
 from nemo_helix_ext.client.tls import HttpxTLSConfig, httpx_tls_config_from_env
 
 from tests.auth_idp.runtime_contract import AuthIdpCase, AuthIdpRuntime, JsonObject
@@ -39,9 +40,11 @@ def jwt_claims(token: str) -> JsonObject:
     return decoded
 
 
-def require_capability(case: AuthIdpCase, capability: str) -> None:
-    if capability not in case.capabilities:
-        pytest.skip(f"{case.id} does not declare auth-idp capability: {capability}")
+def require_capability(case: AuthIdpCase, capabilities: str | Sequence[str]) -> None:
+    required = (capabilities,) if isinstance(capabilities, str) else capabilities
+    for capability in required:
+        if capability not in case.capabilities:
+            pytest.skip(f"{case.id} does not declare auth-idp capability: {capability}")
 
 
 def nhx_api_image() -> str:
@@ -89,3 +92,25 @@ def discover_runtime_nhx_config(auth_idp_runtime: AuthIdpRuntime) -> NHXOIDCConf
         auth_idp_runtime.gateway_base_url,
         runtime_tls_config(auth_idp_runtime),
     )
+
+
+def interactive_user_access_token(auth_idp_case: AuthIdpCase, auth_idp_runtime: AuthIdpRuntime) -> str:
+    require_capability(auth_idp_case, "device_flow")
+
+    oidc = discover_runtime_nhx_config(auth_idp_runtime)
+    public_client = select_advertised_client(oidc, "public")
+    assert public_client.device_authorization_endpoint
+    assert public_client.token_endpoint
+    tls_config = runtime_tls_config(auth_idp_runtime)
+    token_response = auth_idp_runtime.authenticate_device_flow(
+        device_authorization_endpoint=public_client.device_authorization_endpoint,
+        token_endpoint=public_client.token_endpoint,
+        client_id=public_client.client_id,
+        scope=public_client.default_scopes,
+        username=auth_idp_case.provider.interactive_user_username,
+        password=auth_idp_case.provider.interactive_user_password,
+        tls_config=tls_config,
+    )
+    access_token = token_response.get("access_token")
+    assert isinstance(access_token, str)
+    return access_token

@@ -496,3 +496,31 @@ test_wildcard_get_and_head_allowed_for_service_shaped_group_with_helix_admin if 
     wildcard_group_allowed(["service:admins"], "GET", principals) == true
     wildcard_group_allowed(["service:admins"], "HEAD", principals) == true
 }
+
+
+test_wildcard_get_and_head_combine_explicit_service_shaped_group_grants if {
+    roles := object.union(wildcard_enforcement_roles, {"ListOnly": {"permissions": ["models.list"]}})
+    principals := {"listers": {"workspaces": {"system": ["ListOnly"]}}}
+    bound_principals := object.union(principals, {"service:readers": {"workspaces": {"system": ["NoList"]}}})
+    contract := {"direct": {"actor_perms": ["models.list", "models.read"]}}
+    endpoints := {"/apis/models/v2/workspaces/{workspace}/models": {"get": contract, "head": contract}}
+
+    every method in ["GET", "HEAD"] {
+        request := {
+            "principal_id": "user@test.com",
+            "principal_groups": ["listers", "service:readers"],
+            "method": method,
+            "path": "/apis/models/v2/workspaces/-/models",
+        }
+        denied := data.authz.allow with input as request
+            with data.authz.roles as roles
+            with data.authz.endpoints as endpoints
+            with data.authz.principals as principals
+        denied.allowed == false
+        allowed := data.authz.allow with input as request
+            with data.authz.roles as roles
+            with data.authz.endpoints as endpoints
+            with data.authz.principals as bound_principals
+        allowed.allowed == true
+    }
+}

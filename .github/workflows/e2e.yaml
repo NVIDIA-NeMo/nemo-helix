@@ -781,13 +781,14 @@ jobs:
           CHAINSAW_REPORT_NAME: report-network-policy-smoke
           CHAINSAW_REPORT_PATH: .
         run: |
-          if e2e/k8s/scripts/test_network_policies.sh; then
+          status=0
+          e2e/k8s/scripts/test_network_policies.sh || status="$?"
+          if [ "${status}" -eq 0 ]; then
             if [ ! -f report-network-policy-smoke.xml ]; then
               printf '<testsuite name="network-policy-smoke" tests="1" failures="0"/>%s' $'\n' > report-network-policy-smoke.xml
             fi
             exit 0
           fi
-          status="$?"
           if [ ! -f report-network-policy-smoke.xml ]; then
             cat > report-network-policy-smoke.xml <<'EOF'
           <testsuite name="network-policy-smoke" tests="1" failures="1">
@@ -874,6 +875,7 @@ jobs:
           kind-cluster-name: ${{ env.AUTH_IDP_K8S_CLUSTER_NAME }}
           install-nemo-helix: "false"
           kube-namespace: ${{ env.AUTH_IDP_K8S_NAMESPACE }}
+          kind-enable-network-policies: ${{ matrix.provider == 'authentik' && 'true' || 'false' }}
           image-registry: ${{ needs.build-api-images.outputs.image_registry }}
           image-tag: ${{ needs.build-api-images.outputs.image_tag }}
           kind-image-pull-token: ${{ github.token }}
@@ -940,6 +942,7 @@ jobs:
           NHX_AUTHENTIK_K8S_JUNIT_XML: report-auth-idp-${{ matrix.runtime }}.xml
           NHX_AUTHENTIK_K8S_IMAGE_PULL_SECRET: ${{ env.NHX_AUTHENTIK_K8S_IMAGE_PULL_SECRET }}
           NHX_AUTHENTIK_K8S_SKIP_IMAGE_LOAD: ${{ needs.build-api-images.outputs.publish_images == 'true' && '1' || '0' }}
+          NHX_AUTHENTIK_K8S_ENABLE_NETWORK_POLICIES: ${{ matrix.provider == 'authentik' && matrix.backend == 'kubernetes' && '1' || '0' }}
           NHX_ZITADEL_K8S_JUNIT_XML: report-auth-idp-${{ matrix.runtime }}.xml
           NHX_ZITADEL_K8S_IMAGE_PULL_SECRET: ${{ env.NHX_ZITADEL_K8S_IMAGE_PULL_SECRET }}
           NHX_ZITADEL_K8S_SKIP_IMAGE_LOAD: ${{ needs.build-api-images.outputs.publish_images == 'true' && '1' || '0' }}

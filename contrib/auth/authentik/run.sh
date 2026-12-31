@@ -47,6 +47,7 @@ K8S_EXPORT_KUBECONFIG="${NHX_AUTHENTIK_K8S_EXPORT_KUBECONFIG:-0}"
 K8S_EXPORT_KUBECONFIG_SET="false"
 K8S_NGC_EXISTING_SECRET="${NHX_AUTHENTIK_K8S_NGC_EXISTING_SECRET:-}"
 K8S_IMAGE_PULL_SECRET="${NHX_AUTHENTIK_K8S_IMAGE_PULL_SECRET:-}"
+K8S_ENABLE_NETWORK_POLICIES="${NHX_AUTHENTIK_K8S_ENABLE_NETWORK_POLICIES:-0}"
 AUTHENTIK_WORKSPACE="${NHX_AUTHENTIK_WORKSPACE:-authentik-demo}"
 K8S_CLUSTER_DOMAIN="${NHX_AUTHENTIK_K8S_CLUSTER_DOMAIN:-cluster.local}"
 
@@ -97,6 +98,7 @@ write_diagnostics_metadata() {
         printf "k8s_gateway_port=%s\n" "${K8S_GATEWAY_PORT}"
         printf "k8s_namespace=%s\n" "${HELM_NAMESPACE}"
         printf "k8s_release=%s\n" "${HELM_RELEASE}"
+        printf "k8s_enable_network_policies=%s\n" "${K8S_ENABLE_NETWORK_POLICIES}"
     } >"${output}/run-metadata.txt"
 }
 
@@ -1595,6 +1597,16 @@ k8s_helm_install() {
     if [[ -n "${K8S_IMAGE_PULL_SECRET}" ]]; then
         args+=(--set-string "nemo-helix.imagePullSecrets[0].name=${K8S_IMAGE_PULL_SECRET}")
     fi
+    if [[ "${K8S_ENABLE_NETWORK_POLICIES}" == "1" ]]; then
+        local tls_peers_json
+        tls_peers_json="[{\"namespaceSelector\":{\"matchLabels\":{\"kubernetes.io/metadata.name\":\"${HELM_NAMESPACE}\"}},\"podSelector\":{\"matchLabels\":{\"app.kubernetes.io/component\":\"nhx-envoy\",\"app.kubernetes.io/name\":\"nemo-helix\"}}}]"
+        args+=(
+            -f
+            "${REPO_ROOT}/e2e/k8s/values/authentik-network-policies.yaml"
+            --set-json
+            "nemo-helix.networkPolicies.tlsEndpoint.peers=${tls_peers_json}"
+        )
+    fi
     echo "Installing Authentik Kubernetes demo into ${cluster_name}/${HELM_NAMESPACE}"
     k8s_helm_command "${context}" "${kubeconfig}" "${args[@]}"
 }
@@ -2056,22 +2068,27 @@ write_k8s_deployment_context() {
     local ca_bundle="$5"
 
     write_k8s_unmanaged_token "${cluster_name}" "${context}" "${kubeconfig}"
-    run_in_repo uv run --frozen python tests/auth_idp/deployment_context.py \
-        --output "$(k8s_deployment_context_file_for_cluster "${cluster_name}")" \
-        --provider authentik \
-        --runtime "${K8S_RUNTIME}" \
-        --runtime-id authentik-kubernetes \
-        --gateway-url "${gateway_url}" \
-        --workload-gateway-url "https://nemo-helix-envoy.${HELM_NAMESPACE}.svc.cluster.local:8080" \
-        --deployment-ca-file "/etc/nhx/workload-token-ca/ca.crt" \
-        --ca-bundle "${ca_bundle}" \
-        --provider-manifest "${AUTHENTIK_ROOT}/manifest.yaml" \
-        --namespace "${HELM_NAMESPACE}" \
-        --credential-env-file "$(auth_idp_e2e_env_file)" \
-        --unmanaged-kubernetes-token-file "$(k8s_unmanaged_token_file_for_cluster "${cluster_name}")" \
-        --port-forward-pid-file "$(k8s_port_forward_pid_file_for_cluster "${cluster_name}")" \
-        --port-forward-log-file "$(k8s_port_forward_log_file_for_cluster "${cluster_name}")" \
+    local -a context_args=(
+        --output "$(k8s_deployment_context_file_for_cluster "${cluster_name}")"
+        --provider authentik
+        --runtime "${K8S_RUNTIME}"
+        --runtime-id authentik-kubernetes
+        --gateway-url "${gateway_url}"
+        --workload-gateway-url "https://nemo-helix-envoy.${HELM_NAMESPACE}.svc.cluster.local:8080"
+        --deployment-ca-file "/etc/nhx/workload-token-ca/ca.crt"
+        --ca-bundle "${ca_bundle}"
+        --provider-manifest "${AUTHENTIK_ROOT}/manifest.yaml"
+        --namespace "${HELM_NAMESPACE}"
+        --credential-env-file "$(auth_idp_e2e_env_file)"
+        --unmanaged-kubernetes-token-file "$(k8s_unmanaged_token_file_for_cluster "${cluster_name}")"
+        --port-forward-pid-file "$(k8s_port_forward_pid_file_for_cluster "${cluster_name}")"
+        --port-forward-log-file "$(k8s_port_forward_log_file_for_cluster "${cluster_name}")"
         --kubernetes-context "${context}"
+    )
+    if [[ "${K8S_ENABLE_NETWORK_POLICIES}" == "1" ]]; then
+        context_args+=(--extra-capability network_policies)
+    fi
+    run_in_repo uv run --frozen python tests/auth_idp/deployment_context.py "${context_args[@]}"
 }
 
 run_host_contracts() {

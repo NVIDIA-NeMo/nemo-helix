@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fake_opensandbox import API_KEY, FakeOpenSandbox, running_fake_opensandbox
+from nemo_deployments_plugin import deployment_auth
 from nemo_deployments_plugin.backends.base import MissingBackendDependencyError
 from nemo_deployments_plugin.backends.opensandbox import backend as backend_module
 from nemo_deployments_plugin.backends.opensandbox import endpoint as endpoint_module
@@ -510,14 +511,71 @@ async def test_unsupported_configs_fail_before_a_sandbox_is_created(
     assert osb.create_bodies == []
 
 
-async def test_an_auth_proxy_request_fails_when_platform_auth_is_on(
+@pytest.mark.parametrize("token_exchange_enabled", [False, True])
+@pytest.mark.parametrize("stored_auth", [False, True])
+async def test_platform_auth_blocks_sandbox_creation(
+    osb: FakeOpenSandbox, monkeypatch: pytest.MonkeyPatch, token_exchange_enabled: bool, stored_auth: bool
+) -> None:
+    monkeypatch.setattr(backend_module, "platform_auth_enabled", lambda: True)
+    monkeypatch.setattr(deployment_auth, "platform_auth_enabled", lambda: True)
+    monkeypatch.setattr(deployment_auth, "is_workload_identity_token_exchange_enabled", lambda: token_exchange_enabled)
+    config = _config()
+    if stored_auth:
+        config = deployment_auth.resolve_deployment_auth_config(config)
+
+    update = await _create(_backend(osb, monkeypatch, config))
+
+    assert update.status == "FAILED"
+    assert "has no platform identity" in update.status_message
+    assert osb.create_bodies == []
+
+
+async def test_a_stored_proxy_flag_does_not_block_startup_when_platform_auth_is_off(
     osb: FakeOpenSandbox, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    config = _config(authProxySidecar=True, authProxySidecarIdentity="agents")
-    monkeypatch.setattr(backend_module, "platform_auth_enabled", lambda: True)
-    assert (await _create(_backend(osb, monkeypatch, config))).status == "FAILED"
+    backend = _backend(osb, monkeypatch, _config(authProxySidecar=True, authProxySidecarIdentity="agents"))
     monkeypatch.setattr(backend_module, "platform_auth_enabled", lambda: False)
-    assert (await _create(_backend(osb, monkeypatch, config))).status == "STARTING"
+    assert (await _create(backend)).status == "STARTING"
+    assert (await _read(backend)).status == "STARTING"
+    assert (await _read(backend)).status == "READY"
+
+    monkeypatch.setattr(backend_module, "platform_auth_enabled", lambda: True)
+    assert (await _read(backend)).status == "READY"
+    assert (await backend.delete_deployment(WORKSPACE, NAME)).status == "SUCCEEDED"
+
+
+@pytest.mark.parametrize("delete_status", [None, 500], ids=["deleted", "delete-failed"])
+async def test_enabling_platform_auth_blocks_a_pending_serve_command(
+    osb: FakeOpenSandbox,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    delete_status: int | None,
+) -> None:
+    backend = _backend(osb, monkeypatch)
+    monkeypatch.setattr(backend_module, "platform_auth_enabled", lambda: False)
+    osb.initial_state = "Pending"
+    assert (await _create(backend)).status == "STARTING"
+    (sandbox_id,) = osb.sandboxes
+
+    monkeypatch.setattr(backend_module, "platform_auth_enabled", lambda: True)
+    resolve_secrets = AsyncMock()
+    monkeypatch.setattr(backend_module, "resolve_deployment_config_secrets", resolve_secrets)
+    osb.sandboxes[sandbox_id]["status"]["state"] = "Running"
+    osb.delete_status = delete_status
+
+    update = await _read(backend)
+
+    assert update.status == "FAILED"
+    assert "has no platform identity" in update.status_message
+    resolve_secrets.assert_not_awaited()
+    assert osb.commands == {}
+    assert osb.files == {}
+    if delete_status is None:
+        assert osb.deleted == [sandbox_id]
+        assert not osb.sandboxes
+    else:
+        assert sandbox_id in osb.sandboxes
+        assert f"Failed to delete sandbox {sandbox_id} blocked by platform auth" in caplog.text
 
 
 async def test_a_missing_config_fails_create(osb: FakeOpenSandbox, monkeypatch: pytest.MonkeyPatch) -> None:

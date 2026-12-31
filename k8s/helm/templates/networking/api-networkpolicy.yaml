@@ -6,8 +6,20 @@ SPDX-License-Identifier: Apache-2.0
 {{- if and .Values.api.enabled .Values.networkPolicies.enabled .Values.networkPolicies.api.enabled }}
 {{- $api := .Values.networkPolicies.api -}}
 {{- $workloadAuth := include "nemo-helix.workloadIdentityEnabled" . -}}
+{{- $directBearer := include "nemo-helix.directBearerIngressEnabled" . -}}
 {{- $envoyRule := $api.envoyProxy | default (dict "enabled" true) -}}
 {{- $envoyAllowed := and (include "nemo-helix.authEnabled" .) .Values.envoyProxy.enabled (ternary $envoyRule.enabled true (kindIs "bool" $envoyRule.enabled)) -}}
+{{- $tlsEndpoint := .Values.networkPolicies.tlsEndpoint | default dict -}}
+{{- $tlsEndpointEnabled := ternary $tlsEndpoint.enabled true (kindIs "bool" $tlsEndpoint.enabled) -}}
+{{- $tlsEndpointPeers := $tlsEndpoint.peers | default list -}}
+{{- $apiTlsEndpoint := $api.tlsEndpoint | default dict -}}
+{{- $apiTlsEndpointEnabled := false -}}
+{{- if kindIs "bool" $apiTlsEndpoint.enabled -}}
+{{- $apiTlsEndpointEnabled = $apiTlsEndpoint.enabled -}}
+{{- else if $directBearer -}}
+{{- $apiTlsEndpointEnabled = true -}}
+{{- end -}}
+{{- $tlsEndpointAllowed := and $tlsEndpointEnabled (gt (len $tlsEndpointPeers) 0) $apiTlsEndpointEnabled -}}
 {{- $managedJobs := $api.managedJobs | default dict -}}
 {{- $managedJobsAllowed := include "nemo-helix.resolveWorkloadDirectApiEnabled" (dict "explicit" $managedJobs.enabled "workloadAuth" $workloadAuth) -}}
 {{- $modelPullers := $api.modelPullers | default dict -}}
@@ -35,7 +47,7 @@ spec:
       {{- include "nemo-helix.selectorLabels" . | nindent 6 }}
   policyTypes:
     - Ingress
-  {{- if or $api.sameReleasePods.enabled $envoyAllowed $managedJobsAllowed $modelPullersAllowed $modelAdaptersAllowed $deployedAgentsAllowed $builderStepsAllowed $api.extraIngress }}
+  {{- if or $api.sameReleasePods.enabled $envoyAllowed $tlsEndpointAllowed $managedJobsAllowed $modelPullersAllowed $modelAdaptersAllowed $deployedAgentsAllowed $builderStepsAllowed $api.extraIngress }}
   ingress:
     {{- if $api.sameReleasePods.enabled }}
     - from:
@@ -52,6 +64,13 @@ spec:
             matchLabels:
               app.kubernetes.io/component: nhx-envoy
               {{- include "nemo-helix.selectorLabels" . | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ $apiPort }}
+    {{- end }}
+    {{- if $tlsEndpointAllowed }}
+    - from:
+        {{- toYaml $tlsEndpointPeers | nindent 8 }}
       ports:
         - protocol: TCP
           port: {{ $apiPort }}

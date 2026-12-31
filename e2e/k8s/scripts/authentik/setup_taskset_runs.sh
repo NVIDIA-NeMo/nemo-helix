@@ -82,9 +82,33 @@ KUBE_NAMESPACE="${NAMESPACE}" BATCHSANDBOX_TEMPLATE=e2e/k8s/values/batchsandbox-
     SANDBOX_PULL_SECRET=builder-registry-pull e2e/k8s/scripts/install_opensandbox_minikube.sh
 
 # 4. Evals, builder and taskset runs. No --wait: a hook can hold it for its whole timeout with every pod ready.
+configured_builds_namespace="$(NAMESPACE="${NAMESPACE}" uv run --frozen python -c '
+import os, yaml
+with open("e2e/k8s/values/authentik-taskset-runs.yaml", encoding="utf-8") as f:
+    values = yaml.safe_load(f) or {}
+configured = ((values.get("nemo-helix") or {}).get("builder") or {}).get("namespace")
+ns = configured or (os.environ["NAMESPACE"] + "-builds")
+print(ns[:63].rstrip("-"))
+')"
+tls_peers_json="$(NAMESPACE="${NAMESPACE}" python3 -c '
+import json, os
+print(json.dumps([{
+    "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": os.environ["NAMESPACE"]}},
+    "podSelector": {"matchLabels": {"app.kubernetes.io/component": "nhx-envoy", "app.kubernetes.io/name": "nemo-helix"}},
+}]))
+')"
+builder_ingress_peer_json="$(BUILDS_NAMESPACE="${configured_builds_namespace}" python3 -c '
+import json, os
+print(json.dumps({
+    "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": os.environ["BUILDS_NAMESPACE"]}},
+    "podSelector": {"matchLabels": {"app": "nemo-job", "nhx.nvidia.com/managed_by": "jobs-controller"}},
+}))
+')"
 log "helm upgrade with e2e/k8s/values/authentik-taskset-runs.yaml"
 helm -n "${NAMESPACE}" upgrade "${RELEASE}" contrib/auth/authentik/helm --reuse-values \
     -f e2e/k8s/values/authentik-taskset-runs.yaml \
+    --set-json "nemo-helix.networkPolicies.tlsEndpoint.peers=${tls_peers_json}" \
+    --set-json "nemo-helix.networkPolicies.envoyProxy.extraIngress[0].from[1]=${builder_ingress_peer_json}" \
     --set-file nemo-helix.builder.devRegistry.password="${password_file}" >/dev/null
 
 # 4b. The build steps trust the gateway's self-signed CA: step 4's values mount it (builder.stepConfig) from a copy of

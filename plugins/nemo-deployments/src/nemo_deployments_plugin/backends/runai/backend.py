@@ -218,6 +218,12 @@ class RunaiDeploymentBackend(K8sDeploymentBackend):
             api, "serving.knative.dev", "v1", namespace, "services", *args, _request_timeout=timeout, **kwargs
         )
 
+    def _resolve_deployment_auth_config(self, config: DeploymentConfig) -> DeploymentConfig:
+        # Inference uses Run:ai auth, including when Kubernetes cleanup reads its config.
+        if config.restart_policy == "Always":
+            return config
+        return super()._resolve_deployment_auth_config(config)
+
     async def _runai_namespace(self, workspace: str, name: str, *, orphans: bool = False) -> str | None:
         """The namespace if Run:ai serves this deployment, else None. `orphans`: also if its entity is gone."""
         try:
@@ -243,7 +249,7 @@ class RunaiDeploymentBackend(K8sDeploymentBackend):
         auth_context: AuthContext | None = None,
     ) -> BackendStatusUpdate:
         try:
-            config = await self._load_deployment_config(workspace, config_name)
+            config = await self._read_deployment_config(workspace, config_name)
         except Exception as exc:  # No fallback to the Kubernetes backend: that would run it as a plain Deployment.
             return BackendStatusUpdate(status="FAILED", status_message=f"Failed to load DeploymentConfig: {exc}")
         if config.restart_policy != "Always":

@@ -8,6 +8,18 @@ SPDX-License-Identifier: Apache-2.0
 {{- $workloadAuth := include "nemo-helix.workloadIdentityEnabled" . -}}
 {{- $platformApi := $jobs.platformApi | default dict -}}
 {{- $platformApiAllowed := and .Values.api.enabled (include "nemo-helix.resolveWorkloadDirectApiEnabled" (dict "explicit" $platformApi.enabled "workloadAuth" $workloadAuth)) -}}
+{{- $sandboxCapable := or .Values.sandboxClusterCapable (dig "platform" "sandbox_cluster_capable" false .Values.platformConfig) -}}
+{{- $opensandbox := $jobs.opensandbox | default dict -}}
+{{- $opensandboxNamespace := (.Values.opensandbox | default dict).namespace | default "" -}}
+{{- $opensandboxEnabled := false -}}
+{{- if kindIs "bool" $opensandbox.enabled -}}
+{{- $opensandboxEnabled = $opensandbox.enabled -}}
+{{- else if $sandboxCapable -}}
+{{- $opensandboxEnabled = true -}}
+{{- end -}}
+{{- $opensandboxAllowed := and $opensandboxEnabled (ne $opensandboxNamespace "") -}}
+{{- $opensandboxPodSelector := $opensandbox.podSelector | default ((.Values.opensandbox | default dict).sandboxNetworkPolicy | default dict).serverPodSelector | default dict -}}
+{{- $opensandboxPorts := $opensandbox.ports | default (list (dict "protocol" "TCP" "port" 80) (dict "protocol" "TCP" "port" 8080)) -}}
 {{- $tlsEndpointRule := include "nemo-helix.networkPolicies.tlsEndpointEgressRule" . -}}
 {{- $externalBlocks := $jobs.externalEgress.ipBlocks | default list -}}
 {{- if include "nemo-helix.ipv6Enabled" . -}}
@@ -33,7 +45,7 @@ spec:
     {{- toYaml $jobs.podSelector | nindent 4 }}
   policyTypes:
     - Egress
-  {{- if or $jobs.dns.enabled $platformApiAllowed $tlsEndpointRule (and $jobs.externalEgress.enabled $externalBlocks) $jobs.extraEgress }}
+  {{- if or $jobs.dns.enabled $platformApiAllowed $opensandboxAllowed $tlsEndpointRule (and $jobs.externalEgress.enabled $externalBlocks) $jobs.extraEgress }}
   egress:
     {{- if $jobs.dns.enabled }}
     - to:
@@ -66,6 +78,20 @@ spec:
     {{- end }}
     {{- with $tlsEndpointRule }}
     {{- . | nindent 4 }}
+    {{- end }}
+    {{- if $opensandboxAllowed }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $opensandboxNamespace | quote }}
+          {{- with $opensandboxPodSelector }}
+          podSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      {{- with $opensandboxPorts }}
+      ports:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
     {{- end }}
     {{- if and $jobs.externalEgress.enabled $externalBlocks }}
     - to:

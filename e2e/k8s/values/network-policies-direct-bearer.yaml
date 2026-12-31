@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Overlay for the NetworkPolicy Chainsaw smoke test exercising direct_bearer_ingress
+# on the API monolith (envoyProxy.enabled=false) with automatic API ingress admission
+# for networkPolicies.tlsEndpoint.peers and direct workload -> API access blocked.
+platformConfig:
+  platform:
+    base_url: https://nhx-np-tls-gateway:443
+  auth:
+    enabled: true
+    allow_unsigned_jwt: false
+    direct_bearer_ingress: true
+    policy_decision_point_provider: embedded
+    admin_email: "admin@example.com"
+    oidc:
+      enabled: true
+      audience: nhx-np-smoke
+      workload:
+        client_id: nhx-np-smoke
+
+envoyProxy:
+  enabled: false
+
+platformSeedJob:
+  enabled: false
+
+networkPolicies:
+  enabled: true
+  tlsEndpoint:
+    peers:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: nemo-helix
+        podSelector:
+          matchLabels:
+            app: nhx-np-tls-gateway
+  api:
+    extraIngress: []
+  envoyProxy:
+    extraIngress: []
