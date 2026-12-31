@@ -4,13 +4,11 @@
 """Configuration for platform seeding."""
 
 import os
-import re
 from pathlib import Path
 
-from pydantic import Field, TypeAdapter
+from nemo_helix_plugin import seed
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
-
-_BOOL_ENV_PARSER = TypeAdapter(bool)
 
 
 class HelixSeedConfig(BaseSettings):
@@ -53,16 +51,5 @@ class HelixSeedConfig(BaseSettings):
         description="Seconds between readiness checks",
     )
 
-    @staticmethod
-    def plugin_seed_enabled_env_var(plugin_name: str) -> str:
-        """Return the per-plugin seed toggle env var name for a discovered seed job."""
-        normalized_name = re.sub(r"[^A-Za-z0-9]+", "_", plugin_name).strip("_")
-        return f"NHX_PLATFORM_SEED_{normalized_name.upper()}_ENABLED"
-
-    def is_plugin_seed_enabled(self, plugin_name: str) -> bool:
-        """Return whether a discovered plugin seed job should run."""
-        env_var = self.plugin_seed_enabled_env_var(plugin_name)
-        raw_value = os.getenv(env_var)
-        if raw_value is None:
-            return True
-        return _BOOL_ENV_PARSER.validate_python(raw_value)
+    plugin_seed_enabled_env_var = staticmethod(seed.plugin_seed_enabled_env_var)
+    is_plugin_seed_enabled = staticmethod(seed.is_plugin_seed_enabled)

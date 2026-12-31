@@ -22,6 +22,7 @@ class ExampleSeedJob(NemoSeedJob):
     name = "example"
     description = "Create the default example plugin item"
     dependencies = ["entities"]
+    seeded_entities = (ExampleItem,)
 
     async def run(self) -> None:
         item = ExampleItem(

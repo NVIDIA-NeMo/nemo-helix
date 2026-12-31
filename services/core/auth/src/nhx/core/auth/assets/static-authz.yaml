@@ -482,6 +482,17 @@ authz:
     TaskImageBuildRunner:
       description: "Scoped entity access for Kubernetes task-image-build workers"
       permissions: []
+    PlatformSeed:
+      service_only: true
+      description: "Bootstrap role bindings, bundled seed data and the NVIDIA Build provider"
+      permissions:
+      - entities.read
+      - entities.create
+      - iam.read
+      - iam.list
+      - iam.create
+      - inference.providers.create
+      - secrets.read
     ModelMetadataController:
       description: "List models and providers and refresh model metadata"
       permissions:
@@ -499,8 +510,11 @@ authz:
 
   # These service principals have a fixed role and need an explicit grant on each method.
   restricted_service_roles:
+    service:platform-seed: PlatformSeed
     service:model-metadata: ModelMetadataController
 
+  # For a constrained service, only listed call types are allowed. Each entry is
+  # an alternative whose named path parameters must all match exactly.
   # Explicit direct/delegated endpoint requirements. Missing branches deny that call type.
   endpoints:
     # Browser telemetry is a direct, authenticated Studio write (no workspace resource).
@@ -813,6 +827,11 @@ authz:
         - platform:write
     /apis/entities/v2/workspaces/{workspace}/entities/{entity_type}:
       get:
+        allowed_restricted_services: [service:platform-seed]
+        restricted_service_constraints:
+          service:platform-seed:
+            direct:
+            - {workspace: system, entity_type: role_binding}
         direct:
           actor_perms:
           - entities.read
@@ -824,6 +843,12 @@ authz:
         - entities:read
         - platform:read
       post:
+        allowed_restricted_services: [service:platform-seed]
+        restricted_service_constraints:
+          service:platform-seed:
+            direct:
+            - {entity_type: role_binding}
+            - {workspace: system, entity_type: guardrail_config}
         direct:
           actor_perms:
           - entities.create
@@ -847,6 +872,12 @@ authz:
         - entities:write
         - platform:write
       get:
+        allowed_restricted_services: [service:platform-seed]
+        restricted_service_constraints:
+          service:platform-seed:
+            direct:
+            - {entity_type: role_binding}
+            - {workspace: system, entity_type: guardrail_config}
         direct:
           actor_perms:
           - entities.read
@@ -3062,6 +3093,11 @@ authz:
         - models:read
         - platform:read
       post:
+        allowed_restricted_services: [service:platform-seed]
+        restricted_service_constraints:
+          service:platform-seed:
+            direct:
+            - {workspace: system}
         direct:
           actor_perms:
           - inference.providers.create
@@ -3200,6 +3236,11 @@ authz:
         - platform:write
         - secrets:write
       get:
+        allowed_restricted_services: [service:platform-seed]
+        restricted_service_constraints:
+          service:platform-seed:
+            direct:
+            - {workspace: system, name: ngc-api-key}
         direct:
           actor_perms:
           - secrets.read
