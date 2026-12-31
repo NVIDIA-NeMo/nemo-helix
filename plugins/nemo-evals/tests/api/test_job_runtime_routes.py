@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -242,7 +243,11 @@ async def test_slow_reads_before_a_revision_read_that_hangs_count_toward_the_lay
     monkeypatch.setattr(job_runtime_routes, "_layer", slow_layer)
     monkeypatch.setattr(job_runtime_routes, "get_revision", hangs)
     monkeypatch.setattr(job_runtime_routes, "LAYER_LOAD_SECONDS", budget)
-    monkeypatch.setattr(job_runtime_routes.asyncio, "timeout_at", record_deadline)
+    monkeypatch.setattr(
+        job_runtime_routes,
+        "asyncio",
+        SimpleNamespace(get_running_loop=asyncio.get_running_loop, timeout_at=record_deadline),
+    )
 
     response = await job_runtime.http.get(_LAYER.path(digest, 1))
 
