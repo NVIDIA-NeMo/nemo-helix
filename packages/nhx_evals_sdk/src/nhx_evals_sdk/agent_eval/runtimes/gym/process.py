@@ -27,6 +27,7 @@ from shutil import which
 import psutil
 from httpx import AsyncClient, HTTPError, InvalidURL
 from nhx_evals_sdk.agent_eval.runtimes.gym.config import GymRuntimeConfig
+from nhx_evals_sdk.agent_eval.runtimes.gym.gym_version_check import GYM_0_7_EXIT_CODE, OTHER_GYM_EXIT_CODE
 
 logger = logging.getLogger(__name__)
 
@@ -97,38 +98,35 @@ def installed_gym_revision(gym: str, env: Mapping[str, str]) -> str | None:
     return None
 
 
-#: Finds Gym without importing it. Prints whether it lacks the ``rollouts`` package, which the Gym after 0.7 added.
-_IS_GYM_0_7 = """
-import os
-from importlib.util import find_spec
-print(not any(os.path.isdir(os.path.join(p, "rollouts")) for p in find_spec("nemo_gym").submodule_search_locations))
-"""
+#: Run by path with Gym's interpreter, which doesn't have this SDK installed.
+_GYM_VERSION_CHECK = Path(__file__).with_name("gym_version_check.py")
 
 
 def is_gym_0_7(gym: str, env: Mapping[str, str]) -> bool:
     """Whether the NeMo Gym that ``gym`` runs under ``env`` is a 0.7 release.
 
     Asks the interpreter beside it, because Gym lives in its own environment and ``PYTHONPATH`` can supply another
-    ``nemo_gym``. The version isn't enough:
-    development builds of the next Gym also call themselves 0.7.0. ``False``, with a warning, when it can't be told
-    (``gym`` is a wrapper script, say), which keeps the current Gym's rules.
+    ``nemo_gym``. The version isn't enough: development builds of the next Gym also call themselves 0.7.0.
+    ``False``, with a warning, when it can't be told (``gym`` is a wrapper script, say), which keeps the current
+    Gym's rules.
     """
     # Resolved because a tool installer puts a symlink to the environment's `gym` on PATH.
     python = Path(gym).resolve().parent / "python"
     try:
-        answer = subprocess.run(
-            # -P keeps the working directory off the import path, as it is when `gym` runs.
-            [python, "-P", "-c", _IS_GYM_0_7],
+        check = subprocess.run(
+            # -P keeps the script's own directory, which is this package, off the import path.
+            [python, "-P", _GYM_VERSION_CHECK],
             env=dict(env),
             capture_output=True,
             text=True,
             timeout=30,
-            check=True,
         )
+        if check.returncode not in (GYM_0_7_EXIT_CODE, OTHER_GYM_EXIT_CODE):
+            check.check_returncode()
     except (OSError, subprocess.SubprocessError) as error:
         logger.warning("Could not tell which Gym %s runs, so its results are read as the current Gym's: %s", gym, error)
         return False
-    return answer.stdout.strip() == "True"
+    return check.returncode == GYM_0_7_EXIT_CODE
 
 
 _READY = re.compile(r"All \d+ / \d+ servers ready! Polling every")

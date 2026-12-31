@@ -1846,8 +1846,11 @@ def _gym_with_packages(root: Path, *packages: str) -> str:
     bin_dir = root / "venv" / "bin"
     bin_dir.mkdir(parents=True)
     python = bin_dir / "python"
-    code = f"import sys; sys.path.append({str(gym_package.parent)!r}); exec(sys.argv[1])"
-    python.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -P -c {shlex.quote(code)} "$3"\n')
+    code = (
+        f"import runpy, sys; sys.path.append({str(gym_package.parent)!r}); "
+        "runpy.run_path(sys.argv[1], run_name='__main__')"
+    )
+    python.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -P -c {shlex.quote(code)} "$2"\n')
     python.chmod(0o755)
     (bin_dir / "gym").write_text("")
     link = root / "gym"
@@ -1877,6 +1880,16 @@ def test_a_gym_that_cannot_be_inspected_keeps_the_current_rules_and_says_so(
 ) -> None:
     with caplog.at_level(logging.WARNING):
         assert is_gym_0_7(str(tmp_path / "gym"), {}) is False
+
+    assert "Could not tell which Gym" in caplog.text
+
+
+def test_a_failed_version_check_is_not_read_as_an_answer(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    gym = _gym_with_packages(tmp_path)
+    shutil.rmtree(tmp_path / "site")
+
+    with caplog.at_level(logging.WARNING):
+        assert is_gym_0_7(gym, {}) is False
 
     assert "Could not tell which Gym" in caplog.text
 
