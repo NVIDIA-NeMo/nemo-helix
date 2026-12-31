@@ -3,9 +3,9 @@
 
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import {
+  getEvaluation,
   getListEvaluationsQueryKey,
   useListEvaluations,
-  usePatchEvaluation,
   usePinEvaluation,
   useUnpinEvaluation,
 } from '@nemo/sdk/generated/platform/evaluations';
@@ -15,22 +15,26 @@ import {
   useExperimentEvaluations,
   type UseExperimentEvaluationsParams,
 } from '@studio/components/dataViews/ExperimentDataView/useExperimentEvaluations';
-import { renderHook } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { renderHook as renderTestingHook } from '@testing-library/react';
+import { createElement, type PropsWithChildren } from 'react';
 
 vi.mock('@nemo/common/src/providers/toast/useToast');
 vi.mock('@nemo/sdk/generated/platform/evaluations');
-// useQueryClient needs a provider; the queries themselves are mocked, so a stub client is enough.
-const { invalidateQueries } = vi.hoisted(() => ({ invalidateQueries: vi.fn() }));
-vi.mock('@tanstack/react-query', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@tanstack/react-query')>()),
-  useQueryClient: () => ({ invalidateQueries }),
-}));
+let queryClient: QueryClient;
+let invalidateQueries: QueryClient['invalidateQueries'];
+
+function renderHook<Result>(callback: () => Result) {
+  return renderTestingHook(callback, {
+    wrapper: ({ children }: PropsWithChildren) =>
+      createElement(QueryClientProvider, { client: queryClient }, children),
+  });
+}
 
 const mockUseToast = vi.mocked(useToast);
 const mockUseListEvaluations = vi.mocked(useListEvaluations);
 const mockUsePinEvaluation = vi.mocked(usePinEvaluation);
 const mockUseUnpinEvaluation = vi.mocked(useUnpinEvaluation);
-const mockUsePatchEvaluation = vi.mocked(usePatchEvaluation);
 const mockGetListEvaluationsQueryKey = vi.mocked(getListEvaluationsQueryKey);
 
 interface Row {
@@ -76,6 +80,8 @@ const baseParams: UseExperimentEvaluationsParams = {
 describe('useExperimentEvaluations', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    queryClient = new QueryClient();
+    invalidateQueries = vi.spyOn(queryClient, 'invalidateQueries');
     mockUseToast.mockReturnValue({ error: vi.fn() } as unknown as ReturnType<typeof useToast>);
     mockUsePinEvaluation.mockReturnValue({
       mutate: vi.fn(),
@@ -83,9 +89,6 @@ describe('useExperimentEvaluations', () => {
     mockUseUnpinEvaluation.mockReturnValue({
       mutate: vi.fn(),
     } as unknown as ReturnType<typeof useUnpinEvaluation>);
-    mockUsePatchEvaluation.mockReturnValue({
-      mutate: vi.fn(),
-    } as unknown as ReturnType<typeof usePatchEvaluation>);
   });
 
   it('paginates over the unpinned set only, so pinned rows do not inflate the page count', () => {
@@ -234,10 +237,6 @@ describe('useExperimentEvaluations', () => {
 
   it('blocks removing an evaluation whose only group is this one, without patching', () => {
     mockLists({ rows: [], total: 0 }, { rows: [], total: 0 });
-    const patch = vi.fn();
-    mockUsePatchEvaluation.mockReturnValue({
-      mutate: patch,
-    } as unknown as ReturnType<typeof usePatchEvaluation>);
     const error = vi.fn();
     mockUseToast.mockReturnValue({ error } as unknown as ReturnType<typeof useToast>);
 
@@ -247,28 +246,8 @@ describe('useExperimentEvaluations', () => {
       experiment_ids: ['grp'],
     } as unknown as EvaluationRow);
 
-    expect(patch).not.toHaveBeenCalled();
+    expect(getEvaluation).not.toHaveBeenCalled();
     expect(error).not.toHaveBeenCalled();
-  });
-
-  it('removes this group from an evaluation that has others, patching the remaining ids', () => {
-    mockLists({ rows: [], total: 0 }, { rows: [], total: 0 });
-    const patch = vi.fn();
-    mockUsePatchEvaluation.mockReturnValue({
-      mutate: patch,
-    } as unknown as ReturnType<typeof usePatchEvaluation>);
-
-    const { result } = renderHook(() => useExperimentEvaluations(baseParams));
-    result.current.removeFromGroup({
-      name: 'multi',
-      experiment_ids: ['grp', 'other'],
-    } as unknown as EvaluationRow);
-
-    expect(patch).toHaveBeenCalledWith({
-      workspace: 'ws',
-      name: 'multi',
-      data: { experiment_ids: ['other'] },
-    });
   });
 });
 

@@ -6,10 +6,6 @@ import { FormModal, type FormModalProps } from '@nemo/common/src/components/Form
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { Add } from '@nemo/icons/icons';
 import {
-  getListEvaluationsQueryKey,
-  usePatchEvaluation,
-} from '@nemo/sdk/generated/platform/evaluations';
-import {
   getListExperimentsQueryKey,
   useCreateExperiment,
   useListExperiments,
@@ -27,7 +23,10 @@ import {
   TextArea,
   TextInput,
 } from '@nvidia/foundations-react-core';
-import type { EvaluationRow } from '@studio/components/dataViews/ExperimentDataView/useExperimentEvaluations';
+import {
+  type EvaluationRow,
+  useEvaluationMembership,
+} from '@studio/components/dataViews/ExperimentDataView/useExperimentEvaluations';
 import { DefaultSortControl } from '@studio/components/DefaultSortControl';
 import { DEFAULT_SORT } from '@studio/components/DefaultSortControl/util';
 import {
@@ -119,32 +118,21 @@ export const AddToGroupModal: FC<AddToGroupModalProps> = ({
     [groups]
   );
 
-  const { mutateAsync: patchEvaluation, isPending: isAdding } = usePatchEvaluation();
+  const { mutateAsync: changeMembership, isPending: isAdding } = useEvaluationMembership(workspace);
   const { mutateAsync: createExperiment, isPending: isCreatingGroup } = useCreateExperiment();
 
   const busy = isAdding || isCreatingGroup;
   const count = evaluations.length;
   const countLabel = `${count} ${count === 1 ? 'evaluation' : 'evaluations'}`;
 
-  // Add every selected evaluation to `groupId` by PATCHing its membership with the group merged in.
-  // Membership is a replace, so send the full desired set (existing + new, de-duped); re-adding a group
-  // the evaluation already belongs to is a no-op. Best-effort: returns how many failed rather than
-  // throwing on the first error.
-  const associateEvaluations = async (groupId: string): Promise<number> => {
-    const results = await Promise.allSettled(
-      evaluations.map((evaluation) =>
-        patchEvaluation({
-          workspace,
-          name: evaluation.name,
-          data: { experiment_ids: [...new Set([...evaluation.experiment_ids, groupId])] },
-        })
-      )
-    );
-    return results.filter((result) => result.status === 'rejected').length;
-  };
-
-  const refreshEvaluationBoards = () => {
-    queryClient.invalidateQueries({ queryKey: getListEvaluationsQueryKey(workspace) });
+  const associateEvaluations = async (experimentId: string) => {
+    const { failed } = await changeMembership({
+      kind: 'add',
+      workspace,
+      experimentId,
+      names: evaluations.map(({ name }) => name),
+    });
+    return failed;
   };
 
   // Shared finish for both paths once the target group's membership writes have settled.
@@ -154,7 +142,6 @@ export const AddToGroupModal: FC<AddToGroupModalProps> = ({
       toast.error(`Failed to add ${countLabel} to "${groupName}".`);
       return;
     }
-    refreshEvaluationBoards();
     if (failed > 0) {
       toast.warning(
         `${createdVerb} "${groupName}", but ${failed} of ${count} evaluations couldn't be added.`
