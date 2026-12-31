@@ -16,10 +16,6 @@ import { act, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 
-vi.hoisted(() => {
-  vi.stubEnv('VITE_FF_CUSTOMIZER_ENABLED', 'false');
-});
-
 vi.mock('use-debounce', () => ({
   useDebounce: (value: unknown) => [value, { cancel: () => {}, flush: () => {} }],
 }));
@@ -108,8 +104,7 @@ describe('JobsDataView', () => {
 
   it('names the source the same way in the tag and its tooltip', async () => {
     // The tooltip otherwise falls back to the raw accessor value — the API's own word for
-    // the service — so a row reads one thing and hovers another. Checked on data-designer
-    // because this file disables the customizer flag, which filters those rows out.
+    // the service — so a row reads one thing and hovers another.
     const jobs = [makeJob({ name: 'data-designer-run-1', source: 'nemo-data-designer-plugin' })];
     server.use(http.get(JOBS_URL, () => HttpResponse.json(makeJobsPage(jobs))));
 
@@ -121,7 +116,7 @@ describe('JobsDataView', () => {
     expect(screen.queryByTitle('nemo-data-designer-plugin')).not.toBeInTheDocument();
   });
 
-  it('hides customizer jobs when customizer is disabled', async () => {
+  it('shows fine-tuning jobs alongside other sources', async () => {
     const jobs = [
       makeJob({ name: 'customizer-run-1', source: 'customization' }),
       makeJob({ name: 'eval-run-2', source: 'evaluator-metrics', id: 'job-id-2' }),
@@ -131,8 +126,7 @@ describe('JobsDataView', () => {
     renderComponent();
 
     expect(await screen.findByText('eval-run-2')).toBeInTheDocument();
-    expect(screen.queryByText('customizer-run-1')).not.toBeInTheDocument();
-    expect(screen.queryByText('Fine-tuning')).not.toBeInTheDocument();
+    expect(screen.getByText('customizer-run-1')).toBeInTheDocument();
   });
 
   it('renders expected column headers', async () => {
@@ -314,7 +308,7 @@ describe('JobsDataView', () => {
       });
     });
 
-    it('hides system and customizer jobs by default via filter[source][$nin]', async () => {
+    it('hides system jobs by default via filter[source][$nin]', async () => {
       const requestUrls = captureRequests();
       renderWithQuery('');
 
@@ -322,7 +316,7 @@ describe('JobsDataView', () => {
 
       const params = new URL(requestUrls.at(-1)!).searchParams;
       expect(params.getAll('filter[source][$nin]').join(',')).toContain('models-system');
-      expect(params.getAll('filter[source][$nin]').join(',')).toContain('customization');
+      expect(params.getAll('filter[source][$nin]').join(',')).not.toContain('customization');
       const keys = Array.from(params.keys());
       expect(keys.some((k) => k === 'search' || k.startsWith('search['))).toBe(false);
     });
@@ -345,18 +339,22 @@ describe('JobsDataView', () => {
       expect(params.has('filter[source][$nin]')).toBe(false);
     });
 
-    it('drops a stale customizer source filter when customizer is disabled', async () => {
+    it('sends the fine-tuning source filter to the server', async () => {
       const requestUrls = captureRequests();
       const filters = encodeURIComponent(
         JSON.stringify([{ id: 'source', value: 'customization' }])
       );
       renderWithQuery(`?filters=${filters}`);
 
-      await waitFor(() => expect(requestUrls.length).toBeGreaterThan(0));
+      let matchedUrl: string | undefined;
+      await waitFor(() => {
+        matchedUrl = requestUrls.find((u) => new URL(u).searchParams.has('filter[source]'));
+        expect(matchedUrl).toBeDefined();
+      });
 
-      const params = new URL(requestUrls.at(-1)!).searchParams;
-      expect(params.has('filter[source]')).toBe(false);
-      expect(params.getAll('filter[source][$nin]').join(',')).toContain('customization');
+      const params = new URL(matchedUrl!).searchParams;
+      expect(params.get('filter[source]')).toBe('customization');
+      expect(params.has('filter[source][$nin]')).toBe(false);
     });
 
     it('sends filter[name][$like] when name search is active', async () => {

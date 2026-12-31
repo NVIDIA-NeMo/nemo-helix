@@ -111,7 +111,7 @@ describe('workspace side-nav prefetch', () => {
     const rows = await expectEveryRowToPrefetchItsRoutePages();
 
     const hrefs = rows.map((row) => row.href);
-    for (const gated of ['guardrails', 'anonymizer', 'dashboard', 'fine-tune', 'experiment']) {
+    for (const gated of ['guardrails', 'anonymizer', 'dashboard', 'experiment']) {
       expect(hrefs).not.toContain(`/workspaces/${WORKSPACE}/${gated}`);
     }
   });

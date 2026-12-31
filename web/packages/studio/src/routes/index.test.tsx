@@ -122,6 +122,14 @@ describe('Routes', () => {
         ROUTES.workspace.baseModels,
         ROUTES.workspace.baseModelsNew,
         ROUTES.workspace.baseModelsModel,
+        ROUTES.workspace.customization,
+        ROUTES.workspace.customizationJobDetails,
+        ROUTES.workspace.customizationJobList,
+        // With model details off, the fine-tuning list opens these in its side panel.
+        ROUTES.workspace.modelDetail,
+        ROUTES.workspace.modelAdapterDetail,
+        ROUTES.workspace.newCustomizationJob,
+        ROUTES.workspace.newCustomizationJobScratch,
         ROUTES.workspace.dataDesigner,
         ROUTES.workspace.dataDesignerJobList,
         ROUTES.workspace.dataDesignerJobDetails,
@@ -160,6 +168,12 @@ describe('Routes', () => {
 
       expect(remainingWorkspacePaths).toEqual([defaultRoute]);
     });
+
+    it('always includes the fine-tuning routes', () => {
+      customizationRoutes.forEach((route) => {
+        expect(findIfRouteExists(routes, route)).toBe(true);
+      });
+    });
   });
 
   describe('individual feature flag gating', () => {
@@ -167,23 +181,7 @@ describe('Routes', () => {
       vi.resetModules();
     });
 
-    it('should exclude customization routes if customizer is disabled', async () => {
-      vi.stubEnv('VITE_FF_CUSTOMIZER_ENABLED', 'false');
-      const { routes } = await import('@studio/routes/index');
-      const { getWorkspaceDetailsDefaultRoute } = await import('@studio/routes/utils');
-      customizationRoutes.forEach((route) => {
-        expect(findIfRouteExists(routes, route)).toBe(false);
-      });
-      expect(
-        findIfRouteExists(
-          routes,
-          decodeURIComponent(getWorkspaceDetailsDefaultRoute(WORKSPACE_ROUTE_PLACEHOLDER))
-        )
-      ).toBe(true);
-    });
-
     it('should exclude evaluation routes if evaluator is disabled', async () => {
-      vi.stubEnv('VITE_FF_CUSTOMIZER_ENABLED', 'true');
       vi.stubEnv('VITE_FF_EVALS_ENABLED', 'false');
       vi.stubEnv('VITE_FF_INTAKE_ENABLED', 'true');
       const { routes } = await import('@studio/routes/index');
@@ -223,7 +221,6 @@ describe('Routes', () => {
     );
 
     it('should exclude intake routes if intake is disabled', async () => {
-      vi.stubEnv('VITE_FF_CUSTOMIZER_ENABLED', 'true');
       vi.stubEnv('VITE_FF_INTAKE_ENABLED', 'false');
       const { routes } = await import('@studio/routes/index');
       const { getWorkspaceDetailsDefaultRoute } = await import('@studio/routes/utils');

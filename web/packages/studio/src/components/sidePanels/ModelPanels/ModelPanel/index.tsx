@@ -54,8 +54,6 @@ export interface ModelPanelProps {
   deployment?: ModelDeployment | null;
   /** Optional artifact fields from another source (Backend Engine, GPU Architecture, Tensor Parallelism) */
   artifactData?: ModelArtifactData | null;
-  /** Hides Customizer-specific details when the Customizer feature is disabled. */
-  showCustomizationDetails?: boolean;
   /** When available, customization job ID for this model (enables "View Job Details" in Customization section) */
   customizationJobId?: string | null;
   /**
@@ -96,7 +94,6 @@ export const ModelPanel: FC<ModelPanelProps> = ({
   overviewProps,
   deployment,
   artifactData,
-  showCustomizationDetails = true,
   customizationJobId,
   adapterJobId,
   open = true,
@@ -188,7 +185,6 @@ export const ModelPanel: FC<ModelPanelProps> = ({
           adapter={adapter}
           deployment={deployment}
           artifactData={artifactData}
-          showCustomizationDetails={showCustomizationDetails}
           customizationJobId={customizationJobId}
           adapterJobId={adapterJobId}
         />

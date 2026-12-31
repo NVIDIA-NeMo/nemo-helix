@@ -7,19 +7,6 @@ import {
   toModelEntityFilter,
 } from '@studio/components/dataViews/ModelCatalogDataView/filterColumns';
 
-const mockEnvironment = vi.hoisted(() => ({ customizerEnabled: true }));
-
-vi.mock('@studio/constants/environment', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@studio/constants/environment')>()),
-  get CUSTOMIZER_ENABLED() {
-    return mockEnvironment.customizerEnabled;
-  },
-}));
-
-beforeEach(() => {
-  mockEnvironment.customizerEnabled = true;
-});
-
 describe('toModelEntityFilter', () => {
   it('returns undefined without filters', () => {
     expect(toModelEntityFilter(undefined)).toBeUndefined();
@@ -82,11 +69,6 @@ describe('toModelEntityFilter', () => {
   it('adds the name search as a substring match', () => {
     expect(toModelEntityFilter(undefined, ' qwen ')).toEqual({ name: { $like: 'qwen' } });
   });
-
-  it('ignores Fine-tunable and Has adapters while Customizer is disabled', () => {
-    mockEnvironment.customizerEnabled = false;
-    expect(toModelEntityFilter({ lora: 'adapters' }, undefined, true)).toBeUndefined();
-  });
 });
 
 describe('isSupportedFilter', () => {
@@ -103,10 +85,7 @@ describe('isSupportedFilter', () => {
   it('rejects the Fine-tunable column filter, now a tab', () => {
     expect(isSupportedFilter({ id: 'customizable', value: { fine_tunable: true } })).toBe(false);
   });
-
-  it('rejects Customizer-only filters while Customizer is disabled', () => {
-    mockEnvironment.customizerEnabled = false;
-    expect(isSupportedFilter({ id: 'lora', value: 'adapters' })).toBe(false);
+  it('accepts the Serving enabled LoRA option', () => {
     expect(isSupportedFilter({ id: 'lora', value: 'lora_enabled' })).toBe(true);
   });
 });

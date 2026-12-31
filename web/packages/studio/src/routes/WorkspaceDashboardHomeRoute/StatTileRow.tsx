@@ -4,11 +4,7 @@
 import { StatTile } from '@nemo/common/src/components/StatTile';
 import { ENTITY_ICONS } from '@nemo/common/src/constants/entityIcons';
 import { Grid, Stack } from '@nvidia/foundations-react-core';
-import {
-  CUSTOMIZER_ENABLED,
-  EVALS_ENABLED,
-  EXPERIMENT_ENABLED,
-} from '@studio/constants/environment';
+import { EVALS_ENABLED, EXPERIMENT_ENABLED } from '@studio/constants/environment';
 import {
   getAgentsListRoute,
   getCustomizationJobListRoute,
@@ -31,7 +27,6 @@ export interface StatTileRowProps {
   agentsEnabled?: boolean;
   evalsEnabled?: boolean;
   experimentEnabled?: boolean;
-  customizerEnabled?: boolean;
 }
 
 interface StatTileConfig {
@@ -56,13 +51,11 @@ export const StatTileRow: FC<StatTileRowProps> = ({
   agentsEnabled = true,
   evalsEnabled = EVALS_ENABLED,
   experimentEnabled = EXPERIMENT_ENABLED,
-  customizerEnabled = CUSTOMIZER_ENABLED,
 }) => {
   const counts = useDashboardStatCounts(workspace, {
     agents: agentsEnabled,
     testCases: evalsEnabled,
     experiments: experimentEnabled,
-    customModels: customizerEnabled,
   });
 
   const tiles: StatTileConfig[] = [
@@ -92,7 +85,7 @@ export const StatTileRow: FC<StatTileRowProps> = ({
     },
     {
       key: 'custom-models',
-      enabled: customizerEnabled,
+      enabled: true,
       label: 'Custom Models',
       icon: <ENTITY_ICONS.customModels className="size-4" />,
       to: getCustomizationJobListRoute(workspace),
@@ -101,9 +94,6 @@ export const StatTileRow: FC<StatTileRowProps> = ({
   ];
 
   const visibleTiles = tiles.filter((tile) => tile.enabled);
-  if (visibleTiles.length === 0) {
-    return null;
-  }
 
   return (
     <Stack gap="density-md">

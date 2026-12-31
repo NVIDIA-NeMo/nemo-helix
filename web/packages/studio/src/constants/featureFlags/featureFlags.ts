@@ -72,7 +72,6 @@ export const flagDefinitions = {
   anonymizerEnabled: booleanFlag('VITE_FF_ANONYMIZER_ENABLED', true),
   assistantStudioEnabled: previewFlag('VITE_FF_ASSISTANT_STUDIO_ENABLED', false),
   commandPaletteEnabled: booleanFlag('VITE_FF_COMMAND_PALETTE_ENABLED', false),
-  customizerEnabled: previewFlag('VITE_FF_CUSTOMIZER_ENABLED', true),
   dashboardSandboxEnabled: previewFlag('VITE_FF_DASHBOARD_SANDBOX_ENABLED', true),
   dataViewLayoutToggleEnabled: booleanFlag('VITE_FF_DATA_VIEW_LAYOUT_TOGGLE_ENABLED', false),
   evalsBenchmarksEnabled: previewFlag('VITE_FF_EVALS_BENCHMARKS_ENABLED', false),

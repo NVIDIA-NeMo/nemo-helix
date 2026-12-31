@@ -25,7 +25,6 @@ import {
 } from '@studio/components/dataViews/ModelCatalogDataView/catalogTabs';
 import { makeFilterColumns } from '@studio/components/dataViews/ModelCatalogDataView/filterColumns';
 import { VirtualizedCardGrid } from '@studio/components/VirtualizedCardGrid';
-import { CUSTOMIZER_ENABLED } from '@studio/constants/environment';
 import { useMemo, useRef, type FC } from 'react';
 
 const SORT_OPTIONS = [
@@ -66,11 +65,10 @@ export const ModelCatalogDataView: FC<ModelCatalogDataViewProps> = ({
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const makeColumns = useMemo(() => makeFilterColumns(workspace), [workspace]);
 
-  const allModelsTotal = useBaseModelsCount({ workspace, enabled: CUSTOMIZER_ENABLED });
+  const allModelsTotal = useBaseModelsCount({ workspace });
   const fineTunableTotal = useBaseModelsCount({
     workspace,
     filter: FINE_TUNABLE_MODEL_FILTER,
-    enabled: CUSTOMIZER_ENABLED,
   });
   const tabs = useMemo<StudioDataViewTab[]>(
     () => [
@@ -97,7 +95,7 @@ export const ModelCatalogDataView: FC<ModelCatalogDataViewProps> = ({
       makeColumns={makeColumns}
       searchField="name"
       scrollContainerRef={scrollContainerRef}
-      tabs={CUSTOMIZER_ENABLED ? tabs : undefined}
+      tabs={tabs}
       toolbarSlotEnd={
         <Flex gap="density-md" align="center">
           <Select
@@ -153,7 +151,6 @@ export const ModelCatalogDataView: FC<ModelCatalogDataViewProps> = ({
                   MODEL_TYPE_TRAITS[getModelType(model)].generatesText &&
                   getModelEntityChatStatus(model) === 'enabled'
                 }
-                showCustomizationBadges={CUSTOMIZER_ENABLED}
                 onClick={() => onModelClick(model)}
               />
             )}

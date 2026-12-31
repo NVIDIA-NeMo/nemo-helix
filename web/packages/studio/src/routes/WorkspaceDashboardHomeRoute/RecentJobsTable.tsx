@@ -13,7 +13,6 @@ import type { HelixJobResponse } from '@nemo/sdk/generated/platform/schema';
 import { getSourceTitle } from '@studio/components/dataViews/JobsDataView/sourceDisplay';
 import { SourceTag } from '@studio/components/dataViews/JobsDataView/SourceTag';
 import { getJobDetailRoute } from '@studio/components/dataViews/JobsDataView/utils';
-import { CUSTOMIZER_ENABLED } from '@studio/constants/environment';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { getNewCustomizationJobRoute } from '@studio/routes/utils';
 import { isJobRunning } from '@studio/routes/WorkspaceDashboardHomeRoute/recentJobsUtils';
@@ -93,11 +92,7 @@ export const RecentJobsTable = () => {
               entity="recentJobs"
               className="py-density-xl"
               variant="first-use"
-              onCreate={
-                CUSTOMIZER_ENABLED
-                  ? () => navigate(getNewCustomizationJobRoute(workspace))
-                  : undefined
-              }
+              onCreate={() => navigate(getNewCustomizationJobRoute(workspace))}
             />
           ),
         },

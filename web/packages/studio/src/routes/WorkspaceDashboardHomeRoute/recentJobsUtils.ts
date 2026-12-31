@@ -5,13 +5,13 @@ import { jsonFilter } from '@nemo/common/src/api/filterOperators';
 import { HelixJobTerminalStatuses } from '@nemo/common/src/constants/query';
 import type { HelixJobsListFilter } from '@nemo/sdk/generated/platform/schema';
 import { HelixJobStatus } from '@nemo/sdk/generated/platform/schema/HelixJobStatus';
-import { getHiddenJobSources } from '@studio/components/dataViews/JobsDataView/constants';
+import { HIDDEN_JOB_SOURCES } from '@studio/components/dataViews/JobsDataView/constants';
 
 /** Jobs in progress, or finished in the last 48 hours (`updated_at` stands in for finish time). */
 export const buildFilter = (finishedSince: string): HelixJobsListFilter =>
   jsonFilter<HelixJobsListFilter>({
     $and: [
-      { source: { $nin: getHiddenJobSources() } },
+      { source: { $nin: HIDDEN_JOB_SOURCES } },
       {
         $or: [
           { status: { $nin: HelixJobTerminalStatuses } },

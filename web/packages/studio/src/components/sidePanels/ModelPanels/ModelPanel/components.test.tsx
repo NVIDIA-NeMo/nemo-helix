@@ -161,24 +161,6 @@ describe('ModelParametersAccordion', () => {
     expect(screen.getAllByText('LoRA Merged').length).toBeGreaterThanOrEqual(1);
   });
 
-  it('hides customization details when customization details are disabled', () => {
-    const customizedModel: ModelEntity = {
-      ...minimalModelEntity,
-      base_model: 'meta/llama-3.2-1b',
-      finetuning_type: 'lora_merged',
-    };
-
-    render(
-      <TestProviders>
-        <ModelParametersAccordion model={customizedModel} showCustomizationDetails={false} />
-      </TestProviders>
-    );
-
-    expect(screen.queryByText('Customization Parameters')).not.toBeInTheDocument();
-    expect(screen.queryByText('Fine-tune Options')).not.toBeInTheDocument();
-    expect(screen.queryByText('Recommended GPUs for Customization')).not.toBeInTheDocument();
-  });
-
   it('renders View Job Details link when customizationJobId is provided', () => {
     const customizedModel: ModelEntity = {
       ...minimalModelEntity,

@@ -179,8 +179,6 @@ export type ModelParametersAccordionProps = {
   deployment?: ModelDeployment | null;
   /** Optional artifact fields from another source (e.g. deployment config); not on ModelEntity */
   artifactData?: ModelArtifactData | null;
-  /** Hides Customizer-specific fields when the Customizer feature is disabled. */
-  showCustomizationDetails?: boolean;
   /**
    * When available, ID of the customization job that produced `model` (enables "View Job
    * Details" in the Customization section). Always the model's own run.
@@ -200,7 +198,6 @@ export const ModelParametersAccordion = ({
   adapter,
   deployment,
   artifactData,
-  showCustomizationDetails = true,
   customizationJobId,
   adapterJobId,
 }: ModelParametersAccordionProps) => {
@@ -282,36 +279,32 @@ export const ModelParametersAccordion = ({
     isDefined(model.finetuning_type) ||
     (Array.isArray(model.adapters) && model.adapters.length > 0);
 
-  const customizationAccordion =
-    showCustomizationDetails && isCustomizedModel
-      ? {
-          chevronPosition: 'start' as const,
-          slotTrigger: 'Customization Parameters',
-          slotContent: (
-            <Stack gap="2">
-              {isDefined(model.created_at) && (
-                <KVPair label="Created" value={<RelativeTime datetime={model.created_at} />} />
-              )}
-              <KVPair label="Base Model" value={model.base_model} />
-              <KVPair
-                label="Fine-tuning Type"
-                value={
-                  isDefined(model.finetuning_type)
-                    ? formatFinetuningType(model.finetuning_type)
-                    : undefined
-                }
-              />
-              {isDefined(customizationJobId) && (
-                <JobDetailsLink
-                  workspace={model.workspace}
-                  customizationJobId={customizationJobId}
-                />
-              )}
-            </Stack>
-          ),
-          value: 'customization',
-        }
-      : undefined;
+  const customizationAccordion = isCustomizedModel
+    ? {
+        chevronPosition: 'start' as const,
+        slotTrigger: 'Customization Parameters',
+        slotContent: (
+          <Stack gap="2">
+            {isDefined(model.created_at) && (
+              <KVPair label="Created" value={<RelativeTime datetime={model.created_at} />} />
+            )}
+            <KVPair label="Base Model" value={model.base_model} />
+            <KVPair
+              label="Fine-tuning Type"
+              value={
+                isDefined(model.finetuning_type)
+                  ? formatFinetuningType(model.finetuning_type)
+                  : undefined
+              }
+            />
+            {isDefined(customizationJobId) && (
+              <JobDetailsLink workspace={model.workspace} customizationJobId={customizationJobId} />
+            )}
+          </Stack>
+        ),
+        value: 'customization',
+      }
+    : undefined;
 
   const promptAccordion = isDefined(model.prompt)
     ? {
@@ -390,24 +383,18 @@ export const ModelParametersAccordion = ({
             isDefined(base_num_parameters) ? parametersToString(base_num_parameters) : undefined
           }
         />
-        {showCustomizationDetails && (
-          <>
-            <KVPair
-              label="Fine-tune Options"
-              value={
-                isDefined(model.finetuning_type)
-                  ? formatFinetuningType(model.finetuning_type)
-                  : undefined
-              }
-            />
-            <KVPair
-              label="Recommended GPUs for Customization"
-              value={
-                isDefined(minimum_gpus_all_weights) ? String(minimum_gpus_all_weights) : undefined
-              }
-            />
-          </>
-        )}
+        <KVPair
+          label="Fine-tune Options"
+          value={
+            isDefined(model.finetuning_type)
+              ? formatFinetuningType(model.finetuning_type)
+              : undefined
+          }
+        />
+        <KVPair
+          label="Recommended GPUs for Customization"
+          value={isDefined(minimum_gpus_all_weights) ? String(minimum_gpus_all_weights) : undefined}
+        />
         <KVPair label="Default Name" value={model.name} />
         <KVPair label="Version" value={checkpoint_model_name} />
       </Stack>
@@ -415,44 +402,43 @@ export const ModelParametersAccordion = ({
     value: 'model-parameters',
   };
 
-  const adapterAccordion =
-    showCustomizationDetails && adapter
-      ? {
-          chevronPosition: 'start' as const,
-          slotTrigger: 'Adapter Details',
-          slotContent: (
-            <Stack gap="2">
-              <KVPair label="Name" value={adapter.name} />
-              {isDefined(adapter.description) && (
-                <KVPair label="Description" value={adapter.description} />
-              )}
-              <KVPair
-                label="Fine-tuning Type"
-                value={formatFinetuningType(adapter.finetuning_type)}
-              />
-              <KVPair label="Fileset" value={adapter.fileset} />
-              {isDefined(adapter.enabled) && (
-                <KVPair label="Enabled" value={adapter.enabled ? 'Yes' : 'No'} />
-              )}
-              {isDefined(adapter.lora_config) && (
-                <>
-                  <KVPair label="LoRA Rank" value={String(adapter.lora_config.rank)} />
-                  {isDefined(adapter.lora_config.alpha) && (
-                    <KVPair label="LoRA Alpha" value={String(adapter.lora_config.alpha)} />
-                  )}
-                </>
-              )}
-              {isDefined(adapter.created_at) && (
-                <KVPair label="Created" value={<RelativeTime datetime={adapter.created_at} />} />
-              )}
-              {isDefined(adapterJobId) && (
-                <JobDetailsLink workspace={adapter.workspace} customizationJobId={adapterJobId} />
-              )}
-            </Stack>
-          ),
-          value: 'adapter',
-        }
-      : undefined;
+  const adapterAccordion = adapter
+    ? {
+        chevronPosition: 'start' as const,
+        slotTrigger: 'Adapter Details',
+        slotContent: (
+          <Stack gap="2">
+            <KVPair label="Name" value={adapter.name} />
+            {isDefined(adapter.description) && (
+              <KVPair label="Description" value={adapter.description} />
+            )}
+            <KVPair
+              label="Fine-tuning Type"
+              value={formatFinetuningType(adapter.finetuning_type)}
+            />
+            <KVPair label="Fileset" value={adapter.fileset} />
+            {isDefined(adapter.enabled) && (
+              <KVPair label="Enabled" value={adapter.enabled ? 'Yes' : 'No'} />
+            )}
+            {isDefined(adapter.lora_config) && (
+              <>
+                <KVPair label="LoRA Rank" value={String(adapter.lora_config.rank)} />
+                {isDefined(adapter.lora_config.alpha) && (
+                  <KVPair label="LoRA Alpha" value={String(adapter.lora_config.alpha)} />
+                )}
+              </>
+            )}
+            {isDefined(adapter.created_at) && (
+              <KVPair label="Created" value={<RelativeTime datetime={adapter.created_at} />} />
+            )}
+            {isDefined(adapterJobId) && (
+              <JobDetailsLink workspace={adapter.workspace} customizationJobId={adapterJobId} />
+            )}
+          </Stack>
+        ),
+        value: 'adapter',
+      }
+    : undefined;
 
   return (
     <Accordion

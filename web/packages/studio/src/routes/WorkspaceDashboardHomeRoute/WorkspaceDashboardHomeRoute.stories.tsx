@@ -30,7 +30,6 @@ interface DashboardFlagsArgs {
   agentsEnabled: boolean;
   evalsEnabled: boolean;
   experimentEnabled: boolean;
-  customizerEnabled: boolean;
   intakeEnabled: boolean;
   datasetsEnabled: boolean;
   deploymentsEnabled: boolean;
@@ -45,7 +44,6 @@ const DashboardFlagsPreview: FC<DashboardFlagsArgs> = ({
   agentsEnabled,
   evalsEnabled,
   experimentEnabled,
-  customizerEnabled,
   intakeEnabled,
   datasetsEnabled,
   deploymentsEnabled,
@@ -58,7 +56,6 @@ const DashboardFlagsPreview: FC<DashboardFlagsArgs> = ({
         agentsEnabled={agentsEnabled}
         evalsEnabled={evalsEnabled}
         experimentEnabled={experimentEnabled}
-        customizerEnabled={customizerEnabled}
       />
       <QuickstartSection
         workspace="acme"
@@ -66,7 +63,6 @@ const DashboardFlagsPreview: FC<DashboardFlagsArgs> = ({
         evalsEnabled={evalsEnabled}
         intakeEnabled={intakeEnabled}
         experimentEnabled={experimentEnabled}
-        customizerEnabled={customizerEnabled}
         datasetsEnabled={datasetsEnabled}
         deploymentsEnabled={deploymentsEnabled}
       />
@@ -94,7 +90,6 @@ const meta = {
     agentsEnabled: { control: 'boolean', name: 'agentsEnabled' },
     evalsEnabled: { control: 'boolean', name: 'EVALS_ENABLED' },
     experimentEnabled: { control: 'boolean', name: 'EXPERIMENT_ENABLED' },
-    customizerEnabled: { control: 'boolean', name: 'CUSTOMIZER_ENABLED' },
     intakeEnabled: { control: 'boolean', name: 'INTAKE_ENABLED' },
     datasetsEnabled: { control: 'boolean', name: 'datasetsEnabled' },
     deploymentsEnabled: { control: 'boolean', name: 'deploymentsEnabled' },
@@ -108,7 +103,6 @@ const ALL_ENABLED: DashboardFlagsArgs = {
   agentsEnabled: true,
   evalsEnabled: true,
   experimentEnabled: true,
-  customizerEnabled: true,
   intakeEnabled: true,
   datasetsEnabled: true,
   deploymentsEnabled: true,
@@ -127,26 +121,27 @@ export const DeploymentsDisabled: Story = {
   args: { ...ALL_ENABLED, deploymentsEnabled: false },
 };
 
-/** Only Agents is on — every other StatTile and Quickstart panel/action disappears. */
+/**
+ * Only Agents is on — every other flagged StatTile and Quickstart panel/action disappears.
+ * Custom Models and Customize Models have no flag, so they always show.
+ */
 export const AgentsOnly: Story = {
   args: {
     agentsEnabled: true,
     evalsEnabled: false,
     experimentEnabled: false,
-    customizerEnabled: false,
     intakeEnabled: false,
     datasetsEnabled: false,
     deploymentsEnabled: false,
   },
 };
 
-/** Every flag off — StatTile row and Quickstart section both collapse to nothing. */
+/** Every flag off — only the unflagged Custom Models tile and Customize Models panel remain. */
 export const AllFlagsDisabled: Story = {
   args: {
     agentsEnabled: false,
     evalsEnabled: false,
     experimentEnabled: false,
-    customizerEnabled: false,
     intakeEnabled: false,
     datasetsEnabled: false,
     deploymentsEnabled: false,

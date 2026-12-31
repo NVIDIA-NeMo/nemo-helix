@@ -9,15 +9,8 @@ import { renderRoute, screen, waitFor, within } from '@studio/tests/util/render'
 import userEvent from '@testing-library/user-event';
 import type { ReactElement } from 'react';
 
-const mockEnvironment = vi.hoisted(() => ({ customizerEnabled: true }));
 const mockNavigate = vi.hoisted(() => vi.fn());
 
-vi.mock('@studio/constants/environment', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@studio/constants/environment')>()),
-  get CUSTOMIZER_ENABLED() {
-    return mockEnvironment.customizerEnabled;
-  },
-}));
 vi.mock('react-router', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-router')>()),
   useNavigate: () => mockNavigate,
@@ -36,7 +29,6 @@ describe('DetailsActions', () => {
   const deleteModel = vi.fn().mockResolvedValue(undefined);
 
   beforeEach(() => {
-    mockEnvironment.customizerEnabled = true;
     vi.mocked(useModelsDeleteModel).mockReturnValue({
       mutateAsync: deleteModel,
     } as unknown as ReturnType<typeof useModelsDeleteModel>);
@@ -55,14 +47,6 @@ describe('DetailsActions', () => {
     render(<DetailsActions model={{ ...model, fileset: undefined }} canDelete={false} />);
 
     expect(await screen.findByRole('button', { name: 'Customize' })).toBeDisabled();
-  });
-
-  it('hides customize when fine-tuning is off', async () => {
-    mockEnvironment.customizerEnabled = false;
-    render(<DetailsActions model={model} canDelete />);
-
-    expect(await screen.findByRole('button', { name: 'Delete' })).toBeInTheDocument();
-    expect(screen.queryByText('Customize')).not.toBeInTheDocument();
   });
 
   it('hides delete unless allowed', async () => {

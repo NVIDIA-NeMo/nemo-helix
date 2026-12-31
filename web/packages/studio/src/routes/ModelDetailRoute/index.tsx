@@ -15,7 +15,6 @@ import { EvaluationResultsDataView } from '@studio/components/dataViews/Evaluati
 import { DetailPageLayout, type DetailPageTab } from '@studio/components/Layouts/DetailPageLayout';
 import { Loading } from '@studio/components/Layouts/Loading';
 import { DEFAULT_NAMESPACE } from '@studio/constants/constants';
-import { CUSTOMIZER_ENABLED } from '@studio/constants/environment';
 import { ROUTE_PARAMS } from '@studio/constants/routes';
 import { LIVE_STATUSES } from '@studio/hooks/useBaseModelDeploymentReadiness';
 import { useCustomizationJob } from '@studio/hooks/useCustomizationJob';
@@ -138,11 +137,7 @@ export const ModelDetailRoute: FC<ModelDetailRouteProps> = ({ parent = 'fine-tun
       id: 'model.customize',
       title: 'Customize model',
       keywords: ['fine-tune', 'train', 'customization'],
-      enabled:
-        !!loadedModel &&
-        parent === 'catalog' &&
-        CUSTOMIZER_ENABLED &&
-        canFineTuneModel(loadedModel),
+      enabled: !!loadedModel && parent === 'catalog' && canFineTuneModel(loadedModel),
       perform: () => {
         if (loadedModel) {
           navigate(

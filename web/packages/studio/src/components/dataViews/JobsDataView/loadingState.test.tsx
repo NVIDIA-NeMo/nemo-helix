@@ -14,10 +14,6 @@ import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { Link } from 'react-router';
 
-vi.hoisted(() => {
-  vi.stubEnv('VITE_FF_CUSTOMIZER_ENABLED', 'false');
-});
-
 vi.mock('use-debounce', () => ({
   useDebounce: (value: unknown) => [value, { cancel: () => {}, flush: () => {} }],
 }));

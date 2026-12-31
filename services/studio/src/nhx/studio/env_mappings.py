@@ -116,11 +116,6 @@ ENV_MAPPINGS: list[EnvMapping] = [
         default="false",
     ),
     EnvMapping(
-        key="VITE_FF_CUSTOMIZER_ENABLED",
-        config_path="studio.feature_flags.customizer_enabled",
-        default="true",
-    ),
-    EnvMapping(
         key="VITE_FF_DASHBOARD_SANDBOX_ENABLED",
         config_path="studio.feature_flags.dashboard_sandbox_enabled",
         default="true",

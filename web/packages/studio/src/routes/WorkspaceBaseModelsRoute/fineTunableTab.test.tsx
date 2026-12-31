@@ -14,11 +14,6 @@ import { renderRoute, screen } from '@studio/tests/util/render';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 
-vi.mock('@studio/constants/environment', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@studio/constants/environment')>()),
-  CUSTOMIZER_ENABLED: true,
-}));
-
 vi.mock('@studio/components/BaseModelCard', () => ({
   BaseModelCard: ({ model }: { model: ModelEntity }) => <div>{model.name}</div>,
 }));

@@ -9,7 +9,6 @@ const workspace = 'default';
 describe('getStudioUiNavigationSuggestion', () => {
   beforeEach(() => {
     mockFeatureFlags({
-      customizerEnabled: true,
       evalsEnabled: true,
       guardrailsEnabled: true,
       intakeEnabled: true,

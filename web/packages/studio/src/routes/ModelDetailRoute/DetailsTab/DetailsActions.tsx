@@ -11,7 +11,6 @@ import {
 } from '@nemo/sdk/generated/platform/models';
 import type { ModelEntity } from '@nemo/sdk/generated/platform/schema';
 import { Button, Flex } from '@nvidia/foundations-react-core';
-import { CUSTOMIZER_ENABLED } from '@studio/constants/environment';
 import { DELETE_MODEL_DESCRIPTION } from '@studio/constants/models';
 import { canFineTuneModel } from '@studio/hooks/useModelCustomizationEligibility';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
@@ -48,10 +47,6 @@ export const DetailsActions: FC<DetailsActionsProps> = ({ model, canDelete }) =>
     }
   };
 
-  if (!CUSTOMIZER_ENABLED && !canDelete) {
-    return null;
-  }
-
   return (
     <Flex gap="density-sm">
       {canDelete && (
@@ -71,22 +66,21 @@ export const DetailsActions: FC<DetailsActionsProps> = ({ model, canDelete }) =>
           )}
         </>
       )}
-      {CUSTOMIZER_ENABLED &&
-        (canFineTuneModel(model) ? (
-          <Button color="brand" asChild>
-            <Link
-              to={getNewCustomizationFormRoute(workspace, {
-                model: getURNFromNamedEntityRef(model),
-              })}
-            >
-              Customize
-            </Link>
-          </Button>
-        ) : (
-          <Button color="brand" disabled>
+      {canFineTuneModel(model) ? (
+        <Button color="brand" asChild>
+          <Link
+            to={getNewCustomizationFormRoute(workspace, {
+              model: getURNFromNamedEntityRef(model),
+            })}
+          >
             Customize
-          </Button>
-        ))}
+          </Link>
+        </Button>
+      ) : (
+        <Button color="brand" disabled>
+          Customize
+        </Button>
+      )}
     </Flex>
   );
 };

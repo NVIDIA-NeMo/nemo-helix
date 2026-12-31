@@ -86,18 +86,6 @@ describe('QuickstartSection', () => {
     );
   });
 
-  it('renders nothing when every panel flag is disabled', () => {
-    renderQuickstartSection({
-      agentsEnabled: false,
-      intakeEnabled: false,
-      customizerEnabled: false,
-    });
-
-    // TestProviders adds wrapper elements, so the container is never empty.
-    expect(screen.queryByText('Quickstart')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button')).not.toBeInTheDocument();
-  });
-
   it('sizes panels to fill the row width regardless of how many are visible', () => {
     renderQuickstartSection();
 

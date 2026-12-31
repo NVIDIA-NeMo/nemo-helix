@@ -36,7 +36,6 @@ export interface DashboardStatCountsEnabled {
   readonly agents: boolean;
   readonly testCases: boolean;
   readonly experiments: boolean;
-  readonly customModels: boolean;
 }
 
 const toStatCount = (query: {
@@ -62,11 +61,10 @@ export const useDashboardStatCounts = (
   const experiments = useListExperiments(workspace, MINIMAL_PAGE, {
     query: { enabled: enabled.experiments },
   });
-  const customModels = useModelsListModels(
-    workspace,
-    { ...MINIMAL_PAGE, filter: CUSTOM_MODELS_FILTER },
-    { query: { enabled: enabled.customModels } }
-  );
+  const customModels = useModelsListModels(workspace, {
+    ...MINIMAL_PAGE,
+    filter: CUSTOM_MODELS_FILTER,
+  });
 
   return {
     agents: toStatCount(agents),
