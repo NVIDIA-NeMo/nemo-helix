@@ -2607,7 +2607,9 @@ describe('NewAgentModal imported traces tab', () => {
       await clickWhenEnabled(dialog, user, 'Register');
 
       expect(await within(dialog).findByText(/Intake is down/)).toBeInTheDocument();
-      expect(within(dialog).getByText('trace.json · ATIF')).toBeInTheDocument();
+      const selected = within(dialog).getByRole('list', { name: 'Selected files' });
+      expect(within(selected).getByText('trace.json')).toBeInTheDocument();
+      expect(within(selected).getByText('ATIF')).toBeInTheDocument();
       expect(within(dialog).getByRole('button', { name: 'Register' })).toBeEnabled();
       expect(created).toEqual([]);
     });
@@ -2626,7 +2628,9 @@ describe('NewAgentModal imported traces tab', () => {
       await user.type(within(dialog).getByLabelText('Span source'), 'x{Enter}');
 
       expect(within(dialog).getByLabelText('Span source')).toHaveValue('studio-uploadx');
-      expect(within(dialog).getByText('spans.json · Spans')).toBeInTheDocument();
+      const selected = within(dialog).getByRole('list', { name: 'Selected files' });
+      expect(within(selected).getByText('spans.json')).toBeInTheDocument();
+      expect(within(selected).getByText('Spans')).toBeInTheDocument();
       expect(screen.getByRole('dialog')).toBeInTheDocument();
       expect(created).toEqual([]);
     });

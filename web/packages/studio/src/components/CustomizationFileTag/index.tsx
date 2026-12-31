@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { FileTag, type FileTagProps } from '@nemo/common/src/components/FileTag';
-import { Stack } from '@nvidia/foundations-react-core';
 import {
   CUSTOMIZATION_FILESET_FILE_ICONS,
   CUSTOMIZATION_FILESET_FILE_LABELS,
@@ -18,7 +17,7 @@ export interface CustomizationFileTagProps extends Omit<FileTagProps, 'noFileTex
   files: CustomizationFileTagFile[];
   onNoFileClick?: () => void;
   total: number;
-  onClick?: MouseEventHandler<HTMLButtonElement>;
+  onRemove?: MouseEventHandler<HTMLButtonElement>;
   disabled?: boolean;
 }
 
@@ -27,7 +26,7 @@ export const CustomizationFileTag: FC<CustomizationFileTagProps> = ({
   files,
   total,
   onNoFileClick,
-  onClick,
+  onRemove,
   disabled,
   ...fileTagProps
 }) => {
@@ -38,26 +37,45 @@ export const CustomizationFileTag: FC<CustomizationFileTagProps> = ({
         noFileText={`No ${CUSTOMIZATION_FILESET_FILE_LABELS[fileType].toLowerCase()} detected`}
         slotStart={CUSTOMIZATION_FILESET_FILE_ICONS[fileType]}
         onNoFileClick={onNoFileClick}
-        onClick={onClick}
         disabled={disabled}
         {...fileTagProps}
       />
     );
   }
 
+  const hiddenCount = total - files.length;
+  if (files.length === 1 && hiddenCount <= 0) {
+    return (
+      <FileTag
+        {...fileTagProps}
+        fileName={files[0].path}
+        slotStart={CUSTOMIZATION_FILESET_FILE_ICONS[fileType]}
+        onRemove={onRemove}
+        disabled={disabled}
+      />
+    );
+  }
+
   return (
-    <Stack direction="row" gap="density-md" align="end">
-      {files.map((file) => (
-        <FileTag
-          {...fileTagProps}
-          key={file.path}
-          fileName={file.path}
-          slotStart={CUSTOMIZATION_FILESET_FILE_ICONS[fileType]}
-          onClick={onClick}
-          disabled={disabled}
-        />
-      ))}
-      {total > files.length && <div>+{total - files.length} more</div>}
-    </Stack>
+    <div className="flex flex-wrap items-center gap-density-md">
+      <ul
+        role="list"
+        aria-label={CUSTOMIZATION_FILESET_FILE_LABELS[fileType]}
+        className="flex flex-wrap gap-density-md"
+      >
+        {files.map((file) => (
+          <li key={file.path}>
+            <FileTag
+              {...fileTagProps}
+              fileName={file.path}
+              slotStart={CUSTOMIZATION_FILESET_FILE_ICONS[fileType]}
+              onRemove={onRemove}
+              disabled={disabled}
+            />
+          </li>
+        ))}
+      </ul>
+      {hiddenCount > 0 && <div>+{hiddenCount} more</div>}
+    </div>
   );
 };

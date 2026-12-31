@@ -7,8 +7,10 @@ import {
   hadInvalidFileTypeError,
   hadTooManyFilesError,
 } from '@nemo/common/src/components/FileUpload/util';
-import { DocumentNew, IconDocument } from '@nemo/icons/icons';
-import { Block, Flex, FormField, Stack, Text } from '@nvidia/foundations-react-core';
+import { formatFileSize } from '@nemo/common/src/components/UploadModal/utils';
+import { DocumentNew } from '@nemo/icons/icons';
+import { Block, Flex, FormField, Text } from '@nvidia/foundations-react-core';
+import classNames from 'classnames';
 import {
   type FC,
   type MouseEvent,
@@ -27,20 +29,22 @@ import {
 const defaultRenderFileTag: RenderFileTagFn = (file, disabled, onRemove) => {
   return (
     <FileTag
-      key={file.name + file.size}
       fileName={file.name}
+      description={formatFileSize(file.size)}
       disabled={disabled}
-      slotStart={<IconDocument />}
-      onClick={onRemove}
-      required
+      onRemove={onRemove}
     />
   );
 };
 
+/**
+ * Renders one selected file. FileUpload wraps each result in a list item, so return the file's
+ * `FileTag` (or other content) without a list wrapper.
+ */
 export type RenderFileTagFn = (
   file: File,
   disabled: boolean,
-  onClick: MouseEventHandler<HTMLButtonElement>
+  onRemove: MouseEventHandler<HTMLButtonElement>
 ) => ReactNode;
 
 export interface FileUploadProps extends DropzoneOptions {
@@ -165,9 +169,17 @@ export const FileUpload: FC<FileUploadProps> = ({
       >
         <input {...getInputProps()} aria-label={label} data-testid="dropzone" />
         {files ? (
-          <Stack gap="density-xs" className={filesClassName}>
-            {files.map((file) => renderFileTag(file, disabled, createFileRemoveHandler(file)))}
-          </Stack>
+          <ul
+            role="list"
+            aria-label="Selected files"
+            className={classNames('flex w-full flex-col gap-density-xs', filesClassName)}
+          >
+            {files.map((file) => (
+              <li key={`${file.name}-${file.size}-${file.lastModified}`}>
+                {renderFileTag(file, disabled, createFileRemoveHandler(file))}
+              </li>
+            ))}
+          </ul>
         ) : (
           <Flex gap="density-xs" align="center" justify="center" className="w-full">
             <DocumentNew />

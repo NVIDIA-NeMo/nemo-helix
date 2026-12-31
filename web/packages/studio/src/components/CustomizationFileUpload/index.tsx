@@ -36,14 +36,13 @@ export const CustomizationFileUpload: FC<Props> = ({
     ];
     return (
       <CustomizationFileTag
-        key={`file-tag-${file.name}`}
         files={customizationFiles}
         fileType={customizationFileType}
         total={customizationFiles.length}
         fileName={file.name}
         status={status}
         disabled={disabled}
-        onClick={onRemove}
+        onRemove={onRemove}
         required={required}
       />
     );
