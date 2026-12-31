@@ -6,21 +6,28 @@
 from __future__ import annotations
 
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
+from fastapi import FastAPI
+from nemo_automodel_plugin.contributor import AutomodelContributor
+from nemo_automodel_plugin.jobs import merge as merge_job
 from nemo_automodel_plugin.jobs.merge import AutomodelMergeSpec, compile_merge
 from nemo_automodel_plugin.sdk.resources import AutomodelCustomization
 from nemo_helix_plugin.client.client import NemoClient
-from nemo_helix_plugin.client.errors import NotFoundError
+from nemo_helix_plugin.client.errors import InternalServerError, NotFoundError, PermissionDeniedError
+from nemo_helix_plugin.dependencies import get_entity_client, get_nemo_client
+from nemo_helix_plugin.jobs.client import AsyncJobsClient
 from nemo_helix_plugin.jobs.exceptions import HelixJobCompilationError
 from nemo_helix_plugin.models.types import Adapter, Lora, ModelEntity, ModelSpec
 from nhx.automodel.app.constants import DEFAULT_MODEL_PATH
 from nhx.automodel.tasks.merge_adapter import ADAPTER_PATH, MergeAdapterStepConfig
 from nhx.customization_common.sdk.client import make_customization_sdk_context
 from nhx.customization_common.service.platform_client import AsyncCustomizationHelixClients
+from starlette.testclient import TestClient
 
 NOW = datetime(2026, 1, 1)
 SPEC_FIELDS: dict[str, Any] = dict(
@@ -43,7 +50,9 @@ def _adapter(**overrides: Any) -> Adapter:
     return Adapter(**{**fields, **overrides})
 
 
-def _platform(base: ModelEntity, adapter: Adapter | None) -> AsyncCustomizationHelixClients:
+def _platform(
+    base: ModelEntity, adapter: Adapter | None, *, model_error: Exception | None = None
+) -> AsyncCustomizationHelixClients:
     def found(entity: Any) -> MagicMock:
         return MagicMock(data=MagicMock(return_value=entity))
 
@@ -54,6 +63,7 @@ def _platform(base: ModelEntity, adapter: Adapter | None) -> AsyncCustomizationH
 
     models = AsyncMock()
     models.get_model.return_value = found(base)
+    models.get_model.side_effect = model_error
     models.get_adapter.side_effect = get_adapter
     page = MagicMock()
     page.items.return_value.__aiter__.return_value = []
@@ -137,6 +147,62 @@ async def test_a_vision_checkpoint_is_merged_with_the_image_text_class_and_its_c
 async def test_rejects_a_merge_that_cannot_work(kwargs: dict[str, Any], message: str) -> None:
     with pytest.raises(HelixJobCompilationError, match=message):
         await _compile(**kwargs)
+
+
+@pytest.mark.parametrize(
+    ("model", "adapter", "status", "detail"),
+    [
+        ("", "missing-adapter", 422, "Invalid model reference"),
+        ("default/", "cord-lora", 422, "Invalid model reference"),
+        ("default/no?such-model", "cord-lora", 422, "Invalid model reference"),
+        ("missing-model", "cord-lora", 422, "Model entity not found: 'default/missing-model'"),
+        ("bolt", "default/cord/lora", 422, "Invalid adapter reference"),
+        ("bolt", "default/cord lora", 422, "Invalid adapter reference"),
+        ("bolt", "missing-adapter", 422, "Adapter 'default/missing-adapter' not found."),
+        ("denied-model", "cord-lora", 403, "Access denied to model 'default/denied-model'"),
+        ("unavailable-model", "cord-lora", 500, None),
+        ("bolt", "cord-lora", 200, None),
+    ],
+)
+def test_merge_dry_run_reference_errors(
+    monkeypatch: pytest.MonkeyPatch, model: str, adapter: str, status: int, detail: str | None
+) -> None:
+    errors = {
+        "missing-model": (NotFoundError, 404),
+        "denied-model": (PermissionDeniedError, 403),
+        "unavailable-model": (InternalServerError, 500),
+    }
+    model_error = None
+    if model in errors:
+        error, code = errors[model]
+        model_error = error(httpx.Response(code, request=httpx.Request("GET", "http://test")))
+    platform = _platform(_model(), _adapter(), model_error=model_error)
+    jobs = MagicMock()
+    jobs.list_execution_profiles = AsyncMock(return_value=[SimpleNamespace(provider="cpu", profile="gpu")])
+    monkeypatch.setattr(AsyncJobsClient, "from_client", lambda client: jobs)
+    monkeypatch.setattr(merge_job, "async_customization_platform_clients_from_platform", lambda client: platform)
+    monkeypatch.setattr(merge_job, "require_container_runtime", lambda label: None)
+    app = FastAPI()
+    for spec in AutomodelContributor().get_routers():
+        app.include_router(spec.router, prefix="/apis/customization" + spec.prefix)
+    app.dependency_overrides[get_nemo_client] = lambda: MagicMock()
+    app.dependency_overrides[get_entity_client] = lambda: MagicMock()
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.post(
+            "/apis/customization/v2/workspaces/default/automodel-merge/jobs",
+            params={"dry_run": "true"},
+            json={"name": "replay", "spec": {"model": model, "adapter": adapter, "output": {"name": "replay-output"}}},
+        )
+
+    assert response.status_code == status, response.text
+    if status == 422:
+        assert response.json()["detail"].startswith("Failed to compile customization job spec: ")
+    if detail is not None:
+        assert detail in response.json()["detail"]
+    if status == 200:
+        assert response.json()["id"] is None
+    jobs.create_job.assert_not_called()
 
 
 def test_merge_jobs_are_listed_from_their_own_collection() -> None:

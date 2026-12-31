@@ -153,6 +153,10 @@ async def check_gym_dataset_layout(
         )
 
 
+class ModelEntityNotFoundError(ValueError):
+    """The requested model entity does not exist."""
+
+
 async def fetch_model_entity(
     model_ref: str,
     default_workspace: str,
@@ -170,7 +174,7 @@ async def fetch_model_entity(
     except PermissionDeniedError:
         raise PermissionError(f"Access denied to model '{resolved_ref.workspace}/{resolved_ref.name}'") from None
     except NotFoundError:
-        raise ValueError(
+        raise ModelEntityNotFoundError(
             f"Model entity not found: '{resolved_ref.workspace}/{resolved_ref.name}'. Verify the model entity exists."
         ) from None
 
