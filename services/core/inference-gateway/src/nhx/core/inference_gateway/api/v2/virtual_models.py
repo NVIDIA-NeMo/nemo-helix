@@ -27,6 +27,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
+from nemo_helix_plugin.api.workspace_errors import raise_for_workspace_not_found
 from nemo_helix_plugin.filter_ops import ComparisonOperation, FilterOperation, FilterOperator, LogicalOperation
 from nemo_helix_plugin.inference_middleware import (
     InferenceMiddlewareError,
@@ -345,7 +346,8 @@ async def list_virtual_models(
         )
     except HTTPException:
         raise
-    except Exception:
+    except Exception as exc:
+        raise_for_workspace_not_found(exc, filter_workspace)
         logger.exception("Failed to list VirtualModels in workspace '%s'", workspace)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

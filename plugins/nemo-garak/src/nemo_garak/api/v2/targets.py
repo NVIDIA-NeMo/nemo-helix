@@ -17,6 +17,7 @@ from nemo_garak.api.v2.schemas import CreateAuditTargetRequest, TargetFilter, Up
 from nemo_garak.authz import scope
 from nemo_garak.entities import AuditTarget
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
+from nemo_helix_plugin.api.workspace_errors import raise_for_workspace_not_found
 from nemo_helix_plugin.authz import CallerKind, path_rule
 from nemo_helix_plugin.entity_client import (
     NemoEntitiesClient,
@@ -95,6 +96,7 @@ async def list_targets(
             filter_obj=filter_dict or None,
         )
     except Exception as exc:
+        raise_for_workspace_not_found(exc, workspace)
         logger.exception("Failed to list audit targets in workspace '%s'", workspace)
         raise HTTPException(status_code=500, detail="Failed to list audit targets.") from exc
     return {

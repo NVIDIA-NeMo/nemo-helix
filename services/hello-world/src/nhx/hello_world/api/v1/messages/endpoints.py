@@ -6,6 +6,7 @@
 from typing import List
 
 from fastapi import APIRouter, Depends, HTTPException
+from nemo_helix_plugin.api.workspace_errors import raise_for_workspace_not_found
 from nhx.common.entities.client import EntityClient, EntityConflictError, EntityNotFoundError
 from nhx.common.service.dependencies import get_entity_client
 from nhx.hello_world.api.v1.messages.schemas import CreateHelloWorldMessageRequest, UpdateHelloWorldMessageRequest
@@ -36,6 +37,7 @@ async def create_message(
             status_code=409, detail=f"Message '{msg.name}' already exists in workspace '{workspace}'"
         ) from e
     except Exception as e:
+        raise_for_workspace_not_found(e, workspace)
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
@@ -49,6 +51,7 @@ async def list_messages(
         response = await entity_store.list(HelloWorldMessage, workspace=workspace)
         return response.data
     except Exception as e:
+        raise_for_workspace_not_found(e, workspace)
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 

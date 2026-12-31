@@ -32,6 +32,7 @@ from nhx.common.api.common import DeleteResponse, ErrorResponse, Page, Paginatio
 from nhx.common.auth import ALL_WORKSPACES
 from nhx.common.auth.client import AuthClient
 from nhx.common.auth.target import AuthorizationTarget, AuthorizationTargetRoute
+from nhx.common.entities.client import EntityNotFoundError as EntityClientNotFoundError
 from nhx.common.entities.client import EntityValidationError
 from nhx.core.entities.api.dependencies import (
     AuthClientDep,
@@ -196,7 +197,7 @@ async def validate_workspace_not_deleting(
     if ws is None:
         if missing_workspace_status == status.HTTP_422_UNPROCESSABLE_CONTENT:
             raise _workspace_does_not_exist(workspace)
-        raise HTTPException(status_code=missing_workspace_status, detail=f"Workspace '{workspace}' not found")
+        raise EntityClientNotFoundError(f"Workspace '{workspace}' not found", code=WORKSPACE_NOT_FOUND_CODE)
 
     principal = auth_client.principal
     if ws._deletion_stage is not None and (principal.caller_kind != "service_principal" or principal.is_delegated):

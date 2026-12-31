@@ -24,6 +24,7 @@ from nemo_customizer.api.v2.schemas import (
 )
 from nemo_customizer.entities import CustomizationJobTemplate
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
+from nemo_helix_plugin.api.workspace_errors import raise_for_workspace_not_found
 from nemo_helix_plugin.authz import AuthzScope, CallerKind, PermissionSet, path_rule, perm
 from nemo_helix_plugin.entity_client import (
     NemoEntitiesClient,
@@ -112,6 +113,7 @@ async def list_job_templates(
             sort=sort,
         )
     except Exception as exc:
+        raise_for_workspace_not_found(exc, workspace)
         logger.exception("Failed to list job templates in workspace '%s'", sanitize_for_log(workspace))
         raise HTTPException(status_code=500, detail="Failed to list job templates.") from exc
     pagination = PaginationData.model_validate(result.pagination.model_dump()) if result.pagination else None

@@ -44,6 +44,7 @@ from nemo_evals.taskset_runs.store import (
 )
 from nemo_evals.taskset_runs.submission import TimeoutAboveMaximumError
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
+from nemo_helix_plugin.api.workspace_errors import raise_for_workspace_not_found
 from nemo_helix_plugin.authz import CallerKind, PermissionSet, path_rule, perm
 from nemo_helix_plugin.client.errors import AuthenticationError, PermissionDeniedError
 from nemo_helix_plugin.dependencies import get_effective_principal_id
@@ -306,7 +307,8 @@ async def list_taskset_runs(
             sanitize_for_log(exc.http_response.headers.get("x-request-id", "unknown")),
         )
         raise HTTPException(status_code=403, detail="Forbidden") from exc
-    except Exception:
+    except Exception as exc:
+        raise_for_workspace_not_found(exc, workspace)
         logger.exception("Failed to list taskset runs in workspace %s", sanitize_for_log(workspace))
         raise HTTPException(status_code=500, detail="Internal server error") from None
 

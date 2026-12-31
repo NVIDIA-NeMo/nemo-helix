@@ -36,6 +36,7 @@ from nemo_compass_plugin.schema import (
 from nemo_helix_plugin.agents.client import AsyncAgentsClient
 from nemo_helix_plugin.agents.types import PluginManagedAgentSpec, RegisterAgentRequest
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
+from nemo_helix_plugin.api.workspace_errors import raise_for_workspace_not_found
 from nemo_helix_plugin.authz import CallerKind, path_rule
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import (
@@ -312,6 +313,7 @@ def _build_insights_router() -> APIRouter:
                 filter_obj=filter_obj or None,
             )
         except Exception as exc:
+            raise_for_workspace_not_found(exc, workspace)
             logger.exception("Failed to list insights")
             raise HTTPException(status_code=500, detail="Failed to list insights.") from exc
 
@@ -650,6 +652,7 @@ def _build_analysis_configs_router() -> APIRouter:
                 filter_obj=filter_obj or None,
             )
         except Exception as exc:
+            raise_for_workspace_not_found(exc, workspace)
             logger.exception("Failed to list analysis configs")
             raise HTTPException(status_code=500, detail="Failed to list analysis configs.") from exc
 
@@ -751,6 +754,7 @@ def _build_analysis_run_statuses_router() -> APIRouter:
                 sort=sort,
             )
         except Exception as exc:
+            raise_for_workspace_not_found(exc, workspace)
             logger.exception("Failed to list analysis run statuses")
             raise HTTPException(status_code=500, detail="Failed to list analysis run statuses.") from exc
 

@@ -78,6 +78,7 @@ from nemo_agent_hardener_plugin.model_preflight import validate_choice
 from nemo_agent_hardener_plugin.project_resolver import HERMES_RUNTIME_ENV, build_project_manifest_dict, inspect_project
 from nemo_agent_hardener_plugin.schema_migrations import migrate_schema_manifest
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
+from nemo_helix_plugin.api.workspace_errors import raise_for_workspace_not_found
 from nemo_helix_plugin.authz import CallerKind, path_rule
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import AuthenticationError, NotFoundError, PermissionDeniedError
@@ -155,6 +156,7 @@ async def list_manifests(
             filter_obj=filter_dict or None,
         )
     except Exception as exc:
+        raise_for_workspace_not_found(exc, workspace)
         logger.exception("Failed to list agent-hardener manifests in workspace '%s'", sanitize_for_log(workspace))
         raise HTTPException(status_code=500, detail="Failed to list agent-hardener manifests.") from exc
     return {
