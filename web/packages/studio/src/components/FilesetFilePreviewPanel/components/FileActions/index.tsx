@@ -3,6 +3,7 @@
 
 import { DeleteConfirmationModal } from '@nemo/common/src/components/DeleteConfirmationModal';
 import { QuickActionsMenuRoot } from '@nemo/common/src/components/QuickActionsMenu/QuickActionsMenuRoot';
+import { getEntityReference } from '@nemo/common/src/namedEntity';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { triggerDownload } from '@nemo/common/src/utils/file';
 import { getRuntimeConfig } from '@nemo/runtime-config';
@@ -120,6 +121,7 @@ export const FileActions: FC<Props> = ({
       {openModal === 'rename' && modalFile && (
         <RenameFileModal
           open
+          datasetId={getEntityReference({ namespace: workspace, name: filesetName })}
           filepath={file.path}
           onClose={() => setOpenModal(undefined)}
           onSuccess={handleRenameSuccess}

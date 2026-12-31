@@ -8,6 +8,7 @@ import {
   ProgressBar,
   type TableRowDefinition,
 } from '@nvidia/foundations-react-core';
+import { usePendingFilesetRelocations } from '@studio/api/datasets/useDatasetFileRename';
 import {
   INDENT_PER_LEVEL,
   PENDING_FILE_OID,
@@ -28,6 +29,8 @@ export interface UseFilesetFileExplorerRowsOptions {
   isFolderSubtreeExpanded: (path: string) => boolean;
   folderHasSubfolders: (path: string) => boolean;
   datasetId: string;
+  workspace: string;
+  datasetName: string;
   currentFolder?: string;
   onFileSelect?: (filePath: string) => void;
   isReadWriteDataset: boolean;
@@ -46,6 +49,8 @@ export function useFilesetFileExplorerRows({
   isFolderSubtreeExpanded,
   folderHasSubfolders,
   datasetId,
+  workspace,
+  datasetName,
   currentFolder,
   onFileSelect,
   isReadWriteDataset,
@@ -55,6 +60,24 @@ export function useFilesetFileExplorerRows({
   searchQuery,
   extraColumns,
 }: UseFilesetFileExplorerRowsOptions): TableRowDefinition[] {
+  const relocations = usePendingFilesetRelocations();
+  const relocationByPath = useMemo(() => {
+    const byPath = new Map<string, string>();
+    for (const relocation of relocations) {
+      if (relocation.workspace !== workspace || relocation.name !== datasetName) {
+        continue;
+      }
+      if ('path' in relocation) {
+        byPath.set(relocation.path, 'Renaming…');
+      } else {
+        for (const path of relocation.filePaths) {
+          byPath.set(path, 'Moving…');
+        }
+      }
+    }
+    return byPath;
+  }, [datasetName, relocations, workspace]);
+
   return useMemo(
     () =>
       treeRows.map(({ node, depth }) => ({
@@ -99,11 +122,11 @@ export function useFilesetFileExplorerRows({
                     <div>{searchQuery ? node.path : node.path.split('/').pop()}</div>
                   </Flex>
                 </div>
-                {node.oid === PENDING_FILE_OID && (
+                {(node.oid === PENDING_FILE_OID || relocationByPath.has(node.path)) && (
                   <ProgressBar
                     kind="indeterminate"
                     size="small"
-                    aria-label="Uploading..."
+                    aria-label={relocationByPath.get(node.path) ?? 'Uploading...'}
                     className="mb-[-8px]"
                   />
                 )}
@@ -166,6 +189,7 @@ export function useFilesetFileExplorerRows({
       })),
     [
       treeRows,
+      relocationByPath,
       expandedFolders,
       handleUserFolderToggle,
       toggleFolderSubtreeExpand,

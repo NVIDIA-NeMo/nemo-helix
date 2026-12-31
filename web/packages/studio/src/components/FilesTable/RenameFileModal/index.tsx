@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import { ControlledTextInput } from '@nemo/common/src/components/form/ControlledTextInput';
 import { FormModal, type FormModalProps } from '@nemo/common/src/components/FormModal';
 import { getPartsFromReference } from '@nemo/common/src/namedEntity';
@@ -26,7 +27,7 @@ export const RenameFileModal: FC<Props> = ({ filepath, datasetId, open, onClose,
   const resolvedDatasetId = useSelectedDatasetId({ datasetId });
   const { mutate: renameFile, isPending } = useDatasetFileRename({
     onError: (err) => {
-      toast.error(`Unexpected error: ${err.message}`);
+      toast.error(getErrorMessage(err, 'Failed to rename file.'));
     },
     onSuccess: (_, { newFilePath }) => {
       toast.success('File successfully saved.');
@@ -64,7 +65,7 @@ export const RenameFileModal: FC<Props> = ({ filepath, datasetId, open, onClose,
   return (
     <FormModal
       title="Edit File"
-      submitButtonText="Save"
+      submitButtonText={isPending ? 'Renaming…' : 'Save'}
       disabled={formDisabled}
       submitDisabled={!isValid}
       loading={isPending}

@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { zodResolver } from '@hookform/resolvers/zod';
+import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import { ControlledTextInput } from '@nemo/common/src/components/form/ControlledTextInput';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { logger } from '@nemo/common/src/utils/logger';
 import { FolderOpen, InfoCircle } from '@nemo/icons/icons';
 import { useFilesListFilesetFiles } from '@nemo/sdk/generated/platform/files';
+import type { FilesetFileOutput } from '@nemo/sdk/generated/platform/schema';
 import {
   Button,
   Flex,
@@ -160,7 +162,7 @@ export const AddToFolderModal: FC<AddToFolderModalProps> = ({
 
   const { mutateAsync: moveFiles, isPending } = useDatasetFilesMove({
     onError: (err) => {
-      toast.error(`Failed to move files: ${err.message}`);
+      toast.error(getErrorMessage(err, 'Failed to move files.'));
       handleClose();
       onComplete?.();
     },
@@ -222,20 +224,28 @@ export const AddToFolderModal: FC<AddToFolderModalProps> = ({
       return;
     }
 
-    await moveFiles({
-      workspace,
-      name: datasetName,
-      filePaths: allFilePaths,
-      targetFolder,
-    });
+    let moved: FilesetFileOutput[];
+    try {
+      moved = await moveFiles({
+        workspace,
+        name: datasetName,
+        filePaths: allFilePaths,
+        targetFolder,
+      });
+    } catch {
+      // The mutation reports the API error and reconciles files already copied or moved.
+      return;
+    }
 
-    // Show success message
-    toast.success(
-      `Successfully moved ${allFilePaths.length} file${allFilePaths.length > 1 ? 's' : ''}`
-    );
+    const movedCount = moved.length;
+    if (movedCount === 0) {
+      toast.info('The selected files are already in this folder.');
+    } else {
+      toast.success(`Successfully moved ${movedCount} file${movedCount === 1 ? '' : 's'}`);
+    }
 
     // Navigate to parent folder if we moved all files out (folder will be deleted)
-    if (shouldNavigateToParent) {
+    if (movedCount > 0 && shouldNavigateToParent) {
       navigateToParentFolder();
     }
 
@@ -264,7 +274,7 @@ export const AddToFolderModal: FC<AddToFolderModalProps> = ({
             disabled={!selectedFolder || isLoading || isPending}
             loading={isPending}
           >
-            Move
+            {isPending ? 'Moving…' : 'Move'}
           </Button>
         </Flex>
       }

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { customFetch } from '@nemo/sdk/generated/fetchers/platform';
-import { getFilesDownloadFileQueryKey } from '@nemo/sdk/generated/platform/files';
+import { getDatasetFileRangeQueryPrefix } from '@studio/api/datasets/invalidateDatasetCaches';
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback } from 'react';
 
@@ -34,17 +34,13 @@ export function useDownloadFileHead() {
       bytes = 65536,
     }: DownloadFileHeadArgs): Promise<ArrayBuffer | null> => {
       try {
-        const sdkQueryKey = getFilesDownloadFileQueryKey(
-          encodeURIComponent(workspace),
-          encodeURIComponent(datasetName),
-          encodeURIComponent(path)
-        );
+        const rangePrefix = getDatasetFileRangeQueryPrefix(workspace, datasetName, path);
         const blob = await queryClient.fetchQuery({
-          queryKey: [...sdkQueryKey, 'range', bytes],
+          queryKey: [...rangePrefix, bytes],
           staleTime: Infinity,
           queryFn: () =>
             customFetch<Blob>({
-              url: sdkQueryKey[0],
+              url: rangePrefix[0],
               method: 'GET',
               responseType: 'blob',
               headers: { Range: `bytes=0-${bytes - 1}` },
