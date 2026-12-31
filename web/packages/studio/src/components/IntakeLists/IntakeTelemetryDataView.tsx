@@ -1,17 +1,17 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { ColumnFilterPanel } from '@nemo/common/src/components/DataView/ColumnFilterPanel';
-import { FilterPanel } from '@nemo/common/src/components/DataView/FilterPanel';
-import { FilterPanelToggle } from '@nemo/common/src/components/DataView/FilterPanelToggle';
-import * as DataView from '@nemo/common/src/components/DataView/internal';
-import '@nemo/common/src/components/DataView/StudioDataView.css';
-import { StudioAppliedFilters } from '@nemo/common/src/components/DataView/StudioAppliedFilters';
+import * as DataView from '@nemo/common/src/components/DataView';
+import { ColumnFilterPanel } from '@nemo/common/src/components/StudioDataView/components/ColumnFilterPanel';
+import { FilterPanel } from '@nemo/common/src/components/StudioDataView/components/FilterPanel';
+import { FilterPanelToggle } from '@nemo/common/src/components/StudioDataView/components/FilterPanelToggle';
+import '@nemo/common/src/components/StudioDataView/styles.css';
+import { StudioAppliedFilters } from '@nemo/common/src/components/StudioDataView/components/StudioAppliedFilters';
 import {
   type RowClickHandler,
   type RowHrefGetter,
   useRowClick,
-} from '@nemo/common/src/components/DataView/useRowClick';
+} from '@nemo/common/src/components/StudioDataView/hooks/useRowClick';
 import { TableEmptyState } from '@nemo/common/src/components/TableEmptyState';
 import { DEFAULT_PAGE_SIZE_OPTIONS } from '@nemo/common/src/constants/pagination';
 import {

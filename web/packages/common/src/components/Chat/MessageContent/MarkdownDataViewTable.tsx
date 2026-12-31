@@ -10,7 +10,7 @@ import type {
   MarkdownDataViewTableProps,
   MarkdownTableRow,
 } from '@nemo/common/src/components/Chat/MessageContent/types';
-import * as DataView from '@nemo/common/src/components/DataView/internal';
+import * as DataView from '@nemo/common/src/components/DataView';
 import { type FC, type MouseEvent, useCallback, useMemo, useState } from 'react';
 
 export const MarkdownDataViewTable: FC<MarkdownDataViewTableProps> = ({ children, options }) => {

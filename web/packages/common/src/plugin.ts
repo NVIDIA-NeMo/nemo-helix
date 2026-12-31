@@ -50,19 +50,16 @@ export type {
   DeleteActionLabel,
 } from '@nemo/common/src/components/ActionsMenu';
 
-export {
-  StudioDataView,
-  StudioDataViewToolbar,
-} from '@nemo/common/src/components/DataView/StudioDataView';
+export { StudioDataView, StudioDataViewToolbar } from '@nemo/common/src/components/StudioDataView';
 export type {
   StudioDataViewTab,
   StudioDataViewToolbarProps,
-} from '@nemo/common/src/components/DataView/StudioDataView';
+} from '@nemo/common/src/components/StudioDataView';
 export {
   ROW_ACTIONS_COLUMN_SIZE,
   ROW_SELECTION_COLUMN_SIZE,
-} from '@nemo/common/src/components/DataView/StudioDataView';
-export * as DataView from '@nemo/common/src/components/DataView/internal';
+} from '@nemo/common/src/components/StudioDataView';
+export * as DataView from '@nemo/common/src/components/DataView';
 
 // Pass `host.sdk.platform.filesListFilesets` / `filesRetrieveFileset`; bind to forms with a `Controller`.
 export {

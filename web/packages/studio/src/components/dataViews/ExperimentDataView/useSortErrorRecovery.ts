@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import type { TanstackTable } from '@nemo/common/src/components/DataView/internal';
+import type { TanstackTable } from '@nemo/common/src/components/DataView';
 import type { ListEvaluationsQueryError } from '@nemo/sdk/generated/platform/evaluations';
 import { useEffect, useRef } from 'react';
 

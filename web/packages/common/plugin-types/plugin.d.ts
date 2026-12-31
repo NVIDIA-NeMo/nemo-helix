@@ -10609,12 +10609,12 @@ declare namespace index_d_exports {
   export { AppliedFilters, BulkActions, ColumnFilterTag, CopyCell, CustomContent, CustomContentProps, DEFAULT_VIEW_ITEMS, DataMode, DataViewBulkActionsProps, DataViewCommonProps, DataViewContext, DataViewFilterFns, DataViewPaginationProps, DataViewProps, DataViewSearchBarProps, DataViewState, DataViewTab, DateCell, DebouncedTextInput, DebouncedTextInputProps, DefaultCell, DownloadButton, DownloadButtonFileContent, DownloadButtonProps, EditColumnsMenu, FilterItem, FilterMenu, FilterValue, IntentionalAny, LoadingCell, MakeColumns, Pagination, PaginationStatus, PrebuiltColumnIds, PrebuiltColumns, PrepareDownloadContext, QueryStatus, RefreshButton, Root, RowActionsCell, RowActionsCellProps, RowExpansionCell, RowExpansionCellProps, RowExpansionHeaderCell, RowExpansionHeaderCellProps, RowSelectionCell, RowSelectionHeaderCell, SearchBar, StatusResult, StatusResultProps, TSFixMe, TableContent, TableContentProps, Tabs, index_d_exports$1 as TanstackTable, Toolbar, ViewToggleButton, VirtualizedTableContent, VirtualizedTableContentProps, WithDataViewDataMode, filterFunctions, formatMultiCapitalize, formatSimplifiedDateTime, getCellTitle, isCellContext, makeCell, makeDateFormatter, makeTriggerCell, renderCell, useDataViewState, useInnerDataViewContext };
 }
 //#endregion
-//#region src/components/DataView/useRowClick.d.ts
+//#region src/components/StudioDataView/hooks/useRowClick.d.ts
 type RowClickHandler<DataType> = (row: DataType, index: number, event: React.MouseEvent) => void;
 /** The in-app path a row opens, or `undefined` when the row opens no page. */
 type RowHrefGetter<DataType> = (row: DataType) => string | undefined;
 //#endregion
-//#region src/components/DataView/StudioDataViewToolbar.d.ts
+//#region src/components/StudioDataView/components/StudioDataViewToolbar.d.ts
 interface StudioDataViewToolbarProps<DataType = unknown> {
   searchField?: string;
   showFilters: boolean;
@@ -10642,7 +10642,7 @@ interface StudioDataViewToolbarProps<DataType = unknown> {
  */
 export declare function StudioDataViewToolbar<DataType = unknown>({ searchField, showFilters, onToggleFilters, renderBulkActions, searchBarProps, slotStart, slotEnd, showLayoutToggle }: StudioDataViewToolbarProps<DataType>): import("react/jsx-runtime").JSX.Element | null;
 //#endregion
-//#region src/components/DataView/StudioDataView.d.ts
+//#region src/components/StudioDataView/components/StudioDataView.d.ts
 export declare const ROW_SELECTION_COLUMN_SIZE = 50;
 export declare const ROW_ACTIONS_COLUMN_SIZE = 50;
 interface StudioDataViewTab {

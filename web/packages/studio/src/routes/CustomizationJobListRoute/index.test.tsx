@@ -58,7 +58,7 @@ const jobsByOutputName: Record<string, string> = {
   'grumpy-purple-gorilla': 'lora-job-456',
 };
 
-vi.mock('@nemo/common/src/components/DataView/StudioDataView', async () => {
+vi.mock('@nemo/common/src/components/StudioDataView', async () => {
   const { studioDataViewMock } = await import('@studio/tests/util');
   return studioDataViewMock();
 });

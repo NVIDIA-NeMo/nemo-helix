@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import type { FilterItem, FilterValue } from '@nemo/common/src/components/DataView/internal';
+import type { FilterItem, FilterValue } from '@nemo/common/src/components/DataView';
 import { Checkbox, Select, Stack } from '@nvidia/foundations-react-core';
 import type { FC } from 'react';
 

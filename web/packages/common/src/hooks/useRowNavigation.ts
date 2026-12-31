@@ -4,7 +4,7 @@
 import type {
   RowClickHandler,
   RowHrefGetter,
-} from '@nemo/common/src/components/DataView/useRowClick';
+} from '@nemo/common/src/components/StudioDataView/hooks/useRowClick';
 import { useCallback, useLayoutEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router';
 

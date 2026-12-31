@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import * as DataView from '@nemo/common/src/components/DataView/internal';
-import { StudioDataView } from '@nemo/common/src/components/DataView/StudioDataView';
+import * as DataView from '@nemo/common/src/components/DataView';
+import { StudioDataView } from '@nemo/common/src/components/StudioDataView';
 import { useEffect, useMemo, type ComponentProps } from 'react';
 
 const RECORD_TABLE_PAGE_SIZE = 20;

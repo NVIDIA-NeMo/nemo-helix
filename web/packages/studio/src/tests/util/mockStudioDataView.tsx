@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /*
- * Mock factory for @nemo/common/src/components/DataView/StudioDataView.
+ * Mock factory for @nemo/common/src/components/StudioDataView.
  *
  * vi.mock is hoisted and statically analyzed per-file, so consumers must call
  * vi.mock in their own test file. This factory provides the shared implementation.
  *
  * Usage:
- *   vi.mock('@nemo/common/src/components/DataView/StudioDataView', async () => {
+ *   vi.mock('@nemo/common/src/components/StudioDataView', async () => {
  *     const { studioDataViewMock } = await import('@studio/tests/util/mockStudioDataView');
  *     return studioDataViewMock();
  *   });

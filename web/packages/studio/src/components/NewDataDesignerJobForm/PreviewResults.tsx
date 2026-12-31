@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import * as DataView from '@nemo/common/src/components/DataView/internal';
-import { StudioDataView } from '@nemo/common/src/components/DataView/StudioDataView';
+import * as DataView from '@nemo/common/src/components/DataView';
+import { StudioDataView } from '@nemo/common/src/components/StudioDataView';
 import {
   TableExpandableCell,
   type TableExpandableCellState,
-} from '@nemo/common/src/components/DataView/TableExpandableCell';
+} from '@nemo/common/src/components/StudioDataView/components/cells/TableExpandableCell';
 import { formatJsonlSampleCellValue } from '@nemo/common/src/utils/parseJsonlObjectSample';
 import { Stop } from '@nemo/icons/icons';
 import { Banner, Button, Flex, Modal, Spinner, Stack, Text } from '@nvidia/foundations-react-core';
