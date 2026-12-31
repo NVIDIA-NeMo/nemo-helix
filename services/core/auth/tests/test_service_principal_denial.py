@@ -42,6 +42,8 @@ Mode = Literal["no-auth", "headers", "token"]
 Fault = Literal["none", "connect", "timeout", "outer401", "outer403", "database", "inactive", "conflict", "engine"]
 MODEL_PATH = "/apis/models/v2/workspaces/{workspace}/models"
 PROVIDER_PATH = "/apis/models/v2/workspaces/{workspace}/providers"
+PROVIDER_DETAIL_PATH = f"{PROVIDER_PATH}/{{name}}"
+PROVIDER_ENTITY_PATH = "/apis/entities/v2/workspaces/{workspace}/entities/model_provider/{name}"
 METADATA_PATH = "/apis/models/v2/workspaces/{workspace}/models/{model_id}/metadata"
 LOOKUP_PATH = f"{METADATA_PATH}/lookup"
 UPDATE_PATH = "/apis/models/v2/workspaces/{workspace}/models/{name}"
@@ -156,10 +158,12 @@ def scenarios(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> ScenarioFactor
 
             monkeypatch.setattr(JWTValidator, "_get_jwks_client", local_jwks)
         data = yaml.safe_load(policy_path.read_text())
+        data["authz"]["roles"]["ProviderKeyReader"] = {"permissions": ["secrets.read"]}
         data["authz"]["roles"]["TaskReader"] = {"permissions": ["models.list"]}
         data["authz"]["principals"] = {
             "team-readers": {"workspaces": {"allowed": ["TaskReader"]}},
             "lookup-admin": {"workspaces": {"system": ["HelixAdmin"]}},
+            "provider-owner": {"workspaces": {"allowed": ["ProviderKeyReader"]}},
         }
         data["authz"].setdefault("workspaces", {}).update({"allowed": {}, "blocked": {}})
         engine._reset_policy_state_for_testing()
@@ -196,6 +200,8 @@ def scenarios(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> ScenarioFactor
             @app.get(UPDATE_PATH)
             @app.get(MODEL_PATH)
             @app.get(PROVIDER_PATH)
+            @app.put(PROVIDER_DETAIL_PATH)
+            @app.get(PROVIDER_ENTITY_PATH)
             async def business(workspace: str) -> dict[str, str | None]:
                 calls.append(workspace)
                 auth_client = auth_client_context.get()
@@ -255,6 +261,8 @@ async def test_request_decision(scenarios: ScenarioFactory, mode: Mode, workspac
         ("GET", MODEL_PATH.format(workspace="-"), 200),
         ("GET", PROVIDER_PATH.format(workspace="-"), 200),
         ("PATCH", UPDATE_PATH.format(workspace="allowed", name="example"), 403),
+        ("PUT", PROVIDER_DETAIL_PATH.format(workspace="allowed", name="example"), 403),
+        ("GET", PROVIDER_ENTITY_PATH.format(workspace="allowed", name="example"), 403),
         ("GET", METADATA_PATH.format(workspace="allowed", model_id="example"), 200),
         ("PATCH", METADATA_PATH.format(workspace="allowed", model_id="example"), 200),
         ("GET", UPDATE_PATH.format(workspace="allowed", name="example"), 403),
@@ -420,3 +428,37 @@ async def test_no_auth_does_not_require_a_working_pdp(scenarios: ScenarioFactory
         )
         assert response.status_code == 200
         assert not case.requests
+
+
+@pytest.mark.parametrize("mode", ["headers", "token"])
+@pytest.mark.parametrize("actor", ["models", "inference-gateway"])
+async def test_provider_service_can_read_entity_and_delegate_secret_access(
+    scenarios: ScenarioFactory,
+    mode: Mode,
+    actor: str,
+) -> None:
+    subject = Principal(id="provider-owner")
+    async with scenarios(mode, "none") as case:
+        if mode == "token":
+            service_token = await issue_service_workload_access_token_async(case.config, service_name=actor)
+            delegated_token = await issue_service_workload_access_token_async(
+                case.config, service_name=actor, on_behalf_of=subject
+            )
+            headers = {"Authorization": f"Bearer {service_token}"}
+            delegated = {"Authorization": f"Bearer {delegated_token}"}
+        else:
+            headers = {"X-NHX-Principal-Id": f"service:{actor}"}
+            delegated = headers | {"X-NHX-Principal-On-Behalf-Of": subject.id}
+
+        entity_response = await case.caller.get(
+            PROVIDER_ENTITY_PATH.format(workspace="allowed", name="example"), headers=headers
+        )
+        assert entity_response.status_code == 200, entity_response.text
+
+        allowed = await case.caller.get(SECRET_PATH.format(workspace="allowed", name="key-a"), headers=delegated)
+        assert allowed.status_code == 200, allowed.text
+        assert allowed.json() == {"actor": f"service:{actor}", "subject": "provider-owner"}
+
+        denied = await case.caller.get(SECRET_PATH.format(workspace="blocked", name="key-a"), headers=delegated)
+        assert denied.status_code == 403, denied.text
+        assert case.handler_calls == ["allowed", "allowed"]
