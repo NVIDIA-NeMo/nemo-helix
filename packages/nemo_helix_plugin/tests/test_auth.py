@@ -26,13 +26,16 @@ def test_auth_context_from_runtime_or_headers_uses_platform_runtime_context() ->
                 account_id="account-bearer",
                 email="bearer@example.com",
                 groups=["runtime"],
+                client_profile_id="reporting",
                 authz_aliases=["bearer@example.com"],
             ),
             config=AuthConfig(),
         )
     )
     try:
-        auth_context = AuthContext.from_runtime_or_headers({"X-NHX-Principal-Id": "user:header"})
+        auth_context = AuthContext.from_runtime_or_headers(
+            {"X-NHX-Principal-Id": "user:header", "X-NHX-Client-Profile-Id": "untrusted"}
+        )
     finally:
         auth_client_context.reset(token)
 
@@ -41,6 +44,8 @@ def test_auth_context_from_runtime_or_headers_uses_platform_runtime_context() ->
     assert auth_context.principal_account_id == "account-bearer"
     assert auth_context.principal_email == "bearer@example.com"
     assert auth_context.principal_groups == ["runtime"]
+    assert auth_context.client_profile_id == "reporting"
+    assert auth_context.to_principal().client_profile_id == "reporting"
     assert auth_context.principal_authz_aliases == ["bearer@example.com"]
 
 

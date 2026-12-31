@@ -71,6 +71,10 @@ class TokenRefreshError(RuntimeError):
         super().__init__(f"Token refresh failed: {error} - {error_description}")
 
 
+class StoredOIDCProfileChangedError(RuntimeError):
+    """The saved login changed while a provider was using it."""
+
+
 class TokenPersistenceError(RuntimeError):
     """Raised when a rotated refresh token cannot be persisted safely."""
 
@@ -176,6 +180,7 @@ class AdvertisedOidcClient:
     client_id: str
     client_authentication: OidcClientAuthentication
     default: bool
+    issuer: str | None = None
     server_side_sessions: bool = False
     default_scopes: str = DEFAULT_OAUTH_SCOPES
     bearer_token_source: BearerTokenSource = "access_token"
@@ -188,6 +193,15 @@ class AdvertisedOidcClient:
     device_token_request_includes_scope: bool = True
     authorization_start_endpoint: str | None = None
     broker_token_endpoint: str | None = None
+
+    @property
+    def supports_direct_refresh(self) -> bool:
+        return (
+            self.name == "public"
+            and self.client_authentication == "public"
+            and not self.server_side_sessions
+            and bool(self.token_endpoint)
+        )
 
 
 @dataclass(frozen=True)
@@ -206,59 +220,113 @@ class NHXOIDCConfig:
     token_exchange_endpoint: str | None = None
 
 
-def select_advertised_client(config: NHXOIDCConfig, name: OidcClientName | None = None) -> AdvertisedOidcClient:
-    """Return the named client, or the deployment's one default client."""
-    if name is not None:
-        for client in config.clients:
-            if client.name == name:
-                return client
-        known = ", ".join(client.name for client in config.clients) or "none"
-        raise ValueError(f"OIDC client '{name}' is not configured on this deployment. Configured clients: {known}")
+def select_advertised_client(
+    config: NHXOIDCConfig,
+    name: OidcClientName | None = None,
+    *,
+    client_id: str | None = None,
+    issuer: str | None = None,
+) -> AdvertisedOidcClient:
+    """Select a client by issuer and ID, client type, or the configured default."""
+    candidates = [
+        client
+        for client in config.clients
+        if (name is None or client.name == name)
+        and (client_id is None or client.client_id == client_id)
+        and (issuer is None or (client.issuer or config.issuer) == issuer)
+    ]
+    if client_id is not None or issuer is not None:
+        if len(candidates) != 1:
+            raise ValueError("Specify a client_id and issuer that identify exactly one OIDC client")
+        return candidates[0]
 
-    defaults = [client for client in config.clients if client.default]
-    if len(defaults) != 1:
+    defaults = [client for client in candidates if client.default]
+    if len(defaults) == 1:
+        return defaults[0]
+    if name is None:
         raise ValueError("OIDC discovery must advertise exactly one default client")
-    return defaults[0]
+    if len(candidates) == 1:
+        return candidates[0]
+    if not candidates:
+        raise ValueError(f"OIDC client '{name}' is not configured on this deployment")
+    raise ValueError(f"Multiple OIDC clients have type '{name}'; specify client_id and issuer")
 
 
-def refresh_client(config: NHXOIDCConfig, token_broker_url: str | None) -> AdvertisedOidcClient:
+@dataclass(frozen=True)
+class OIDCRefreshProfile:
+    """Issuer and client ID that own a direct OIDC refresh token."""
+
+    issuer: str
+    client_id: str
+
+
+def refresh_client(
+    config: NHXOIDCConfig,
+    token_broker_url: str | None,
+    *,
+    oidc_refresh_profile: OIDCRefreshProfile | None = None,
+) -> AdvertisedOidcClient:
     """Return the client contract that owns a stored refresh token."""
     if token_broker_url is None:
-        return select_advertised_client(config, "public")
+        if oidc_refresh_profile is None:
+            candidates = [client for client in config.clients if client.supports_direct_refresh]
+            if len(candidates) != 1:
+                raise ValueError(
+                    "Stored direct OIDC login has no issuing profile and discovery does not identify "
+                    "a single direct public client. Run 'nemo auth login' again."
+                )
+            return candidates[0]
+        client = select_advertised_client(
+            config, "public", client_id=oidc_refresh_profile.client_id, issuer=oidc_refresh_profile.issuer
+        )
+        if not client.supports_direct_refresh:
+            raise ValueError("The stored OIDC profile no longer supports direct refresh. Run 'nemo auth login' again.")
+        return client
     matches = [client for client in config.clients if client.broker_token_endpoint == token_broker_url]
     if len(matches) != 1:
         raise ValueError("OIDC discovery must advertise exactly one client for the stored broker endpoint")
     return matches[0]
 
 
-def refresh_target(config: NHXOIDCConfig, token_broker_url: str | None) -> tuple[str, str]:
+def refresh_target(
+    config: NHXOIDCConfig,
+    token_broker_url: str | None,
+    *,
+    oidc_refresh_profile: OIDCRefreshProfile | None = None,
+) -> tuple[str, str]:
     """Return the token endpoint and client id for a stored login.
 
     Server-side sessions refresh at the auth service. Direct public-client
     sessions refresh at the identity provider.
     """
-    client = refresh_client(config, token_broker_url)
+    client = refresh_client(config, token_broker_url, oidc_refresh_profile=oidc_refresh_profile)
     if token_broker_url:
         return token_broker_url, client.client_id
     return client.token_endpoint or "", client.client_id
 
 
-def _parse_advertised_clients(raw: object) -> tuple[AdvertisedOidcClient, ...]:
+def _parse_advertised_clients(raw: object, issuer: str) -> tuple[AdvertisedOidcClient, ...]:
     if not isinstance(raw, list):
         raise ValueError("OIDC discovery clients must be a list")
     clients: list[AdvertisedOidcClient] = []
-    names: set[OidcClientName] = set()
+    pairs: set[tuple[str, str]] = set()
     for item in raw:
         if not isinstance(item, dict):
             raise ValueError("OIDC discovery client entries must be objects")
         name = _parse_oidc_client_name(item.get("name"))
-        if name in names:
-            raise ValueError(f"OIDC discovery advertises duplicate '{name}' clients")
-        names.add(name)
         client_id = item.get("client_id")
         method = _parse_oidc_client_authentication(item.get("client_authentication"))
         if not isinstance(client_id, str) or not client_id:
             raise ValueError("OIDC advertised client_id must be a non-empty string")
+        client_issuer = item.get("issuer", issuer)
+        if not isinstance(client_issuer, str) or not client_issuer:
+            raise ValueError("OIDC advertised issuer must be a non-empty string")
+        pair = (client_issuer, client_id)
+        if pair in pairs:
+            raise ValueError(
+                f"OIDC discovery advertises duplicate client_id {client_id!r} for issuer {client_issuer!r}"
+            )
+        pairs.add(pair)
         default_scopes = item.get("default_scopes")
         if not isinstance(default_scopes, str) or not default_scopes:
             raise ValueError("OIDC advertised default_scopes must be a non-empty string")
@@ -276,6 +344,7 @@ def _parse_advertised_clients(raw: object) -> tuple[AdvertisedOidcClient, ...]:
             AdvertisedOidcClient(
                 name=name,
                 client_id=client_id,
+                issuer=client_issuer,
                 client_authentication=method,
                 default=item.get("default") is True,
                 server_side_sessions=server_side_sessions,
@@ -340,7 +409,7 @@ def _optional_string(value: object) -> str | None:
     return value or None
 
 
-def _parse_legacy_public_client(oidc: dict[str, object]) -> tuple[AdvertisedOidcClient, ...]:
+def _parse_legacy_public_client(oidc: dict[str, object], issuer: str) -> tuple[AdvertisedOidcClient, ...]:
     """Normalize the pre-multi-client discovery shape to one public client."""
     client_id = oidc.get("cli_client_id") or oidc.get("client_id")
     if not isinstance(client_id, str) or not client_id:
@@ -354,6 +423,7 @@ def _parse_legacy_public_client(oidc: dict[str, object]) -> tuple[AdvertisedOidc
             client_id=client_id,
             client_authentication="public",
             default=True,
+            issuer=issuer,
             default_scopes=default_scopes,
             bearer_token_source=_parse_bearer_token_source(oidc.get("bearer_token_source", "access_token")),
             scope_prefix=_optional_string(oidc.get("scope_prefix")),
@@ -399,7 +469,11 @@ def parse_nhx_config(data: object) -> NHXOIDCConfig:
     issuer = oidc.get("issuer")
     if not isinstance(issuer, str) or not issuer:
         raise ValueError("OIDC discovery issuer must be a non-empty string")
-    clients = _parse_advertised_clients(oidc.get("clients")) if "clients" in oidc else _parse_legacy_public_client(oidc)
+    clients = (
+        _parse_advertised_clients(oidc.get("clients"), issuer)
+        if "clients" in oidc
+        else _parse_legacy_public_client(oidc, issuer)
+    )
     return NHXOIDCConfig(
         auth_enabled=auth_enabled,
         issuer=issuer,
@@ -485,25 +559,20 @@ class OIDCRefreshSettings:
     bearer_token_source: BearerTokenSource
 
 
-def resolve_refresh_settings(config: NHXOIDCConfig, token_broker_url: str | None) -> OIDCRefreshSettings:
-    """Resolve OIDC discovery plus stored broker URL into refresh settings.
+def resolve_refresh_settings(
+    config: NHXOIDCConfig,
+    token_broker_url: str | None,
+    *,
+    oidc_refresh_profile: OIDCRefreshProfile | None = None,
+) -> OIDCRefreshSettings:
+    """Resolve refresh settings for the saved broker URL or direct profile.
 
     Missing settings are returned for stale discovery so valid access tokens can
     keep working until an actual refresh attempt needs a relogin.
     """
     refresh_kind: TokenRefreshKind = "broker" if token_broker_url else "provider"
-    if not config.clients:
-        return OIDCRefreshSettings(
-            token_endpoint="",
-            client_id="",
-            refresh_kind=refresh_kind,
-            refresh_scope=None,
-            bearer_token_source="access_token",
-        )
-
     try:
-        token_endpoint, client_id = refresh_target(config, token_broker_url)
-        advertised_client = refresh_client(config, token_broker_url)
+        advertised_client = refresh_client(config, token_broker_url, oidc_refresh_profile=oidc_refresh_profile)
     except ValueError:
         return OIDCRefreshSettings(
             token_endpoint="",
@@ -514,8 +583,8 @@ def resolve_refresh_settings(config: NHXOIDCConfig, token_broker_url: str | None
         )
 
     return OIDCRefreshSettings(
-        token_endpoint=token_endpoint,
-        client_id=client_id,
+        token_endpoint=token_broker_url or advertised_client.token_endpoint or "",
+        client_id=advertised_client.client_id,
         refresh_kind=refresh_kind,
         refresh_scope=build_effective_scope(advertised_client.default_scopes, advertised_client.scope_prefix),
         bearer_token_source=advertised_client.bearer_token_source,
@@ -833,6 +902,8 @@ class OIDCTokenProvider:
 
         try:
             loaded_tokens = self.load_tokens()
+        except StoredOIDCProfileChangedError:
+            raise
         except Exception:
             logger.warning("Failed to reload shared tokens", exc_info=True)
             return False

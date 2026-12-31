@@ -37,6 +37,7 @@ AUTH_CALLOUT_RESPONSE_PRINCIPAL_HEADERS = {
     "x-nhx-principal-email",
     "x-nhx-principal-groups",
     "x-nhx-actor-aliases",
+    "x-nhx-client-profile-id",
     "x-nhx-principal-on-behalf-of",
     "x-nhx-subject-account-id",
     "x-nhx-subject-aliases",

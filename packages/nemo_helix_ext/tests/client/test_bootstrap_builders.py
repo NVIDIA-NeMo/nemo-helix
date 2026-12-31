@@ -382,15 +382,24 @@ async def test_async_oauth_builder_reuses_discovery_transport_and_attaches_auth(
     assert requests[1].headers["Authorization"] == f"Bearer {token}"
 
 
-def test_oauth_builder_uses_discovered_user_login_client_and_bearer_source(tmp_path: Path) -> None:
+def test_oauth_builder_uses_saved_user_login_client_and_bearer_source(tmp_path: Path) -> None:
     oidc = NHXOIDCConfig(
         auth_enabled=True,
         clients=(
             AdvertisedOidcClient(
                 name="public",
+                issuer="https://alternate-idp",
                 client_id="user-login-client",
                 client_authentication="public",
                 default=True,
+                token_endpoint="https://alternate-idp/token",
+            ),
+            AdvertisedOidcClient(
+                name="public",
+                issuer="https://idp",
+                client_id="user-login-client",
+                client_authentication="public",
+                default=False,
                 bearer_token_source="access_token",
                 token_endpoint="https://idp/token",
             ),
@@ -398,10 +407,21 @@ def test_oauth_builder_uses_discovered_user_login_client_and_bearer_source(tmp_p
     )
 
     with patch("nemo_helix_ext.auth.bootstrap.discover_nhx_config", return_value=oidc):
-        client = build_nemo_client(config_path=_oauth_config(tmp_path))
+        client = build_nemo_client(
+            config_path=_write_config(
+                tmp_path,
+                user={
+                    "type": "oauth",
+                    "token": _jwt(time.time() + 3600),
+                    "refresh_token": "r",
+                    "oidc_refresh_profile": {"issuer": "https://idp", "client_id": "user-login-client"},
+                },
+            )
+        )
 
     assert client._auth is not None
     assert isinstance(client._auth, OIDCTokenProvider)
+    assert client._auth.token_endpoint == "https://idp/token"
     assert client._auth.client_id == "user-login-client"
     assert client._auth.bearer_token_source == "access_token"
 

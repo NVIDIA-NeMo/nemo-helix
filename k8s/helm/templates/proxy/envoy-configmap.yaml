@@ -73,7 +73,7 @@ data:
                     route_config:
                       name: passthrough_route
                       internal_only_headers:
-                      {{- range .Values.envoyProxy.trustedHeaders }}
+                      {{- range (include "nemo-helix.envoyTrustedHeaders" . | fromYamlArray) }}
                         - {{ . }}
                       {{- end }}
                       virtual_hosts:

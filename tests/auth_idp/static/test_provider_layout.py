@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -16,6 +18,7 @@ AUTH_CALLOUT_RESPONSE_PRINCIPAL_HEADERS = {
     "x-nhx-principal-email",
     "x-nhx-principal-groups",
     "x-nhx-actor-aliases",
+    "x-nhx-client-profile-id",
     "x-nhx-principal-on-behalf-of",
     "x-nhx-subject-account-id",
     "x-nhx-subject-aliases",
@@ -28,6 +31,42 @@ SEALED_EXTERNAL_PRINCIPAL_HEADERS = AUTH_CALLOUT_RESPONSE_PRINCIPAL_HEADERS
 
 def _exact_header_patterns(patterns: list[dict]) -> set[str]:
     return {pattern["exact"] for pattern in patterns if "exact" in pattern}
+
+
+@pytest.mark.parametrize("provider", ["authentik", "zitadel"])
+def test_helm_gateway_strips_client_profile_header_before_forwarding_authenticated_value(provider: str) -> None:
+    if shutil.which("helm") is None:
+        pytest.skip("helm is required to render the reference gateway")
+    result = subprocess.run(
+        [
+            "helm",
+            "template",
+            f"{provider}-demo",
+            f"contrib/auth/{provider}/helm",
+            "--set",
+            "nemo-helix.envoyProxy.trustedHeaders={x-nhx-principal-id}",
+            "--show-only",
+            "charts/nemo-helix/templates/proxy/envoy-configmap.yaml",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=90,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    config_map = next(
+        document
+        for document in yaml.safe_load_all(result.stdout)
+        if document and "envoy.yaml" in document.get("data", {})
+    )
+    config = yaml.safe_load(config_map["data"]["envoy.yaml"])
+    listener = config["static_resources"]["listeners"][0]
+    manager = listener["filter_chains"][0]["filters"][0]["typed_config"]
+    filters = {item["name"]: item["typed_config"] for item in manager["http_filters"]}
+    assert list(filters).index("envoy.filters.http.lua") < list(filters).index("envoy.filters.http.ext_authz")
+    assert 'headers:remove("x-nhx-client-profile-id")' in filters["envoy.filters.http.lua"]["inline_code"]
+    response = filters["envoy.filters.http.ext_authz"]["http_service"]["authorization_response"]
+    assert "x-nhx-client-profile-id" in _exact_header_patterns(response["allowed_upstream_headers"]["patterns"])
 
 
 def test_provider_name_discovery_does_not_require_grant_secret(monkeypatch):

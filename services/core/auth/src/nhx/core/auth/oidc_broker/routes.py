@@ -31,8 +31,9 @@ from nhx.common.auth.jwt import JWTValidator
 from nhx.common.auth.token_claims import TokenClaims, scopes_from_claim
 from nhx.common.config import get_auth_config, get_platform_config
 from nhx.common.config.base import (
-    OIDCConfidentialClientConfig,
+    OIDCConfidentialClientProfile,
     OIDCPublicClientConfig,
+    OIDCPublicClientProfile,
     OIDCServerSessionsConfig,
     OIDCTokenSource,
 )
@@ -146,7 +147,7 @@ BrokerClientName = Literal["public", "confidential"]
 
 @dataclass(frozen=True)
 class BrokerClient:
-    name: BrokerClientName
+    client_alias: str | None
     client_id: str
     issuer: str
     authorization_endpoint: str
@@ -156,55 +157,58 @@ class BrokerClient:
     bearer_token_source: OIDCTokenSource
     client_secret_env_var: str | None = None
     refresh_token_includes_scope: bool = False
+    client_profile_id: str | None = None
 
 
-def _require_confidential() -> OIDCConfidentialClientConfig:
-    confidential = get_auth_config().oidc.confidential_client
-    if confidential is None:
-        raise HTTPException(status_code=404, detail="Confidential OIDC login is not configured")
-    if not confidential.token_endpoint or not confidential.authorization_endpoint:
-        raise HTTPException(status_code=503, detail="Confidential OIDC login is not available")
-    return confidential
-
-
-def _require_public() -> OIDCPublicClientConfig:
-    public = get_auth_config().oidc.public_client
-    if public is None or not public.server_side_sessions:
-        raise HTTPException(status_code=404, detail="Public OIDC server-side login is not configured")
-    if not public.token_endpoint or not public.authorization_endpoint:
-        raise HTTPException(status_code=503, detail="Public OIDC server-side login is not available")
-    return public
-
-
-def _broker_client(name: BrokerClientName) -> BrokerClient:
-    issuer = get_auth_config().oidc.issuer
-    if name == "public":
-        public = _require_public()
+def _broker_client(client_alias: str, *, client_id: str | None = None, issuer: str | None = None) -> BrokerClient:
+    oidc = get_auth_config().oidc
+    aliases = oidc.client_aliases
+    selected_alias = None
+    if client_id is None:
+        if issuer is not None:
+            raise HTTPException(status_code=400, detail="OIDC issuer selection requires client_id")
+        client = aliases.get(client_alias)
+        selected_alias = client_alias
+        issuer = oidc.issuer
+    else:
+        pairs = oidc.clients_by_issuer
+        matches = [(iss, profile) for (iss, cid), profile in pairs.items() if cid == client_id]
+        if issuer is None and len(matches) > 1:
+            raise HTTPException(status_code=400, detail="OIDC client_id matches multiple issuers; specify issuer")
+        if issuer is None and matches:
+            issuer = matches[0][0]
+        issuer = oidc.issuer if issuer is None else issuer
+        client = pairs.get((issuer, client_id))
+        if client is None and issuer == oidc.issuer:
+            for alias, profile in aliases.items():
+                if profile.client_id == client_id:
+                    selected_alias, client = alias, profile
+                    break
+    if client is None or (isinstance(client, OIDCPublicClientConfig) and not client.server_side_sessions):
+        raise HTTPException(status_code=404, detail="OIDC server-side login is not configured for this client")
+    if not client.token_endpoint or not client.authorization_endpoint:
+        raise HTTPException(status_code=503, detail="OIDC server-side login is not available")
+    if isinstance(client, OIDCPublicClientConfig):
         advertised_base_url = get_platform_config().effective_advertised_base_url.rstrip("/")
-        return BrokerClient(
-            name="public",
-            client_id=public.client_id,
-            issuer=issuer,
-            authorization_endpoint=_required_endpoint(public.authorization_endpoint),
-            token_endpoint=_required_endpoint(public.token_endpoint),
-            redirect_uri=f"{advertised_base_url}/apis/auth/v2/login/callback",
-            authorization_scopes=build_effective_scope(public.default_scopes, public.scope_prefix),
-            bearer_token_source=public.bearer_token_source,
-            refresh_token_includes_scope=public.refresh_token_includes_scope,
-        )
-
-    confidential = _require_confidential()
+        redirect_uri = f"{advertised_base_url}/apis/auth/v2/login/callback"
+        secret_env_var = None
+    else:
+        redirect_uri = client.login_redirect_uri
+        secret_env_var = client.client_secret_env_var
     return BrokerClient(
-        name="confidential",
-        client_id=confidential.client_id,
+        client_alias=selected_alias,
+        client_id=client.client_id,
         issuer=issuer,
-        authorization_endpoint=_required_endpoint(confidential.authorization_endpoint),
-        token_endpoint=_required_endpoint(confidential.token_endpoint),
-        redirect_uri=confidential.login_redirect_uri,
-        authorization_scopes=build_effective_scope(confidential.default_scopes, confidential.scope_prefix),
-        bearer_token_source=confidential.bearer_token_source,
-        client_secret_env_var=confidential.client_secret_env_var,
-        refresh_token_includes_scope=confidential.refresh_token_includes_scope,
+        authorization_endpoint=client.authorization_endpoint,
+        token_endpoint=client.token_endpoint,
+        redirect_uri=redirect_uri,
+        authorization_scopes=build_effective_scope(client.default_scopes, client.scope_prefix),
+        bearer_token_source=client.bearer_token_source,
+        client_secret_env_var=secret_env_var,
+        refresh_token_includes_scope=client.refresh_token_includes_scope,
+        client_profile_id=client.id
+        if isinstance(client, (OIDCPublicClientProfile, OIDCConfidentialClientProfile))
+        else None,
     )
 
 
@@ -215,12 +219,6 @@ def _required_env(name: str | None) -> str:
         return read_env(name)
     except ValueError as exc:
         raise HTTPException(status_code=503, detail="OIDC server-side login is not available") from exc
-
-
-def _required_endpoint(value: str | None) -> str:
-    if value is None:
-        raise HTTPException(status_code=503, detail="OIDC server-side login is not available")
-    return value
 
 
 def _server_sessions_config() -> OIDCServerSessionsConfig:
@@ -262,7 +260,16 @@ async def _login_claims(client: BrokerClient, tokens: dict[str, object], nonce: 
     if source == "id_token":
         if not nonce:
             raise HTTPException(status_code=400, detail="Login transaction is missing its nonce")
-        claims = await validator.validate_login_id_token(token, client_id=client.client_id, nonce=nonce)
+        if client.client_alias is None:
+            claims = await validator.validate_login_id_token(
+                token, client_id=client.client_id, nonce=nonce, issuer=client.issuer
+            )
+        else:
+            claims = await validator.validate_login_id_token(token, client_id=client.client_id, nonce=nonce)
+    elif client.client_alias is None:
+        claims = await validator.validate_token(token, allow_introspection=False, require_signature=True)
+        if claims is not None and claims.raw_claims.get("iss") != client.issuer:
+            claims = None
     else:
         claims = await validator.validate_token(token) if config.oidc.enabled or config.allow_unsigned_jwt else None
     if claims is None:
@@ -520,29 +527,34 @@ def _return_path(value: str) -> str:
     return value
 
 
-def _broker_client_name(value: object) -> BrokerClientName:
-    if value == "public":
-        return "public"
-    if value == "confidential":
-        return "confidential"
-    raise HTTPException(status_code=400, detail="OIDC broker client was not found")
-
-
 def _provider_binding(issuer: str, token_endpoint: str) -> str:
     return hashlib.sha256(json.dumps([issuer, token_endpoint]).encode()).hexdigest()
 
 
 def _broker_client_metadata(client: BrokerClient) -> dict[str, str]:
     return {
-        "oidc_client": client.name,
+        "oidc_client": client.client_alias or "client_id",
         "client_id": client.client_id,
+        **({"oidc_issuer": client.issuer} if client.client_alias is None else {}),
         "login_token_source": client.bearer_token_source,
         "provider_binding": _provider_binding(client.issuer, client.token_endpoint),
     }
 
 
 def _bound_broker_client(metadata: Mapping[str, object]) -> BrokerClient:
-    client = _broker_client(_broker_client_name(metadata.get("oidc_client")))
+    alias = metadata.get("oidc_client")
+    if alias == "client_id":
+        client_id = metadata.get("client_id")
+        if not isinstance(client_id, str):
+            raise HTTPException(status_code=400, detail="OIDC broker client was not found")
+        issuer = metadata.get("oidc_issuer")
+        if not isinstance(issuer, str):
+            raise HTTPException(status_code=400, detail="OIDC login configuration changed; sign in again")
+        client = _broker_client("confidential", client_id=client_id, issuer=issuer)
+    elif isinstance(alias, str) and alias in {"public", "confidential"}:
+        client = _broker_client(alias)
+    else:
+        raise HTTPException(status_code=400, detail="OIDC broker client was not found")
     if any(metadata.get(key) != value for key, value in _broker_client_metadata(client).items()):
         raise HTTPException(status_code=400, detail="OIDC login configuration changed; sign in again")
     return client
@@ -581,8 +593,10 @@ async def start_web_session_login(
     store: LoginStore,
     return_to: str = "/",
     client: BrokerClientName = "confidential",
+    client_id: str | None = None,
+    issuer: str | None = None,
 ) -> RedirectResponse:
-    selected_client = _broker_client(client)
+    selected_client = _broker_client(client, client_id=client_id, issuer=issuer)
     verifier = secrets.token_urlsafe(48)
     nonce = secrets.token_urlsafe(32)
     state = secrets.token_urlsafe(24)
@@ -777,8 +791,10 @@ async def start_token_authorization(
     body: TokenAuthorizationStart,
     store: LoginStore,
     client: BrokerClientName = "confidential",
+    client_id: str | None = None,
+    issuer: str | None = None,
 ) -> dict[str, str]:
-    selected_client = _broker_client(client)
+    selected_client = _broker_client(client, client_id=client_id, issuer=issuer)
     _loopback_redirect(body.redirect_uri)
     verifier = secrets.token_urlsafe(48)
     nonce = secrets.token_urlsafe(32)
@@ -857,8 +873,8 @@ async def broker_token(
             pkce_challenge(body.code_verifier), code_challenge
         ):
             raise HTTPException(status_code=400, detail="Code verifier did not match")
-        _bound_broker_client(pending_record.public_metadata)
-        return await _helix_token_response(pending_record, credential_store)
+        client = _bound_broker_client(pending_record.public_metadata)
+        return await _helix_token_response(client, pending_record, credential_store)
 
     record = await credential_store.get_active("broker_refresh", body.refresh_token)
     if record is None:
@@ -868,7 +884,7 @@ async def broker_token(
         raise HTTPException(status_code=401, detail="Sign-in authorization is unavailable; sign in again")
     if client.bearer_token_source == "access_token" and record.encrypted_payload is not None:
         return await _refresh_with_provider(client, record, credential_store)
-    return await _helix_token_response(record, credential_store)
+    return await _helix_token_response(client, record, credential_store)
 
 
 class _ProviderRefreshConflict(HTTPException):
@@ -973,7 +989,7 @@ async def resolve_web_session(
             grant_expiry = record.public_metadata["provider_grant_expires_at"]
         expiry = min(expiry, grant_expiry)
         scopes = scopes_from_claim(record.public_metadata.get("scopes"))
-    principal = principal_from_record(record)
+    principal = principal_from_record(record, client_profile_id=client.client_profile_id)
     if principal is None or expiry <= int(datetime.now(timezone.utc).timestamp()):
         return None
     return WebSessionAuthentication(principal=principal, scopes=scopes, expires_at=expiry)
@@ -991,7 +1007,7 @@ async def _refresh_with_provider(
     )
     if not usable_pending_grant:
         record = await _renew_provider_grant(client, record, credential_store)
-    return await _helix_token_response(record, credential_store)
+    return await _helix_token_response(client, record, credential_store)
 
 
 async def _dropped_api_scope_restriction(previous_scopes: list[str], renewed_scopes: list[str]) -> bool:
@@ -1138,9 +1154,9 @@ async def _renew_provider_grant(
 
 
 async def _helix_token_response(
-    record: AccountCredentialRecord, credential_store: AccountCredentialStore
+    client: BrokerClient, record: AccountCredentialRecord, credential_store: AccountCredentialStore
 ) -> dict[str, str | int]:
-    principal = principal_from_record(record)
+    principal = principal_from_record(record, client_profile_id=client.client_profile_id)
     if principal is None:
         raise HTTPException(status_code=401, detail="Sign-in identity is unavailable")
     now = datetime.now(timezone.utc)

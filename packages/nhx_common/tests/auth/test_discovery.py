@@ -20,6 +20,7 @@ def test_auth_discovery_response_accepts_endpoint_shape() -> None:
             clients=[
                 PublicOidcAdvertisedClient(
                     client_id="nhx",
+                    issuer="https://sso.example.com",
                     default=True,
                     bearer_token_source="access_token",
                 )
@@ -46,6 +47,7 @@ def test_oidc_discovery_response_rejects_unknown_bearer_token_source() -> None:
                     {
                         "name": "public",
                         "client_id": "nhx",
+                        "issuer": "https://sso.example.com",
                         "default": True,
                         "bearer_token_source": "refresh_token",
                     }

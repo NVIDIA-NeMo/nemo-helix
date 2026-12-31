@@ -4,7 +4,7 @@
 import json
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -158,6 +158,7 @@ def oauth_config_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
                 "name": "foo",
                 "token": "foo-token",
                 "refresh_token": "foo-refresh",
+                "oidc_refresh_profile": {"issuer": "https://idp.example.com", "client_id": "user-login-client"},
             },
         ],
         "contexts": [
@@ -311,7 +312,16 @@ def test_auth_logout_fails_if_credentials_remain(oauth_config_file: Path, monkey
 # ---------------------------------------------------------------------------
 
 
-def test_auth_refresh_updates_selected_context_only(oauth_config_file: Path, monkeypatch: pytest.MonkeyPatch):
+@pytest.mark.parametrize("save_profile", [True, False])
+def test_auth_refresh_updates_selected_context_only(
+    oauth_config_file: Path, monkeypatch: pytest.MonkeyPatch, save_profile: bool
+):
+    if not save_profile:
+        data = yaml.safe_load(oauth_config_file.read_text())
+        foo_user = next(user for user in data["users"] if user["name"] == "foo")
+        del foo_user["oidc_refresh_profile"]
+        oauth_config_file.write_text(yaml.safe_dump(data))
+
     provider_kwargs: dict = {}
 
     class FakeTokenProvider:
@@ -328,12 +338,21 @@ def test_auth_refresh_updates_selected_context_only(oauth_config_file: Path, mon
             self._on_tokens_refreshed(self.tokens)
 
     def discover_refresh_config(url: str, http_client: httpx.Client, timeout: float = 10.0) -> NHXOIDCConfig:
-        return _mock_oidc_config(
-            client_id="test-user-login-client-id",
+        config = _mock_oidc_config(
+            client_id="user-login-client",
             bearer_token_source="access_token",
             default_scopes="openid profile email",
             scope_prefix=None,
         )
+        brokered_default = AdvertisedOidcClient(
+            name="confidential",
+            client_id="brokered-client",
+            client_authentication="client_secret_basic",
+            default=True,
+            server_side_sessions=True,
+            broker_token_endpoint="https://helix.example.com/apis/auth/v2/token",
+        )
+        return replace(config, clients=(brokered_default, replace(config.clients[0], default=False)))
 
     monkeypatch.setattr("nemo_helix_ext.cli.commands.auth.discover_nhx_config", discover_refresh_config)
     monkeypatch.setattr("nemo_helix_ext.cli.commands.auth.OIDCTokenProvider", FakeTokenProvider)
@@ -353,11 +372,39 @@ def test_auth_refresh_updates_selected_context_only(oauth_config_file: Path, mon
     assert foo_user["token"] == "foo-refreshed-token"
     assert foo_user["refresh_token"] == "foo-refreshed-refresh"
     assert foo_user["expires_at"] == 1893456000.0
-    assert provider_kwargs["client_id"] == "test-user-login-client-id"
+    assert provider_kwargs["client_id"] == "user-login-client"
     assert provider_kwargs["bearer_token_source"] == "access_token"
     assert callable(provider_kwargs["load_tokens"])
     assert callable(provider_kwargs["refresh_lock"])
     assert callable(provider_kwargs["on_tokens_refreshed"])
+
+
+@pytest.mark.parametrize("scenario", ["stale_profile", "multiple_direct_clients", "no_direct_client"])
+def test_auth_refresh_refuses_credentials_without_a_matching_profile(
+    oauth_config_file: Path, monkeypatch: pytest.MonkeyPatch, scenario: str
+) -> None:
+    if scenario != "stale_profile":
+        data = yaml.safe_load(oauth_config_file.read_text())
+        foo_user = next(user for user in data["users"] if user["name"] == "foo")
+        del foo_user["oidc_refresh_profile"]
+        oauth_config_file.write_text(yaml.safe_dump(data))
+
+    def discover_refresh_config(url: str, http_client: httpx.Client, timeout: float = 10.0) -> NHXOIDCConfig:
+        config = _mock_oidc_config()
+        client = config.clients[0]
+        if scenario == "multiple_direct_clients":
+            return replace(config, clients=(client, replace(client, client_id="second-client", default=False)))
+        if scenario == "no_direct_client":
+            return replace(config, clients=(replace(client, server_side_sessions=True),))
+        return config
+
+    monkeypatch.setattr("nemo_helix_ext.cli.commands.auth.discover_nhx_config", discover_refresh_config)
+    with patch("nemo_helix_plugin.client.oidc.refresh_token_grant") as refresh:
+        result = runner.invoke(app, ["--context", "foo", "auth", "refresh"])
+
+    assert_exit_code(result, 1)
+    assert "Run 'nemo auth login' again" in result.output
+    refresh.assert_not_called()
 
 
 def test_auth_refresh_without_refresh_token_uses_provider_neutral_guidance(
@@ -384,6 +431,7 @@ def test_config_backed_force_refresh_reloads_rotated_token_before_request(
     oauth_config_file: Path,
 ) -> None:
     from nemo_helix_ext.cli.commands.auth import _config_backed_token_provider
+    from nemo_helix_plugin.client.oidc import OIDCRefreshProfile
 
     stale_access = generate_unsigned_jwt("alice", expires_in_seconds=-60)
     shared_access = generate_unsigned_jwt("alice", expires_in_seconds=3600)
@@ -400,7 +448,8 @@ def test_config_backed_force_refresh_reloads_rotated_token_before_request(
     provider = _config_backed_token_provider(
         context_name="foo",
         token_endpoint="https://idp.example.com/token",
-        client_id="test-user-login-client-id",
+        client_id="user-login-client",
+        oidc_refresh_profile=OIDCRefreshProfile("https://idp.example.com", "user-login-client"),
         access_token=stale_access,
         refresh_token="stale-refresh",
         expires_at=None,
@@ -429,7 +478,11 @@ def test_config_backed_force_refresh_reloads_rotated_token_before_request(
 
     from nemo_helix_ext.auth.bootstrap import _make_config_token_loader
 
-    loaded_tokens = _make_config_token_loader("foo", oauth_config_file)()
+    loaded_tokens = _make_config_token_loader(
+        "foo",
+        oauth_config_file,
+        oidc_refresh_profile=OIDCRefreshProfile("https://idp.example.com", "user-login-client"),
+    )()
     assert loaded_tokens is not None
     assert loaded_tokens.expires_at == persisted_foo["expires_at"]
 
@@ -1459,6 +1512,31 @@ def test_auth_login_passes_device_compatibility_settings(
     assert foo_user["token"] == "opaque-access-token"
     assert foo_user["refresh_token"] == "refresh-token"
     assert foo_user["expires_at"] > time.time()
+    assert foo_user["oidc_refresh_profile"] == {
+        "issuer": "https://idp.example.com",
+        "client_id": "user-login-client",
+    }
+
+    original = replace(discover_config().clients[0], default=False)
+    new_default = replace(
+        original,
+        default=True,
+        issuer="https://other.example.com",
+        token_endpoint="https://other.example.com/token",
+    )
+    updated = replace(discover_config(), clients=(new_default, original))
+    monkeypatch.setattr("nemo_helix_ext.cli.commands.auth.discover_nhx_config", lambda *args, **kwargs: updated)
+    with patch("nemo_helix_plugin.client.oidc.refresh_token_grant") as refresh:
+        refresh.return_value = {"access_token": "refreshed", "refresh_token": "rotated", "expires_in": 3600}
+        result = runner.invoke(app, ["--context", "foo", "auth", "refresh"])
+
+    assert_exit_code(result, 0)
+    assert refresh.call_args.kwargs["token_endpoint"] == "https://idp.example.com/token"
+    assert refresh.call_args.kwargs["client_id"] == "user-login-client"
+    persisted = yaml.safe_load(oauth_config_file.read_text())
+    persisted_foo = next(user for user in persisted["users"] if user["name"] == "foo")
+    assert persisted_foo["oidc_refresh_profile"] == foo_user["oidc_refresh_profile"]
+    assert persisted_foo["refresh_token"] == "rotated"
 
 
 def test_auth_login_without_refresh_token_uses_provider_neutral_guidance(

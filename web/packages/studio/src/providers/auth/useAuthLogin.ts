@@ -1,13 +1,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import type { OidcServerSessionProfile } from '@nemo/sdk/src/utils/oidcBrowserAuthentication';
 import { trimTrailingSlashes } from '@nemo/sdk/src/utils/url';
-import {
-  AUTH_AUTHORITY,
-  AUTH_CLIENT_ID,
-  BASE_URL,
-  PLATFORM_BASE_URL,
-} from '@studio/constants/environment';
+import { BASE_URL, PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { useIdTokenStatus } from '@studio/providers/auth/IdTokenStatusContext';
 import {
   clearAutoLoginSuppression,
@@ -23,7 +19,6 @@ import { useLocation } from 'react-router';
 /**
  * This hook is used to automatically handle the login process.
  *
- * Mirrors logic in useAutoSignin that can be enabled when the AUTH_CLIENT_ID and AUTH_AUTHORITY env vars are set.
  *
  * @returns auth state for blocking pending auth, visible auth errors, explicit sign-out, and manual sign-in
  */
@@ -49,12 +44,15 @@ const getServerSessionLoginUrl = (
   serverSessionClient: string,
   pathname: string,
   search: string,
-  hash: string
+  hash: string,
+  profile?: OidcServerSessionProfile
 ): string => {
-  const params = new URLSearchParams({
-    client: serverSessionClient,
-    return_to: getServerSessionReturnTo(pathname, search, hash),
-  });
+  const params = new URLSearchParams(
+    profile
+      ? { client_id: profile.clientId, issuer: profile.issuer }
+      : { client: serverSessionClient }
+  );
+  params.set('return_to', getServerSessionReturnTo(pathname, search, hash));
   return `${PLATFORM_BASE_URL}/apis/auth/v2/login?${params.toString()}`;
 };
 
@@ -92,7 +90,7 @@ export const useAuthAutoLogin = (): AuthAutoLoginState => {
   const idTokenStatus = useIdTokenStatus();
   const hasOidcAuthParams = hasAuthParams();
   const isE2E = typeof window !== 'undefined' && window.localStorage.getItem('e2e_test') === 'true';
-  const isDirectPublicAuthEnabled = Boolean(AUTH_CLIENT_ID && AUTH_AUTHORITY);
+  const isDirectPublicAuthEnabled = webSession.directProfile !== undefined;
   const isAuthEnabled = webSession.isServerSession
     ? webSession.authEnabled
     : isDirectPublicAuthEnabled;
@@ -146,11 +144,12 @@ export const useAuthAutoLogin = (): AuthAutoLoginState => {
           serverSessionClient,
           location.pathname,
           location.search,
-          location.hash
+          location.hash,
+          webSession.serverSessionProfile
         )
       );
     },
-    [location.hash, location.pathname, location.search]
+    [location.hash, location.pathname, location.search, webSession.serverSessionProfile]
   );
 
   const signIn = useCallback(() => {

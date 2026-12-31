@@ -84,7 +84,8 @@ For IdP-issued tokens, enforce your IdP's revocation policy before setting NeMo 
 
 - `X-NHX-Principal-Id`, `X-NHX-Principal-Email`, `X-NHX-Principal-Groups`, `X-NHX-Principal-On-Behalf-Of`
 - `X-NHX-Principal-On-Behalf-Of-Email`, `X-NHX-Principal-On-Behalf-Of-Groups`
-- `X-NHX-Scopes`
+- `X-NHX-Actor-Account-Id`, `X-NHX-Actor-Aliases`, `X-NHX-Subject-Account-Id`, `X-NHX-Subject-Aliases`
+- `X-NHX-Client-Profile-Id`, `X-NHX-Scopes`
 
 If external clients can set these headers, they can forge any identity or bypass authorization entirely. The gateway should also block external access to `/internal/*` paths (used for service-to-service communication).
 
@@ -99,6 +100,7 @@ When the callout returns trusted identity headers, forward the headers it return
 | `X-NHX-Principal-Id` | Principal identifier, such as a user ID, email, or `service-account:<id>`. Present whenever the callout returns trusted identity headers. |
 | `X-NHX-Principal-Email` | User email, when present in the authenticated token. |
 | `X-NHX-Principal-Groups` | Comma-separated group names, when present in the authenticated token. |
+| `X-NHX-Client-Profile-Id` | Deployment-defined ID of the authenticated OIDC client profile, when configured. |
 | `X-NHX-Scopes` | Space-separated token scopes, when the authenticated token has `scope` or `scp` claims. |
 
 Header names are case-insensitive; services normalize them.
@@ -154,6 +156,7 @@ http_filters:
               - exact: x-nhx-principal-id
               - exact: x-nhx-principal-email
               - exact: x-nhx-principal-groups
+              - exact: x-nhx-client-profile-id
               - exact: x-nhx-scopes
   - name: envoy.filters.http.router
     typed_config:
@@ -169,24 +172,29 @@ Configure your gateway to remove NeMo Helix auth headers from incoming external 
 
 <Accordion title="Envoy header stripping">
 
-Add `request_headers_to_remove` to your route configuration:
+Place a Lua filter before the gateway bearer-auth callout in `http_filters`. This strips caller-supplied values before the callout adds trusted identity headers.
 
 ```yaml
-route_config:
-  virtual_hosts:
-    - name: nhx_service
-      domains: ["*"]
-      request_headers_to_remove:
-        - "x-nhx-principal-id"
-        - "x-nhx-principal-email"
-        - "x-nhx-principal-groups"
-        - "x-nhx-principal-on-behalf-of"
-        - "x-nhx-principal-on-behalf-of-email"
-        - "x-nhx-principal-on-behalf-of-groups"
-        - "x-nhx-scopes"
-      routes:
-        - match: { prefix: "/" }
-          route: { cluster: nhx_backend }
+- name: envoy.filters.http.lua
+  typed_config:
+    "@type": type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua
+    default_source_code:
+      inline_string: |
+        function envoy_on_request(request_handle)
+          local headers = request_handle:headers()
+          headers:remove("x-nhx-principal-id")
+          headers:remove("x-nhx-principal-email")
+          headers:remove("x-nhx-principal-groups")
+          headers:remove("x-nhx-principal-on-behalf-of")
+          headers:remove("x-nhx-principal-on-behalf-of-email")
+          headers:remove("x-nhx-principal-on-behalf-of-groups")
+          headers:remove("x-nhx-actor-account-id")
+          headers:remove("x-nhx-actor-aliases")
+          headers:remove("x-nhx-subject-account-id")
+          headers:remove("x-nhx-subject-aliases")
+          headers:remove("x-nhx-client-profile-id")
+          headers:remove("x-nhx-scopes")
+        end
 ```
 
 </Accordion>

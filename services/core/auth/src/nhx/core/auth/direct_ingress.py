@@ -4,6 +4,7 @@
 """Public listener boundary for the platform runner's direct API ingress."""
 
 from fastapi import HTTPException
+from nhx.common.auth.headers import TRUSTED_IDENTITY_HEADERS
 from nhx.common.config import get_auth_config
 from nhx.core.auth.api.v2.authenticate import TokenIssuerBoundaryMisconfigurationError, get_issuer_boundary
 from nhx.core.auth.api.v2.workload_token_exchange import get_workload_token_exchange_service
@@ -12,6 +13,10 @@ from nhx.core.auth.oidc_broker.web_session import WEB_SESSION_COOKIE
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
+
+_UNSIGNED_IDENTITY_HEADERS = frozenset(name.encode("ascii") for name in TRUSTED_IDENTITY_HEADERS) | {
+    b"x-nhx-authorized",
+}
 
 
 async def _check_issuers(request: Request) -> None:
@@ -46,10 +51,9 @@ class DirectBearerIngressMiddleware:
             headers = []
             for name, value in scope["headers"]:
                 key = name.lower()
-                if key.startswith((b"x-nhx-principal-", b"x-nhx-actor-", b"x-nhx-subject-")) or key in {
-                    b"x-nhx-scopes",
-                    b"x-nhx-authorized",
-                }:
+                if key in _UNSIGNED_IDENTITY_HEADERS or key.startswith(
+                    (b"x-nhx-principal-", b"x-nhx-actor-", b"x-nhx-subject-")
+                ):
                     await JSONResponse({"detail": "Unsigned identity headers are not accepted"}, status_code=400)(
                         scope, receive, send
                     )

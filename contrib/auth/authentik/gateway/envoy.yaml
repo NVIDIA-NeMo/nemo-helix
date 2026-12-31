@@ -268,6 +268,7 @@ static_resources:
                           headers:remove("x-nhx-principal-email")
                           headers:remove("x-nhx-principal-groups")
                           headers:remove("x-nhx-actor-aliases")
+                          headers:remove("x-nhx-client-profile-id")
                           headers:remove("x-nhx-principal-on-behalf-of")
                           headers:remove("x-nhx-subject-account-id")
                           headers:remove("x-nhx-subject-aliases")
@@ -321,6 +322,7 @@ static_resources:
                               - exact: x-nhx-principal-email
                               - exact: x-nhx-principal-groups
                               - exact: x-nhx-actor-aliases
+                              - exact: x-nhx-client-profile-id
                               - exact: x-nhx-principal-on-behalf-of
                               - exact: x-nhx-subject-account-id
                               - exact: x-nhx-subject-aliases

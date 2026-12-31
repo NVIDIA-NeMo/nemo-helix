@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -24,6 +25,7 @@ from nemo_evals.image_builds.runner import TaskImageBuildSpec
 from nemo_evals.job_grants import AgentLayerBuildGrant, TaskImageBuildGrant, encode
 from nemo_helix_plugin.client.errors import PermissionDeniedError
 from nemo_helix_plugin.entities import EntityConflictError
+from nemo_helix_plugin.entity_client import NemoEntitiesClient
 
 Record = TaskImageBuildEntity | AgentLayerEntity
 
@@ -215,29 +217,40 @@ async def test_a_layers_revision_read_that_hangs_is_returned_before_the_job_give
 async def test_slow_reads_before_a_revision_read_that_hangs_count_toward_the_layers_deadline(
     job_runtime, entity_store, store_task, monkeypatch
 ) -> None:
-    """Before, the revision read got its own full budget after the task and layer reads, so slow reads followed by a
-    hang answered after the Job had given up, and the layer stayed pending."""
+    """Task and layer reads use the same time budget as the revision read."""
     digest = await store_task(config={})
     await _create(entity_store, _LAYER, digest)
     budget = 0.25
+    start = 10.0
+    now = start
+    deadlines: list[float] = []
     read_layer = job_runtime_routes._layer
 
-    async def slow_layer(*args, **kwargs):
-        await asyncio.sleep(budget)  # uses up the whole budget
-        return await read_layer(*args, **kwargs)
+    async def slow_layer(
+        entities: NemoEntitiesClient, head: TaskEntity, spec: AgentLayerBuildSpec, record_id: str | None
+    ) -> AgentLayerEntity:
+        nonlocal now
+        now += budget
+        return await read_layer(entities, head, spec, record_id)
 
-    async def hangs(*args, **kwargs):
+    async def hangs(*args, **kwargs) -> None:
         await asyncio.Event().wait()
 
+    def timeout_at(deadline: float) -> asyncio.Timeout:
+        deadlines.append(deadline)
+        return asyncio.timeout(max(0.0, deadline - now))
+
+    clock = SimpleNamespace(time=lambda: now)
+    monkeypatch.setattr(
+        job_runtime_routes, "asyncio", SimpleNamespace(get_running_loop=lambda: clock, timeout_at=timeout_at)
+    )
     monkeypatch.setattr(job_runtime_routes, "_layer", slow_layer)
     monkeypatch.setattr(job_runtime_routes, "get_revision", hangs)
     monkeypatch.setattr(job_runtime_routes, "LAYER_LOAD_SECONDS", budget)
-    loop = asyncio.get_running_loop()
-    start = loop.time()
 
     response = await job_runtime.http.get(_LAYER.path(digest, 1))
 
-    assert loop.time() - start < 2 * budget  # a fresh budget for the revision read would answer at 2 * budget or later
+    assert deadlines == [start + budget]
     assert response.status_code == 200
     assert response.json()["revision"] == f"the task revision wasn't read within {budget:g} s of the request"
 

@@ -563,6 +563,10 @@ components:
           type: array
           title: Principal Authz Aliases
           description: Alternate trusted identifiers for the principal
+        client_profile_id:
+          title: Client Profile Id
+          description: Authenticated OIDC client profile ID
+          type: string
         principal_on_behalf_of:
           title: Principal On Behalf Of
           description: If acting on behalf of another principal, their principal ID

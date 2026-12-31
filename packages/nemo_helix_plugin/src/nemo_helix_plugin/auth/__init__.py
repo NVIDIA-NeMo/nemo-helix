@@ -16,6 +16,7 @@ import logging
 import re
 from collections.abc import Mapping, Sequence
 from typing import Any, Protocol, Self
+from urllib.parse import unquote
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from starlette.requests import Request
@@ -33,6 +34,10 @@ _SERVICE_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")
 
 
 class RuntimePrincipal(Protocol):
+    @property
+    def client_profile_id(self) -> str | None:
+        raise NotImplementedError
+
     @property
     def id(self) -> str:
         raise NotImplementedError
@@ -173,6 +178,7 @@ class AuthContext(BaseModel):
         default_factory=list,
         description="Alternate trusted identifiers for the principal",
     )
+    client_profile_id: str | None = Field(default=None, description="Authenticated OIDC client profile ID")
     principal_on_behalf_of: str | None = Field(
         default=None, description="If acting on behalf of another principal, their principal ID"
     )
@@ -217,6 +223,7 @@ class AuthContext(BaseModel):
         on_behalf_of = lower.get("x-nhx-principal-on-behalf-of", "").strip() or None
         return cls(
             principal_id=principal_id,
+            client_profile_id=unquote(lower.get("x-nhx-client-profile-id", "")) or None,
             principal_account_id=lower.get("x-nhx-actor-account-id", "").strip() or None,
             principal_email=lower.get("x-nhx-principal-email", "").strip() or None,
             principal_groups=_split_groups(lower.get("x-nhx-principal-groups")),
@@ -241,6 +248,7 @@ class AuthContext(BaseModel):
         """Create from a runtime Principal-like value."""
         return cls(
             principal_id=principal.id,
+            client_profile_id=principal.client_profile_id,
             principal_account_id=principal.account_id,
             principal_email=principal.email,
             principal_groups=list(principal.groups or []),
@@ -270,6 +278,7 @@ class AuthContext(BaseModel):
 
         return Principal(
             id=self.principal_id,
+            client_profile_id=self.client_profile_id,
             account_id=self.principal_account_id,
             email=self.principal_email,
             groups=self.principal_groups,

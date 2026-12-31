@@ -26,18 +26,16 @@ from nemo_helix_plugin.auth.access_keys.types import (
     AccessKeyWorkspaceGrant,
 )
 from nemo_helix_plugin.client.adapter import client_from_platform
-from nemo_helix_plugin.client.oidc import OidcClientName, TokenRefreshKind, refresh_client
+from nemo_helix_plugin.client.oidc import OidcClientName, OIDCRefreshProfile, TokenRefreshKind, resolve_refresh_settings
 from rich.console import Console
 
 from nemo_helix_ext.auth.helpers import (
     AuthError,
     BearerTokenSource,
-    build_effective_scope,
     decode_jwt_claims,
     discover_nhx_config,
     generate_unsigned_jwt,
     is_unsigned_jwt,
-    refresh_target,
 )
 from nemo_helix_ext.auth.login import authenticate_with_oidc
 from nemo_helix_ext.auth.token_provider import OIDCTokenProvider, TokenPersistenceError, TokenSet
@@ -175,6 +173,7 @@ def _config_backed_token_provider(
     refresh_kind: TokenRefreshKind,
     certificate_authority: str | None,
     refresh_margin_seconds: float = 60,
+    oidc_refresh_profile: OIDCRefreshProfile | None = None,
 ) -> OIDCTokenProvider:
     """Build a provider whose refresh transaction is serialized and persisted."""
     from nemo_helix_ext.auth.bootstrap import (
@@ -193,9 +192,11 @@ def _config_backed_token_provider(
         refresh_kind=refresh_kind,
         refresh_margin_seconds=refresh_margin_seconds,
         certificate_authority=certificate_authority,
-        load_tokens=_make_config_token_loader(context_name, config_path),
+        load_tokens=_make_config_token_loader(context_name, config_path, oidc_refresh_profile=oidc_refresh_profile),
         refresh_lock=_make_refresh_lock(config_path, context_name),
-        on_tokens_refreshed=_make_config_persister(context_name, config_path),
+        on_tokens_refreshed=_make_config_persister(
+            context_name, config_path, oidc_refresh_profile=oidc_refresh_profile
+        ),
     )
 
 
@@ -252,27 +253,24 @@ def ensure_valid_token(context: Context, *, http_client: httpx.Client, refresh_b
     except (httpx.HTTPError, ValueError):
         return exp_dt > now
 
-    try:
-        token_endpoint, client_id = refresh_target(nhx_config, context.user.token_broker_url)
-        advertised_client = refresh_client(nhx_config, context.user.token_broker_url)
-    except ValueError:
+    refresh_settings = resolve_refresh_settings(
+        nhx_config, context.user.token_broker_url, oidc_refresh_profile=context.user.oidc_refresh_profile
+    )
+    if not refresh_settings.client_id or not refresh_settings.token_endpoint:
         return exp_dt > now
-    if not client_id or not token_endpoint:
-        return exp_dt > now
-
-    effective_scope = build_effective_scope(advertised_client.default_scopes, advertised_client.scope_prefix)
 
     try:
         provider = _config_backed_token_provider(
             context_name=context.context_name,
-            token_endpoint=token_endpoint,
-            client_id=client_id,
+            token_endpoint=refresh_settings.token_endpoint,
+            client_id=refresh_settings.client_id,
             access_token=context.user.token.get_secret_value(),
             refresh_token=context.user.refresh_token.get_secret_value(),
             expires_at=context.user.expires_at,
-            refresh_scope=effective_scope,
-            bearer_token_source=advertised_client.bearer_token_source,
-            refresh_kind="broker" if context.user.token_broker_url else "provider",
+            refresh_scope=refresh_settings.refresh_scope,
+            bearer_token_source=refresh_settings.bearer_token_source,
+            refresh_kind=refresh_settings.refresh_kind,
+            oidc_refresh_profile=context.user.oidc_refresh_profile,
             refresh_margin_seconds=float(refresh_buffer_seconds),
             certificate_authority=context.cluster.certificate_authority,
         )
@@ -340,12 +338,16 @@ def _login_with_oidc(
         "access_token": login_result.access_token,
         "expires_at": login_result.expires_at,
         "token_broker_url": login_result.token_broker_url,
+        "oidc_refresh_profile": login_result.oidc_refresh_profile,
     }
     if login_result.refresh_token:
         config_params["refresh_token"] = login_result.refresh_token
     if selected_context is not None:
         config_params["current_context"] = context.context_name
-    Config.write(config_params, context_name=context.context_name)
+    from nemo_helix_ext.auth.bootstrap import _make_refresh_lock
+
+    with _make_refresh_lock(Config.get_default_config_path(), context.context_name)():
+        Config.write(config_params, context_name=context.context_name)
 
     if login_result.requested_scopes:
         console.print("\n[bold]Requesting scopes:[/]")
@@ -790,30 +792,27 @@ def refresh(ctx: typer.Context) -> None:
     except httpx.HTTPError as e:
         raise AuthError(f"Failed to discover auth configuration: {e}") from e
 
-    try:
-        token_endpoint, client_id = refresh_target(oidc_config, context.user.token_broker_url)
-        advertised_client = refresh_client(oidc_config, context.user.token_broker_url)
-    except ValueError as e:
+    refresh_settings = resolve_refresh_settings(
+        oidc_config, context.user.token_broker_url, oidc_refresh_profile=context.user.oidc_refresh_profile
+    )
+    if not refresh_settings.client_id or not refresh_settings.token_endpoint:
         raise AuthError(
             "Stored OIDC refresh credentials do not match this cluster's auth discovery. Run 'nemo auth login' again."
-        ) from e
-    if not client_id or not token_endpoint:
-        raise AuthError("OIDC not configured on cluster.")
-
-    effective_scope = build_effective_scope(advertised_client.default_scopes, advertised_client.scope_prefix)
+        )
 
     console.print("Refreshing access token...")
 
     provider = _config_backed_token_provider(
         context_name=context.context_name,
-        token_endpoint=token_endpoint,
-        client_id=client_id,
+        token_endpoint=refresh_settings.token_endpoint,
+        client_id=refresh_settings.client_id,
         access_token=context.user.token.get_secret_value(),
         refresh_token=context.user.refresh_token.get_secret_value(),
         expires_at=context.user.expires_at,
-        refresh_scope=effective_scope,
-        bearer_token_source=advertised_client.bearer_token_source,
-        refresh_kind="broker" if context.user.token_broker_url else "provider",
+        refresh_scope=refresh_settings.refresh_scope,
+        bearer_token_source=refresh_settings.bearer_token_source,
+        refresh_kind=refresh_settings.refresh_kind,
+        oidc_refresh_profile=context.user.oidc_refresh_profile,
         certificate_authority=context.cluster.certificate_authority,
     )
 

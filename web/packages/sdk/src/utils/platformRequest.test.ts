@@ -242,31 +242,83 @@ describe('platformFetch', () => {
     expect(headers.has('Authorization')).toBe(false);
   });
 
-  it('skips discovery and sends unauthenticated platform requests when no client id is configured', async () => {
+  it('uses the stored ID token for the discovered direct profile in a standalone build', async () => {
+    const issuer = 'https://alternate.example.test';
+    vi.stubEnv('VITE_PLATFORM_BASE_URL', 'https://platform.example.test');
+    const storage = createStorage({
+      [`oidc.user:${issuer}:standalone-studio`]: JSON.stringify({
+        access_token: 'standalone-access-token',
+        id_token: 'standalone-id-token',
+        expires_at: Math.floor(Date.now() / 1000) + 3600,
+        profile: { sub: 'user-1', exp: Math.floor(Date.now() / 1000) + 3600 },
+        token_type: 'Bearer',
+      }),
+    });
+    vi.stubGlobal('localStorage', storage);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({
+          auth_enabled: true,
+          oidc: {
+            issuer: 'https://primary.example.test',
+            clients: [
+              {
+                name: 'public',
+                issuer,
+                client_id: 'standalone-studio',
+                client_authentication: 'public',
+                bearer_token_source: 'id_token',
+                default: true,
+              },
+            ],
+          },
+        })
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { platformFetch } = await importFreshRequestModule();
+
+    await platformFetch('/apis/example');
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(storage.getItem).toHaveBeenCalledExactlyOnceWith(
+      `oidc.user:${issuer}:standalone-studio`
+    );
+    const request = fetchMock.mock.calls[1]?.[1] as RequestInit | undefined;
+    expect(new Headers(request?.headers).get('Authorization')).toBe('Bearer standalone-id-token');
+  });
+
+  it('sends unauthenticated requests when discovery reports auth disabled', async () => {
     vi.stubEnv('VITE_PLATFORM_BASE_URL', 'https://platform.example.test/');
-    const fetchMock = vi.fn().mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ auth_enabled: false }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
     vi.stubGlobal('fetch', fetchMock);
     const { platformFetch } = await importFreshRequestModule();
 
     await platformFetch('/apis/example', { headers: { Accept: 'application/json' } });
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const request = fetchMock.mock.calls[0]?.[1] as RequestInit | undefined;
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const request = fetchMock.mock.calls[1]?.[1] as RequestInit | undefined;
     const headers = new Headers(request?.headers);
-    expect(fetchMock.mock.calls[0]?.[0]).toBe('https://platform.example.test/apis/example');
+    expect(fetchMock.mock.calls[1]?.[0]).toBe('https://platform.example.test/apis/example');
     expect(request?.credentials).toBeUndefined();
     expect(headers.get('Accept')).toBe('application/json');
     expect(headers.get('X-Source')).toBe('NeMo Studio');
     expect(headers.has('Authorization')).toBe(false);
   });
 
-  it('resolves relative platform URLs against the browser platform base URL', async () => {
+  it('resolves relative platform URLs without discovery when auth is explicitly disabled', async () => {
+    vi.stubEnv('VITE_AUTH_MODE', 'disabled');
     vi.stubEnv('VITE_PLATFORM_BASE_URL', 'https://platform.example.test/');
     const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
     vi.stubGlobal('fetch', fetchMock);
 
     await platformFetch('/apis/example', undefined);
 
+    expect(fetchMock).toHaveBeenCalledOnce();
     expect(fetchMock).toHaveBeenCalledWith(
       'https://platform.example.test/apis/example',
       expect.objectContaining({
@@ -303,6 +355,7 @@ describe('platformFetch', () => {
   });
 
   it('treats configured base path segment descendants as platform URLs', async () => {
+    vi.stubEnv('VITE_AUTH_MODE', 'disabled');
     vi.stubEnv('VITE_PLATFORM_BASE_URL', 'https://platform.example.test/apis');
     const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
     vi.stubGlobal('fetch', fetchMock);
@@ -325,6 +378,7 @@ describe('platformFetch', () => {
   });
 
   it('preserves headers from platform Request inputs when init headers are absent', async () => {
+    vi.stubEnv('VITE_AUTH_MODE', 'disabled');
     vi.stubEnv('VITE_PLATFORM_BASE_URL', 'https://platform.example.test/');
     const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
     const request = new Request('https://platform.example.test/apis/upload', {
@@ -344,6 +398,7 @@ describe('platformFetch', () => {
   });
 
   it('lets explicit init headers override headers from platform Request inputs', async () => {
+    vi.stubEnv('VITE_AUTH_MODE', 'disabled');
     vi.stubEnv('VITE_PLATFORM_BASE_URL', 'https://platform.example.test/');
     const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
     const request = new Request('https://platform.example.test/apis/upload', {

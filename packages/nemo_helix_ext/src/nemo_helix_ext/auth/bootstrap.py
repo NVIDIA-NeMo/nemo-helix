@@ -20,7 +20,9 @@ import httpx
 from nemo_helix_plugin.client.constants import WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR
 from nemo_helix_plugin.client.oidc import (
     BearerTokenSource,
+    OIDCRefreshProfile,
     OIDCTokenProvider,
+    StoredOIDCProfileChangedError,
     TokenRefreshKind,
     TokenSet,
     resolve_refresh_settings,
@@ -227,6 +229,7 @@ class _ProviderCacheKey:
     context_name: str
     token_endpoint: str
     client_id: str
+    oidc_refresh_profile: OIDCRefreshProfile | None
     refresh_scope: str | None
     bearer_token_source: BearerTokenSource
     refresh_kind: TokenRefreshKind
@@ -523,7 +526,9 @@ def _build_oauth_token_provider(
         expires_at=user.expires_at,
     )
 
-    refresh_settings = resolve_refresh_settings(oidc_config, user.token_broker_url)
+    refresh_settings = resolve_refresh_settings(
+        oidc_config, user.token_broker_url, oidc_refresh_profile=user.oidc_refresh_profile
+    )
 
     if not (context.config_exists and context.access_token is None):
         return OIDCTokenProvider(
@@ -544,13 +549,18 @@ def _build_oauth_token_provider(
         context_name=context.resolved.context_name,
         token_endpoint=refresh_settings.token_endpoint,
         client_id=refresh_settings.client_id,
+        oidc_refresh_profile=user.oidc_refresh_profile,
         refresh_scope=refresh_settings.refresh_scope,
         bearer_token_source=refresh_settings.bearer_token_source,
         refresh_kind=refresh_settings.refresh_kind,
         certificate_authority=context.certificate_authority,
     )
-    on_refreshed = _make_config_persister(context.resolved.context_name, context.config_path)
-    load_tokens = _make_config_token_loader(context.resolved.context_name, context.config_path)
+    on_refreshed = _make_config_persister(
+        context.resolved.context_name, context.config_path, oidc_refresh_profile=user.oidc_refresh_profile
+    )
+    load_tokens = _make_config_token_loader(
+        context.resolved.context_name, context.config_path, oidc_refresh_profile=user.oidc_refresh_profile
+    )
     refresh_lock = _make_refresh_lock(context.config_path, context.resolved.context_name)
 
     return _get_or_create_provider(
@@ -572,13 +582,22 @@ def _build_oauth_token_provider(
     )
 
 
-def _make_config_persister(context_name: str, config_path: Path | None = None):
+def _make_config_persister(
+    context_name: str,
+    config_path: Path,
+    *,
+    oidc_refresh_profile: OIDCRefreshProfile | None = None,
+):
     """Create an ``on_tokens_refreshed`` callback that writes new tokens to the nhx config file."""
     from nemo_helix_ext.config.config import Config, ConfigParams
 
     def persist(tokens: TokenSet) -> None:
+        load_tokens = _make_config_token_loader(context_name, config_path, oidc_refresh_profile=oidc_refresh_profile)
+        if load_tokens() is None and oidc_refresh_profile is not None:
+            raise StoredOIDCProfileChangedError("The saved OIDC login is unavailable. Reload the context.")
         params: ConfigParams = {
             "access_token": tokens.access_token,
+            "oidc_refresh_profile": oidc_refresh_profile,
             "expires_at": tokens.expires_at,
         }
         if tokens.refresh_token:
@@ -589,7 +608,12 @@ def _make_config_persister(context_name: str, config_path: Path | None = None):
     return persist
 
 
-def _make_config_token_loader(context_name: str, config_path: Path):
+def _make_config_token_loader(
+    context_name: str,
+    config_path: Path,
+    *,
+    oidc_refresh_profile: OIDCRefreshProfile | None = None,
+):
     """Create a ``load_tokens`` callback that re-reads tokens from the config file."""
     from nemo_helix_ext.config.config import Config, ConfigParams
 
@@ -603,7 +627,11 @@ def _make_config_token_loader(context_name: str, config_path: Path):
             return None
 
         if not isinstance(resolved.user, OAuthUser):
+            if oidc_refresh_profile is not None:
+                raise StoredOIDCProfileChangedError("The saved OIDC login is unavailable. Reload the context.")
             return None
+        if resolved.user.oidc_refresh_profile != oidc_refresh_profile:
+            raise StoredOIDCProfileChangedError("The saved OIDC login changed. Reload the context before refreshing.")
 
         return TokenSet.from_access_token(
             resolved.user.token.get_secret_value(),

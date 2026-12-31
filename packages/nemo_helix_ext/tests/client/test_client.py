@@ -37,6 +37,7 @@ def _write_config(
     refresh_token=None,
     api_key=None,
     certificate_authority=None,
+    oidc_refresh_profile=None,
 ):
     """Write a minimal nhx config file and return its path."""
     if user_type == "oauth":
@@ -46,6 +47,8 @@ def _write_config(
             "token": token,
             "refresh_token": refresh_token,
         }
+        if oidc_refresh_profile is not None:
+            user["oidc_refresh_profile"] = oidc_refresh_profile
     elif user_type == "api-key":
         user = {"name": "default", "type": "api-key", "api_key": api_key}
     else:
@@ -74,12 +77,15 @@ def _write_config(
     return config_path
 
 
+_DIRECT_REFRESH_PROFILE = {"issuer": "https://idp", "client_id": "nhx-client-id"}
+
 _MOCK_NHX_CONFIG = NHXOIDCConfig(
     auth_enabled=True,
     clients=(
         AdvertisedOidcClient(
             name="public",
-            client_id="nhx-client-id",
+            client_id=_DIRECT_REFRESH_PROFILE["client_id"],
+            issuer=_DIRECT_REFRESH_PROFILE["issuer"],
             client_authentication="public",
             default=True,
             token_endpoint="https://idp/token",
@@ -228,7 +234,12 @@ class TestBuildNemoClientOAuth:
     def test_persist_refreshed_tokens_writes_to_config(self, mock_post, _mock_discover, tmp_path):
         expired_token = _make_jwt({"exp": int(time.time()) - 100, "sub": "user1"})
         new_token = _make_jwt({"exp": int(time.time()) + 3600, "sub": "user1"})
-        config_path = _write_config(tmp_path, token=expired_token, refresh_token="refresh_abc")
+        config_path = _write_config(
+            tmp_path,
+            token=expired_token,
+            refresh_token="refresh_abc",
+            oidc_refresh_profile=_DIRECT_REFRESH_PROFILE,
+        )
 
         mock_response = MagicMock()
         mock_response.status_code = 200
@@ -243,6 +254,7 @@ class TestBuildNemoClientOAuth:
             saved_user = yaml.safe_load(f)["users"][0]
         assert saved_user["token"] == new_token
         assert saved_user["refresh_token"] == "new_refresh"
+        assert saved_user["oidc_refresh_profile"] == _DIRECT_REFRESH_PROFILE
 
     @patch("nemo_helix_ext.auth.bootstrap.discover_nhx_config", return_value=_MOCK_NHX_CONFIG)
     def test_explicit_access_token_overrides_config_auth(self, _mock_discover, tmp_path):
@@ -633,7 +645,12 @@ class TestBuildNemoClientBootstrapFailures:
     @patch("nemo_helix_plugin.client.oidc.post")
     def test_refresh_grant_failure_surfaces_clear_error(self, mock_post, _mock_discover, tmp_path):
         expired_token = _make_jwt({"exp": int(time.time()) - 100, "sub": "user1"})
-        config_path = _write_config(tmp_path, token=expired_token, refresh_token="refresh_abc")
+        config_path = _write_config(
+            tmp_path,
+            token=expired_token,
+            refresh_token="refresh_abc",
+            oidc_refresh_profile=_DIRECT_REFRESH_PROFILE,
+        )
 
         mock_response = MagicMock()
         mock_response.status_code = 401
