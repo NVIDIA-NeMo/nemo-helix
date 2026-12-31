@@ -9,21 +9,13 @@ import {
 } from '@nemo/sdk/generated/evals/evals-plugin-tasks-routes';
 import type { TaskFilter } from '@nemo/sdk/generated/evals/schema';
 import { parseTaskRef, taskRef } from '@studio/routes/evaluation/taskHelpers';
+import { matchesLike } from '@studio/routes/evaluation/tasksets/TasksetFormModal/matchesLike';
 import { keepPreviousData, useInfiniteQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useDebounce } from 'use-debounce';
 
 const PAGE_SIZE = 50;
 const SEARCH_DEBOUNCE_MS = 300;
-
-const matchesLike = (term: string, value: string) => {
-  const pattern = term
-    .trim()
-    .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    .replace(/_/g, '.')
-    .replace(/%+/g, '.*');
-  return new RegExp(pattern, 'i').test(value);
-};
 
 interface Options {
   workspace: string;
