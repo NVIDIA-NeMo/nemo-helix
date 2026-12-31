@@ -5,6 +5,8 @@
 
 The Inference Gateway is the platform's inference proxy. It accepts provider-, model-, OpenAI-compatible-, and VirtualModel-scoped requests, resolves the target backend through Models service state, applies configured inference middleware, and forwards requests to the backend while preserving streaming and response behavior where possible.
 
+User guide: [Configure Model Providers](../../../docs/run-inference/providers.mdx).
+
 The service loads middleware plugins through the `nemo.inference_middleware` entry point group at startup. VirtualModels use that path for routing, translation, guardrail, and other request/response middleware behavior, including plugins such as Switchyard and NeMo Guardrails.
 
 ## Provider connection configuration
@@ -51,6 +53,8 @@ The deployment controller uses PATCH when a deployment's URL changes. `nemo infe
 
 `nemo setup` checks what the server supports before it changes a secret or a provider. It reads `/openapi.json` and uses PATCH if the server has it. Otherwise it uses PUT and sends the provider's existing settings back. If the server does not publish `/openapi.json`, setup reads the version from `/cluster-info` and continues only for the 0.11 and 0.12 releases, which need the older top-level fields. In every other case it stops without changing anything.
 
+Setup keeps a provider's other settings, with one exception: for Anthropic it replaces `default_extra_headers` with the `anthropic-version` header and clears `required_extra_headers`.
+
 The CLI accepts `--backend-type generic_http --backend-config '{"host_url":"https://api.example.com/v1"}'` on provider create/update, as well as nested configuration through `--input-data` or `--input-file`.
 
 Keep endpoint details in the router modules and generated OpenAPI output, not duplicated here.
@@ -73,104 +77,53 @@ LOST because of failed discovery.
 
 The controller counts failures in memory, so restarting it starts the count again.
 
-## Amazon Bedrock Runtime
+## Amazon Bedrock
 
-Register a Runtime backend without static credentials or a host URL:
+The [user guide](../../../docs/run-inference/providers.mdx#amazon-bedrock) covers setup. This section
+covers how the gateway handles the two backend types.
 
-```json
-{
-  "name": "bedrock",
-  "backend_type": "aws_bedrock_runtime",
-  "backend_config": {
-    "region": "us-west-2",
-    "model_discovery": {"direct_models": true, "geographic_profiles": false, "global_profiles": false}
-  }
-}
-```
+| | `aws_bedrock_runtime` | `aws_bedrock_mantle` |
+| --- | --- | --- |
+| Settings | `region`, `endpoint_url`, `model_discovery` | `region`, `endpoint_url` |
+| Default endpoint | The AWS SDK's regional endpoint | `https://bedrock-mantle.{region}.api.aws`, in the commercial and GovCloud partitions only |
+| Signing service | `bedrock` | `bedrock-mantle` |
+| Model list | `ListFoundationModels` and `ListInferenceProfiles`, from the regional AWS endpoint | `GET /v1/models` at the root of the endpoint |
 
-`region` is optional and falls back to the gateway process's AWS SDK configuration;
-resolved regions are not persisted. The gateway uses the SDK credential chain,
-including IRSA and local environment/profile credentials, and refreshes temporary
-credentials off the event loop. Provider create/update validates configuration only;
-discovery reports asynchronous credential, IAM, region and connectivity errors.
-AWS providers do not accept HTTP secret/header fields or `calls_back_as_caller=true`.
-Discovery switches require JSON booleans; omitted switches retain the defaults shown above.
+### Credentials and signing
 
-An optional HTTPS `endpoint_url` overrides **inference only**, including private/custom
-domains with normal TLS verification. Discovery always uses the regional Bedrock
-control-plane endpoint. Ambient SDK endpoint URL overrides are ignored; only the provider's
-explicit HTTPS override can change the inference destination. Requests are signed with
-SigV4 (`bedrock`) after body/header overrides, preserving encoded operation paths and using
-the actual outgoing URL and bytes. Signed requests never follow redirects. AWS errors expose
-only safe status, recognized error-code and request-ID diagnostics, never raw upstream error
-bodies or SDK/transport exception messages.
+- One AWS SDK session in the gateway process finds and refreshes the credentials. The calls that can
+  block run in a worker thread.
+- A region that comes from the SDK configuration is not saved on the provider.
+- Endpoint settings from the AWS environment or config files are ignored, so only `endpoint_url` can
+  change where a request goes.
+- Signing is the last step. It covers the final URL, headers, and body, after overrides and path
+  prefixes.
+- The query string is encoded again for signing. Repeated keys are kept.
+- Signed requests do not follow redirects.
 
-Supply the upstream operation, such as `provider/bedrock/-/v1/chat/completions`.
-The model-specific prefixes described below apply to provider, model, and virtual-model
-routes before signing. Native operations without a body model, such as
-`provider/bedrock/-/model/{encoded-model-id}/converse`, retain their path by default.
-No API translation is performed. A direct provider request does not require discovery, READY status, or a registered
-model, and passes the supplied upstream model ID through unchanged.
+### Model list
 
-Discovery synthesizes `GET provider/bedrock/-/v1/models` from `ListFoundationModels`
-and (when enabled) paginated `ListInferenceProfiles(typeEquals=SYSTEM_DEFINED)`.
-Geographic and global profiles are opt-in and share one fetch; application profiles
-are excluded. IDs are returned verbatim, without filtering for API compatibility.
-Callers must select a model supporting their requested operation. Discovery returns a
-normal OpenAI-style model list only when every enabled category and page succeeds;
-disabled categories are not queried. Any failure returns an error and preserves the
-entire stored catalog, even after endpoint/region changes. Category and `enabled_models`
-removals take effect on the next successful refresh, including an empty success.
-Enabling profiles without list permission therefore blocks otherwise successful direct
-discovery: disable profiles or fix IAM permissions. Safe category diagnostics accompany
-errors; authoritative auth failures use the existing recoverable ERROR status, while
-transient failures follow existing controller handling. There is no partial-success state.
+For Runtime, the gateway builds an OpenAI-style list from the AWS calls. `model_discovery` decides which
+calls it makes. Model IDs are passed on as AWS returns them.
 
-The static middleware direct-target helper currently rejects AWS providers: it cannot
-safely issue reusable signed headers or supply per-call platform authentication. Use an
-authenticated gateway request instead. This also means Switchyard's provider-direct
-judge transport does not currently support AWS providers. HTTP-only metadata plugins
-are skipped for AWS; no direct AWS endpoint is fabricated in model artifact metadata.
+The list is all or nothing. If one call or page fails, or one entry is malformed, the gateway returns
+an error and the controller keeps the models it knew. Turning on inference profiles without permission
+to list them therefore stops all updates.
 
-## Amazon Bedrock Mantle
+### Errors
 
-Use `backend_type: "aws_bedrock_mantle"` with optional `backend_config.region` and
-`backend_config.endpoint_url`. Mantle shares Runtime's gateway-owned SDK credential
-chain, refresh lifecycle, HTTPS validation, safe error diagnostics, and redirect
-protection, but signs with service `bedrock-mantle`. Runtime's `model_discovery`
-category switches are not accepted for Mantle.
+For a non-2xx response, the caller gets the status and, if they are recognized, the AWS error code and
+request ID. The AWS error body and SDK exception messages are never passed on, because they can contain
+account details or signed headers. An error that AWS sends inside a 200 event stream passes through
+unchanged.
 
-Without an explicit endpoint, the origin is `https://bedrock-mantle.{region}.api.aws`
-for the SDK's commercial and GovCloud partitions. Other partitions require an explicit
-HTTPS `endpoint_url`; no default hostname is assumed. A custom endpoint still needs a
-configured or SDK-resolved region for signing. Ambient endpoint URL overrides are
-ignored. Actual service/model availability in a region is determined by AWS, not a
-hardcoded gateway region matrix.
+### Limits
 
-Supply the upstream operation, such as `provider/mantle/-/v1/responses` or
-`provider/mantle/-/v1/chat/completions`. Model-specific prefixes below also work with
-the typed client's OpenAI provider URL helper, which uses `/v1`. Choose an operation
-the model supports; prefix selection does not translate Chat Completions to Responses
-or Messages.
-
-Discovery sends one signed `GET /v1/models` to the Mantle origin, ignoring any inference
-path prefix in `endpoint_url`. AWS documents the unpaginated OpenAI Models list; no
-pagination/cursor operations are assumed. `/openai/v1/models` is **not** a discovery
-alias. Every returned model ID must be a nonempty string, or the entire refresh fails.
-The existing `enabled_models` allowlist applies after successful discovery. Catalog
-membership does not imply support for every API or inference prefix. Failed discovery
-(including a missing `/v1/models` route) preserves the stored catalog instead of
-publishing a partial or compliant-empty success. HTTP 401/403 remain authoritative
-auth failures. The native Switchyard direct-target judge limitation also applies.
-
-Endpoint and catalog contracts:
-- [AWS inference endpoints](https://docs.aws.amazon.com/bedrock/latest/userguide/endpoints.html)
-- [Regional endpoint availability](https://docs.aws.amazon.com/bedrock/latest/userguide/endpoints-region-availability.html)
-- [Model discovery](https://docs.aws.amazon.com/bedrock/latest/userguide/models-get-info.html)
-
-Validation uses synthetic SDK credentials and mocked transport; live AWS/IRSA behavior
-has not been tested with an AWS account.
-
+- Native event streams, such as `converse-stream`, work on the provider route only. Model and
+  virtual-model routes read the response as JSON or OpenAI SSE and return 502.
+- Middleware cannot get a direct URL and headers for these providers, because a signature is valid for
+  one request only. This is why Switchyard's judge and closed-book evaluation do not support them.
+  Middleware that needs only the served model name can use `get_served_model`.
 
 ## Request path rewrite rules
 
@@ -207,8 +160,9 @@ a top-level provider field and works with every backend.
 | `{}` | No prefix | No prefix |
 | Your own rules | Your rules | Your rules only, not merged with the built-in ones |
 
-PUT replaces the whole provider, so include the rules to keep them. Studio's edit form
-keeps existing rules but cannot change them.
+PUT replaces the whole provider, so include the rules to keep them. PATCH keeps them when the
+field is left out, clears them on `null`, and otherwise replaces the whole object. Studio's
+edit form keeps existing rules but cannot change them.
 
 A prefix is empty or a path that starts with `/`. It cannot contain a host, a query, a
 fragment, `//`, `.` or `..` segments, spaces, or an encoded slash, backslash, percent sign
@@ -234,6 +188,9 @@ rules. Sending a full path does not turn the rules off.
 The rules change only the path. The operation and the body must still be ones the model
 supports. Model discovery ignores the rules.
 
+Escapes in the request path, such as `%2F`, are sent as they are. The query string of a generic HTTP
+request is also sent as it is, after any query in `host_url`.
+
 ### Built-in AWS prefixes
 
 The gateway has its own list of prefixes for Bedrock models. It uses this list when a provider
@@ -257,7 +214,7 @@ own rules for those. The table follows the AWS pages for the
 ### Setting rules from the CLI
 
 ```bash
-nemo inference providers update my-provider \
+nemo inference providers create my-provider \
   --backend-config '{"host_url":"https://api.example.com/deployment"}' \
   --request-path-rewrite-rules '{"default_prefix":"/v1","model_prefix_overrides":[{"model_pattern":"vendor.*","prefix":"/openai/v1"}]}'
 ```

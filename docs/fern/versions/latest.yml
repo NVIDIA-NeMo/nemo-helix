@@ -35,6 +35,9 @@ navigation:
         contents:
           - page: Run Inference
             path: ../../run-inference/tutorials/run-inference.mdx
+          - page: Configure Model Providers
+            slug: configure-model-providers
+            path: ../../run-inference/providers.mdx
           - page: Deploy Models
             path: ../../run-inference/tutorials/deploy-models.mdx
           - page: Virtual Models

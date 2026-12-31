@@ -51,6 +51,8 @@ flowchart LR
 <Markdown src="/snippets/_snippets/nvidia-build-model-provider.mdx" />
 <a id="add-external-providers"></a>
 
+For Amazon Bedrock providers, all provider settings, and how to change them, see [Configure Model Providers](/documentation/models-and-inference/configure-model-providers).
+
 ### Add External Providers
 
 Register external inference APIs like NVIDIA Build or OpenAI. Set up the CLI or Python SDK first:
@@ -255,7 +257,7 @@ Inference Gateway is a Layer 7 reverse proxy providing unified access to all inf
 | Provider | `/apis/inference-gateway/v2/workspaces/{ws}/provider/{name}/-/*` | Route to specific provider (A/B testing) |
 | OpenAI | `/apis/inference-gateway/v2/workspaces/{ws}/openai/-/*` | OpenAI SDK compatibility (model in body) |
 
-All patterns use `/-/` as a separator. Everything after `/-/` is forwarded to the backend unchanged.
+All patterns use `/-/` as a separator. Everything after `/-/` is the path to call on the provider. The gateway adds it to the provider's endpoint URL, as described in [Request paths](/documentation/models-and-inference/configure-model-providers#request-paths).
 
 ### Path Examples
 
@@ -334,18 +336,29 @@ with an error like this:
 Function tools with reasoning_effort are not supported for <model> in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'.
 ```
 
-set `reasoning_effort` in the affected provider's default request body. Replace
-`<provider_name>` and `<workspace>` with the provider and workspace used for
-the request:
+set `reasoning_effort` in the affected provider's default request body. This example keeps the
+provider's other settings. Replace `my-provider` and `default` with the provider and workspace used
+for the request:
 
-```bash
-nemo inference providers update <provider_name> \
-  --workspace <workspace> \
-  --default-extra-body '{"reasoning_effort":"none"}'
+```python
+from nemo_helix_plugin.client.client import NemoClient
+from nemo_helix_plugin.models.client import ModelsClient
+from nemo_helix_plugin.models.types import PatchModelProviderRequest
+
+client = NemoClient.from_config()
+models_client = ModelsClient.from_client(client)
+provider = models_client.get_provider(name="my-provider", workspace="default").data()
+models_client.patch_provider(
+    name=provider.name,
+    workspace=provider.workspace,
+    body=PatchModelProviderRequest(
+        default_extra_body={**(provider.default_extra_body or {}), "reasoning_effort": "none"}
+    ),
+)
 ```
 
 Provider requirements differ. Configure only the parameters required by the
-provider and model you use; `--default-extra-body` applies them to requests
+provider and model you use; `default_extra_body` applies them to requests
 routed through that provider and can be overridden by an individual request.
 For function-tool requests to Chat Completions, any per-request
 `reasoning_effort` override must remain `"none"`; another value causes the
