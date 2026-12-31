@@ -96,6 +96,9 @@ SESSION_ID_ATTRIBUTE = "gen_ai.conversation.id"
 EVALUATION_NAME_ATTRIBUTE = "nemo.evaluation.name"
 TEST_CASE_NAME_ATTRIBUTE = "nemo.test_case.name"
 
+# Relay sets this on the span it exports for an event mark, such as ``mark:session.start``, and on no other span.
+_EVENT_MARK_ATTRIBUTE = "nemo_relay.mark.uuid"
+
 # The GenAI attribute keys Intake's catalog reads an agent's identity back from: a trace's
 # agent comes from the root span's ``gen_ai.agent.name`` (``filter[agent_name]`` resolves through
 # it), its version from ``gen_ai.agent.version``, and its model from the request-model key that
@@ -271,6 +274,7 @@ async def otlp_ingest_for_trial(
         return None
 
     _enrich_trial_boundary(resource_spans, trial=trial, task=task)
+    _nest_event_marks(resource_spans)
     set_span_attributes(
         resource_spans,
         {
@@ -656,6 +660,28 @@ def _enrich_trial_boundary(
             attribute = root.attributes.add(key=f"{direction}.value")
             attribute.value.CopyFrom(value)
         set_root_span_attributes(resource_spans, {f"nemo.evaluation.boundary.{direction}": source})
+
+
+def _nest_event_marks(resource_spans: list[ResourceSpans]) -> None:
+    """Put event marks that have no parent beneath the run's root, so a trial is one trace with one root.
+
+    Relay exports a mark from before the run in a trace of its own, and Intake shows the earliest root of a session
+    as its evaluation row. That would be the mark. Marks keep their span id and start time, so that publishing a
+    run again still replaces them.
+    """
+    root = root_span(resource_spans)
+    if root is None:
+        return
+    for resource in resource_spans:
+        for scope in resource.scope_spans:
+            for span in scope.spans:
+                if (
+                    span is not root
+                    and not span.parent_span_id
+                    and any(attribute.key == _EVENT_MARK_ATTRIBUTE for attribute in span.attributes)
+                ):
+                    span.trace_id = root.trace_id
+                    span.parent_span_id = root.span_id
 
 
 def _trial_totals(trial: AgentEvalTrial, measurements: TrialMeasurements) -> dict[str, str | int | float]:

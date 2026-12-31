@@ -1789,6 +1789,34 @@ async def test_boundary_enrichment_uses_canonical_run_root_beside_an_earlier_eve
     assert "output.value" not in _attributes(mark_span)
 
 
+@pytest.mark.parametrize("error", [None, TrialError(type="Timeout", message="late")], ids=["completed", "failed"])
+async def test_an_event_mark_from_before_the_run_is_published_beneath_it(error: TrialError | None) -> None:
+    mark = {
+        "traceId": "f" * 32,
+        "spanId": "f" * 16,
+        "name": "mark:session.start",
+        "startTimeUnixNano": "1000",
+        "endTimeUnixNano": "1000",
+        "attributes": [{"key": "nemo_relay.mark.uuid", "value": {"stringValue": "mark-1"}}],
+    }
+    trial = _otlp_trial(extra_spans=[mark, _recorded_agent("aabbccddeeff0011")]).model_copy(
+        update={"error": error, "measurements": TrialMeasurements(prompt_tokens=11)}
+    )
+    intake = InMemoryIntakeService()
+    report = await publish_to_intake(_result([trial], []), client=intake.client(), evaluation_name="exp-1")
+    run_span, mark_span, agent_span = _published_spans(intake)
+    assert mark_span.trace_id == agent_span.trace_id == run_span.trace_id == bytes.fromhex(_OTLP_TRACE_ID)
+    assert mark_span.parent_span_id == agent_span.parent_span_id == run_span.span_id
+    assert not run_span.parent_span_id
+    # Intake replaces a republished span by its id and start time.
+    assert (mark_span.span_id.hex(), mark_span.start_time_unix_nano) == ("f" * 16, 1000)
+    # The trial's id, tokens and error stay with the run.
+    assert report.published_trials[0].span_id == run_span.span_id.hex()
+    assert _attributes(run_span)["gen_ai.usage.input_tokens"].int_value == 11
+    assert "gen_ai.usage.input_tokens" not in _attributes(mark_span)
+    assert (run_span.status.message, mark_span.status.message) == ("late" if error else "", "")
+
+
 async def test_unset_root_attribute_does_not_overwrite_recorded_resource_payload() -> None:
     trial = _otlp_trial()
     resource = trial.evidence.descriptors["trace"].data["resourceSpans"][0]

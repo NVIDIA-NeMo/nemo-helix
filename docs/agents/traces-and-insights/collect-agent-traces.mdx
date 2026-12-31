@@ -86,8 +86,10 @@ wrapper and agreeing recorded inputs at its topmost agent layer; nested internal
 the task boundary. Otherwise `nemo.evaluation.boundary.input` or `.output` records an unknown-boundary
 diagnostic. Empty task instructions and retained answers are missing; explicitly recorded root values,
 including empty strings, still win. Root span payloads win over resource-level aliases, which are
-used only when that root recorded no payload. Nested identities are preserved. Republishing retained
-captures does not require rerunning agents or judges.
+used only when that root recorded no payload. Nested identities are preserved. An event mark that
+Relay exported without a parent, such as `mark:session.start`, is published beneath the run's root
+span, so each trial is one trace. Republishing retained captures does not require rerunning agents
+or judges.
 
 ### Usage Estimates
 
