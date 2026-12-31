@@ -698,6 +698,12 @@ class ModelProvider(ModelEntityBaseModel, ModelProviderConnection):
         description="Optional reference to the ModelDeployment ID if this provider was auto-created for a deployment",
         max_length=_MAX_LEN_255,
     )
+    model_deployment_uid: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=_MAX_LEN_255,
+        description="Immutable ID of the deployment version that registered this provider.",
+    )
     auth_context: AuthContext | None = Field(default=None, description="Auth context captured at provider creation.")
     auth_header_format: str | None = Field(
         default=None,
@@ -782,6 +788,12 @@ class CreateModelProviderRequest(ModelProviderConnection):
         default=None,
         description="Optional reference to the ModelDeployment ID if this provider is being auto-created for a deployment",
         max_length=_MAX_LEN_255,
+    )
+    model_deployment_uid: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=_MAX_LEN_255,
+        description="Immutable ID of the deployment version that registered this provider.",
     )
     status: ModelProviderStatus | None = Field(default=None, description="Status of the model provider")
     status_message: str | None = Field(

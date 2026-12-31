@@ -15,6 +15,7 @@ from nhx.common.api.common import ErrorResponse, Page
 from nhx.common.api.parsed_filter import ParsedFilter, make_filter_dep
 from nhx.common.api.utils import generate_openapi_extra_params
 from nhx.common.auth import AuthClient, AuthContext, get_auth_client
+from nhx.common.config import get_auth_config
 from nhx.common.entities.client import EntityConflictError, EntityNotFoundError, EntityValidationError
 from nhx.common.entities.constants import MAX_LENGTH_255, REGEX_WORD_CHARACTER_DOT_DASH
 from nhx.core.models.api.dependencies import get_model_provider_service, get_secrets_client
@@ -126,6 +127,10 @@ async def create_provider(
     auth_context = AuthContext.from_principal(auth_client.principal)
 
     try:
+        if request.model_deployment_uid and get_auth_config().enabled:
+            principal = auth_client.principal
+            if principal.id != "service:models" or principal.caller_kind != "service_principal":
+                raise PermissionError("Only the Models controller can set the deployment UID")
         connection = request.connection_config
         secret_name = connection.api_key_secret_name if isinstance(connection, GenericHTTPBackendConfig) else None
         if secret_name:

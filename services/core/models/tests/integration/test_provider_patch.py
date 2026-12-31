@@ -3,6 +3,7 @@
 
 """Partial provider updates through real routes/storage, with deterministic timestamps."""
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -77,6 +78,41 @@ async def provider(client):
             ),
         )
     ).data()
+
+
+async def test_reassigning_provider_clears_its_original_deployment_uid(client):
+    provider = (
+        await client.create_provider(
+            workspace="default",
+            body=CreateModelProviderRequest(
+                name="deployment-provider",
+                host_url="https://backend.example",
+                model_deployment_id="default/deployment",
+                model_deployment_uid="deployment-version-id",
+            ),
+        )
+    ).data()
+    snapshot = (await client.get_provider_by_id(workspace="default", provider_id=provider.id)).data()
+    assert snapshot.model_deployment_uid == "deployment-version-id"
+
+    updated = (await _patch(client, snapshot, PatchModelProviderRequest(model_deployment_id="default/other"))).data()
+
+    assert updated.model_deployment_id == "default/other"
+    assert updated.model_deployment_uid is None
+
+
+async def test_provider_create_rejects_deployment_uid_from_a_user(client, monkeypatch):
+    monkeypatch.setattr("nhx.core.models.api.v2.providers.get_auth_config", lambda: SimpleNamespace(enabled=True))
+    with pytest.raises(PermissionDeniedError):
+        await client.create_provider(
+            workspace="default",
+            body=CreateModelProviderRequest(
+                name="deployment-provider",
+                host_url="https://backend.example",
+                model_deployment_id="default/deployment",
+                model_deployment_uid="deployment-version-id",
+            ),
+        )
 
 
 @pytest.mark.parametrize(
