@@ -17,11 +17,11 @@ const TASKS_URL = `${PLATFORM_BASE_URL}/apis/evals/v2/workspaces/:workspace/task
 
 const taskName = (i: number) => `task-${String(i).padStart(3, '0')}`;
 
-const mockManyTasks = (total: number) => {
+const mockManyTasks = (total: number, toName = taskName) => {
   const requests: { page: number; search: string | null }[] = [];
   const all = Array.from({ length: total }, (_, i) => ({
-    id: taskName(i),
-    name: taskName(i),
+    id: toName(i),
+    name: toName(i),
     workspace: 'default',
   })) as Task[];
   server.use(
@@ -31,7 +31,8 @@ const mockManyTasks = (total: number) => {
       const pageSize = Number(params.get('page_size'));
       const search = params.get('filter[name][$like]');
       requests.push({ page, search });
-      const rows = all.filter(({ name }) => name.includes(search ?? ''));
+      const like = new RegExp((search ?? '').replaceAll('_', '.'));
+      const rows = all.filter(({ name }) => like.test(name));
       return HttpResponse.json({
         data: rows.slice((page - 1) * pageSize, page * pageSize),
         pagination: {
@@ -128,7 +129,7 @@ describe('TasksetFormModal', () => {
     expect(screen.getAllByText('Loading tasks…')).not.toHaveLength(0);
   });
 
-  it('offers a retry when the tasks fail to load', async () => {
+  it('shows the reason and offers a retry when the tasks fail to load', async () => {
     server.use(
       http.get(
         `${PLATFORM_BASE_URL}/apis/evals/v2/workspaces/:workspace/tasks`,
@@ -137,6 +138,7 @@ describe('TasksetFormModal', () => {
       )
     );
     renderModal();
+    expect(await screen.findByText(/Couldn.t load tasks: boom/)).toBeInTheDocument();
     await userEvent.click(await screen.findByRole('button', { name: 'Retry' }));
     await selectTask('sort-ints');
     expect(screen.queryByText(/Couldn.t load tasks/)).not.toBeInTheDocument();
@@ -195,5 +197,18 @@ describe('TasksetFormModal', () => {
 
     expect(await screen.findByRole('option', { name: taskName(100) })).toBeInTheDocument();
     expect(requests.map(({ page }) => page)).toEqual([1, 2, 3]);
+  });
+
+  it('lists every server match when the search contains an underscore', async () => {
+    mockManyTasks(60, (i) => (i < 55 ? `a-b-${i}` : `a_b_${i}`));
+    renderModal();
+    await userEvent.type(screen.getByRole('combobox', { name: 'Tasks' }), 'a_b');
+    const listbox = await screen.findByRole('listbox');
+    await waitFor(() => expect(listbox).not.toHaveAttribute('aria-busy', 'true'));
+    expect(screen.getByRole('option', { name: 'a-b-0' })).toBeInTheDocument();
+
+    fireEvent.scroll(listbox);
+
+    expect(await screen.findByRole('option', { name: 'a_b_59' })).toBeInTheDocument();
   });
 });

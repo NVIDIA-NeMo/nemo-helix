@@ -155,6 +155,7 @@ export const TasksetFormModal: FC<Props> = ({ open, onClose, taskset }) => {
           items={tasks.items}
           inputValue={tasks.search}
           onInputValueChange={tasks.setSearch}
+          filterMatchFn={tasks.filterMatchFn}
           onScrollToBottom={tasks.loadMore}
           placeholder="Search tasks..."
           emptyStateMessage={
@@ -165,11 +166,11 @@ export const TasksetFormModal: FC<Props> = ({ open, onClose, taskset }) => {
             slotHelp: taskset
               ? 'Saving publishes a new revision. Current members stay on their pinned revision; added tasks are pinned to their latest.'
               : 'Each member is pinned to its latest revision when the taskset is created.',
-            ...(tasks.isError && {
+            ...(tasks.error && {
               status: 'error',
               slotError: (
                 <>
-                  Couldn&apos;t load tasks.{' '}
+                  Couldn&apos;t load tasks: {getErrorMessage(tasks.error)}{' '}
                   <Button type="button" kind="tertiary" size="small" onClick={tasks.retry}>
                     Retry
                   </Button>

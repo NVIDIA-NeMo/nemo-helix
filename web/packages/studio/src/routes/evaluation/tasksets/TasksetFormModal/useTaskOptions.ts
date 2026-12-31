@@ -16,6 +16,15 @@ import { useDebounce } from 'use-debounce';
 const PAGE_SIZE = 50;
 const SEARCH_DEBOUNCE_MS = 300;
 
+const matchesLike = (term: string, value: string) => {
+  const pattern = term
+    .trim()
+    .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    .replace(/_/g, '.')
+    .replace(/%+/g, '.*');
+  return new RegExp(pattern, 'i').test(value);
+};
+
 interface Options {
   workspace: string;
   members: string[];
@@ -35,9 +44,9 @@ export const useTaskOptions = ({ workspace, members, selected, enabled }: Option
 
   const {
     data,
+    error,
     fetchNextPage,
     hasNextPage,
-    isError,
     isFetchNextPageError,
     isFetchingNextPage,
     isPending,
@@ -86,7 +95,8 @@ export const useTaskOptions = ({ workspace, members, selected, enabled }: Option
     search,
     setSearch,
     loading,
-    isError,
+    error,
+    filterMatchFn: matchesLike,
     loadMore,
     retry: () => (isFetchNextPageError ? fetchNextPage() : refetch()),
   };
