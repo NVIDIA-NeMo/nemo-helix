@@ -14,7 +14,7 @@ import {
 import { QUERY_PARAMETERS } from '@studio/routes/constants';
 import { DatasetSchemaEditor } from '@studio/routes/FilesetDetailRoute/DatasetSchemaEditor';
 import { getSchemaCellLabel } from '@studio/routes/FilesetDetailRoute/FilesTab/schemaColumn';
-import { useCallback, useMemo, type FC } from 'react';
+import { type FC, useCallback, useLayoutEffect, useMemo, useRef } from 'react';
 
 export interface FilesTabProps {
   workspace: string;
@@ -47,6 +47,14 @@ export const FilesTab: FC<FilesTabProps> = ({
   const { getQueryParam, setQueryParam, setQueryParams } = useQueryParams();
   const currentFolder = getQueryParam(QUERY_PARAMETERS.filesetFolder) ?? undefined;
   const selectedFilePath = getQueryParam(QUERY_PARAMETERS.file) || undefined;
+  const previewKey = JSON.stringify([workspace, filesetName, selectedFilePath]);
+  const currentPreview = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    currentPreview.current = previewKey;
+    return () => {
+      currentPreview.current = null;
+    };
+  }, [previewKey]);
 
   const handleFileSelect = useCallback(
     (filePath: string) => {
@@ -144,7 +152,11 @@ export const FilesTab: FC<FilesTabProps> = ({
               filePath={selectedFilePath}
               onFilesetClick={handleClosePreview}
               onFolderClick={handleFolderChange}
-              onDeleteSuccess={handleClosePreview}
+              onDeleteSuccess={() => {
+                if (currentPreview.current === previewKey) {
+                  handleClosePreview();
+                }
+              }}
               onRenameSuccess={(newPath) => setQueryParam(QUERY_PARAMETERS.file, newPath)}
               hideFileActions={hideFileActions}
             />

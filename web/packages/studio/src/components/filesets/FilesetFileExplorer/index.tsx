@@ -4,6 +4,7 @@
 import { Close } from '@nemo/icons/icons';
 import { useFilesRetrieveFileset } from '@nemo/sdk/generated/platform/files';
 import { Button, Flex, Spinner, Stack, Table, Text } from '@nvidia/foundations-react-core';
+import { usePendingDatasetFileDeletes } from '@studio/api/datasets/useDatasetFileDelete';
 import { PENDING_FILE_OID } from '@studio/components/filesets/FilesetFileExplorer/constants';
 import { DatasetFileDropzone } from '@studio/components/filesets/FilesetFileExplorer/DatasetFileDropzone';
 import { FilesetFileExplorerEmptyState } from '@studio/components/filesets/FilesetFileExplorer/FilesetFileExplorerEmptyState';
@@ -52,6 +53,16 @@ export const FilesetFileExplorer: FC<FilesetFileExplorerProps> = ({
   });
   const isReadWriteDataset = dataset?.storage?.type === 'local';
 
+  const pendingDeletes = usePendingDatasetFileDeletes();
+  const visibleFiles = useMemo(() => {
+    const hidden = pendingDeletes.filter(
+      (file) => file.workspace === workspace && file.datasetName === datasetName
+    );
+    return hidden.length
+      ? filesList?.filter((file) => !hidden.some((pending) => pending.path === file.path))
+      : filesList;
+  }, [datasetName, filesList, pendingDeletes, workspace]);
+
   // Folder navigation
   const folderContents = useDatasetNavigator(filesList, currentFolder ?? '');
 
@@ -84,7 +95,7 @@ export const FilesetFileExplorer: FC<FilesetFileExplorerProps> = ({
     isFolderSubtreeExpanded,
     folderHasSubfolders,
   } = useFileActions({
-    filesList,
+    filesList: visibleFiles,
     isUploading,
     isFilesFetching,
     pendingUploads,

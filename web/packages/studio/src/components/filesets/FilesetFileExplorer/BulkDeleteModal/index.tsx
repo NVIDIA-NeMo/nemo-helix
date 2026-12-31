@@ -4,6 +4,7 @@
 import { DeleteConfirmationModal } from '@nemo/common/src/components/DeleteConfirmationModal';
 import { Trash } from '@nemo/icons/icons';
 import { Button } from '@nvidia/foundations-react-core';
+import { useDatasetFileDelete } from '@studio/api/datasets/useDatasetFileDelete';
 import { useDatasetFilesDelete } from '@studio/api/datasets/useDatasetFilesDelete';
 import { extractFilePathsFromDirectory } from '@studio/components/filesets/FilesetFileExplorer/extractFilePathsFromDirectory';
 import type { FileSystemNode } from '@studio/components/FilesTable/utils';
@@ -52,9 +53,17 @@ export const BulkDeleteModal: FC<BulkDeleteModalProps> = ({
   slotTrigger,
 }) => {
   const [itemsToDelete, setItemsToDelete] = useState<FileSystemNode[]>([]);
+  const { mutateAsync: deleteFile } = useDatasetFileDelete();
   const { mutateAsync: deleteFiles } = useDatasetFilesDelete();
+  const singleFile =
+    itemsToDelete.length === 1 && itemsToDelete[0].type === 'file' ? itemsToDelete[0] : undefined;
 
   const handleDelete = async () => {
+    if (singleFile) {
+      await deleteFile({ workspace, datasetName, path: singleFile.path });
+      onConfirmDelete();
+      return true;
+    }
     const directFilePaths = itemsToDelete.filter((i) => i.type === 'file').map((i) => i.path);
     const directoryFilePaths = itemsToDelete
       .filter((i) => i.type === 'directory')

@@ -4,10 +4,28 @@
 import { useDatasetFilesUpload } from '@studio/api/datasets/useDatasetFilesUpload';
 import { useFileUpload } from '@studio/components/filesets/FilesetFileExplorer/hooks/useFileUpload';
 import { renameFile } from '@studio/util/files';
-import { renderHook } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { renderHook as renderTestingHook, type RenderHookOptions } from '@testing-library/react';
+import { createElement, type PropsWithChildren } from 'react';
 
+vi.mock('@nemo/common/src/providers/toast/useToast', () => {
+  const toast = { error: vi.fn() };
+  return { useToast: () => toast };
+});
 vi.mock('@studio/api/datasets/useDatasetFilesUpload');
 vi.mock('@studio/util/files');
+
+function renderHook<Result, Props>(
+  callback: (props: Props) => Result,
+  options?: RenderHookOptions<Props>
+) {
+  const client = new QueryClient();
+  return renderTestingHook(callback, {
+    ...options,
+    wrapper: ({ children }: PropsWithChildren) =>
+      createElement(QueryClientProvider, { client }, children),
+  });
+}
 
 describe('useFileUpload', () => {
   const mockMutateAsync = vi.fn();

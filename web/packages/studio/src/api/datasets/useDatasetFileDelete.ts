@@ -3,14 +3,17 @@
 
 import {
   filesDeleteFile,
+  getFilesDownloadFileQueryKey,
   getFilesListFilesetFilesQueryKey,
 } from '@nemo/sdk/generated/platform/files';
-import type {
-  FilesetFileOutput,
-  ListFilesetFilesResponse,
-} from '@nemo/sdk/generated/platform/schema';
-import { queryClient } from '@studio/api/queryClient';
-import { useMutation, type UseMutationOptions } from '@tanstack/react-query';
+import type { ListFilesetFilesResponse } from '@nemo/sdk/generated/platform/schema';
+import { getDatasetFileContentQueryKey } from '@studio/api/datasets/invalidateDatasetCaches';
+import {
+  type QueryClient,
+  useMutation,
+  useMutationState,
+  useQueryClient,
+} from '@tanstack/react-query';
 
 export interface DeleteDatasetFileParams {
   workspace: string;
@@ -18,29 +21,60 @@ export interface DeleteDatasetFileParams {
   path: string;
 }
 
-export type UseDatasetFileDeleteOptions = Omit<
-  UseMutationOptions<FilesetFileOutput, Error, DeleteDatasetFileParams>,
-  'mutationFn'
->;
+const DELETE_FILE_MUTATION_KEY = ['delete-fileset-file'] as const;
+const pendingFileDeletes = {
+  mutationKey: DELETE_FILE_MUTATION_KEY,
+  exact: true,
+  status: 'pending',
+} as const;
 
-export const useDatasetFileDelete = (options?: UseDatasetFileDeleteOptions) => {
+export function getPendingDatasetFileDeletePaths(
+  queryClient: QueryClient,
+  workspace: string,
+  datasetName: string
+): Set<string> {
+  const paths = new Set<string>();
+  for (const mutation of queryClient.getMutationCache().findAll(pendingFileDeletes)) {
+    const deletion = mutation.state.variables as DeleteDatasetFileParams;
+    if (deletion.workspace === workspace && deletion.datasetName === datasetName) {
+      paths.add(deletion.path);
+    }
+  }
+  return paths;
+}
+
+export const usePendingDatasetFileDeletes = () =>
+  useMutationState({
+    filters: pendingFileDeletes,
+    select: (mutation) => mutation.state.variables as DeleteDatasetFileParams,
+  });
+
+export const useDatasetFileDelete = () => {
+  const queryClient = useQueryClient();
+
   return useMutation({
-    ...options,
-    mutationFn: ({ workspace, datasetName, path }) => filesDeleteFile(workspace, datasetName, path),
-    onSuccess: (data, variables, onMutateResult, context) => {
-      queryClient.setQueriesData(
-        { queryKey: getFilesListFilesetFilesQueryKey(variables.workspace, variables.datasetName) },
-        (prev: ListFilesetFilesResponse | undefined) => {
-          if (!prev) {
-            return prev;
-          }
-          return {
-            ...prev,
-            data: prev.data.filter((file) => file.path !== variables.path),
-          };
-        }
+    mutationKey: DELETE_FILE_MUTATION_KEY,
+    mutationFn: ({ workspace, datasetName, path }: DeleteDatasetFileParams) =>
+      filesDeleteFile(workspace, datasetName, path),
+    onSuccess: (_data, { workspace, datasetName, path }) => {
+      const listings = { queryKey: getFilesListFilesetFilesQueryKey(workspace, datasetName) };
+      queryClient.setQueriesData<ListFilesetFilesResponse>(listings, (page) => {
+        const index = page?.data.findIndex((file) => file.path === path) ?? -1;
+        return page && index !== -1 ? { ...page, data: page.data.toSpliced(index, 1) } : page;
+      });
+      queryClient.removeQueries({
+        queryKey: getDatasetFileContentQueryKey(workspace, datasetName, path),
+      });
+      const downloadKey = getFilesDownloadFileQueryKey(workspace, datasetName, path);
+      const encodedDownloadKey = getFilesDownloadFileQueryKey(
+        encodeURIComponent(workspace),
+        encodeURIComponent(datasetName),
+        encodeURIComponent(path)
       );
-      options?.onSuccess?.(data, variables, onMutateResult, context);
+      queryClient.removeQueries({ queryKey: downloadKey, exact: true });
+      queryClient.removeQueries({ queryKey: [...encodedDownloadKey, 'range'] });
+      // Closing the preview and notifying the user depend on the write, not the follow-up GET.
+      void queryClient.invalidateQueries(listings);
     },
   });
 };
