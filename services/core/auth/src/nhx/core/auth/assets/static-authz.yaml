@@ -5,6 +5,7 @@
 # This is bundled with the policy and served by Entity Store
 authz:
   entity_mutation_owners:
+    model_provider: "service:models"
     platform_job_group: "service:jobs"
 
   # Permission registry — single source of truth for all permissions

@@ -8,7 +8,9 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
+from nhx.common.auth import AuthContext
 from nhx.common.entities.client import EntityClient, EntityConflictError, EntityNotFoundError
+from nhx.common.provider_credentials import ProviderCredentialAuthorization
 from nhx.core.models.api.service.model_provider_service import (
     ModelProviderService,
     ModelProviderValidationError,
@@ -21,6 +23,7 @@ from nhx.core.models.schemas import (
     GetModelProviderRequest,
     ModelProvider,
     ModelProviderStatus,
+    PatchModelProviderRequest,
     ServedModelMapping,
     UpdateModelProviderStatusRequest,
     UpsertModelProviderRequest,
@@ -129,7 +132,14 @@ async def test_update_authorizes_resolved_configuration_and_persists_only_nested
     entity = create_provider_entity(name="provider", workspace="default", **fields)
     mock_entity_client.get.return_value = entity
     mock_entity_client.update.side_effect = lambda value: value
-    authorize = AsyncMock()
+    authorize = AsyncMock(
+        return_value=ProviderCredentialAuthorization(
+            host_url="https://B.example",
+            secret_name="B-key",
+            secret_id="secret-b",
+            authorizer=AuthContext(principal_id="alice@example.test"),
+        )
+    )
     result = await ModelProviderService(mock_entity_client).upsert_model_provider(
         "default",
         "provider",
@@ -1298,7 +1308,7 @@ async def test_bedrock_create_and_update_are_canonical_schema_only(mock_entity_c
     mock_entity_client.get.side_effect = None
     mock_entity_client.get.return_value = entity
     mock_entity_client.update.side_effect = lambda value: value
-    authorize = AsyncMock()
+    authorize = AsyncMock(return_value=None)
     updated = await service.upsert_model_provider(
         "default",
         "bedrock",
@@ -1391,3 +1401,58 @@ async def test_request_path_rules_crud_replacement_roundtrip(mock_entity_client,
         UpsertModelProviderRequest.model_validate({"backend_type": backend_type, "backend_config": connection}),
     )
     assert omitted.request_path_rewrite_rules is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("partial", [False, True])
+async def test_replacement_preserves_creator_and_hides_credential_authorization(
+    partial,
+    mock_entity_client,
+    sample_provider_entity,
+):
+    creator = AuthContext(principal_id="alice@example.test")
+    authorizer = AuthContext(principal_id="bob@example.test")
+    sample_provider_entity._created_by = creator.principal_id
+    sample_provider_entity.with_auth_context(creator)
+    auth_context_client = AsyncMock(spec=EntityClient)
+    auth_context_client.get.return_value = sample_provider_entity
+    mock_entity_client.update.return_value = sample_provider_entity
+    service = ModelProviderService(mock_entity_client, auth_context_client=auth_context_client)
+    request = UpsertModelProviderRequest(
+        host_url="https://new.example.test",
+        api_key_secret_name="new-key",
+    )
+    authorization = ProviderCredentialAuthorization(
+        host_url=request.http_config.host_url,
+        secret_name="new-key",
+        secret_id="new-secret-id",
+        authorizer=authorizer,
+    )
+
+    authorize = AsyncMock(return_value=authorization)
+    if partial:
+        sample_provider_entity.api_key_secret_name = "new-key"
+        result = await service.patch_model_provider(
+            "default",
+            sample_provider_entity.name,
+            PatchModelProviderRequest(host_url=request.http_config.host_url),
+            auth_context=authorizer,
+            authorize_connection=authorize,
+        )
+    else:
+        result = await service.upsert_model_provider(
+            "default",
+            sample_provider_entity.name,
+            request,
+            auth_context=authorizer,
+            authorize_connection=authorize,
+        )
+    authorize.assert_awaited_once_with(request.http_config)
+    assert result.auth_context is not None
+    assert result.auth_context.principal_id == creator.principal_id
+    assert set(result.auth_context.service_attributes["models"]) == {"revision"}
+    assert authorizer.principal_id not in result.auth_context.model_dump_json()
+    assert sample_provider_entity.auth_context is not None
+    assert sample_provider_entity.auth_context.principal_id == creator.principal_id
+    assert sample_provider_entity.auth_context.service_attributes["models"] == authorization.model_dump(mode="json")
+    mock_entity_client.update.assert_awaited_once_with(sample_provider_entity)

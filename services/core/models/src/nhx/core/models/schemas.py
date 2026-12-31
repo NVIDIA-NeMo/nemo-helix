@@ -608,7 +608,22 @@ class ModelProviderSort(StrEnum):
     STATUS_DESC = "-status"
 
 
-class CreateModelProviderRequest(ModelProviderConnection):
+class _ModelProviderWriteRequest(ModelProviderConnection):
+    @model_validator(mode="before")
+    @classmethod
+    def reject_authority_fields(cls, data: object) -> object:
+        if isinstance(data, dict) and data.keys() & {
+            "_auth_context",
+            "auth_context",
+            "authorization",
+            "authorizer",
+            "credential_authorization",
+        }:
+            raise ValueError("Provider credential authorization comes from the authenticated request.")
+        return data
+
+
+class CreateModelProviderRequest(_ModelProviderWriteRequest):
     """Request model for creating a ModelProvider."""
 
     model_config = ConfigDict(regex_engine="python-re", json_schema_extra=create_connection_schema)
@@ -700,7 +715,7 @@ class CreateModelProviderRequest(ModelProviderConnection):
         return _validate_host_url(v) if v is not None else None
 
 
-class UpsertModelProviderRequest(ModelProviderConnection):
+class UpsertModelProviderRequest(_ModelProviderWriteRequest):
     """Request model for upserting a ModelProvider (PUT /apis/models/v2/workspaces/{workspace}/providers/{name}).
 
     Settings you leave out go back to their defaults, except calls_back_as_caller and status, which

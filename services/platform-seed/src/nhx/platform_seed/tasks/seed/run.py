@@ -13,10 +13,10 @@ from nemo_helix_plugin.client.errors import ConflictError
 from nemo_helix_plugin.discovery import discover_seed_jobs
 from nemo_helix_plugin.entities.client import AsyncEntitiesClient
 from nemo_helix_plugin.models.client import AsyncModelsClient
-from nemo_helix_plugin.models.types import CreateModelProviderRequest
 from nhx.common.client_factory import get_async_nemo_client
 from nhx.common.config import get_platform_config
 from nhx.common.entities import EntityClient
+from nhx.common.platform_provider import NVIDIA_BUILD
 from nhx.common.service.api.health import async_wait_for_dependencies
 from nhx.platform_seed.config import HelixSeedConfig
 
@@ -62,14 +62,7 @@ async def seed_model_provider(client: AsyncNemoClient) -> None:
     """Seed the default nvidia-build model provider. Idempotent."""
     models = AsyncModelsClient.from_client(client)
     try:
-        await models.create_provider(
-            workspace="system",
-            body=CreateModelProviderRequest(
-                name="nvidia-build",
-                host_url="https://integrate.api.nvidia.com",
-                api_key_secret_name="ngc-api-key",
-            ),
-        )
+        await models.create_provider(workspace=NVIDIA_BUILD.workspace, body=NVIDIA_BUILD.registration())
         logger.info("nvidia-build model provider created")
     except ConflictError:
         logger.debug("nvidia-build model provider already exists, skipping")

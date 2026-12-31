@@ -66,21 +66,22 @@ def platform(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[ClientC
         yield context, shared
 
 
-def test_job_group_mutations_use_one_authorization_with_the_matched_entity_type(
-    platform: tuple[ClientContext, AuthConfig], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(("entity_type", "service"), [("platform_job_group", "jobs"), ("model_provider", "models")])
+def test_owned_mutations_use_one_authorization_with_the_matched_entity_type(
+    platform: tuple[ClientContext, AuthConfig], monkeypatch: pytest.MonkeyPatch, entity_type: str, service: str
 ) -> None:
     context, _ = platform
     client = context.test_client
     workspace = short_unique_name("route-authz")
     response = client.post(WORKSPACES, json={"name": workspace}, headers={"X-NHX-Principal-Id": "service:files"})
     assert response.status_code == 201, response.text
-    subject = short_unique_name("jobs-submitter")
+    subject = short_unique_name("submitter")
     response = client.post(
         IAM, json={"principal": subject, "role": "Admin", "workspace": workspace}, headers=INFRASTRUCTURE
     )
     assert response.status_code in {200, 201}, response.text
-    base = f"{WORKSPACES}/{workspace}/entities/platform_job_group"
-    owner = {"X-NHX-Principal-Id": "service:jobs", "X-NHX-Principal-On-Behalf-Of": subject}
+    base = f"{WORKSPACES}/{workspace}/entities/{entity_type}"
+    owner = {"X-NHX-Principal-Id": f"service:{service}", "X-NHX-Principal-On-Behalf-Of": subject}
     other = {**owner, "X-NHX-Principal-Id": "service:evals", "X-NHX-Authorization-Target": "operational_record"}
     original = AuthClient.authorize_request
     calls = []
@@ -97,7 +98,7 @@ def test_job_group_mutations_use_one_authorization_with_the_matched_entity_type(
         assert denied.status_code == 403, denied.text
         allowed = client.request(method, path, headers=owner, json=body)
         assert allowed.status_code == expected, allowed.text
-        assert calls == [(method, path, {"service": "entities", "entity_type": "platform_job_group"})] * 2
+        assert calls == [(method, path, {"service": "entities", "entity_type": entity_type})] * 2
         calls.clear()
         return allowed
 

@@ -43,3 +43,21 @@ test_entity_mutations_deny_when_the_target_is_missing if {
 	result := data.authz.allow with input as request
 	not result.allowed
 }
+
+test_model_provider_mutations_require_models_even_for_platform_admins if {
+	request := {
+		"method": "PUT",
+		"path": "/apis/entities/v2/workspaces/test-ws/entities/model_provider/provider",
+		"target": {"service": "entities", "entity_type": "model_provider"},
+	}
+	models := data.authz.allow with input as object.union(request, {"principal_id": "service:models"})
+	models.allowed
+	every actor in ["admin@test.com", "service:inference-gateway", "service:jobs"] {
+		other := data.authz.allow
+			with input as object.union(request, {"principal_id": actor})
+			with data.authz.principals as {"admin@test.com": {"workspaces": {"system": ["HelixAdmin"]}}}
+		not other.allowed
+	}
+	read := data.authz.allow with input as object.union(request, {"principal_id": "service:inference-gateway", "method": "GET"})
+	read.allowed
+}

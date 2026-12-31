@@ -10,8 +10,9 @@ from typing import ClassVar, List
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from nhx.common.client_factory import get_async_nemo_client
+from nhx.common.entities.client import EntityClient
 from nhx.common.service import RouterConfig, Service
-from nhx.core.models.api.dependencies import get_metadata_resolver
+from nhx.core.models.api.dependencies import get_metadata_resolver, get_provider_auth_context_client
 from nhx.core.models.config import ModelsConfig, config
 from nhx.core.models.metadata.controller import ModelMetadataController, build_http_client, load_plugin_sources
 from starlette import status
@@ -95,9 +96,13 @@ class ModelsService(Service[ModelsConfig]):
             ),
         ]
 
+    def _get_provider_auth_context_client(self) -> EntityClient:
+        return self.dependency_provider.get_service_entity_client(self.name)
+
     def _setup_dependencies(self, app: FastAPI) -> None:
         super()._setup_dependencies(app)
         app.dependency_overrides[get_metadata_resolver] = self._get_metadata_resolver
+        app.dependency_overrides[get_provider_auth_context_client] = self._get_provider_auth_context_client
 
     def configure_app(self) -> None:
         """Configure exception handlers for the app."""

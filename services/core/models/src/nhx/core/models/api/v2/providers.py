@@ -15,10 +15,20 @@ from nhx.common.api.common import ErrorResponse, Page
 from nhx.common.api.parsed_filter import ParsedFilter, make_filter_dep
 from nhx.common.api.utils import generate_openapi_extra_params
 from nhx.common.auth import AuthClient, AuthContext, get_auth_client
+from nhx.common.config import get_platform_config
 from nhx.common.entities.client import EntityConflictError, EntityValidationError
 from nhx.common.entities.constants import MAX_LENGTH_255, REGEX_WORD_CHARACTER_DOT_DASH
+from nhx.common.platform_provider import PLATFORM_SEED
+from nhx.common.provider_credentials import (
+    ProviderCredentialAuthorization,
+    ProviderCredentialError,
+    verified_provider_authorizer,
+)
 from nhx.core.models.api.dependencies import get_model_provider_service, get_secrets_client
-from nhx.core.models.api.permissions import check_deployment_access, check_secret_access
+from nhx.core.models.api.permissions import (
+    check_deployment_access,
+    check_secret_access,
+)
 from nhx.core.models.api.service.model_provider_service import (
     ModelProviderConnectionError,
     ModelProviderService,
@@ -42,6 +52,33 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 provider_policy = AuthContextResponsePolicy(dto_type=ModelProvider, field="auth_context")
 provider_routes = PolicyRoutes(router, provider_policy, auth_dependency=get_auth_client)
+
+
+async def _authorize_provider_credential(
+    request: ModelProviderBackendConfig,
+    workspace: str,
+    secrets_client: AsyncSecretsClient,
+    auth_client: AuthClient,
+) -> ProviderCredentialAuthorization | None:
+    if not isinstance(request, GenericHTTPBackendConfig) or not request.api_key_secret_name:
+        return None
+    if not auth_client.auth_enabled:
+        await check_secret_access(secrets_client, request.api_key_secret_name, workspace)
+        return None
+    try:
+        authorizer = verified_provider_authorizer(auth_client.principal)
+    except ProviderCredentialError as exc:
+        raise PermissionError("A user or customer service account must authorize the provider's Secret.") from exc
+    secret = await check_secret_access(secrets_client, request.api_key_secret_name, workspace)
+    if secret.id is None and f"{secret.workspace}/{secret.name}" != get_platform_config().ngc_api_key_secret:
+        raise PermissionError("The provider's Secret has no stable ID.")
+    return ProviderCredentialAuthorization(
+        secret_name=request.api_key_secret_name,
+        secret_id=secret.id,
+        host_url=request.host_url,
+        auth_header_format=request.auth_header_format,
+        authorizer=AuthContext.from_principal(authorizer),
+    )
 
 
 @provider_routes.get(
@@ -127,12 +164,17 @@ async def create_provider(
 
     try:
         connection = request.connection_config
-        secret_name = connection.api_key_secret_name if isinstance(connection, GenericHTTPBackendConfig) else None
-        if secret_name:
-            await check_secret_access(secrets, secret_name, workspace)
+        if auth_context.principal_id == PLATFORM_SEED and auth_context.principal_on_behalf_of is None:
+            if isinstance(connection, GenericHTTPBackendConfig) and connection.api_key_secret_name:
+                await check_secret_access(secrets, connection.api_key_secret_name, workspace)
+            authorization = None
+        else:
+            authorization = await _authorize_provider_credential(connection, workspace, secrets, auth_client)
         if request.model_deployment_id:
             await check_deployment_access(auth_client, request.model_deployment_id, workspace)
-        provider = await service.create_model_provider(request, workspace, auth_context=auth_context)
+        provider = await service.create_model_provider(
+            request, workspace, auth_context=auth_context, authorization=authorization
+        )
         return provider
     except EntityValidationError as e:
         logger.warning(f"Entity store validation error during model provider creation: {e}")
@@ -206,9 +248,8 @@ async def upsert_provider(
     logger.debug(f"Upserting model provider: {workspace}/{name}")
     auth_context = AuthContext.from_principal(auth_client.principal)
 
-    async def authorize_connection(connection: ModelProviderBackendConfig) -> None:
-        if isinstance(connection, GenericHTTPBackendConfig) and connection.api_key_secret_name:
-            await check_secret_access(secrets, connection.api_key_secret_name, workspace)
+    async def authorize_connection(connection: ModelProviderBackendConfig) -> ProviderCredentialAuthorization | None:
+        return await _authorize_provider_credential(connection, workspace, secrets, auth_client)
 
     try:
         if request.model_deployment_id:
@@ -271,9 +312,8 @@ async def patch_provider(
     """
     auth_context = AuthContext.from_principal(auth_client.principal)
 
-    async def authorize_connection(connection: ModelProviderBackendConfig) -> None:
-        if isinstance(connection, GenericHTTPBackendConfig) and connection.api_key_secret_name:
-            await check_secret_access(secrets, connection.api_key_secret_name, workspace)
+    async def authorize_connection(connection: ModelProviderBackendConfig) -> ProviderCredentialAuthorization | None:
+        return await _authorize_provider_credential(connection, workspace, secrets, auth_client)
 
     try:
         if request.model_deployment_id:
