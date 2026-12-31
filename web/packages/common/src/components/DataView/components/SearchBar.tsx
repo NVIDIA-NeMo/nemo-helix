@@ -2,49 +2,24 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import {
-  DebouncedTextInput,
-  type DebouncedTextInputProps,
-} from '@nemo/common/src/components/DataView/components/DebouncedTextInput';
-import { useInnerDataViewContext } from '@nemo/common/src/components/DataView/internal';
-import { MagnifyingGlass } from '@nemo/icons/icons';
+  SearchBar as KuiSearchBar,
+  useInnerDataViewContext,
+  type DataViewSearchBarProps,
+} from '@nemo/common/src/components/DataView/internal';
 import { useCallback, type JSX } from 'react';
 
-export interface DataViewSearchBarProps extends Omit<
-  Partial<DebouncedTextInputProps>,
-  'placeholder'
-> {
-  /**
-   * Provide a placeholder that informs the user what they're able to search for.
-   * @defaultValue "Search table"
-   */
-  placeholder?: string;
-}
-
-const MagnifyingGlassIcon = <MagnifyingGlass variant="line" />;
-
-/**
- * A search bar for the data view. Should be rendered in `DataView.Toolbar`. Controls the
- * DataView's "global filter" — i.e. cross-column search.
- */
 export function SearchBar(props: DataViewSearchBarProps): JSX.Element {
   const { state } = useInnerDataViewContext();
-  const setSearchBar = state.searchBar.set;
-  const resetPaginationToFirstPage = state.pagination.goToFirstPage;
+  const { state: search, set: setSearch } = state.searchBar;
+  const { goToFirstPage } = state.pagination;
   const handleChange = useCallback(
     (value: string) => {
-      setSearchBar(value);
-      resetPaginationToFirstPage();
+      if (value !== search) {
+        setSearch(value);
+        goToFirstPage();
+      }
     },
-    [setSearchBar, resetPaginationToFirstPage]
+    [search, setSearch, goToFirstPage]
   );
-  return (
-    <DebouncedTextInput
-      dismissible
-      onValueChange={handleChange}
-      placeholder="Search table"
-      slotStart={MagnifyingGlassIcon}
-      value={state.searchBar.state}
-      {...props}
-    />
-  );
+  return <KuiSearchBar onValueChange={handleChange} {...props} />;
 }

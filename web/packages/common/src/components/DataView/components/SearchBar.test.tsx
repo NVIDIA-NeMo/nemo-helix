@@ -16,9 +16,10 @@ const Harness = ({ onState }: { onState: (state: DataView.DataViewState) => void
   return (
     <DataView.Root
       data={DATA}
-      dataMode="auto"
+      dataMode="manual"
       makeColumns={({ accessor }) => [accessor('name', { header: 'Name' })]}
       state={state}
+      totalCount={DATA.length}
     >
       <DataView.Toolbar>
         <DataView.SearchBar debounce={DEBOUNCE_MS} />
@@ -63,5 +64,23 @@ describe('DataView.SearchBar', () => {
     const state = onState.mock.lastCall?.[0];
     expect(state?.searchBar.state).toBe('row 1');
     expect(state?.pagination.state.pageIndex).toBe(0);
+  });
+
+  it('keeps the current page when the search changes from outside after the user types', () => {
+    const onState = vi.fn<(state: DataView.DataViewState) => void>();
+    render(<Harness onState={onState} />);
+
+    fireEvent.change(screen.getByPlaceholderText('Search table'), { target: { value: 'row 1' } });
+    advance(DEBOUNCE_MS);
+    act(() => {
+      const current = onState.mock.lastCall?.[0];
+      current?.searchBar.set('row');
+      current?.pagination.set((prev) => ({ ...prev, pageIndex: 1 }));
+    });
+    advance(DEBOUNCE_MS * 2);
+
+    const state = onState.mock.lastCall?.[0];
+    expect(state?.searchBar.state).toBe('row');
+    expect(state?.pagination.state.pageIndex).toBe(1);
   });
 });
