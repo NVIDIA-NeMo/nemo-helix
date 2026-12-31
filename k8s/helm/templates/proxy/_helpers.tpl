@@ -113,3 +113,50 @@ Validate Envoy dedicated read-only metrics listener settings.
 {{- end -}}
 {{- end -}}
 {{- end -}}
+
+{{/*
+Whether any enabled chart-managed route (Ingress, HTTPRoute, or OpenShift Route)
+resolves a backend Service matching the chart's Envoy Service name.
+*/}}
+{{- define "nhx-envoy.routeTargetsEnvoy" -}}
+{{- $envoyService := include "nhx-envoy.servicename" . | trim -}}
+{{- $targetsEnvoy := false -}}
+{{- $ingress := .Values.ingress | default dict -}}
+{{- if $ingress.enabled -}}
+{{- $hosts := $ingress.hosts | default list -}}
+{{- if $ingress.defaultHost -}}
+{{- if gt (len $hosts) 0 -}}
+{{- range ((index $hosts 0).paths | default list) -}}
+{{- if and .service (eq (tpl (.service | toString) $ | trim) $envoyService) -}}
+{{- $targetsEnvoy = true -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- else -}}
+{{- range $hosts -}}
+{{- range (.paths | default list) -}}
+{{- if and .service (eq (tpl (.service | toString) $ | trim) $envoyService) -}}
+{{- $targetsEnvoy = true -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $httpRoute := .Values.httpRoute | default dict -}}
+{{- if and (not $targetsEnvoy) $httpRoute.enabled -}}
+{{- range ($httpRoute.pathRules | default list) -}}
+{{- range (.backends | default list) -}}
+{{- if and .service (eq (tpl (.service | toString) $ | trim) $envoyService) -}}
+{{- $targetsEnvoy = true -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $openshiftRoute := .Values.openshiftRoute | default dict -}}
+{{- if and (not $targetsEnvoy) $openshiftRoute.enabled $openshiftRoute.service -}}
+{{- if eq (tpl ($openshiftRoute.service | toString) $ | trim) $envoyService -}}
+{{- $targetsEnvoy = true -}}
+{{- end -}}
+{{- end -}}
+{{- if $targetsEnvoy -}}true{{- end -}}
+{{- end -}}

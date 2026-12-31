@@ -1221,6 +1221,61 @@ def test_envoy_network_policy_fails_fast_when_route_enabled_without_gateway_peer
     assert (None, "customer-nemo-helix-envoy-ingress") not in opted_out
 
 
+@pytest.mark.parametrize(
+    "route_args",
+    [
+        [
+            "--set",
+            "ingress.enabled=true",
+            "--set-json",
+            'ingress.hosts=[{"name":"helix.example.com","paths":[{"path":"/","pathType":"Prefix","service":"custom-gateway","port":"8080"}]}]',
+        ],
+        [
+            "--set",
+            "ingress.enabled=true",
+            "--set",
+            "ingress.defaultHost=helix.example.com",
+            "--set-json",
+            'ingress.hosts=[{"name":"","paths":[{"path":"/","pathType":"Prefix","service":"{{ include \\"nhx-api.api-servicename\\" . }}","port":"8080"}]},{"name":"unused","paths":[{"path":"/","pathType":"Prefix","service":"{{ include \\"nhx-envoy.servicename\\" . }}","port":"8080"}]}]',
+        ],
+        [
+            "--set",
+            "httpRoute.enabled=true",
+            "--set",
+            "httpRoute.parentRefs[0].name=edge-gateway",
+            "--set-json",
+            'httpRoute.pathRules=[{"matches":[{"path":"/","type":"PathPrefix"}],"backends":[{"service":"custom-gateway","port":"8080"}]}]',
+        ],
+        [
+            "--set",
+            "openshiftRoute.enabled=true",
+            "--set",
+            "openshiftRoute.service=custom-gateway",
+        ],
+    ],
+    ids=[
+        "ingress-custom-backend",
+        "ingress-default-host-api-backend",
+        "http-route-custom-backend",
+        "openshift-route-custom-backend",
+    ],
+)
+def test_envoy_network_policy_allows_routes_targeting_non_envoy_backends_without_gateway_peers(
+    route_args: list[str],
+) -> None:
+    policies = network_policies(
+        render(
+            "--set",
+            "networkPolicies.enabled=true",
+            "--set",
+            "platformConfig.auth.enabled=true",
+            *route_args,
+            namespace="helix",
+        )
+    )
+    assert (None, "customer-nemo-helix-envoy-ingress") in policies
+
+
 def test_envoy_network_policy_covers_readonly_metrics_when_servicemonitor_enabled() -> None:
     # Default (serviceMonitor disabled): no metrics rule and no admin port rule.
     default_policies = network_policies(

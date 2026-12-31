@@ -16,8 +16,8 @@ SPDX-License-Identifier: Apache-2.0
 {{- $envoyTlsEndpointEnabled := ternary $envoyTlsEndpoint.enabled true (kindIs "bool" $envoyTlsEndpoint.enabled) -}}
 {{- $tlsEndpointAllowed := and $tlsEndpointEnabled (gt (len $tlsEndpointPeers) 0) $envoyTlsEndpointEnabled -}}
 {{- $envoyExtraIngress := $envoy.extraIngress | default list -}}
-{{- $routeEnabled := or ((.Values.ingress | default dict).enabled) ((.Values.httpRoute | default dict).enabled) ((.Values.openshiftRoute | default dict).enabled) -}}
-{{- if and $routeEnabled (not (or $tlsEndpointAllowed (gt (len $envoyExtraIngress) 0))) -}}
+{{- $routeTargetsEnvoy := ne (include "nhx-envoy.routeTargetsEnvoy" .) "" -}}
+{{- if and $routeTargetsEnvoy (not (or $tlsEndpointAllowed (gt (len $envoyExtraIngress) 0))) -}}
 {{- fail "networkPolicies.envoyProxy is enabled while ingress, httpRoute, or openshiftRoute routes traffic to Envoy, but no external gateway peers are configured. Configure networkPolicies.tlsEndpoint.peers (with networkPolicies.tlsEndpoint.enabled=true and networkPolicies.envoyProxy.tlsEndpoint.enabled!=false), add a rule in networkPolicies.envoyProxy.extraIngress, or set networkPolicies.envoyProxy.enabled=false." -}}
 {{- end -}}
 {{- $envoyMetrics := $envoy.metrics | default dict -}}
