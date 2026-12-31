@@ -14,12 +14,14 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import hmac
 import json
 import logging
 import os
 import time
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -35,6 +37,25 @@ CALLER_CONTEXT_HEADER = "x-nemo-caller-context"
 CONTEXT_LIFETIME_SEC = 15 * 60
 _VERSION = "v1"
 _NONCE_BYTES = 12
+
+
+@dataclass(frozen=True)
+class UnavailableRouterKey:
+    """A configured key that can only be recognized for rejection."""
+
+    fingerprint: bytes | None = field(default=None, repr=False)
+
+    @classmethod
+    def from_key(cls, key: str) -> UnavailableRouterKey:
+        return cls(hashlib.sha256(key.encode()).digest())
+
+    def matches(self, credential: str) -> bool:
+        return self.fingerprint is not None and hmac.compare_digest(
+            self.fingerprint, hashlib.sha256(credential.encode()).digest()
+        )
+
+
+RouterKey = str | UnavailableRouterKey | None
 
 
 class InvalidCallerContextError(Exception):
@@ -97,15 +118,14 @@ def provider_id(provider: ModelProvider) -> str:
 
 
 def caller_headers(
-    headers: Mapping[str, str], router_keys: Mapping[str, str | None], seal: CallerContextSeal
+    headers: Mapping[str, str], router_keys: Mapping[str, RouterKey], seal: CallerContextSeal
 ) -> dict[str, str]:
     """``headers`` as the gateway acts on them: a router's call back carries its caller's credential, not its own.
 
-    ``router_keys`` maps each router's ``workspace/name`` to its stored key. A caller context is honoured only
-    alongside the key of the router it was sealed for, and dropped otherwise.
+    Only intentionally keyless routers can return a context without a credential.
 
     Raises:
-        HTTPException: 403 for a call made with a router's key that carries no valid context for it.
+        HTTPException: 403 if the configured key is unavailable or a router key lacks a valid context.
     """
     acting = {name.lower(): value for name, value in headers.items()}
     context = acting.pop(CALLER_CONTEXT_HEADER, None)
@@ -121,13 +141,13 @@ def caller_headers(
             acting["authorization"] = f"Bearer {caller}"
         return acting
     if credential is not None:
-        router = next((router for router, key in router_keys.items() if _same_secret(credential, key)), None)
+        router = next((router for router, key in router_keys.items() if _is_router_key(credential, key)), None)
         if router is not None:
             raise _refusal(router, "it carries none")
     return acting
 
 
-def refuse_router_keys(headers: Mapping[str, str], router_keys: Mapping[str, str | None]) -> None:
+def refuse_router_keys(headers: Mapping[str, str], router_keys: Mapping[str, RouterKey]) -> None:
     """Refuse a call that reaches a handler still carrying a router's key: its caller was never put in place.
 
     Raises:
@@ -139,7 +159,7 @@ def refuse_router_keys(headers: Mapping[str, str], router_keys: Mapping[str, str
     credential = _credential(first)
     if credential is None:
         return
-    router = next((router for router, key in router_keys.items() if _same_secret(credential, key)), None)
+    router = next((router for router, key in router_keys.items() if _is_router_key(credential, key)), None)
     if router is not None:
         raise _refusal(router, "the gateway didn't put the caller in its place")
 
@@ -159,15 +179,26 @@ def _credential(headers: Mapping[str, str]) -> str | None:
         return None
 
 
-def _context_router(context: str, credential: str | None, router_keys: Mapping[str, str | None]) -> str | None:
+def _context_router(context: str, credential: str | None, router_keys: Mapping[str, RouterKey]) -> str | None:
     """The router a context names, when the call is made with that router's key."""
     try:
         router = sealed_provider(context)
     except InvalidCallerContextError:
         return None
-    if router not in router_keys or not _same_secret(credential, router_keys[router]):
+    if router not in router_keys:
+        return None
+    key = router_keys[router]
+    if isinstance(key, UnavailableRouterKey):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Router credential unavailable.")
+    if not _same_secret(credential, key):
         return None
     return router
+
+
+def _is_router_key(credential: str, key: RouterKey) -> bool:
+    if isinstance(key, UnavailableRouterKey):
+        return key.matches(credential)
+    return _same_secret(credential, key)
 
 
 def _same_secret(credential: str | None, secret: str | None) -> bool:

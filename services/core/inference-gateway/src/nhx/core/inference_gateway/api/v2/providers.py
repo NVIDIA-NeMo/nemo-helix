@@ -180,7 +180,7 @@ async def provider_proxy(
 
     # Cache refresh mutates model_info while body/fileset reads await; keep one request snapshot.
     provider = model_info.model_provider
-    secret_value = model_info.secret_value
+    secret_value = model_info.current_secret_value
     connection = provider.connection_config
     if isinstance(connection, GenericHTTPBackendConfig) and connection.api_key_secret_name and not secret_value:
         raise_unresolved_provider_secret(workspace, name)
@@ -261,6 +261,11 @@ async def provider_proxy(
             reasoning_notes = _translate_provider_reasoning(parsed, trailing_uri, model_info, model_cache)
             body = parsed
 
+    secret_value = model_info.current_secret_value
+    if not model_info.matches_request(provider) or (
+        isinstance(connection, GenericHTTPBackendConfig) and connection.api_key_secret_name and not secret_value
+    ):
+        raise_unresolved_provider_secret(workspace, name)
     next_request_info = await build_provider_request(
         request,
         provider,

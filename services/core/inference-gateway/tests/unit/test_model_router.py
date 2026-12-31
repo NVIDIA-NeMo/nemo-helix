@@ -734,6 +734,23 @@ def test_model_entity_proxy_forwards_multipart_body_unchanged(
     assert urlparse(str(kwargs["url"])).path.endswith("/audio/synthesize")
 
 
+def test_raw_request_survives_provider_discovery_during_warmup(
+    client: TestClient, mock_proxy_client, model_cache: ModelCache, monkeypatch
+):
+    entity = model_cache.get_from_model_entity("e2e-test", "meta_llama-3.2-1b-instruct")
+    assert entity is not None
+    info = entity.model_providers[0][1]
+
+    async def refresh_during_warmup():
+        info.model_provider = info.model_provider.model_copy(update={"status_message": "discovered"})
+
+    monkeypatch.setattr("nhx.core.inference_gateway.api.proxy.wait_for_adapter_warmup", refresh_during_warmup)
+    response = client.put(_TTS_URL, content=b"123", headers={"content-type": "application/octet-stream"})
+    assert info.model_provider.status_message == "discovered"
+    assert response.status_code == 200
+    assert mock_proxy_client.request.call_args.kwargs["data"] == b"123"
+
+
 def test_model_entity_proxy_forwards_octet_stream_body_unchanged(client: TestClient, mock_proxy_client):
     response = client.put(_TTS_URL, content=b"123", headers={"content-type": "application/octet-stream"})
 

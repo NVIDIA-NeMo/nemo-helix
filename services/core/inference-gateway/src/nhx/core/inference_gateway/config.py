@@ -8,7 +8,7 @@ from nhx.common.config import create_service_config_class, get_service_config, i
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
 REFRESH_MODEL_CACHE_INTERVAL_SEC = 3
-SECRETS_TTL_SEC = 0  # 0 = refresh secrets on every provider cache refresh
+SECRETS_TTL_SEC = 0  # 0 uses the provider refresh interval
 
 
 class ServedModel(BaseModel):
@@ -42,7 +42,7 @@ class InferenceGatewayConfig(create_service_config_class("inference_gateway")): 
     )
     secrets_ttl_sec: int = Field(
         default=SECRETS_TTL_SEC,
-        description="Time-to-live (in seconds) for cached secrets before they expire and need refreshing. If set to 0, we will refresh this each time the model providers are refreshed.",
+        description="Maximum lifetime of a cached provider Secret in seconds. Zero uses refresh_model_cache_interval_sec. The gateway renews each Secret independently and stops using it at expiry.",
     )
     caller_context_key: SecretStr | None = Field(
         default=None,
