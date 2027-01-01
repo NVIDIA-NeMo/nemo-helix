@@ -329,6 +329,7 @@ export default [
     ignores: [
       `${pathPrefix}packages/common/src/components/DataView/index.ts`,
       `${pathPrefix}packages/common/src/components/DataView/internal/**`,
+      `${pathPrefix}packages/common/src/components/StudioDataView/components/ReorderableTableContent/**`,
     ],
     rules: {
       '@typescript-eslint/no-restricted-imports': [
