@@ -19,6 +19,7 @@ from nemo_evals.revisions import RevisionConflictError, RevisionNotFoundError
 from nemo_evals.shared.metric_bundles.cloudpickle import CloudpickleMetricsDisabledError
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
 from nemo_helix_plugin.api.parsed_filter import ParsedFilter, make_filter_dep
+from nemo_helix_plugin.api.workspace_errors import raise_for_workspace_not_found
 from nemo_helix_plugin.authz import CallerKind, PermissionSet, path_rule, perm
 from nemo_helix_plugin.entities import EntityValidationError
 from nemo_helix_plugin.entity_client import NemoEntityConflictError
@@ -78,7 +79,8 @@ async def list_tasks(
             sort=sort,
             filter_operation=filter_operation,
         )
-    except Exception:
+    except Exception as exc:
+        raise_for_workspace_not_found(exc, workspace)
         logger.exception(f"Failed to list tasks for workspace {sanitize_for_log(workspace)}")
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Internal server error")
 

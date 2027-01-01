@@ -24,6 +24,7 @@ from nemo_evals.api.schemas import AgentEvalResult, DataFilter, EvaluateResult
 from nemo_evals.api.service.result_service import ResultService
 from nemo_evals.authz import scope
 from nemo_helix_plugin.api.parsed_filter import ParsedFilter, make_filter_dep
+from nemo_helix_plugin.api.workspace_errors import raise_for_workspace_not_found
 from nemo_helix_plugin.authz import CallerKind, PermissionSet, path_rule, perm
 from nemo_helix_plugin.entity_client import NemoEntityConflictError
 from nemo_helix_plugin.jobs.openapi_utils import generate_openapi_extra_params
@@ -112,7 +113,8 @@ async def list_agent_eval_results(
         return await service.list_agent_eval_results(
             workspace=workspace, page=page, page_size=page_size, sort=sort, filter_operation=parsed_filter.operation
         )
-    except Exception:
+    except Exception as exc:
+        raise_for_workspace_not_found(exc, workspace)
         logger.exception(f"Failed to list agent-eval results for workspace {sanitize_for_log(workspace)}")
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Internal server error")
 
@@ -205,7 +207,8 @@ async def list_eval_results(
         return await service.list_eval_results(
             workspace=workspace, page=page, page_size=page_size, sort=sort, filter_operation=parsed_filter.operation
         )
-    except Exception:
+    except Exception as exc:
+        raise_for_workspace_not_found(exc, workspace)
         logger.exception(f"Failed to list eval results for workspace {sanitize_for_log(workspace)}")
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Internal server error")
 

@@ -22,6 +22,7 @@ from nemo_evals.entities import MAX_NAME_LENGTH, NAME_PATTERN
 from nemo_evals.shared.metric_bundles.cloudpickle import CloudpickleMetricsDisabledError
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
 from nemo_helix_plugin.api.parsed_filter import ParsedFilter, make_filter_dep
+from nemo_helix_plugin.api.workspace_errors import raise_for_workspace_not_found
 from nemo_helix_plugin.authz import CallerKind, PermissionSet, path_rule, perm
 from nemo_helix_plugin.client.errors import AuthenticationError, PermissionDeniedError
 from nemo_helix_plugin.entities import EntityValidationError
@@ -86,7 +87,8 @@ async def list_metrics(
             filter_operation=parsed_filter.operation,
             include_derived=include_derived,
         )
-    except Exception:
+    except Exception as exc:
+        raise_for_workspace_not_found(exc, workspace)
         logger.exception(f"Failed to list metrics for workspace {sanitize_for_log(workspace)}")
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Internal server error")
 

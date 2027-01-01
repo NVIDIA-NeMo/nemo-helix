@@ -34,6 +34,7 @@ from nemo_agent_hardener_plugin.entities import AgentHardenerManifest, AgentHard
 from nemo_agent_hardener_plugin.jobs.defenses import compose_defense
 from nemo_agents_plugin.entities import Agent
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
+from nemo_helix_plugin.api.workspace_errors import raise_for_workspace_not_found
 from nemo_helix_plugin.authz import CallerKind, path_rule
 from nemo_helix_plugin.client_provider import get_async_nemo_client
 from nemo_helix_plugin.entity_client import (
@@ -118,6 +119,7 @@ async def list_runs(
             filter_obj=filter_dict or None,
         )
     except Exception as exc:
+        raise_for_workspace_not_found(exc, workspace)
         logger.exception("Failed to list agent-hardener runs in workspace '%s'", sanitize_for_log(workspace))
         raise HTTPException(status_code=500, detail="Failed to list agent-hardener runs.") from exc
     # Bound Jobs traffic while avoiding one network round trip at a time for

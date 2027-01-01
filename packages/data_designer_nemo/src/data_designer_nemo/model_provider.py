@@ -3,6 +3,7 @@
 
 import logging
 from dataclasses import dataclass, field
+from typing import Annotated
 
 import data_designer.config as dd
 from data_designer.config.default_model_settings import get_default_providers
@@ -13,6 +14,7 @@ from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
 from nemo_helix_plugin.client.errors import NemoTransportError, NotFoundError, PermissionDeniedError
 from nemo_helix_plugin.models.client import AsyncModelsClient, ModelsClient
 from nemo_helix_plugin.models.types import ModelProvider as NHXModelProvider
+from pydantic import StringConstraints, TypeAdapter, ValidationError
 
 logger = logging.getLogger(__name__)
 
@@ -26,14 +28,20 @@ logger = logging.getLogger(__name__)
 class InvalidModelProviderReferenceError(Exception): ...
 
 
+# Match the Models GET provider path constraints, including legacy lookup names.
+_PROVIDER_LOOKUP_NAME = TypeAdapter(Annotated[str, StringConstraints(pattern=r"^[\w.+@-]+$", max_length=255)])
+
+
 def parse_provider_reference(ref: str, default_workspace: str) -> tuple[str, str]:
-    match ref.split("/"):
-        case [provider_name]:
-            return default_workspace, provider_name
-        case [workspace, provider_name]:
-            return workspace, provider_name
-        case _:
-            raise InvalidModelProviderReferenceError(f"Invalid model provider reference: {ref!r}")
+    workspace, separator, provider_name = ref.partition("/")
+    if not separator:
+        workspace, provider_name = default_workspace, workspace
+
+    try:
+        _PROVIDER_LOOKUP_NAME.validate_python(provider_name)
+    except ValidationError as exc:
+        raise InvalidModelProviderReferenceError(f"Invalid model provider reference: {ref!r}") from exc
+    return workspace, provider_name
 
 
 _NO_OP = "no-op"
