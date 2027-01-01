@@ -1,9 +1,25 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { getAgentsGetAgentQueryKey } from '@nemo/sdk/generated/agents/agents';
+import type { Agent } from '@nemo/sdk/generated/agents/schema/Agent';
 import { useModelsListProviders } from '@nemo/sdk/generated/platform/model-providers';
 import { AgentSummaryPanel } from '@studio/routes/agents/AgentDetailRoute/overview/AgentSummaryPanel';
-import { render, screen } from '@studio/tests/util/render';
+import { act, render, screen, waitFor } from '@studio/tests/util/render';
+import { useQuery } from '@tanstack/react-query';
+import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
+
+const updateAgent = vi.hoisted(() => vi.fn());
+
+vi.mock('@nemo/sdk/generated/agents/agents', async (importOriginal) => {
+  const { useMutation } = await import('@tanstack/react-query');
+  return {
+    ...(await importOriginal<object>()),
+    useAgentsUpdateAgent: ({ mutation }: { mutation: object }) =>
+      useMutation({ ...mutation, mutationFn: updateAgent }),
+  };
+});
 
 vi.mock('@nemo/sdk/generated/platform/model-providers', () => ({
   useModelsListProviders: vi.fn(),
@@ -118,5 +134,132 @@ describe('AgentSummaryPanel', () => {
 
     expect(screen.getByText('openai/gpt-5')).toBeInTheDocument();
     expect(screen.queryByRole('link')).not.toBeInTheDocument();
+  });
+
+  describe('editing', () => {
+    const agent = {
+      id: 'agent-1',
+      name: 'calc',
+      workspace: 'ws',
+      description: 'Old description',
+      config: { models: { default: { provider: 'openai', model: 'gpt-4o' } } },
+    } as unknown as Agent;
+
+    const savedAgent = { ...agent, description: 'New description' };
+    const getAgent = vi.fn();
+
+    const QueriedPanel = () => {
+      const { data, refetch } = useQuery<Agent>({
+        queryKey: getAgentsGetAgentQueryKey('ws', 'calc'),
+        queryFn: getAgent,
+      });
+      return (
+        <>
+          <button onClick={() => void refetch()}>Refetch</button>
+          <AgentSummaryPanel workspace="ws" agent={data} modelNames={['gpt-4o']} />
+        </>
+      );
+    };
+
+    beforeEach(() => {
+      updateAgent.mockReset().mockResolvedValue(savedAgent);
+      getAgent.mockReset().mockResolvedValue(agent);
+    });
+
+    it('saves and shows a new description', async () => {
+      const user = userEvent.setup();
+      render(<QueriedPanel />);
+
+      await user.click(await screen.findByRole('button', { name: 'Edit description' }));
+      expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+      const input = screen.getByRole('textbox', { name: 'Description' });
+      await user.clear(input);
+      await user.type(input, 'New description');
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+
+      await waitFor(() =>
+        expect(updateAgent.mock.calls[0]?.[0]).toEqual({
+          workspace: 'ws',
+          name: 'calc',
+          data: { description: 'New description' },
+        })
+      );
+      expect(await screen.findByRole('button', { name: 'Edit description' })).toBeInTheDocument();
+      expect(screen.getByText('New description')).toBeInTheDocument();
+    });
+
+    it('keeps the saved description when an older fetch finishes late', async () => {
+      const user = userEvent.setup();
+      render(<QueriedPanel />);
+
+      await user.click(await screen.findByRole('button', { name: 'Edit description' }));
+      let finishFetch: (agent: Agent) => void = () => {};
+      getAgent.mockReturnValue(new Promise<Agent>((resolve) => (finishFetch = resolve)));
+      await user.click(screen.getByRole('button', { name: 'Refetch' }));
+      await user.type(screen.getByRole('textbox', { name: 'Description' }), '!');
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+      expect(await screen.findByText('New description')).toBeInTheDocument();
+
+      await act(async () => {
+        finishFetch(agent);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+
+      expect(screen.getByText('New description')).toBeInTheDocument();
+    });
+
+    it('keeps the draft open when saving fails', async () => {
+      updateAgent.mockRejectedValue(new Error('nope'));
+      const user = userEvent.setup();
+      render(<AgentSummaryPanel workspace="ws" agent={agent} modelNames={['gpt-4o']} />);
+
+      await user.click(screen.getByRole('button', { name: 'Edit description' }));
+      await user.type(screen.getByRole('textbox', { name: 'Description' }), '!');
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+
+      await waitFor(() => expect(updateAgent).toHaveBeenCalled());
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
+      expect(screen.getByRole('textbox', { name: 'Description' })).toHaveValue('Old description!');
+    });
+
+    it('locks the draft while saving', async () => {
+      updateAgent.mockReturnValue(new Promise(() => {}));
+      const user = userEvent.setup();
+      render(<AgentSummaryPanel workspace="ws" agent={agent} modelNames={['gpt-4o']} />);
+
+      await user.click(screen.getByRole('button', { name: 'Edit description' }));
+      const input = screen.getByRole('textbox', { name: 'Description' });
+      await user.type(input, '!');
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+
+      await waitFor(() => expect(input).toBeDisabled());
+    });
+
+    it('drops the draft when switching to another agent', async () => {
+      const user = userEvent.setup();
+      const Switcher = () => {
+        const [current, setCurrent] = useState(agent);
+        return (
+          <>
+            <button
+              onClick={() =>
+                setCurrent({ ...agent, name: 'other', description: 'Other description' })
+              }
+            >
+              Switch agent
+            </button>
+            <AgentSummaryPanel workspace="ws" agent={current} modelNames={['gpt-4o']} />
+          </>
+        );
+      };
+      render(<Switcher />);
+
+      await user.click(screen.getByRole('button', { name: 'Edit description' }));
+      await user.type(screen.getByRole('textbox', { name: 'Description' }), '!');
+      await user.click(screen.getByRole('button', { name: 'Switch agent' }));
+
+      expect(screen.queryByRole('textbox', { name: 'Description' })).not.toBeInTheDocument();
+      expect(screen.getByText('Other description')).toBeInTheDocument();
+    });
   });
 });

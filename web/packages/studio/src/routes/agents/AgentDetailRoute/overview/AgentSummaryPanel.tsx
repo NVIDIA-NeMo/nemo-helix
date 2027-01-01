@@ -6,8 +6,9 @@ import { MiddleTruncatedText } from '@nemo/common/src/components/MiddleTruncated
 import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import type { Agent } from '@nemo/sdk/generated/agents/schema/Agent';
-import { Anchor, Stack } from '@nvidia/foundations-react-core';
+import { Anchor, Stack, TextArea } from '@nvidia/foundations-react-core';
 import { DetailPanel } from '@studio/components/DetailPanel';
+import { EditableValue } from '@studio/routes/agents/AgentDetailRoute/overview/EditableValue';
 import { useAgentModelRoutes } from '@studio/routes/agents/AgentDetailRoute/overview/useAgentModelRoutes';
 import type { FC } from 'react';
 
@@ -21,7 +22,7 @@ interface AgentSummaryPanelProps {
 export const AgentSummaryPanel: FC<AgentSummaryPanelProps> = ({ workspace, agent, modelNames }) => {
   const modelRoutes = useAgentModelRoutes(workspace, modelNames);
   return (
-    <DetailPanel title="Details">
+    <DetailPanel key={`${workspace}/${agent?.name}`} title="Details">
       <Stack gap="3">
         {agent?.config_format && (
           <KVPair label="Type" value={agent.config_format} size="narrow" orientation="horizontal" />
@@ -64,9 +65,31 @@ export const AgentSummaryPanel: FC<AgentSummaryPanelProps> = ({ workspace, agent
         />
         <KVPair
           label="Description"
-          value={agent?.description}
+          value={
+            agent?.name ? (
+              <EditableValue
+                workspace={workspace}
+                agentName={agent.name}
+                label="description"
+                value={agent.description ?? ''}
+                toRequest={(description) => ({ description })}
+                renderEditor={(description, setDescription, disabled) => (
+                  <TextArea
+                    value={description}
+                    onValueChange={setDescription}
+                    disabled={disabled}
+                    rows={4}
+                    attributes={{ TextAreaElement: { 'aria-label': 'Description' } }}
+                  />
+                )}
+              >
+                {agent.description || '—'}
+              </EditableValue>
+            ) : null
+          }
           size="narrow"
           orientation="horizontal"
+          attributes={{ value: { className: 'min-w-0 flex-1' } }}
           loading={!agent}
         />
         <KVPair
