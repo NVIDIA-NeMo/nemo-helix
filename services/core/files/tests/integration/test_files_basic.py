@@ -79,6 +79,25 @@ class TestFilesBasic:
             assert updated.updated_by == "test@example.com"
             assert updated.updated_at >= fileset.updated_at
 
+    def test_fileset_null_custom_fields_keeps_saved_metadata(self, test_client: TestClient) -> None:
+        collection = f"/apis/files/v2/workspaces/{DEFAULT_WORKSPACE_ID}/filesets"
+        created = test_client.post(collection, json={"name": "metadata-null-patch"})
+        assert created.status_code == 200, created.text
+        url = f"{collection}/metadata-null-patch"
+        for patch in ({"custom_fields": {"label": "preserve"}}, {"description": "positive control"}, {}):
+            response = test_client.patch(url, json=patch)
+            assert response.status_code == 200, response.text
+        before = test_client.get(url)
+        assert before.status_code == 200, before.text
+        assert before.json()["custom_fields"] == {"label": "preserve"}
+        assert before.json()["description"] == "positive control"
+
+        rejected = test_client.patch(url, json={"custom_fields": None, "description": "must not persist"})
+        after = test_client.get(url)
+        assert (rejected.status_code, after.status_code) == (422, 200), (rejected.text, after.text)
+        assert rejected.json()["detail"][0]["loc"] == ["body", "custom_fields"]
+        assert after.json() == before.json()
+
     def test_fileset_list_filter_by_created_by(self, client: NemoClient):
         """Test listing filesets filtered by creator."""
         files = FilesClient.from_client(client)

@@ -147,9 +147,9 @@ class UpdateFilesetRequest(BaseModel):
         default=None,
         description="Purpose-specific metadata. Use the purpose as the key (e.g., {dataset: {...}}).",
     )
-    custom_fields: dict[str, Any] | None = Field(
-        default=None,
-        description="Custom fields for the fileset.",
+    custom_fields: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Custom fields for the fileset. Omit to leave them unchanged.",
     )
 
 

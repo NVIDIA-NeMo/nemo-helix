@@ -27481,10 +27481,10 @@ components:
           description: 'Purpose-specific metadata. Use the purpose as the key (e.g.,
             {dataset: {...}}).'
         custom_fields:
-          title: Custom Fields
-          description: Custom fields for the fileset.
           additionalProperties: true
           type: object
+          title: Custom Fields
+          description: Custom fields for the fileset. Omit to leave them unchanged.
       type: object
       title: UpdateFilesetRequest
     UpdateHelixJobRequest:
