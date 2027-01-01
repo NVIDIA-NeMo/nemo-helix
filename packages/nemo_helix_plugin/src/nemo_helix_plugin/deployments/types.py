@@ -352,7 +352,7 @@ class CreateDeploymentConfigRequest(_AliasModel):
 
 class CreateDeploymentRequest(BaseModel):
     name: str
-    deployment_config: str
+    deployment_config: str = Field(min_length=1)
     desired_state: DesiredState = "READY"
     executor: str | None = None
     prerequisites: list[Prerequisite] = Field(default_factory=list)

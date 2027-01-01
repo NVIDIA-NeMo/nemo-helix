@@ -27,7 +27,7 @@ from nemo_helix_plugin.jobs.api_factory import (
     ResourcesSpec,
 )
 from nemo_helix_plugin.jobs.exceptions import HelixJobCompilationError
-from nemo_helix_plugin.refs import parse_entity_ref
+from nemo_helix_plugin.refs import ENTITY_REF_PATTERN, parse_entity_ref
 from nhx.automodel.app.constants import DEFAULT_MODEL_PATH
 from nhx.automodel.app.jobs.compiler import (
     _build_file_upload_config,
@@ -54,6 +54,7 @@ from nhx.customization_common.schemas.file_io import DownloadItem, FileIOTaskCon
 from nhx.customization_common.schemas.model_entity import ModelEntityTaskConfig, PEFTConfig
 from nhx.customization_common.service.platform_client import (
     AsyncCustomizationHelixClients,
+    ModelEntityNotFoundError,
     async_customization_platform_clients_from_platform,
     fetch_model_entity,
     validate_output_name_not_in_flight,
@@ -87,15 +88,25 @@ class AutomodelMergeSpec(AutomodelSchema):
         return value
 
 
+def _validate_merge_ref(field: str, value: str) -> None:
+    if not re.fullmatch(ENTITY_REF_PATTERN, value.strip()):
+        raise HelixJobCompilationError(f"Invalid {field} reference {value!r}. Expected 'name' or 'workspace/name'.")
+
+
 async def compile_merge(
     workspace: str, spec: AutomodelMergeSpec, platform: AsyncCustomizationHelixClients, profile: str
 ) -> HelixJobSpec:
-    base = await fetch_model_entity(spec.model, workspace, platform)
+    _validate_merge_ref("model", spec.model)
+    try:
+        base = await fetch_model_entity(spec.model, workspace, platform)
+    except ModelEntityNotFoundError as exc:
+        raise HelixJobCompilationError(str(exc)) from exc
     base_ref = f"{base.workspace}/{base.name}"
     if _resolve_checkpoint_head_type(base) in ("embedding", "cross_encoder"):
         raise HelixJobCompilationError(
             f"'{base_ref}' is not a causal or vision-language model; train it with merge=true."
         )
+    _validate_merge_ref("adapter", spec.adapter)
     ref = parse_entity_ref(spec.adapter, workspace)
     try:
         adapter = (await platform.models.get_adapter(name=ref.name, workspace=ref.workspace)).data()

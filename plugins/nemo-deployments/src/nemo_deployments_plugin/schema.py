@@ -171,6 +171,7 @@ class CreateDeploymentConfigRequest(BaseModel):
 class CreateDeploymentRequest(BaseModel):
     name: str
     deployment_config: str = Field(
+        min_length=1,
         description="DeploymentConfig name in this workspace, or workspace/name for cross-workspace refs.",
     )
     desired_state: DesiredState = "READY"

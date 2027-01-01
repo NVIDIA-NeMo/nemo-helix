@@ -698,7 +698,7 @@ class SampleAgentRetryResponse(BaseModel):
 class CreateDeploymentRequest(BaseModel):
     """Request body for ``POST /v2/workspaces/{workspace}/deployments``."""
 
-    agent: str = Field(description="Name of the Agent to deploy.")
+    agent: str = Field(min_length=1, description="Name of the Agent to deploy.")
     gateway_read_timeout_seconds: GatewayReadTimeoutSeconds = None
     name: str | None = Field(
         default=None,

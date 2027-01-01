@@ -34,8 +34,8 @@ from nemo_helix_plugin.agents.types import ReferenceConfig
 from nemo_helix_plugin.api import response_policy
 from nemo_helix_plugin.auth import AuthContext
 from nemo_helix_plugin.capabilities import CapabilityUnavailableError
+from nemo_helix_plugin.client.errors import NemoResponseValidationError, PermissionDeniedError
 from nemo_helix_plugin.client.errors import NotFoundError as PluginClientNotFoundError
-from nemo_helix_plugin.client.errors import PermissionDeniedError
 from nemo_helix_plugin.entity_client import (
     NemoEntityConflictError,
     NemoEntityNotFoundError,
@@ -289,6 +289,30 @@ class TestCreateDeployment:
     @pytest.fixture(autouse=True)
     def _reachable_docker_executor(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _configure_deployments(monkeypatch, executors={"local": "docker"}, default_executor="local")
+
+    def test_create_rejects_empty_agent(self) -> None:
+        mock_entity_client = AsyncMock()
+        mock_entity_client.get.side_effect = NemoResponseValidationError(
+            httpx.Response(200, json={"data": []}), ValueError("Expected a single entity")
+        )
+        response = _test_client(mock_entity_client).post(
+            "/apis/agents/v2/workspaces/default/deployments",
+            json={"name": "fabric-dep", "agent": ""},
+        )
+        assert response.status_code == 422
+        assert response.json()["detail"][0]["loc"] == ["body", "agent"]
+        mock_entity_client.get.assert_not_awaited()
+
+    def test_create_returns_404_for_missing_agent(self) -> None:
+        mock_entity_client = AsyncMock()
+        mock_entity_client.get.side_effect = NemoEntityNotFoundError("missing")
+        response = _test_client(mock_entity_client).post(
+            "/apis/agents/v2/workspaces/default/deployments",
+            json={"name": "fabric-dep", "agent": "missing"},
+        )
+        assert response.status_code == 404
+        assert response.json()["detail"] == "Agent 'missing' not found in workspace 'default'."
+        mock_entity_client.get.assert_awaited_once_with(Agent, name="missing", workspace="default")
 
     def test_create_preserves_platform_agent_config(self) -> None:
         mock_entity_client = AsyncMock()
