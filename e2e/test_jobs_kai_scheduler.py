@@ -124,21 +124,26 @@ def test_multi_node_job_is_gang_scheduled_and_completes_with_its_leader(
     jobs = JobsClient.from_client(client)
     job = _create_multi_node_job(jobs, workspace, image("nhx-tasks"), nodes=2, gpus=0, command=_LEADER_SCRIPT)
 
-    # KAI names the PodGroup pg-<kubernetes job>-<uid> and sizes it from the job's batch-min-member annotation.
-    min_members: set[int] = set()
+    # KAI reconciles the group and then annotates each pod. Wait for both ranks, not just a group of size two.
+    selector = f"nhx.nvidia.com/job_id={job.name},nhx.nvidia.com/job_step_name={STEP_NAME}"
     deadline = time.monotonic() + 120
-    while time.monotonic() < deadline and not min_members:
-        job_names = {
-            item["metadata"]["name"]
-            for item in _kubectl_items(context, namespace, "jobs", "-l", f"nhx.nvidia.com/job_step_name={STEP_NAME}")
-        }
-        min_members = {
-            group["spec"]["minMember"]
+    groups, memberships = {}, []
+    while time.monotonic() < deadline:
+        job_uids = {item["metadata"]["uid"] for item in _kubectl_items(context, namespace, "jobs", "-l", selector)}
+        groups = {
+            group["metadata"]["name"]: group["spec"]["minMember"]
             for group in _kubectl_items(context, namespace, "podgroups.scheduling.run.ai")
-            if any(group["metadata"]["name"].startswith(f"pg-{name}-") for name in job_names)
+            if any(owner["uid"] in job_uids for owner in group["metadata"].get("ownerReferences", []))
         }
+        memberships = [
+            pod["metadata"].get("annotations", {}).get("pod-group-name")
+            for pod in _kubectl_items(context, namespace, "pods", "-l", selector)
+        ]
+        if list(groups.values()) == [2] and len(memberships) == 2 and set(memberships) == set(groups):
+            break
         time.sleep(2)
-    assert min_members == {2}, f"Expected one PodGroup with minMember 2, found {min_members}"
+    else:
+        pytest.fail(f"Expected both pods in one Job-owned PodGroup with minMember 2; got {groups=}, {memberships=}")
 
     completed_job = wait_for_platform_job(client, job.name, workspace)
     assert completed_job.status == "completed", f"Job failed with status: {completed_job.status}"
