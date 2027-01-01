@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { DraggableAttributes, DraggableSyntheticListeners } from '@dnd-kit/core';
-import { useInnerDataViewContext } from '@nemo/common/src/components/DataView/internal/context';
-import { useHandleResize } from '@nemo/common/src/components/DataView/internal/hooks/useResizableColumns';
+import { useHandleResize } from '@nemo/common/src/components/DataView/internal/hooks/resizeable-columns';
+import { useInnerDataViewContext } from '@nemo/common/src/components/DataView/internal/state/context';
 import type { IntentionalAny } from '@nemo/common/src/components/DataView/internal/types';
 import { getHeaderId } from '@nemo/common/src/components/DataView/internal/utils/header-utils';
 import { GripEdgeVertical } from '@nemo/icons/icons';

@@ -2,19 +2,19 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { isNumberRangeFilter } from '@nemo/common/src/components/DataView/FilterPanel/NumberRangeFilter/util';
-import { LoadingCell } from '@nemo/common/src/components/DataView/internal/cells/LoadingCell';
+import { LoadingCell } from '@nemo/common/src/components/DataView/internal/components/cells/LoadingCell';
 import {
   RowActionsCell,
   type RowActionsCellProps,
-} from '@nemo/common/src/components/DataView/internal/cells/RowActionsCell';
+} from '@nemo/common/src/components/DataView/internal/components/cells/RowActionsCell';
 import {
   RowExpansionCell,
   RowExpansionHeaderCell,
-} from '@nemo/common/src/components/DataView/internal/cells/RowExpansionCell';
+} from '@nemo/common/src/components/DataView/internal/components/cells/RowExpansionCell';
 import {
   RowSelectionCell,
   RowSelectionHeaderCell,
-} from '@nemo/common/src/components/DataView/internal/cells/RowSelectionCell';
+} from '@nemo/common/src/components/DataView/internal/components/cells/RowSelectionCell';
 import type {
   FilterItem,
   IntentionalAny,

@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { DefaultCell } from '@nemo/common/src/components/DataView/internal/cells/DefaultCell';
+import { DefaultCell } from '@nemo/common/src/components/DataView/internal/components/cells/DefaultCell';
+import type { DataViewState } from '@nemo/common/src/components/DataView/internal/state/useDataViewState';
 import type { DataMode, IntentionalAny } from '@nemo/common/src/components/DataView/internal/types';
-import type { DataViewState } from '@nemo/common/src/components/DataView/internal/useDataViewState';
 import { filterFunctions } from '@nemo/common/src/components/DataView/internal/utils/filterFunctions';
 import {
   getCoreRowModel,

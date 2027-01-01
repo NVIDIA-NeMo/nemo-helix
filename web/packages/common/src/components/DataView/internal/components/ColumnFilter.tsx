@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { DebouncedTextInput } from '@nemo/common/src/components/DataView/internal/DebouncedTextInput';
+import { DebouncedTextInput } from '@nemo/common/src/components/DataView/internal/components/DebouncedTextInput';
 import type {
   FilterValue,
   IntentionalAny,

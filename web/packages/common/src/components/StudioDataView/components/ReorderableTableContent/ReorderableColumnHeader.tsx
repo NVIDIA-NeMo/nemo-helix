@@ -6,7 +6,7 @@ import { type IntentionalAny, useInnerDataViewContext } from '@nemo/common/src/c
 import {
   getCellStyle,
   useHandleResize,
-} from '@nemo/common/src/components/DataView/internal/hooks/useResizableColumns';
+} from '@nemo/common/src/components/DataView/internal/hooks/resizeable-columns';
 import { getHeaderId } from '@nemo/common/src/components/DataView/internal/utils/header-utils';
 import {
   getDragStyle,

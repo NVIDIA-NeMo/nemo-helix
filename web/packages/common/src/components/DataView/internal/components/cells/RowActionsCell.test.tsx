@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import type { RowActionsCellProps } from '@nemo/common/src/components/DataView/internal/cells/RowActionsCell';
-import { Root } from '@nemo/common/src/components/DataView/internal/Root';
-import { TableContent } from '@nemo/common/src/components/DataView/internal/TableContent';
-import { useDataViewState } from '@nemo/common/src/components/DataView/internal/useDataViewState';
+import type { RowActionsCellProps } from '@nemo/common/src/components/DataView/internal/components/cells/RowActionsCell';
+import { Root } from '@nemo/common/src/components/DataView/internal/components/Root';
+import { TableContent } from '@nemo/common/src/components/DataView/internal/components/TableContent';
+import { useDataViewState } from '@nemo/common/src/components/DataView/internal/state/useDataViewState';
 import type { DropdownProps } from '@nvidia/foundations-react-core';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';

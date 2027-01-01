@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { getColumnWidth } from '@nemo/common/src/components/DataView/internal/hooks/useResizableColumns';
+import { getColumnWidth } from '@nemo/common/src/components/DataView/internal/hooks/resizeable-columns';
 
 /** The custom property named by a `calc(var(…) * 1px)` width. */
 const referencedProperty = (width: string): string => {
