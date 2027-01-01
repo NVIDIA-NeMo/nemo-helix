@@ -13,6 +13,7 @@ import tarfile
 import uuid
 from collections.abc import Mapping
 from datetime import UTC, datetime
+from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 from nemo_deployments_plugin.auth_proxy import AUTH_PROXY_CONTAINER_NAME
@@ -92,11 +93,15 @@ from nemo_deployments_plugin.secrets import (
 from nemo_deployments_plugin.types import NON_TERMINAL_DEPLOYMENT_STATUSES, Endpoint, RestartPolicy
 from nemo_helix_plugin.auth import AuthContext, platform_auth_enabled
 from nemo_helix_plugin.auth.workload_delegations import (
+    InvalidWorkloadProofTokenError,
     WorkloadDelegationConflictError,
     WorkloadDelegationEntity,
     WorkloadDelegationStore,
     WorkloadDelegationValidationError,
     as_aware_utc,
+    create_opaque_docker_proof_token,
+    parse_opaque_docker_proof_token,
+    verify_opaque_docker_proof_token_hash,
 )
 from nemo_helix_plugin.auth.workload_identity import (
     WORKLOAD_IDENTITY_TOKEN_FILE_PATH,
@@ -104,6 +109,7 @@ from nemo_helix_plugin.auth.workload_identity import (
     build_docker_opaque_workload_delegation,
     build_token_archive,
     get_workload_delegation_audience,
+    workload_delegation_expires_at,
     workload_identity_env,
 )
 from nemo_helix_plugin.capabilities import docker_from_env_kwargs, probe_docker
@@ -424,6 +430,22 @@ class DockerDeploymentBackend(DeploymentBackend):
                 gpu_pool.release_gpu(dep_key)
             return BackendStatusUpdate(status="FAILED", status_message=identity_error)
 
+        deployment_id = None
+        if workload_identity_requested(config):
+            try:
+                deployment = await self._entities.get(Deployment, name, workspace=workspace)
+                if (
+                    not deployment.id
+                    or deployment.deployment_config != config_name
+                    or deployment.auth_context != auth_context
+                ):
+                    raise DeploymentConfigError("Cannot identify the deployment that owns the Docker workload")
+                deployment_id = deployment.id
+            except Exception as exc:
+                if gpu_ids and gpu_pool is not None:
+                    gpu_pool.release_gpu(dep_key)
+                return BackendStatusUpdate(status="FAILED", status_message=f"Failed to bind workload identity: {exc}")
+
         # 1) Init containers run to completion, in order, before the group starts.
         for init in plan.init_containers:
             init_status = await self._run_init_container(
@@ -434,46 +456,27 @@ class DockerDeploymentBackend(DeploymentBackend):
                 base_labels=base_labels,
                 dep_key=dep_key,
                 gpu_ids=gpu_ids,
+                deployment_id=deployment_id,
                 auth_context=auth_context,
             )
             if init_status is not None:
                 return init_status
 
         # 2) Primary (server) container: publishes ports, owns GPUs.
-        primary_identity: tuple[str, str] | None = None
-        primary_labels = {**base_labels, CONTAINER_ROLE_LABEL: CONTAINER_ROLE_SERVER}
-        try:
-            primary_identity = await self._prepare_workload_identity_for_container(
-                workspace=workspace,
-                deployment_name=name,
-                config=config,
-                role=CONTAINER_ROLE_SERVER,
-                base_labels=primary_labels,
-                auth_context=auth_context,
-            )
-        except Exception as exc:
-            if gpu_ids and gpu_pool is not None:
-                gpu_pool.release_gpu(dep_key)
-            return BackendStatusUpdate(status="FAILED", status_message=f"Failed to prepare workload identity: {exc}")
-        if primary_identity is not None:
-            primary_labels = self._workload_identity_volume_labels(
-                base_labels=base_labels,
-                role=CONTAINER_ROLE_SERVER,
-                volume_name=primary_identity[0],
-            )
         server_container, host_ports, run_error = await self._run_server_container(
             workspace=workspace,
             config=config,
             container_spec=container_spec,
             name=c_name,
-            labels=primary_labels,
+            labels={**base_labels, CONTAINER_ROLE_LABEL: CONTAINER_ROLE_SERVER},
             host_ports=host_ports,
             gpu_ids=gpu_ids,
             network=docker_cfg.network,
-            workload_identity_volume_name=primary_identity[0] if primary_identity is not None else None,
+            deployment_name=name,
+            auth_context=auth_context,
+            deployment_id=deployment_id,
         )
         if server_container is None:
-            await self._cleanup_prepared_workload_identity(primary_identity, reason="server start failure")
             if gpu_ids and gpu_pool is not None:
                 gpu_pool.release_gpu(dep_key)
             return BackendStatusUpdate(status="FAILED", status_message=run_error)
@@ -501,6 +504,7 @@ class DockerDeploymentBackend(DeploymentBackend):
                     config=config,
                     role=sidecar.name,
                     base_labels=sidecar_labels,
+                    deployment_id=deployment_id,
                     auth_context=auth_context,
                 )
                 if sidecar_identity is not None:
@@ -523,6 +527,8 @@ class DockerDeploymentBackend(DeploymentBackend):
                 sidecar_container = await asyncio.to_thread(self._client.containers.create, **sidecar_create_kwargs)
                 if config.config_files:
                     await self._deliver_config_files(sidecar_container, config.config_files)
+                if sidecar_identity is not None:
+                    await self._workload_delegations.bind_docker_container(sidecar_identity[1], sidecar_container.id)
                 await asyncio.to_thread(sidecar_container.start)
             except Exception as exc:
                 logger.exception("Failed to start sidecar container %s", sidecar_name)
@@ -576,11 +582,13 @@ class DockerDeploymentBackend(DeploymentBackend):
             host_ports[port_spec.container_port] = host_port
         return host_ports
 
-    def _workload_identity_volume_name(self, *, workspace: str, name: str, role: str) -> str:
-        return k8s_safe_name(
-            f"dep-wi-{workspace}-{name}-{role}",
-            hash_input=f"{deployment_key(workspace, name)}/{role}/workload-identity",
-        )
+    def _workload_identity_volume_name(
+        self, *, workspace: str, name: str, role: str, grant_id: str | None = None
+    ) -> str:
+        binding = f"{deployment_key(workspace, name)}/{role}/workload-identity"
+        if grant_id is not None:
+            return f"dep-wi-{grant_id}"
+        return k8s_safe_name(f"dep-wi-{workspace}-{name}-{role}", hash_input=binding)
 
     def _workload_identity_volume_labels(
         self,
@@ -708,73 +716,181 @@ class DockerDeploymentBackend(DeploymentBackend):
     ) -> None:
         if config is None or config.workload_identity is None or not workload_identity_requested(config):
             return
-        now = datetime.now(UTC)
-        refresh_threshold_seconds = config.workload_identity.token_expiration_seconds / 2
         try:
-            delegations = await self._workload_delegations.list_by_workload(
-                workload_delegation_scope(workspace=workspace, deployment_name=name, config=config)
-            )
+            deployment = await self._entities.get(Deployment, name, workspace=workspace)
+            if not deployment.id:
+                return
+            scope = workload_delegation_scope(workspace=workspace, deployment_name=name, config=config)
+            grants = await self._workload_delegations.list_by_workload(scope)
+            containers = await asyncio.to_thread(self._list_deployment_containers, workspace, name)
         except Exception:
-            logger.warning("Failed to refresh Docker workload delegations for %s/%s", workspace, name, exc_info=True)
+            logger.warning("Failed to load Docker workload bindings for %s/%s", workspace, name, exc_info=True)
             return
 
-        for delegation in delegations:
+        now = datetime.now(UTC)
+        for container in containers:
+            if container.status != "running" or not self._container_matches_deployment_group(
+                container, workspace, name
+            ):
+                continue
             try:
-                if delegation.revoked_at is not None or not delegation.opaque_subject_token_hash:
+                labels = container.labels or {}
+                volume_name = labels.get(DOCKER_WORKLOAD_IDENTITY_VOLUME_LABEL)
+                role = labels.get(CONTAINER_ROLE_LABEL)
+                if not role or not volume_name:
+                    continue
+                if not self._has_identity_mount(container, volume_name):
+                    continue
+                delegation = await self._bound_workload_delegation(
+                    container, deployment, grants, role=role, volume_name=volume_name
+                )
+                if delegation is None:
                     continue
                 remaining_seconds = (as_aware_utc(delegation.expires_at) - now).total_seconds()
-                if remaining_seconds > refresh_threshold_seconds:
+                if remaining_seconds > config.workload_identity.token_expiration_seconds / 2:
                     continue
                 await self._refresh_docker_workload_delegation(
                     workspace=workspace,
                     name=name,
+                    volume_name=volume_name,
                     config=config,
                     delegation=delegation,
                     now=now,
                 )
             except WorkloadDelegationConflictError:
-                logger.debug(
-                    "Skipping stale Docker workload delegation refresh",
-                    extra={"delegation_name": delegation.name},
-                )
+                logger.debug("Skipping stale Docker workload delegation refresh")
             except Exception:
-                logger.warning(
-                    "Failed to refresh Docker workload delegation",
-                    extra={"delegation_name": delegation.name},
-                    exc_info=True,
+                logger.warning("Failed to refresh Docker workload delegation for %s/%s", workspace, name, exc_info=True)
+
+    @staticmethod
+    def _has_identity_mount(container: DockerContainer, volume_name: str) -> bool:
+        return any(
+            isinstance(mount, Mapping)
+            and mount.get("Type") == "volume"
+            and mount.get("Name") == volume_name
+            and mount.get("Destination") == WORKLOAD_IDENTITY_VOLUME_PATH
+            and mount.get("RW") is False
+            for mount in (container.attrs or {}).get("Mounts", [])
+        )
+
+    def _read_identity_proof(self, container: DockerContainer) -> str | None:
+        # Docker SDK get_archive disables the socket read timeout. Use the
+        # same endpoint through the SDK's configured HTTP session.
+        api = self._client.api
+        url = api._url("/containers/{0}/archive", container.id)
+        timeout = min(5, self._executor_config.docker_timeout)
+        deadline = monotonic() + timeout
+        payload = io.BytesIO()
+        with api.get(
+            url,
+            params={"path": WORKLOAD_IDENTITY_TOKEN_FILE_PATH},
+            headers={"Accept-Encoding": "identity"},
+            stream=True,
+            timeout=timeout,
+        ) as response:
+            response.raise_for_status()
+            while monotonic() < deadline:
+                chunk = response.raw.read1(16 * 1024)
+                if not chunk:
+                    break
+                if payload.tell() + len(chunk) > 64 * 1024:
+                    return None
+                payload.write(chunk)
+            else:
+                raise TimeoutError("Docker workload proof archive read timed out")
+        payload.seek(0)
+        with tarfile.open(fileobj=payload) as archive:
+            member = archive.getmember("token")
+            if not member.isfile() or member.size > 4096:
+                return None
+            stream = archive.extractfile(member)
+            return stream.read().decode("utf-8") if stream is not None else None
+
+    async def _bound_workload_delegation(
+        self,
+        container: DockerContainer,
+        deployment: Deployment,
+        grants: list[WorkloadDelegationEntity],
+        *,
+        role: str,
+        volume_name: str,
+    ) -> WorkloadDelegationEntity | None:
+        legacy_volume = self._workload_identity_volume_name(
+            workspace=deployment.workspace, name=deployment.name, role=role
+        )
+        for grant in grants:
+            if (
+                grant.job_id is not None
+                or grant.revoked_at is not None
+                or not grant.opaque_subject_token_hash
+                or grant.workload_generation != role
+                or grant.workload_workspace != deployment.workspace
+                or grant.workload_id != deployment_key(deployment.workspace, deployment.name)
+            ):
+                continue
+            if grant.deployment_id is not None or grant.docker_container_id is not None:
+                if grant.deployment_id != deployment.id or grant.docker_container_id != container.id:
+                    continue
+                expected = self._workload_identity_volume_name(
+                    workspace=deployment.workspace, name=deployment.name, role=role, grant_id=grant.id
                 )
+                if volume_name not in (expected, legacy_volume):
+                    continue
+                if grant.workload_audience != get_workload_delegation_audience():
+                    logger.warning(
+                        "Docker workload audience changed for %s/%s (%s), recreate the deployment to renew its grant",
+                        deployment.workspace,
+                        deployment.name,
+                        role,
+                    )
+                    return None
+                return grant
+
+            # An older controller used a shared volume name. Only adopt the grant
+            # whose secret is mounted in this container and belongs to this deployment.
+            if (
+                volume_name != legacy_volume
+                or grant.workload_audience != get_workload_delegation_audience()
+                or deployment.auth_context is None
+                or grant.auth_context != deployment.auth_context
+                or container.labels.get(CONFIG_NAME_LABEL) != deployment.deployment_config
+                or deployment.created_at is None
+                or grant.created_at is None
+                or as_aware_utc(grant.created_at) < as_aware_utc(deployment.created_at)
+            ):
+                continue
+            raw = await asyncio.to_thread(self._read_identity_proof, container)
+            if raw is None:
+                return None
+            try:
+                proof = parse_opaque_docker_proof_token(raw)
+            except InvalidWorkloadProofTokenError:
+                return None
+            if proof.delegation_name == grant.name and verify_opaque_docker_proof_token_hash(
+                proof.secret, grant.opaque_subject_token_hash
+            ):
+                return await self._workload_delegations.adopt_docker_deployment(
+                    grant, deployment_id=deployment.id, container_id=container.id
+                )
+        return None
 
     async def _refresh_docker_workload_delegation(
         self,
         *,
         workspace: str,
         name: str,
+        volume_name: str,
         config: DeploymentConfig,
         delegation: WorkloadDelegationEntity,
         now: datetime,
     ) -> None:
-        """Refresh a grant with its original audience; audience changes require recreation."""
-        if config.workload_identity is None or not delegation.workload_generation:
+        if config.workload_identity is None:
             return
-        audience = get_workload_delegation_audience()
-        if delegation.workload_audience != audience:
+        if delegation.workload_audience != get_workload_delegation_audience():
             raise WorkloadDelegationValidationError(
                 "Docker workload audience changed; recreate the deployment before renewing its grant"
             )
-        scope = workload_delegation_scope(workspace=workspace, deployment_name=name, config=config)
-        refreshed, proof_token = build_docker_opaque_workload_delegation(
-            scope=scope,
-            workload_audience=audience,
-            workload_generation=delegation.workload_generation,
-            auth_context=delegation.auth_context,
-            ttl_seconds_active=config.workload_identity.token_expiration_seconds,
-            now=now,
-        )
-        volume_name = self._workload_identity_volume_name(
-            workspace=workspace,
-            name=name,
-            role=delegation.workload_generation,
-        )
+        proof_token, proof_hash = create_opaque_docker_proof_token(delegation.name)
         await self._write_workload_identity_subject_token(
             volume_name,
             proof_token,
@@ -784,8 +900,10 @@ class DockerDeploymentBackend(DeploymentBackend):
         await self._workload_delegations.renew(
             delegation.id,
             expected_db_version=delegation.db_version,
-            expires_at=refreshed.expires_at,
-            opaque_subject_token_hash=refreshed.opaque_subject_token_hash,
+            expires_at=workload_delegation_expires_at(
+                ttl_seconds_active=config.workload_identity.token_expiration_seconds, now=now
+            ),
+            opaque_subject_token_hash=proof_hash,
         )
 
     async def _sync_workload_identity_for_status(
@@ -793,11 +911,9 @@ class DockerDeploymentBackend(DeploymentBackend):
         *,
         workspace: str,
         name: str,
-        config: DeploymentConfig | None,
         status_update: BackendStatusUpdate,
     ) -> None:
         if status_update.status in NON_TERMINAL_DEPLOYMENT_STATUSES:
-            await self._refresh_workload_delegations_for_config(workspace=workspace, name=name, config=config)
             return
         await self._revoke_workload_delegations_for_deployment(workspace=workspace, name=name)
         await self._cleanup_workload_identity_volumes(workspace=workspace, name=name)
@@ -824,6 +940,7 @@ class DockerDeploymentBackend(DeploymentBackend):
         config: DeploymentConfig,
         role: str,
         base_labels: dict[str, str],
+        deployment_id: str | None,
         auth_context: AuthContext | None,
     ) -> tuple[str, str] | None:
         if not workload_identity_requested(config):
@@ -834,7 +951,6 @@ class DockerDeploymentBackend(DeploymentBackend):
         if auth_context is None or config.workload_identity is None:
             return None
 
-        volume_name = self._workload_identity_volume_name(workspace=workspace, name=deployment_name, role=role)
         scope = workload_delegation_scope(workspace=workspace, deployment_name=deployment_name, config=config)
         delegation, proof_token = build_docker_opaque_workload_delegation(
             scope=scope,
@@ -843,18 +959,25 @@ class DockerDeploymentBackend(DeploymentBackend):
             auth_context=auth_context,
             ttl_seconds_active=config.workload_identity.token_expiration_seconds,
         )
-        await self._ensure_workload_identity_volume(
-            volume_name=volume_name,
-            labels=self._workload_identity_volume_labels(
-                base_labels=base_labels,
-                role=role,
-                volume_name=volume_name,
-            ),
+        if not deployment_id:
+            raise WorkloadDelegationValidationError("Missing deployment ID for Docker workload")
+        delegation.deployment_id = deployment_id
+        saved = await self._workload_delegations.register(delegation, require_opaque_subject_token_hash=True)
+        delegation_id = saved.id
+        if not delegation_id:
+            raise WorkloadDelegationValidationError("Docker workload grant has no persisted ID")
+        volume_name = self._workload_identity_volume_name(
+            workspace=workspace, name=deployment_name, role=role, grant_id=delegation_id
         )
-        delegation_id = None
         try:
-            saved = await self._workload_delegations.register(delegation, require_opaque_subject_token_hash=True)
-            delegation_id = saved.id
+            await self._ensure_workload_identity_volume(
+                volume_name=volume_name,
+                labels=self._workload_identity_volume_labels(
+                    base_labels=base_labels,
+                    role=role,
+                    volume_name=volume_name,
+                ),
+            )
             await self._write_workload_identity_subject_token(
                 volume_name,
                 proof_token,
@@ -862,8 +985,7 @@ class DockerDeploymentBackend(DeploymentBackend):
                 deployment_name=deployment_name,
             )
         except Exception:
-            if delegation_id:
-                await self._try_revoke_workload_delegation(delegation_id, reason="token provisioning failure")
+            await self._try_revoke_workload_delegation(delegation_id, reason="token provisioning failure")
             await self._remove_workload_identity_volume(volume_name)
             raise
         return volume_name, delegation_id
@@ -932,15 +1054,14 @@ class DockerDeploymentBackend(DeploymentBackend):
                 raise RuntimeError(pull_error)
             return await asyncio.to_thread(self._client.containers.create, **container_args)
 
-    async def _remove_container_by_name(self, name: str) -> None:
+    async def _remove_created_container(self, container: DockerContainer) -> None:
         """Best-effort removal of a container this call just created."""
         try:
-            container = await asyncio.to_thread(self._client.containers.get, name)
             await asyncio.to_thread(container.remove, force=True)
         except self._docker_errors.NotFound:
             pass
         except Exception:
-            logger.warning("Failed to remove container %s", name, exc_info=True)
+            logger.warning("Failed to remove container %s", container.id, exc_info=True)
 
     async def _run_server_container(
         self,
@@ -953,7 +1074,9 @@ class DockerDeploymentBackend(DeploymentBackend):
         host_ports: dict[int, int],
         gpu_ids: list[int],
         network: str | None,
-        workload_identity_volume_name: str | None = None,
+        deployment_name: str,
+        auth_context: AuthContext | None,
+        deployment_id: str | None,
     ) -> tuple[DockerContainer | None, dict[int, int], str]:
         """Start the primary container, reallocating host ports on Docker port conflicts.
 
@@ -964,27 +1087,46 @@ class DockerDeploymentBackend(DeploymentBackend):
         attempt = 0
         while True:
             attempt += 1
-            create_kwargs = self._build_run_kwargs(
-                workspace=workspace,
-                config=config,
-                container=container_spec,
-                name=name,
-                labels=labels,
-                host_ports=host_ports,
-                gpu_ids=gpu_ids,
-                network=network,
-                workload_identity_volume_name=workload_identity_volume_name,
-            )
             created: DockerContainer | None = None
+            identity = None
             try:
+                # Each port retry creates a different container and needs its own grant.
+                identity = await self._prepare_workload_identity_for_container(
+                    workspace=workspace,
+                    deployment_name=deployment_name,
+                    deployment_id=deployment_id,
+                    config=config,
+                    role=CONTAINER_ROLE_SERVER,
+                    base_labels=labels,
+                    auth_context=auth_context,
+                )
+                run_labels = labels
+                if identity is not None:
+                    run_labels = self._workload_identity_volume_labels(
+                        base_labels=labels, role=CONTAINER_ROLE_SERVER, volume_name=identity[0]
+                    )
+                create_kwargs = self._build_run_kwargs(
+                    workspace=workspace,
+                    config=config,
+                    container=container_spec,
+                    name=name,
+                    labels=run_labels,
+                    host_ports=host_ports,
+                    gpu_ids=gpu_ids,
+                    network=network,
+                    workload_identity_volume_name=identity[0] if identity is not None else None,
+                )
                 created = await asyncio.to_thread(self._client.containers.create, **create_kwargs)
                 if config.config_files:
                     await self._deliver_config_files(created, config.config_files)
+                if identity is not None:
+                    await self._workload_delegations.bind_docker_container(identity[1], created.id)
                 await asyncio.to_thread(created.start)
                 return created, host_ports, ""
             except Exception as exc:
                 if created is not None:
-                    await asyncio.to_thread(created.remove, force=True)
+                    await self._remove_created_container(created)
+                await self._cleanup_prepared_workload_identity(identity, reason="server start failure")
                 last_attempt = attempt == _PORT_CONFLICT_ATTEMPTS
                 message = str(exc)
                 # Docker versions report host publish conflicts in two forms.
@@ -1112,6 +1254,7 @@ class DockerDeploymentBackend(DeploymentBackend):
         base_labels: dict[str, str],
         dep_key: str,
         gpu_ids: list[int],
+        deployment_id: str | None,
         auth_context: AuthContext | None = None,
     ) -> BackendStatusUpdate | None:
         """Run one init container to completion. Return an error status or None on success."""
@@ -1142,6 +1285,7 @@ class DockerDeploymentBackend(DeploymentBackend):
                 config=config,
                 role=role,
                 base_labels=labels,
+                deployment_id=deployment_id,
                 auth_context=auth_context,
             )
         except Exception as exc:
@@ -1177,20 +1321,19 @@ class DockerDeploymentBackend(DeploymentBackend):
         if volume_bindings:
             create_kwargs["volumes"] = volume_bindings
 
-        def _run_and_wait() -> int:
-            container = self._client.containers.create(**create_kwargs)
+        try:
+            container = await asyncio.to_thread(self._client.containers.create, **create_kwargs)
             try:
-                container.start()
-                result = container.wait(timeout=self._executor_config.docker_timeout)
-                return self._exit_code_from_wait_result(result)
+                if init_identity is not None:
+                    await self._workload_delegations.bind_docker_container(init_identity[1], container.id)
+                await asyncio.to_thread(container.start)
+                result = await asyncio.to_thread(container.wait, timeout=self._executor_config.docker_timeout)
+                exit_code = self._exit_code_from_wait_result(result)
             finally:
                 try:
-                    container.remove(force=True)
+                    await asyncio.to_thread(container.remove, force=True)
                 except Exception:
                     logger.warning("Failed to remove init container %s", init_name, exc_info=True)
-
-        try:
-            exit_code = await asyncio.to_thread(_run_and_wait)
         except Exception as exc:
             if gpu_ids and self._gpu_pool is not None:
                 self._gpu_pool.release_gpu(dep_key)
@@ -1302,7 +1445,6 @@ class DockerDeploymentBackend(DeploymentBackend):
         if state in ("exited", "dead"):
             exit_code = _docker_inspect_exit_code(container)
             restart_count = _docker_inspect_restart_count(container)
-            config = await self._load_config_from_labels(workspace, labels)
             status_update = self._status_from_exited_container(
                 exit_code=exit_code,
                 restart_policy=restart_policy,
@@ -1314,7 +1456,6 @@ class DockerDeploymentBackend(DeploymentBackend):
             await self._sync_workload_identity_for_status(
                 workspace=workspace,
                 name=name,
-                config=config,
                 status_update=status_update,
             )
             return status_update
@@ -1439,7 +1580,6 @@ class DockerDeploymentBackend(DeploymentBackend):
             await self._sync_workload_identity_for_status(
                 workspace=workspace,
                 name=name,
-                config=config,
                 status_update=status_update,
             )
             return status_update
@@ -1471,7 +1611,6 @@ class DockerDeploymentBackend(DeploymentBackend):
             await self._sync_workload_identity_for_status(
                 workspace=workspace,
                 name=name,
-                config=config,
                 status_update=status_update,
             )
             return status_update
@@ -1504,21 +1643,8 @@ class DockerDeploymentBackend(DeploymentBackend):
         if not expected_roles:
             return True, "no sidecars"
 
-        def _list() -> list[Any]:
-            return self._client.containers.list(
-                all=True,
-                filters={
-                    "label": [
-                        f"{MANAGED_BY_KEY}={MANAGED_BY_LABEL}",
-                        f"{DEPLOYMENT_WORKSPACE_LABEL}={workspace}",
-                        f"{DEPLOYMENT_NAME_LABEL}={name}",
-                        *self._resource_scope_filter_label(),
-                    ]
-                },
-            )
-
         try:
-            containers = await asyncio.to_thread(_list)
+            containers = await asyncio.to_thread(self._list_deployment_containers, workspace, name)
         except Exception:
             # If we cannot enumerate the group, do not block readiness on it.
             logger.warning("Failed to list sidecars for %s/%s", workspace, name, exc_info=True)
@@ -1539,6 +1665,20 @@ class DockerDeploymentBackend(DeploymentBackend):
         if missing:
             return False, f"sidecar '{sorted(missing)[0]}' is missing"
         return True, "sidecars running"
+
+    def _list_deployment_containers(self, workspace: str, name: str) -> list[DockerContainer]:
+        return self._client.containers.list(
+            all=True,
+            ignore_removed=True,
+            filters={
+                "label": [
+                    f"{MANAGED_BY_KEY}={MANAGED_BY_LABEL}",
+                    f"{DEPLOYMENT_WORKSPACE_LABEL}={workspace}",
+                    f"{DEPLOYMENT_NAME_LABEL}={name}",
+                    *self._resource_scope_filter_label(),
+                ]
+            },
+        )
 
     async def delete_deployment(self, workspace: str, name: str) -> BackendStatusUpdate:
         c_name = container_name(workspace, name)

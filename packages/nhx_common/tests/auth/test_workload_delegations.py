@@ -701,6 +701,26 @@ async def test_revoke_missing_is_idempotent_and_cleans_existing_revoked_record()
 
 
 @pytest.mark.asyncio
+async def test_adopt_legacy_docker_deployment_preserves_verified_version_and_binding() -> None:
+    client = _entity_client()
+    grant = _generic_docker_entity()
+    grant._id = "grant"
+    grant._db_version = 7
+    client.update.side_effect = lambda value: value
+    store = WorkloadDelegationStore(client)
+    bound = await store.adopt_docker_deployment(grant, deployment_id="deployment", container_id="container")
+    assert bound.id == grant.id and bound.db_version == 7
+    assert bound.opaque_subject_token_hash == grant.opaque_subject_token_hash
+    assert bound.deployment_id == "deployment" and bound.docker_container_id == "container"
+    with pytest.raises(WorkloadDelegationConflictError):
+        await store.adopt_docker_deployment(bound, deployment_id="other", container_id="container")
+    client.update.assert_awaited_once_with(bound)
+    client.update.side_effect = EntityConflictError("stale version")
+    with pytest.raises(WorkloadDelegationConflictError):
+        await store.adopt_docker_deployment(grant, deployment_id="deployment", container_id="container")
+
+
+@pytest.mark.asyncio
 async def test_bind_docker_container_is_write_once_and_renewal_preserves_it() -> None:
     entity_client = _entity_client()
     entity = _entity(opaque_subject_token_hash="proof")
