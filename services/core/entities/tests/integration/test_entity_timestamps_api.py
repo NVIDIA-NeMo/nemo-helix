@@ -17,6 +17,16 @@ from httpx import AsyncClient
 
 @pytest.mark.integration
 @pytest.mark.asyncio
+async def test_entity_lookup_rejects_nul_in_name(client: AsyncClient, ctx):
+    base = "/apis/entities/v2/workspaces/default/entities/config"
+    response = await client.get(f"{base}/missing")
+    assert response.status_code == 404, response.text
+    response = await client.get(f"{base}/x%00y")
+    assert response.status_code == 422, response.text
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
 class TestTimestampPrecision:
     """Verify that the API returns timestamps with sub-second precision."""
 

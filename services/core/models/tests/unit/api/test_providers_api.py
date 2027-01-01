@@ -79,6 +79,22 @@ def client(test_app):
     return TestClient(test_app)
 
 
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"filter[name]": "x\x00y"},
+        {"filter": r'{"name":{"$in":["ok","x\u0000y"]}}'},
+        {"filter": r'{"name":{"$elemMatch":{"$eq":"x\u0000y"}}}'},
+    ],
+)
+def test_list_providers_rejects_nul_in_name_filter(client, mock_model_provider_service, sample_page, params):
+    mock_model_provider_service.list_model_providers.return_value = sample_page
+    response = client.get("/apis/models/v2/workspaces/default/providers", params=params)
+    assert response.status_code == 422, response.text
+    assert "NUL" in response.json()["detail"]
+    mock_model_provider_service.list_model_providers.assert_not_awaited()
+
+
 @pytest.fixture
 def sample_model_provider():
     """Create a sample model provider for testing."""

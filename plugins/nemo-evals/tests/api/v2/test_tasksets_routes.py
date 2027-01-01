@@ -16,7 +16,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from nemo_evals.api.dependencies import get_taskset_service
-from nemo_evals.api.schemas import TaskRef, TasksetInput
+from nemo_evals.api.schemas import EvaluatorTaskDefinition, TaskInput, TaskRef, TasksetInput
+from nemo_evals.api.service.task_service import TaskService
 from nemo_evals.api.service.taskset_service import TasksetService
 from nemo_evals.api.v2 import tasksets as tasksets_routes
 from nemo_helix_plugin.entity_client import NemoEntityConflictError, NemoEntityNotFoundError
@@ -47,9 +48,12 @@ class _FakeTaskService:
 
 @pytest.fixture
 def client(entity_store) -> TestClient:
+    return _taskset_client(TasksetService(entity_store, _FakeTaskService(), authorize_task_read=AsyncMock()))
+
+
+def _taskset_client(service: TasksetService) -> TestClient:
     app = FastAPI()
     app.include_router(tasksets_routes.router, prefix="/v2/workspaces/{workspace}")
-    service = TasksetService(entity_store, _FakeTaskService(), authorize_task_read=AsyncMock())
     app.dependency_overrides[get_taskset_service] = lambda: service
     return TestClient(app)
 
@@ -105,6 +109,37 @@ def test_create_rejects_missing_task_ref(client: TestClient) -> None:
     body = _body()
     body["tasks"] = ["task-a", "does-not-exist"]
     assert client.post(f"{_BASE}/ts-1", json=body).status_code == 422
+
+
+def test_create_rejects_nul_in_task_id_before_lookup(client: TestClient) -> None:
+    # The route fixture's task service raises if an ID lookup is attempted.
+    response = client.post(f"{_BASE}/ts-1", json={"task_ids": ["another-id", "task\x00id"]})
+    assert response.status_code == 422, response.text
+    error = response.json()["detail"][0]
+    assert error["loc"] == ["body", "task_ids", 1]
+    assert "NUL" in error["msg"]
+
+
+def test_create_rejects_empty_task_id(client: TestClient) -> None:
+    response = client.post(f"{_BASE}/ts-1", json={"task_ids": [""]})
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"][0]["type"] == "string_too_short"
+
+
+async def test_create_with_task_id(entity_store) -> None:
+    tasks = TaskService(entity_store, AsyncMock(), AsyncMock(), authorize_metric_read=AsyncMock())
+    task, _ = await tasks.create_task(
+        "by-id", TaskInput(spec=EvaluatorTaskDefinition(kind="evaluator", intent="test")), workspace="default"
+    )
+    client = _taskset_client(TasksetService(entity_store, tasks, authorize_task_read=AsyncMock()))
+
+    missing = client.post(f"{_BASE}/ts-1", json={"task_ids": ["missing"]})
+    assert missing.status_code == 422, missing.text
+    assert missing.json()["detail"] == "Task ID does not identify an available published task"
+
+    created = client.post(f"{_BASE}/ts-1", json={"task_ids": [task.id]})
+    assert created.status_code == 201, created.text
+    assert [ref.split("#")[0] for ref in created.json()["tasks"]] == ["default/by-id"]
 
 
 def test_create_rejects_duplicate_metadata_keys(client: TestClient) -> None:

@@ -101,6 +101,16 @@ class TestListingOneJobsImages:
         assert response.status_code == 422
         entities.list.assert_not_awaited()
 
+    @pytest.mark.parametrize("parameter", ["job", "build_set"])
+    def test_a_filter_containing_nul_is_refused(self, parameter: str) -> None:
+        entities = AsyncMock()
+        entities.list.return_value = _empty_page()
+        response = TestClient(_app(entities)).get(
+            "/v2/workspaces/team-a/container-images", params={parameter: "demo\x00suffix"}
+        )
+        assert response.status_code == 422
+        entities.list.assert_not_awaited()
+
     def test_no_filter_lists_the_workspace(self) -> None:
         entities = AsyncMock()
         entities.list.return_value = _empty_page()
