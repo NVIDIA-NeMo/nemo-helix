@@ -6,14 +6,18 @@ import type { DataViewColumn } from '@nemo/common/src/components/StudioDataView/
 
 export function TextFilterControl({ column }: { column: DataViewColumn }) {
   const filter = column.columnDef.meta?.filter;
-  const committedValue = column.getFilterValue() as string | undefined;
+  const committedValue = (column.getFilterValue() as string | undefined) ?? '';
 
   return (
     <DebouncedTextInput
       data-testid={`column-filter-${column.id}`}
       placeholder={(filter?.type === 'text' && filter.placeholder) || 'Filter'}
-      value={committedValue ?? ''}
-      onValueChange={(v) => column.setFilterValue(v || undefined)}
+      value={committedValue}
+      onValueChange={(value) => {
+        if (value !== committedValue) {
+          column.setFilterValue(value || undefined);
+        }
+      }}
       dismissible
       size="medium"
     />
