@@ -109,7 +109,7 @@ describe('GuardrailsDataView', () => {
   it('renders a Flows column with Input/Output badges', async () => {
     renderComponent();
     await findPiiFilterRow();
-    expect(screen.getByRole('columnheader', { name: 'Flows' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /^Flows/ })).toBeInTheDocument();
     // Both configs have input and output flows configured
     expect(screen.getAllByText('Input').length).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByText('Output').length).toBeGreaterThanOrEqual(2);
@@ -224,7 +224,7 @@ describe('GuardrailsDataView', () => {
       renderComponent();
       await findPiiFilterRow();
 
-      const nameHeader = screen.getByRole('columnheader', { name: 'Name' });
+      const nameHeader = screen.getByRole('columnheader', { name: /^Name/ });
       await user.click(within(nameHeader).getByRole('button', { name: 'Name' }));
 
       await waitFor(
@@ -264,7 +264,7 @@ describe('GuardrailsDataView', () => {
       renderComponent();
       await findPiiFilterRow();
 
-      const updatedHeader = screen.getByRole('columnheader', { name: 'Updated' });
+      const updatedHeader = screen.getByRole('columnheader', { name: /^Updated/ });
       await user.click(within(updatedHeader).getByRole('button', { name: 'Updated' }));
 
       await waitFor(

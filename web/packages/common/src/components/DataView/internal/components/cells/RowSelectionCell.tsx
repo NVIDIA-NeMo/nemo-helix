@@ -1,19 +1,27 @@
-// SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { useInnerDataViewContext } from '@nemo/common/src/components/DataView/internal/state/context';
-import { Checkbox, type CheckboxProps } from '@nvidia/foundations-react-core';
 import type { CellContext, HeaderContext } from '@tanstack/react-table';
-import type { JSX } from 'react';
+
+import { Checkbox, type CheckboxProps } from '@nvidia/foundations-react-core';
+
+import { useInnerDataViewContext } from '../../state/context';
+import { handleRowSelectionChange } from '../../utils/rowSelectionUtils';
 
 /**
- * A cell component for the row selection column. Renders the row selection checkbox.
- * Disabled if the row is not selectable.
+ * @remarks
+ * A cell component for the row selection column. This component is used to render the row selection
+ * checkbox. This component will only render disabled if the row is not selectable.
  */
 export function RowSelectionCell<TData>({
   ctx,
   ...props
-}: { ctx: CellContext<TData, unknown> } & CheckboxProps): JSX.Element {
+}: {
+  /**
+   * The cell context from tanstack/react-table.
+   */
+  ctx: CellContext<TData, unknown>;
+} & CheckboxProps) {
   const { isDataViewLoadingState, isDataViewEmptyState, isDataViewErrorState } =
     useInnerDataViewContext();
   const canSelect = ctx.row.getCanSelect();
@@ -21,26 +29,33 @@ export function RowSelectionCell<TData>({
   const getIsSomeRowsSelected = ctx.row.getIsSomeSelected();
   return (
     <Checkbox
-      attributes={{
-        CheckboxInput: { 'aria-label': isSelected ? 'Deselect row' : 'Select row' },
-      }}
+      aria-label={isSelected ? 'Deselect row' : 'Select row'}
       checked={getIsSomeRowsSelected ? 'indeterminate' : isSelected}
       data-selected={isSelected}
       data-has-selected-rows={getIsSomeRowsSelected}
       disabled={
         isDataViewLoadingState || isDataViewEmptyState || isDataViewErrorState || !canSelect
       }
-      onCheckedChange={ctx.row.getToggleSelectedHandler()}
+      onChange={(event) => handleRowSelectionChange(ctx.table, ctx.row, event)}
       {...props}
     />
   );
 }
 
-/** A header cell component for the row selection column. Renders the global selection checkbox. */
+/**
+ * @remarks
+ * A header cell component for the row selection column. This component is used to render the global
+ * selection checkbox.
+ */
 export function RowSelectionHeaderCell<TData>({
   ctx,
   ...props
-}: { ctx: HeaderContext<TData, unknown> } & CheckboxProps): JSX.Element {
+}: {
+  /**
+   * The header context from tanstack/react-table.
+   */
+  ctx: HeaderContext<TData, unknown>;
+} & CheckboxProps) {
   const { isDataViewLoadingState, isDataViewEmptyState, isDataViewErrorState } =
     useInnerDataViewContext();
   const isAllRowsSelected = ctx.table.getIsAllRowsSelected();

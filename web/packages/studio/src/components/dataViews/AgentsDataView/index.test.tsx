@@ -54,12 +54,12 @@ describe('CombinedAgentsTable', () => {
 
       await waitFor(() => expect(screen.queryByTestId('spinner')).not.toBeInTheDocument());
 
-      expect(screen.getByRole('columnheader', { name: 'Name' })).toBeInTheDocument();
-      expect(screen.getByRole('columnheader', { name: 'Description' })).toBeInTheDocument();
-      expect(screen.getByRole('columnheader', { name: 'Model' })).toBeInTheDocument();
-      expect(screen.getByRole('columnheader', { name: 'Deployments' })).toBeInTheDocument();
-      expect(screen.getByRole('columnheader', { name: 'Created' })).toBeInTheDocument();
-      expect(screen.getByRole('columnheader', { name: 'Type' })).toBeInTheDocument();
+      expect(screen.getByRole('columnheader', { name: /^Name/ })).toBeInTheDocument();
+      expect(screen.getByRole('columnheader', { name: /^Description/ })).toBeInTheDocument();
+      expect(screen.getByRole('columnheader', { name: /^Model/ })).toBeInTheDocument();
+      expect(screen.getByRole('columnheader', { name: /^Deployments/ })).toBeInTheDocument();
+      expect(screen.getByRole('columnheader', { name: /^Created/ })).toBeInTheDocument();
+      expect(screen.getByRole('columnheader', { name: /^Type/ })).toBeInTheDocument();
     });
 
     it('renders the agent model name from config.llms', async () => {
@@ -190,7 +190,7 @@ describe('CombinedAgentsTable', () => {
       renderTable();
       await screen.findByText(MOCK_AGENTS[0].name);
       // The column exists and renders something for each row
-      expect(screen.getAllByRole('columnheader', { name: 'Deployments' }).length).toBeGreaterThan(
+      expect(screen.getAllByRole('columnheader', { name: /^Deployments/ }).length).toBeGreaterThan(
         0
       );
     });
@@ -382,7 +382,7 @@ describe('CombinedAgentsTable', () => {
 
       await screen.findByText('alpha-agent');
 
-      const nameHeader = screen.getByRole('columnheader', { name: 'Name' });
+      const nameHeader = screen.getByRole('columnheader', { name: /^Name/ });
       await user.click(within(nameHeader).getByRole('button', { name: 'Name' }));
 
       await waitFor(() => {

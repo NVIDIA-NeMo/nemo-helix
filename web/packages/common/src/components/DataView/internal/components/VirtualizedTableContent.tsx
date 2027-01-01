@@ -1,62 +1,161 @@
-// SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import React from 'react';
+
+import type { VirtualizerOptions } from '@tanstack/react-virtual';
+import clsx from 'clsx';
+
 import {
-  TableContent,
+  TableContent as CoreTable,
   type TableContentProps,
-} from '@nemo/common/src/components/DataView/internal/components/TableContent';
-import { useMeasureInitialColumnWidthsOnMount } from '@nemo/common/src/components/DataView/internal/hooks/useMeasureInitialColumnWidthsOnMount';
-import { useInnerDataViewContext } from '@nemo/common/src/components/DataView/internal/state/context';
-import { useVirtualizer, type VirtualizerOptions } from '@tanstack/react-virtual';
-import classnames from 'classnames';
-import { Fragment, useLayoutEffect, useMemo, useRef, type CSSProperties, type JSX } from 'react';
+  type TableVirtualizerConfig,
+} from './TableContent';
+import { useMeasureInitialColumnWidthsOnMount } from '../hooks/useMeasureInitialColumnWidthsOnMount';
+import { useInnerDataViewContext } from '../state/context';
 
 const DEFAULT_ROW_HEIGHT = 56;
 
-const getMeasureElement = (): ((element: HTMLElement) => number) | undefined =>
+const FLEX_HEADER_HEIGHT_AS_MINIMUM =
+  '[&_thead_tr]:!h-auto [&_th]:!h-auto [&_th]:min-h-[calc(var(--table-cell-content-height)+var(--table-cell-block-padding)*2)]';
+
+//measure dynamic row height, except in firefox because it measures table border height incorrectly
+const getMeasureElement = () =>
   typeof window !== 'undefined' && navigator.userAgent.indexOf('Firefox') === -1
-    ? (element) => element.getBoundingClientRect().height
+    ? (element: Element) => element?.getBoundingClientRect().height
     : undefined;
 
-export type VirtualizedTableContentProps = Omit<TableContentProps, 'width' | 'virtualizer'> &
+export type VirtualizedTableContentProps = Omit<TableContentProps, 'width' | 'virtualizerConfig'> &
   (
     | {
-        /** @deprecated Replace with `maxHeight` */
-        height: CSSProperties['height'];
+        /**
+         * @deprecated Replace with `maxHeight`
+         */
+        height: React.CSSProperties['height'];
         maxHeight?: never;
       }
     | {
         height?: never;
-        /** Virtualized content requires a height to limit it. */
-        maxHeight: CSSProperties['maxHeight'];
+        /**
+         * @remarks
+         * Virtualized content requires a height to limit it otherwise it will render at full height
+         * and not virtualize its content.
+         *
+         * If your DataView is contained in a fixed container, you can set `maxHeight` to `100%` to have it
+         * fill the container. Just make sure the DataView is forced to overflow to trigger virtualization.
+         *
+         * @example
+         * ```tsx
+         * // Render a table with a fixed height of 800px
+         * <DataView.Root>
+         *   <DataView.VirtualizedTableContent maxHeight={800} />
+         * </DataView.Root>
+         * ```
+         *
+         * @example
+         * ```tsx
+         * // Render a table that fills the container
+         * <DataView.Root>
+         *   <Card style={{ height: 800 }}>
+         *     <DataView.VirtualizedTableContent maxHeight="100%" />
+         *   </Card>
+         * </DataView.Root>
+         * ```
+         */
+        maxHeight: React.CSSProperties['maxHeight'];
       }
   ) & {
     /**
-     * Number of additional hidden rows to add to the virtualized list. The current implementation
-     * does not account for subrows; if you use subrows, set this to the max subrows expected.
+     * @remarks
+     * Number of additional hidden rows to add to the virtualized list.
+     *
+     * The current virtualizer implementation does not account for subrows. If you are using subrows,
+     * you should set this to the number of subrows you expect to render at most(going over is okay,
+     * it will just render empty invisible rows) to ensure that the virtualizer will not cut off
+     * subrows.
+     *
      * @defaultValue 0
      */
     countOffset?: number;
+
     /**
+     * @remarks
      * Max number of rows to render to measure approximate column widths.
+     *
+     * Virtualized content will render columns at a fixed 150px width by default, which can result
+     * in your table not taking the full width of the container. To get a more accurate width that
+     * takes up the full width we render a hidden non-virtualized table to measure the column widths.
+     * This prop controls the number of rows to render to get a more accurate width.
+     *
      * @defaultValue 5
      */
     measurementModeRows?: number;
+
     /**
-     * Number of items to render outside of the visible window.
+     * @remarks
+     * The number of items to render outside of the visible window. This helps prevent gaps in the
+     * UI when scrolling quickly.
+     *
      * @defaultValue 5
      */
     overscan?: number;
-    /** Height of each row in pixels. @defaultValue 56 */
+
+    /**
+     * @remarks
+     * The height of each row in pixels. This is used so the virtualizer can accurately render
+     * the correct sized scrollbar.
+     *
+     * @defaultValue 56 - assumes you're using default table spacing
+     */
     rowHeight?: number;
-    /** Options to pass to the virtualizer. */
+
+    /**
+     * @remarks
+     * Options to pass to the virtualizer. Useful to pass additional options to the virtualizer hook
+     */
     virtualizeOptions?: VirtualizerOptions<HTMLTableElement, HTMLElement>;
-    /** @deprecated Use `style` and CSS instead. */
-    width?: CSSProperties['width'];
+
+    /**
+     * @deprecated
+     * The width of the table. Passed directly into `style`, so we are deprecating this in favor of just using `style` and CSS.
+     */
+    width?: React.CSSProperties['width'];
   };
 
 /**
- * The DataView Virtualized Table content component. For non-virtualized tables, use `TableContent`.
+ * @remarks
+ * This is the DataView Virtualized Table content component. This is used specifically for virtualized
+ * tables. For regular tables, use `TableContent` instead.
+ *
+ * Note that for virtualization to work, the `VirtualizedTableContent` must overflow. As such `maxHeight`
+ * should be set to a fixed height, or the table should be container in a parent container that restricts
+ * its height.
+ *
+ * @example
+ * ```tsx
+ * // with a fixed height of 800px
+ * import * as DataView from "@kui-contrib/data-view";
+ * ...
+ * <DataView.Root>
+ *   <DataView.Toolbar>... </DataView.Toolbar>
+ *   <DataView.VirtualizedTableContent maxHeight={800} />
+ *   <DataView.Pagination />
+ * </DataView.Root>
+ * ```
+ *
+ * @example
+ * ```tsx
+ * // filling its container
+ * import * as DataView from "@kui-contrib/data-view";
+ * ...
+ * <DataView.Root>
+ *   <DataView.Toolbar>... </DataView.Toolbar>
+ *   <Card style={{ height: 800 }}>
+ *     <DataView.VirtualizedTableContent maxHeight="100%" />
+ *   </Card>
+ *   <DataView.Pagination />
+ * </DataView.Root>
+ * ```
  */
 export function VirtualizedTableContent({
   className,
@@ -71,52 +170,53 @@ export function VirtualizedTableContent({
   virtualizeOptions,
   width,
   ...props
-}: VirtualizedTableContentProps): JSX.Element {
+}: VirtualizedTableContentProps) {
   const { table, totalCount } = useInnerDataViewContext();
-  const tableContainerRef = useRef<HTMLTableElement | null>(null);
+
+  const tableContainerRef = React.useRef<HTMLTableElement>(null);
   const rowCount = table.getRowModel().rows.length;
-  const rowVirtualizer = useVirtualizer({
-    count: (totalCount ?? rowCount) + countOffset,
-    getScrollElement: () => tableContainerRef.current,
-    estimateSize: () => rowHeight,
-    measureElement: getMeasureElement(),
-    overscan,
-    ...virtualizeOptions,
-  });
+
+  const virtualizerConfig = React.useMemo<TableVirtualizerConfig>(
+    () => ({
+      options: {
+        count: (totalCount ?? rowCount) + countOffset,
+        estimateSize: () => rowHeight,
+        measureElement: getMeasureElement(),
+        overscan,
+        ...virtualizeOptions,
+      } as TableVirtualizerConfig['options'],
+      scrollElementRef: tableContainerRef,
+    }),
+    [countOffset, overscan, rowCount, rowHeight, totalCount, virtualizeOptions]
+  );
+
   const { measured, setMeasurementRef } = useMeasureInitialColumnWidthsOnMount({
     measurementModeRows,
+    scrollElementRef: tableContainerRef,
   });
 
-  useLayoutEffect(() => {
-    if (!tableContainerRef.current) {
-      return;
-    }
-    const tbody = tableContainerRef.current?.getElementsByTagName('tbody');
-    rowVirtualizer.getVirtualItems().forEach((_, index) => {
-      const element = tbody?.[0]?.children[index] as HTMLElement | undefined;
-      if (element) {
-        rowVirtualizer.measureElement(element);
-      }
-    });
-  }, [rowVirtualizer, rowCount]);
-
-  const stableStyle = useMemo(
-    () => ({ maxHeight, height, width, ...style }),
+  const stableStyle = React.useMemo(
+    () => ({
+      maxHeight,
+      height,
+      width,
+      ...style,
+    }),
     [maxHeight, height, width, style]
   );
 
   return (
-    <Fragment>
-      <TableContent
-        className={classnames(
+    <>
+      <CoreTable
+        className={clsx(
           className,
-          'relative grid [grid-template-rows:min-content]',
-          '[&_tbody]:relative [&_tbody_tr]:absolute [&_th]:flex [&_thead]:grid [&_thead_tr]:flex [&_tr]:w-full [&_tr]:empty:hidden'
+          'relative grid [grid-template-rows:min-content] [scrollbar-gutter:stable]',
+          '[&_tbody]:relative [&_tbody_tr]:absolute [&_th]:flex [&_thead]:grid [&_thead_tr]:flex [&_tr]:w-full [&_tr]:empty:hidden',
+          FLEX_HEADER_HEIGHT_AS_MINIMUM
         )}
         ref={tableContainerRef}
-        virtualizer={rowVirtualizer}
+        virtualizerConfig={virtualizerConfig}
         stickyTableHeader={stickyTableHeader}
-        // eslint-disable-next-line no-restricted-syntax -- merged dynamic style
         style={stableStyle}
         {...props}
       />
@@ -124,18 +224,20 @@ export function VirtualizedTableContent({
         <div
           aria-hidden="true"
           className="pointer-events-none invisible h-0 w-full overflow-hidden opacity-0"
-          inert
+          // @ts-expect-error - inert does not work without a truthy string value
+          inert=" "
         >
-          <TableContent
-            className={classnames(className, 'overflow-scroll')}
+          <CoreTable
+            // Measures the full container width; the hook subtracts the real table's reserved
+            // scrollbar-gutter width so the applied column widths never overflow horizontally.
+            className={className}
             ref={setMeasurementRef}
             rowLimit={measurementModeRows}
-            // eslint-disable-next-line no-restricted-syntax -- merged dynamic style
             style={stableStyle}
             {...props}
           />
         </div>
       )}
-    </Fragment>
+    </>
   );
 }

@@ -193,6 +193,12 @@ const dataViewInternalPattern = {
   message: "Import from '@nemo/common/src/components/DataView' instead of its internal folder.",
 };
 
+const kuiSubpathPattern = {
+  regex: '^@nvidia/foundations-react-core/(?!lib$)',
+  message:
+    "Import from '@nvidia/foundations-react-core' instead of a subpath. Studio shares only the package root, so a subpath loads a second copy of KUI whose context the rest of the app can't read.",
+};
+
 const vitestImportPath = {
   name: 'vitest',
   message:
@@ -219,7 +225,7 @@ const ignores = [
   `${pathPrefix}demo-notebook/**`,
 ];
 
-export default [
+const configs = [
   {
     ignores,
   },
@@ -334,8 +340,18 @@ export default [
     rules: {
       '@typescript-eslint/no-restricted-imports': [
         'error',
-        { patterns: [dataViewInternalPattern] },
+        { patterns: [dataViewInternalPattern, kuiSubpathPattern] },
       ],
+    },
+  },
+  // These files may import DataView's internal folder
+  {
+    files: [
+      `${pathPrefix}packages/common/src/components/DataView/index.ts`,
+      `${pathPrefix}packages/common/src/components/StudioDataView/components/ReorderableTableContent/**/*.{ts,tsx}`,
+    ],
+    rules: {
+      '@typescript-eslint/no-restricted-imports': ['error', { patterns: [kuiSubpathPattern] }],
     },
   },
   // Storybook story files: allow default export for CSF meta
@@ -361,6 +377,22 @@ export default [
         ...deleteActionRestrictedSyntax,
         ...deleteModalRestrictedSyntax,
       ],
+    },
+  },
+];
+
+const allRulesOff = Object.fromEntries(
+  configs.flatMap(({ rules }) => Object.keys(rules ?? {})).map((rule) => [rule, 'off'])
+);
+
+export default [
+  ...configs,
+  // A copy of Kaizen's DataView: only check that it shares Studio's KUI
+  {
+    files: [`${pathPrefix}packages/common/src/components/DataView/internal/**/*.{ts,tsx}`],
+    rules: {
+      ...allRulesOff,
+      '@typescript-eslint/no-restricted-imports': ['error', { patterns: [kuiSubpathPattern] }],
     },
   },
 ];

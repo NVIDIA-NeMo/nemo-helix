@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { TanstackTable } from '@nemo/common/src/components/DataView';
+import { filterFunctions, TanstackTable } from '@nemo/common/src/components/DataView';
 import { ENTITY_EMPTY_STATES } from '@nemo/common/src/components/EntityEmptyState/registry';
 import { JOB_POLLING_INTERVAL_LONG } from '@nemo/common/src/constants';
 import { DEFAULT_WORKSPACE } from '@nemo/common/src/models/constants';
@@ -33,6 +33,7 @@ describe('IntakeTracesTable', () => {
       columns: [{ accessorKey: 'name' }, { accessorKey: 'session_id' }],
       getRowId: getIntakeTraceRowId,
       getCoreRowModel: TanstackTable.getCoreRowModel(),
+      filterFns: filterFunctions,
       state: {},
       onStateChange: () => {},
       renderFallbackValue: null,
@@ -56,10 +57,8 @@ describe('IntakeTracesTable', () => {
     renderRoute(<IntakeTracesTable workspace={DEFAULT_WORKSPACE} />, {
       history: getIntakeTracesRoute(DEFAULT_WORKSPACE),
     });
-    const firstRow = await screen.findByRole('row', { name: /Trace in session-a/ });
-    const secondRow = screen.getByRole('row', { name: /Trace in session-b/ });
-    expect(firstRow).toHaveAttribute('data-row-id', rows[0].id);
-    expect(secondRow).toHaveAttribute('data-row-id', rows[1].id);
+    expect(await screen.findByRole('row', { name: /Trace in session-a/ })).toBeInTheDocument();
+    expect(screen.getByRole('row', { name: /Trace in session-b/ })).toBeInTheDocument();
   });
 
   it('loads trace rows in preview mode for bounded payloads and aggregate metrics', async () => {

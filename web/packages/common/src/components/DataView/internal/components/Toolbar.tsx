@@ -1,27 +1,39 @@
-// SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { useInnerDataViewContext } from '@nemo/common/src/components/DataView/internal/state/context';
+import clsx from 'clsx';
+
 import { TableToolbar, type TableToolbarProps } from '@nvidia/foundations-react-core';
-import classnames from 'classnames';
-import type { JSX } from 'react';
+
+import { useInnerDataViewContext } from '../state/context';
 
 /**
- * Renders the main toolbar in the DataView. Contains the search bar, view toggle, refresh
- * button, and other persistent controls.
+ * @remarks
+ * A component to render the main toolbar in the DataView. This contains the search bar, view toggle, and refresh button.
+ * This contains persistent content that is always rendered in the toolbar.
+ *
+ * @example
+ * ```tsx
+ * import * as DataView from "@kui-contrib/data-view";
+ * ...
+ * <DataView.Root>
+ *   <DataView.Toolbar slotBulkActions={<DataView.BulkActions />}>
+ *     <DataView.SearchBar />
+ *     <DataView.ViewToggleButton />
+ *     <DataView.RefreshButton />
+ *   </DataView.Toolbar>
+ *   <DataView.AppliedFilters />
+ *   <DataView.TableContent />
+ * </DataView.Root>
+ * ```
  */
-export function Toolbar({
-  className,
-  children,
-  slotBulkActions,
-  ...props
-}: TableToolbarProps): JSX.Element {
+export function Toolbar({ className, children, slotBulkActions, ...props }: TableToolbarProps) {
   const { table } = useInnerDataViewContext();
   const hasSelectedRows = table.getSelectedRowModel().flatRows.length > 0;
   return (
     <TableToolbar
       aria-label="Data view toolbar"
-      className={classnames(
+      className={clsx(
         '@container relative [&_.hide-mobile]:@max-md:hidden [&_.only-mobile]:@md:hidden',
         className
       )}

@@ -1,18 +1,25 @@
-// SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { useInnerDataViewContext } from '@nemo/common/src/components/DataView/internal/state/context';
-import { MoreVert } from '@nemo/icons/icons';
-import { Dropdown, type DropdownProps } from '@nvidia/foundations-react-core';
 import type { CellContext } from '@tanstack/react-table';
-import type { JSX } from 'react';
+
+import { Dropdown, type DropdownProps } from '@nvidia/foundations-react-core';
+import { MoreVert } from '@nemo/icons/icons';
+
+import { useInnerDataViewContext } from '../../state/context';
 
 export interface RowActionsCellProps<TData> extends Omit<DropdownProps, 'items'> {
-  /** The cell context from tanstack/react-table. */
+  /**
+   * The cell context from tanstack/react-table.
+   */
   ctx: CellContext<TData, unknown>;
   /**
-   * A function that returns the items to render in the dropdown. For conditional row actions,
-   * return an empty array, only dividers, or a falsey value to render nothing.
+   * A function that returns the items to render in the dropdown.
+   * For full details on the structure of the items, see the Dropdown component.
+   *
+   * For conditional row actions, return a falsey value to render nothing.
+   *
+   * @see [Dropdown Items Documentation](/components/dropdown#items) on the Kaizen UI docs site
    */
   rowActions?: (
     row: TData,
@@ -21,19 +28,24 @@ export interface RowActionsCellProps<TData> extends Omit<DropdownProps, 'items'>
 }
 
 /**
- * A cell component for the row actions column. Renders the row actions dropdown.
- * To customize the trigger, pass a custom `children` prop.
+ * @remarks
+ * A cell component for the row actions column. This component is used to render the row actions
+ * dropdown.
+ *
+ * @see {@link RowActionsCellProps}
+ *
+ * To customize the trigger you can pass a custom `children` prop.
  */
 export function RowActionsCell<TData>({
   children,
   ctx,
   rowActions,
   ...props
-}: RowActionsCellProps<TData>): JSX.Element | null {
+}: RowActionsCellProps<TData>) {
   const { isDataViewLoadingState, isDataViewEmptyState, isDataViewErrorState } =
     useInnerDataViewContext();
   const items = rowActions?.(ctx.row.original, ctx);
-  return items && items.some((item) => typeof item === 'string' || item.kind !== 'divider') ? (
+  return items ? (
     <Dropdown
       aria-label="Row Actions"
       className="-mx-[var(--table-cell-inline-padding)] -my-[var(--table-cell-block-padding)]"

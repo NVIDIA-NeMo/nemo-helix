@@ -178,4 +178,12 @@ describe('StudioDataViewTableContent', () => {
     expect(screen.getAllByRole('columnheader')).toHaveLength(4);
     expect(screen.queryByRole('button', GRIP)).not.toBeInTheDocument();
   });
+
+  it('does not pass showColumnHeaderFilters to the table element when reordering', () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    render(<Harness showColumnHeaderFilters />);
+
+    expect(screen.getAllByRole('button', GRIP)).toHaveLength(3);
+    expect(consoleError).not.toHaveBeenCalled();
+  });
 });

@@ -141,7 +141,11 @@ describe('GuardrailChecksDataView', () => {
 
     for (const header of ['Input', 'Output', 'Result']) {
       expect(
-        await screen.findByRole('columnheader', { name: header }, { timeout: XL_SELECTOR_TIMEOUT })
+        await screen.findByRole(
+          'columnheader',
+          { name: new RegExp(`^${header}( Resize|$)`) },
+          { timeout: XL_SELECTOR_TIMEOUT }
+        )
       ).toBeInTheDocument();
     }
   });

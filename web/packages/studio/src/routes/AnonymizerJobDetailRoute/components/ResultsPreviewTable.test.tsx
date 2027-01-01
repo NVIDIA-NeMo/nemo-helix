@@ -43,8 +43,8 @@ describe('ResultsPreviewTable', () => {
   it('shows rewrite metric columns with Unavailable for missing values', () => {
     render(<ResultsPreviewTable rows={rows} textColumn="text" isRewrite onRowClick={vi.fn()} />);
 
-    expect(screen.getByRole('columnheader', { name: 'Utility' })).toBeInTheDocument();
-    expect(screen.getByRole('columnheader', { name: 'Needs review' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /^Utility/ })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /^Needs review/ })).toBeInTheDocument();
     expect(screen.getByText('0.90')).toBeInTheDocument();
     expect(screen.getByText('2.50')).toBeInTheDocument();
     expect(screen.getAllByText('Unavailable')).toHaveLength(4);
@@ -53,7 +53,7 @@ describe('ResultsPreviewTable', () => {
   it('hides rewrite metric columns and filters for replace jobs', () => {
     render(<ResultsPreviewTable rows={rows} textColumn="text" onRowClick={vi.fn()} />);
 
-    expect(screen.queryByRole('columnheader', { name: 'Utility' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('columnheader', { name: /^Utility/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Needs review' })).not.toBeInTheDocument();
   });
 
@@ -82,7 +82,7 @@ describe('ResultsPreviewTable', () => {
       { history: '/anonymizer/jobs/job' }
     );
 
-    const leakageHeader = screen.getByRole('columnheader', { name: 'Leakage mass' });
+    const leakageHeader = screen.getByRole('columnheader', { name: /^Leakage mass/ });
     fireEvent.click(within(leakageHeader).getByRole('button'));
 
     expect(recordTexts()).toEqual(['Bob record', 'Alice record', 'Carol record']);

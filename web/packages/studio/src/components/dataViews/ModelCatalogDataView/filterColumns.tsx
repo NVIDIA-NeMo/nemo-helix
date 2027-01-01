@@ -13,7 +13,7 @@ import {
   type ModelFilterOption,
 } from '@nemo/common/src/api/models/modelFilters';
 import type * as DataView from '@nemo/common/src/components/DataView';
-import type { FilterValue } from '@nemo/common/src/components/DataView';
+import { customFilter } from '@nemo/common/src/components/StudioDataView/utils/customFilter';
 import { dateTimeFilter } from '@nemo/common/src/components/StudioDataView/utils/dateTimeFilter';
 import { FINE_TUNABLE_MODEL_FILTER } from '@nemo/common/src/utils/models';
 import type { ModelEntity } from '@nemo/sdk/generated/platform/schema';
@@ -62,27 +62,21 @@ const metadataFilter = (
   label: string,
   options: ModelFilterOption[],
   multiple?: boolean
-) => ({
-  type: 'custom' as const,
-  label,
-  options,
-  renderFilter: ({
-    setValue,
-    value,
-  }: {
-    setValue: (value: FilterValue) => void;
-    value: FilterValue;
-  }) => (
-    <MetadataFilterField
-      id={id}
-      label={label}
-      options={options}
-      multiple={multiple}
-      value={value}
-      onValueChange={setValue}
-    />
-  ),
-});
+) =>
+  customFilter({
+    label,
+    options,
+    renderFilter: ({ setValue, value }) => (
+      <MetadataFilterField
+        id={id}
+        label={label}
+        options={options}
+        multiple={multiple}
+        value={value}
+        onValueChange={setValue}
+      />
+    ),
+  });
 
 const SIZE_FILTER_ID = 'size';
 

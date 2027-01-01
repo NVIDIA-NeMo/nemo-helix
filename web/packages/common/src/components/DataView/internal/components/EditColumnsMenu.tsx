@@ -1,78 +1,115 @@
-// SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { useInnerDataViewContext } from '@nemo/common/src/components/DataView/internal/state/context';
-import { Sliders } from '@nemo/icons/icons';
+import type React from 'react';
+
+import { flexRender } from '@tanstack/react-table';
+
 import {
-  DropdownCheckboxItem,
   DropdownContent,
-  DropdownHeading,
   DropdownRoot,
   type DropdownRootProps,
-  DropdownSection,
   DropdownTrigger,
   type DropdownTriggerProps,
+  MenuCheckboxItem,
+  MenuSection,
 } from '@nvidia/foundations-react-core';
 import { childrenToText } from '@nvidia/foundations-react-core/lib';
-import { flexRender } from '@tanstack/react-table';
-import { Fragment, type JSX, type ReactNode } from 'react';
+import { Sliders } from '@nemo/icons/icons';
 
-export interface EditColumnsMenuProps
+import { useInnerDataViewContext } from '../state/context';
+
+interface EditColumnsMenuProps
   extends Pick<DropdownRootProps, 'size'>, Omit<DropdownTriggerProps, 'children' | 'size'> {
-  /** Content to render inside the dropdown trigger, before the columns. */
-  children?: ReactNode;
-  /** Additional content rendered inside the menu, after the columns. */
-  slotContent?: ReactNode;
+  /**
+   * The content to render inside the dropdown trigger. This will be rendered before the columns.
+   */
+  children?: React.JSX.Element;
+  /**
+   * Additional content to render inside the menu. These should be menu items and will be rendered
+   * after the columns.
+   * @example
+   * ```tsx
+   * <DataView.EditColumnsMenu slotContent={<>
+   *   <Divider />
+   *   <MenuSection slotHeading="Table Density">
+   *     <DropdownItem onSelect={() => setTableDensity("compact")}>Compact</DropdownItem>
+   *     <DropdownItem onSelect={() => setTableDensity("default")}>Default</DropdownItem>
+   *     <DropdownItem onSelect={() => setTableDensity("spacious")}>Spacious</DropdownItem>
+   *   </MenuSection>
+   *   <Divider />
+   *   <MenuSection slotHeading="Table Mode">
+   *     <DropdownItem onSelect={() => setTableMode("table")} slotStart={<LayoutRows />}>Table</DropdownItem>
+   *     <DropdownItem onSelect={() => setTableMode("card")} slotStart={<LayoutCards />}>Card</DropdownItem>
+   *     <DropdownItem onSelect={() => setTableMode("graph")} slotStart={<LayoutGraph />}>Graph</DropdownItem>
+   *   </MenuSection>
+   * </>} />
+   * ```
+   */
+  slotContent?: React.JSX.Element;
 }
-
 /**
+ * @remarks
  * When clicked this button renders a menu to control column settings.
+ *
+ * @example
+ * ```tsx
+ * import * as DataView from "@kui-contrib/data-view";
+ * ...
+ * <DataView.Root>
+ *   <DataView.Toolbar>
+ *     <DataView.EditColumnsMenu />
+ *   </DataView.Toolbar>
+ *   <DataView.TableContent />
+ * </DataView.Root>
+ * ```
  */
-export function EditColumnsMenu({
-  children,
-  size,
-  slotContent,
-  ...props
-}: EditColumnsMenuProps): JSX.Element {
+export function EditColumnsMenu({ children, size, slotContent, ...props }: EditColumnsMenuProps) {
   const { table } = useInnerDataViewContext();
+  // we have to use columns instead of headers because when visibility changes
+  // the headers are filtered out
   const columns = table.getAllColumns();
   return (
-    <DropdownRoot size={size}>
+    <DropdownRoot size={size} tabBehavior="close">
       <DropdownTrigger aria-label="Toggle column visibility" {...props}>
         {children ?? (
-          <Fragment>
+          <>
             <Sliders variant="fill" />
             <span className="hide-mobile">View</span>
-          </Fragment>
+          </>
         )}
       </DropdownTrigger>
       <DropdownContent>
-        <DropdownSection>
-          <DropdownHeading>Toggle Columns</DropdownHeading>
+        <MenuSection slotHeading="Toggle Columns">
           {columns
             .filter((col) => col.getCanHide())
             .map((column) => {
               const headerContext =
-                typeof column.columnDef.header !== 'string'
-                  ? table
+                typeof column.columnDef.header === 'string'
+                  ? undefined
+                  : table
                       .getFlatHeaders()
                       .find((header) => header.id === column.id)
-                      ?.getContext()
-                  : undefined;
+                      ?.getContext();
               return (
-                <DropdownCheckboxItem
+                <MenuCheckboxItem
                   key={column.id}
                   checked={column.getIsVisible()}
-                  filterValue={childrenToText(column.columnDef.header as ReactNode)}
+                  filterValue={childrenToText(column.columnDef.header as React.ReactNode)}
                   onCheckedChange={(value) => {
                     column.toggleVisibility(!!value);
                   }}
                 >
-                  {flexRender(column.columnDef.header, headerContext!)}
-                </DropdownCheckboxItem>
+                  {flexRender(
+                    column.columnDef.header,
+                    // https://github.com/TanStack/table/blob/main/packages/react-table/src/index.tsx#L20
+                    // safe to be undefined
+                    headerContext!
+                  )}
+                </MenuCheckboxItem>
               );
             })}
-        </DropdownSection>
+        </MenuSection>
         {slotContent}
       </DropdownContent>
     </DropdownRoot>

@@ -1,14 +1,14 @@
-// SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import type { useDataViewState } from '@nemo/common/src/components/DataView/internal/state/useDataViewState';
-import type {
-  DataMode,
-  IntentionalAny,
-  QueryStatus,
-} from '@nemo/common/src/components/DataView/internal/types';
+'use client';
+
+import React from 'react';
+
 import type { Row, Table } from '@tanstack/react-table';
-import { createContext, useContext, type JSX } from 'react';
+
+import type { useDataViewState } from './useDataViewState';
+import type { DataMode, IntentionalAny, QueryStatus } from '../types';
 
 export interface DataViewContextStore {
   autoCellTooltips: boolean;
@@ -17,24 +17,27 @@ export interface DataViewContextStore {
   isDataViewEmptyState: boolean;
   isDataViewErrorState: boolean;
   isDataViewLoadingState: boolean;
-  renderCustomRowExpansion: ((data: { row: Row<IntentionalAny> }) => JSX.Element) | undefined;
+  renderCustomRowExpansion: ((data: { row: Row<IntentionalAny> }) => React.JSX.Element) | undefined;
   requestStatus: QueryStatus | undefined;
   totalCount: number | undefined;
   state: ReturnType<typeof useDataViewState>;
   table: Table<IntentionalAny>;
 }
 
-const dataViewContext = createContext<DataViewContextStore>({} as DataViewContextStore);
-
-export const DataViewContext = dataViewContext.Provider;
+const dataViewContext = React.createContext<DataViewContextStore>({} as never);
 
 /**
- * A context to store data view state that is useful in data view sub-components.
+ * @remarks A context to store data view state that is useful in data view sub-components. We prefer
+ * passing props to sub-components directly when they're only used in one place, when when they're
+ * used in multiple places it's convenient to just pass them in the root DataView component and
+ * store them here.
  */
-export function useInnerDataViewContext(): DataViewContextStore {
-  const context = useContext(dataViewContext);
+export function useInnerDataViewContext() {
+  const context = React.useContext(dataViewContext);
   if (!context) {
     throw new Error('useInnerDataViewContext must be used within a DataView component');
   }
   return context;
 }
+
+export const DataViewContext = dataViewContext.Provider;

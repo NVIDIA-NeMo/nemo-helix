@@ -1,55 +1,43 @@
-// SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { useInnerDataViewContext } from '@nemo/common/src/components/DataView/internal/state/context';
-import type { IntentionalAny } from '@nemo/common/src/components/DataView/internal/types';
-import { getHeaderId } from '@nemo/common/src/components/DataView/internal/utils/header-utils';
-import type { Column, ColumnSizingState, Header } from '@tanstack/react-table';
-import type { CSSProperties, MouseEvent, TouchEvent } from 'react';
+import type React from 'react';
 
-/** Backslash-escape everything that is not valid unescaped in a CSS identifier, so a column id can
- * be named inside a `var()` reference. Only characters outside `[A-Za-z0-9_-]` are touched, which
- * keeps hex digits — the one class where `\x` would start a numeric escape rather than a literal —
- * out of it. The escape is what CSS parsing resolves away, so the reference still names the same
- * property `getColumnWidths` declared under the raw id. */
-const escapeCssIdentifier = (id: string): string => id.replace(/[^\w-]/g, (char) => `\\${char}`);
+import type { Column, ColumnSizingState, Header } from '@tanstack/react-table';
+
+import { DEFAULT_COLUMN } from './useCustomReactTable';
+import { useInnerDataViewContext } from '../state/context';
+import { getHeaderId } from '../utils/header-utils';
+
+type ColumnSizeCssVariable = `--col-${string}-size`;
 
 /**
- * The `width` value a column's cells are sized by, read from the custom property that
- * {@link getColumnWidths} sets on the table.
- *
- * The id is escaped because the two sides are handled differently by the browser: `getColumnWidths`
- * declares the property through the CSSOM, which stores whatever name it is handed, while this is
- * parsed as CSS — where an unescaped `.` or `:` in the name makes the whole declaration invalid and
- * drops it. A dropped width leaves that cell to size to its own content, and because a header and
- * its body cells hold different content, they end up different widths; the flex row then
- * redistributes the slack across every *other* column too, so one bad id shifts the whole table's
- * headers out from over their data. Column ids routinely carry those characters — an evaluator
- * column is named for its metric, e.g. `evaluator-llm-judge.answers_question`.
+ * @remarks Get the CSS width for a column
  */
-export function getColumnWidth(id: string): string {
-  const variable = `--col-${escapeCssIdentifier(id)}-size`;
+function getColumnWidth(id: string) {
+  const escapedId = id.replace(/[^\w-]/g, (char) => `\\${char}`);
+  const variable: ColumnSizeCssVariable = `--col-${escapedId}-size`;
   return `calc(var(${variable}) * 1px)`;
 }
 
-export function isColumnAutoSized(
-  column: Column<IntentionalAny>,
-  columnSizing: ColumnSizingState
-): boolean {
-  return !columnSizing[column.id] && !column.columnDef.meta?._isSizeInitialized;
+function isColumnAutoSized(column: Column<unknown, unknown>, columnSizing: ColumnSizingState) {
+  return !(columnSizing[column.id] || column.columnDef.meta?._isSizeInitialized);
 }
 
 export function getCellStyle({
   column,
   disableAutoSizing,
 }: {
-  column: Column<IntentionalAny>;
+  column: Column<unknown, unknown>;
   disableAutoSizing: boolean;
-}): CSSProperties {
+}): React.CSSProperties {
+  // when a table is virtualized columns cannot be auto-sized to their content - in that case we
+  // fallback to react-table's system for sizing
   const width = disableAutoSizing ? column.getSize() : getColumnWidth(column.id);
-  const cellStyle: CSSProperties = {
+  const cellStyle: React.CSSProperties = {
     minWidth: width,
     width,
+    // set max width so users can shrink column to something smaller than content
     maxWidth: width,
   };
   if (column.getIsPinned() === 'left') {
@@ -60,31 +48,79 @@ export function getCellStyle({
   return cellStyle;
 }
 
+/**
+ * Pre-calculate the CSS variables for column size per column - doing it this way allows us to avoid
+ * calling `column.getSize()` on every render for every header and cell(expensive).
+ */
 export function getColumnWidths({
   columnSizing,
   columns,
   disableAutoSizing,
 }: {
   columnSizing: ColumnSizingState;
-  columns: Column<IntentionalAny>[];
-  disableAutoSizing: boolean;
-}): Record<string, string | number> {
-  const colSizes: Record<string, string | number> = {};
+  columns: Column<unknown, unknown>[];
+  disableAutoSizing?: boolean;
+}) {
+  const colSizes: Record<string, number | 'auto'> = {};
   columns.forEach((column) => {
     const shouldUseTableSize = disableAutoSizing || !isColumnAutoSized(column, columnSizing);
-    // Declared under the raw id: React sets custom properties through the CSSOM, which takes the
-    // name literally. `getColumnWidth` escapes its `var()` reference back to this same name.
-    colSizes[`--col-${column.id}-size`] = shouldUseTableSize ? column.getSize() : 'auto';
+    colSizes[`--col-${column.id}-size` satisfies ColumnSizeCssVariable] = shouldUseTableSize
+      ? column.getSize()
+      : 'auto';
   });
   return colSizes;
 }
 
-export function useHandleResize(header: Header<IntentionalAny, unknown>) {
+export function useHandleResize(header: Header<unknown, unknown>) {
   const { table } = useInnerDataViewContext();
+  const resizeColumnWithKeyboard = (event: React.KeyboardEvent<HTMLElement>) => {
+    if (
+      event.key !== 'ArrowLeft' &&
+      event.key !== 'ArrowRight' &&
+      event.key !== 'Home' &&
+      event.key !== 'End'
+    ) {
+      return;
+    }
+
+    event.preventDefault();
+    event.stopPropagation();
+
+    const renderedWidth = event.currentTarget.parentElement?.getBoundingClientRect().width;
+    const currentWidth = renderedWidth || header.column.getSize();
+    const step = event.shiftKey ? 50 : 5;
+    const minSize = header.column.columnDef.minSize ?? 0;
+    const maxSize = header.column.columnDef.maxSize ?? Number.MAX_SAFE_INTEGER;
+    const endTarget =
+      header.column.columnDef.maxSize ??
+      table.options.defaultColumn?.maxSize ??
+      DEFAULT_COLUMN.maxSize;
+    const isRtl = getComputedStyle(event.currentTarget).direction === 'rtl';
+    const direction = (event.key === 'ArrowRight' ? 1 : -1) * (isRtl ? -1 : 1);
+    const nextWidth =
+      event.key === 'Home'
+        ? minSize
+        : event.key === 'End'
+          ? endTarget
+          : Math.min(maxSize, Math.max(minSize, currentWidth + direction * step));
+
+    table.setColumnSizing((columnSizing) => ({
+      ...columnSizing,
+      [header.column.id]: nextWidth,
+    }));
+
+    return nextWidth;
+  };
+
   return {
-    handleResize: (event: MouseEvent | TouchEvent) => {
+    handleResize: (event: unknown) => {
       const isAutoSizedColumn = isColumnAutoSized(header.column, table.getState().columnSizing);
       if (isAutoSizedColumn) {
+        /**
+         * When resizing a column that is "auto" sized, we need to first set the column to a fixed width
+         * that matches the current column width. Without this the column will jump when being resized
+         * from its current width to "150px" - the default width from Tanstack Table.
+         */
         const element = document.getElementById(getHeaderId(header.id));
         const elementWidth = element?.getBoundingClientRect().width;
         if (elementWidth) {
@@ -100,5 +136,6 @@ export function useHandleResize(header: Header<IntentionalAny, unknown>) {
     handleDoubleClick: () => {
       header.column.resetSize();
     },
+    handleKeyDown: resizeColumnWithKeyboard,
   };
 }

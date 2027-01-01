@@ -1,163 +1,204 @@
-// SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import type { DraggableAttributes, DraggableSyntheticListeners } from '@dnd-kit/core';
-import { useHandleResize } from '@nemo/common/src/components/DataView/internal/hooks/resizeable-columns';
-import { useInnerDataViewContext } from '@nemo/common/src/components/DataView/internal/state/context';
-import type { IntentionalAny } from '@nemo/common/src/components/DataView/internal/types';
-import { getHeaderId } from '@nemo/common/src/components/DataView/internal/utils/header-utils';
-import { GripEdgeVertical } from '@nemo/icons/icons';
-import { TableHeaderCell, TableSortButton } from '@nvidia/foundations-react-core';
-import { childrenToText } from '@nvidia/foundations-react-core/lib';
+import { type ReactNode, useLayoutEffect, useRef, useState } from 'react';
+
 import { flexRender, type Header } from '@tanstack/react-table';
-import classnames from 'classnames';
-import type { ComponentProps, JSX, ReactNode, Ref } from 'react';
+import clsx from 'clsx';
 
-interface DragProps {
-  setNodeRef?: (node: HTMLElement | null) => void;
-  setActivatorNodeRef?: (node: HTMLElement | null) => void;
-  attributes: DraggableAttributes;
-  listeners: DraggableSyntheticListeners;
-  isDragging: boolean;
-}
+import { childrenToText } from '@nvidia/foundations-react-core/lib';
+import {
+  TableHeaderCell,
+  type TableHeaderCellProps,
+  TableSortButton,
+  type TableSortButtonProps,
+} from '@nvidia/foundations-react-core';
 
-interface TableColumnHeaderProps extends ComponentProps<typeof TableHeaderCell> {
-  automaticTitles?: boolean;
-  header: Header<IntentionalAny, unknown>;
-  dragProps?: DragProps;
-}
+import { ColumnHeaderFilter } from './ColumnHeaderFilter';
+import { useHandleResize } from '../hooks/resizeable-columns';
+import { useInnerDataViewContext } from '../state/context';
+import { getHeaderId } from '../utils/header-utils';
 
+const LABEL_CLEARS_RESIZE_HANDLE = '[--table-cell-far-inline-padding:2px]';
+
+/**
+ * @remarks
+ * This is the DataView Table Column Header component. These are rendered in the table head and
+ * include support for sorting and resizing.
+ */
 export function TableColumnHeader({
   automaticTitles,
   className,
-  dragProps,
+  showColumnHeaderFilters = false,
   header,
   ...props
-}: TableColumnHeaderProps): JSX.Element {
+}: TableHeaderCellProps & {
+  /**
+   * Whether to automatically generate a title for the header cell.
+   */
+  automaticTitles: boolean;
+  /**
+   * Whether columns declaring `meta.filter` render a filter control in this header. Individual
+   * columns can override this with `meta.filter.showInHeader`.
+   */
+  showColumnHeaderFilters?: boolean;
+  header: Header<unknown, unknown>;
+}) {
   const { isDataViewLoadingState, isDataViewErrorState } = useInnerDataViewContext();
   const children = header.isPlaceholder
     ? null
     : flexRender(header.column.columnDef.header, header.getContext());
   const headerMeta = header.column.columnDef.meta;
-  const isInteractive = !(isDataViewLoadingState || isDataViewErrorState);
+  const headerAlignment = headerMeta?.headerAlignment ?? headerMeta?.alignment ?? 'left';
+  const headerText = childrenToText(children);
+  const headerLabel = headerText || header.column.id;
+  const sort = header.column.getIsSorted();
+  const disabled = isDataViewLoadingState || isDataViewErrorState;
+  // `isPlaceholder` headers are aria-hidden spacers for grouped columns
+  const showHeaderFilter =
+    !(disabled || header.isPlaceholder) &&
+    !!headerMeta?.filter &&
+    header.column.getCanFilter() &&
+    (headerMeta.filter.showInHeader ?? showColumnHeaderFilters);
+  const canSort = !header.isPlaceholder && header.column.getCanSort();
+  const canResize = !(disabled || header.isPlaceholder) && header.column.getCanResize();
   return (
     <TableHeaderCell
-      ref={dragProps?.setNodeRef as Ref<HTMLTableCellElement> | undefined}
-      align={headerMeta?.headerAlignment ?? headerMeta?.alignment}
-      aria-sort={isInteractive ? getAriaSort(header) : undefined}
-      className={classnames(
+      align={headerAlignment}
+      aria-hidden={header.isPlaceholder || undefined}
+      aria-sort={sort === 'asc' ? 'ascending' : sort === 'desc' ? 'descending' : undefined}
+      className={clsx(
         className,
         'group',
-        'data-[pinned]:sticky data-[pinned]:z-10',
-        dragProps?.isDragging && 'opacity-50'
+        LABEL_CLEARS_RESIZE_HANDLE,
+        'data-[pinned]:sticky data-[pinned]:z-10'
       )}
       colSpan={header.column.columns.length > 1 ? header.column.columns.length : undefined}
       data-pinned={header.column.getIsPinned() || undefined}
       id={getHeaderId(header.id)}
-      title={automaticTitles ? childrenToText(children as ReactNode) || undefined : undefined}
+      title={automaticTitles ? headerText || undefined : undefined}
       {...props}
     >
-      <TableHeaderControlCell disabled={!isInteractive} dragProps={dragProps} header={header}>
-        {children as ReactNode}
+      <TableHeaderControlCell
+        alignment={headerAlignment}
+        canSort={canSort}
+        disabled={disabled && 'focusable'}
+        filter={showHeaderFilter ? <ColumnHeaderFilter column={header.column} /> : undefined}
+        header={header}
+        isPrebuiltColumn={!!headerMeta?._isPrebuiltColumn}
+      >
+        {children}
       </TableHeaderControlCell>
-      {isInteractive && header.column.getCanResize() && (
+      {canResize && (
         <ColumnResizerHandle
-          className="absolute top-0 right-0 z-10 group-hover:opacity-100"
+          className="absolute inset-y-0 -end-0.5 z-10"
           header={header}
+          label={headerLabel}
         />
       )}
     </TableHeaderCell>
   );
 }
 
-interface TableHeaderControlCellProps {
-  children: ReactNode;
-  disabled: boolean;
-  dragProps?: DragProps;
-  header: Header<IntentionalAny, unknown>;
-}
-
 function TableHeaderControlCell({
+  alignment,
+  canSort,
   children,
   disabled,
-  dragProps,
+  filter,
   header,
-}: TableHeaderControlCellProps): JSX.Element {
-  if (disabled) {
-    return <>{children}</>;
-  }
-
-  const canSort = header.column.getCanSort();
-  const grip = dragProps?.listeners ? (
-    <button
-      ref={dragProps.setActivatorNodeRef}
-      className="cursor-grab active:cursor-grabbing p-0.5 text-secondary hover:text-primary focus:outline-none shrink-0"
-      aria-label="Drag to reorder column"
-      type="button"
-      {...dragProps.attributes}
-      {...dragProps.listeners}
-    >
-      <GripEdgeVertical size="14" />
-    </button>
-  ) : null;
-
-  // Neither interactive — plain label
-  if (!canSort && !grip) {
-    return <>{children}</>;
-  }
-
-  // Drag only — grip alongside plain label, no sort button
+  isPrebuiltColumn,
+}: {
+  alignment: 'left' | 'center' | 'right';
+  canSort: boolean;
+  children: ReactNode;
+  disabled: TableSortButtonProps['disabled'];
+  filter?: ReactNode;
+  header: Header<unknown, unknown>;
+  /** Prebuilt columns render their own control, so they opt out of the truncating text wrapper. */
+  isPrebuiltColumn: boolean;
+}) {
   if (!canSort) {
     return (
-      <>
-        {grip}
-        {children}
-      </>
+      <div className="gap-density-xs flex min-w-0 flex-1 items-center">
+        <div
+          className={clsx(
+            'flex min-w-0 flex-1 items-center',
+            alignment === 'left' && 'justify-start text-left',
+            alignment === 'center' && 'justify-center text-center',
+            alignment === 'right' && 'justify-end text-right'
+          )}
+        >
+          {isPrebuiltColumn ? children : <span className="min-w-0 truncate">{children}</span>}
+        </div>
+        {filter}
+      </div>
     );
   }
 
   return (
-    <TableSortButton onClick={header.column.getToggleSortingHandler()} slotEnd={grip}>
+    <TableSortButton
+      disabled={disabled}
+      onClick={header.column.getToggleSortingHandler()}
+      slotEnd={filter}
+    >
       {children}
     </TableSortButton>
   );
 }
 
-function getAriaSort(
-  header: Header<IntentionalAny, unknown>
-): 'ascending' | 'descending' | 'none' | undefined {
-  if (!header.column.getCanSort()) {
-    return undefined;
-  }
-  const sort = header.column.getIsSorted();
-  if (sort === 'asc') {
-    return 'ascending';
-  }
-  if (sort === 'desc') {
-    return 'descending';
-  }
-  return 'none';
-}
-
-interface ColumnResizerHandleProps {
+/**
+ * @remarks This component is rendered when a column is being hovered. It is slightly wider to
+ * make it easier to grab and resize a column.
+ */
+function ColumnResizerHandle({
+  className,
+  header,
+  label,
+}: {
   className?: string;
-  header: Header<IntentionalAny, unknown>;
-}
+  header: Header<unknown, unknown>;
+  label: string;
+}) {
+  const { handleResize, handleDoubleClick, handleKeyDown } = useHandleResize(header);
+  const handleRef = useRef<HTMLDivElement>(null);
+  const columnSize = header.column.getSize();
+  const [renderedSize, setRenderedSize] = useState(Math.round(columnSize));
 
-function ColumnResizerHandle({ className, header }: ColumnResizerHandleProps): JSX.Element {
-  const { handleResize, handleDoubleClick } = useHandleResize(header);
+  // we have to measure column width to ensure correct keyboard resizing
+  useLayoutEffect(() => {
+    const measuredSize = handleRef.current?.parentElement?.getBoundingClientRect().width;
+    setRenderedSize(Math.round(measuredSize || columnSize));
+  }, [columnSize]);
+
   return (
     <div
-      role="presentation"
-      className={classnames(
+      aria-label={`Resize ${label} column`}
+      aria-orientation="vertical"
+      aria-valuemax={header.column.columnDef.maxSize}
+      aria-valuemin={header.column.columnDef.minSize}
+      aria-valuenow={renderedSize}
+      className={clsx(
         className,
-        'h-full w-px cursor-col-resize touch-none bg-[var(--border-color-base)] opacity-0 transition-opacity select-none hover:w-0.5 hover:opacity-100',
-        header.column.getIsResizing() && 'w-0.5 opacity-100'
+        'w-1 cursor-col-resize touch-none select-none',
+        'after:absolute after:inset-y-0 after:left-1/2 after:w-px after:-translate-x-1/2 after:bg-[var(--border-color-base)] after:opacity-0 after:transition-opacity after:duration-[calc(150ms*var(--nv-internal-motion-scale,1))]',
+        'group-hover:after:opacity-100 hover:after:w-0.5',
+        'focus-visible:outline-none focus-visible:after:w-0.5 focus-visible:after:opacity-100',
+        header.column.getIsResizing() && 'after:w-0.5 after:opacity-100'
       )}
       onClick={(e) => e.stopPropagation()}
       onDoubleClick={handleDoubleClick}
+      onKeyDown={(event) => {
+        const nextSize = handleKeyDown(event);
+        if (nextSize !== undefined) {
+          setRenderedSize(Math.round(nextSize));
+        }
+      }}
       onMouseDown={handleResize}
       onTouchStart={handleResize}
+      ref={handleRef}
+      role="separator"
+      tabIndex={0}
     />
   );
 }

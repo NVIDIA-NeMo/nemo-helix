@@ -1,9 +1,9 @@
-// SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { ColumnFilter } from '@nemo/common/src/components/DataView/internal/components/ColumnFilter';
-import { useInnerDataViewContext } from '@nemo/common/src/components/DataView/internal/state/context';
-import { Filter } from '@nemo/icons/icons';
+import type React from 'react';
+import { useEffect, useState } from 'react';
+
 import {
   DropdownContent,
   DropdownRoot,
@@ -13,11 +13,30 @@ import {
   DropdownTrigger,
   type DropdownTriggerProps,
 } from '@nvidia/foundations-react-core';
-import { Fragment, useEffect, useState, type JSX, type ReactNode } from 'react';
+import { Filter } from '@nemo/icons/icons';
+
+import { useInnerDataViewContext } from '../../state/context';
+import { ColumnFilter } from '../ColumnFilter';
 
 /**
- * FilterMenu component used to display the filter menu in the data view. Should be rendered
- * inside a `DataView.Toolbar` component.
+ * @remarks
+ * FilterMenu component is used to display the filter menu in the data view. On
+ * click of the filter icon, a menu will be displayed with the list of columns
+ * and their respective filter input fields.
+ *
+ * Should be rendered inside a DataView.Toolbar component.
+ *
+ * @example
+ * ```tsx
+ * import * as DataView from "@kui-contrib/data-view";
+ * ...
+ * <DataView.Root>
+ *   <DataView.Toolbar>
+ *     <DataView.FilterMenu />
+ *   </DataView.Toolbar>
+ *   <DataView.TableContent />
+ * </DataView.Root>
+ * ```
  */
 export function FilterMenu({
   children,
@@ -26,37 +45,47 @@ export function FilterMenu({
   size,
   ...props
 }: {
-  children?: ReactNode;
-  /** Whether the menu should be closed when a filter is applied. @defaultValue false */
+  /**
+   * The children to render in the dropdown trigger. Provide to override the default trigger.
+   */
+  children?: React.JSX.Element;
+  /**
+   * @remarks
+   * Controls whether the menu should be closed when a filter is applied
+   * @defaultValue false
+   */
   closeOnFilterChange?: boolean;
   size?: 'small' | 'medium' | 'large';
-} & Omit<DropdownTriggerProps, 'children'>): JSX.Element {
+} & Omit<DropdownTriggerProps, 'children'>) {
   const [menuKey, rerender] = useState(0);
   const { table, state } = useInnerDataViewContext();
+
   const filterableColumns = table.getAllLeafColumns().filter((col) => col.getCanFilter());
+
   useEffect(() => {
+    // close Menu on column filter change
     if (closeOnFilterChange) {
       rerender((prev) => prev + 1);
     }
   }, [state.columnFiltering.state, closeOnFilterChange]);
+
   return (
-    <DropdownRoot key={menuKey} open={disabled ? false : undefined} size={size}>
-      <DropdownTrigger disabled={disabled} {...props}>
+    <DropdownRoot open={disabled ? false : undefined} key={menuKey} size={size} tabBehavior="close">
+      <DropdownTrigger aria-label="Filter data" disabled={disabled} {...props}>
         {children ?? (
-          <Fragment>
+          <>
             <Filter />
             <span className="hide-mobile">Filter</span>
-          </Fragment>
+          </>
         )}
       </DropdownTrigger>
       <DropdownContent>
         {filterableColumns.map((column) => (
           <DropdownSub key={`option-${column.id}`}>
             <DropdownSubTrigger>
-              {(column.columnDef.meta?.filter?.label as ReactNode) ??
-                (column.columnDef.header as ReactNode)}
+              {column.columnDef.meta?.filter?.label ?? (column.columnDef.header as React.ReactNode)}
             </DropdownSubTrigger>
-            <DropdownSubContent>
+            <DropdownSubContent filterable={column.columnDef.meta?.filter?.type === 'text'}>
               <ColumnFilter column={column} onClose={() => rerender((prev) => prev + 1)} />
             </DropdownSubContent>
           </DropdownSub>

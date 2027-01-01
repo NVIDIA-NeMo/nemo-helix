@@ -2,3 +2,4 @@
 // SPDX-License-Identifier: Apache-2.0
 
 export * from '@nemo/common/src/components/DataView/internal';
+export * as TanstackTable from '@tanstack/react-table';

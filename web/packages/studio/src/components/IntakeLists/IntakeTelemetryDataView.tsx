@@ -97,12 +97,14 @@ const IntakeTelemetryToolbar = <DataType,>({
           slotBulkActions={
             renderBulkActions ? (
               <DataView.BulkActions>
-                {({ selectedRows, table }) =>
-                  renderBulkActions({
-                    selectedRows: selectedRows.map((row) => row.original) as DataType[],
-                    table: table as DataView.TanstackTable.Table<DataType>,
-                  })
-                }
+                {({ selectedRows, table }) => (
+                  <>
+                    {renderBulkActions({
+                      selectedRows: selectedRows.map((row) => row.original) as DataType[],
+                      table: table as DataView.TanstackTable.Table<DataType>,
+                    })}
+                  </>
+                )}
               </DataView.BulkActions>
             ) : undefined
           }

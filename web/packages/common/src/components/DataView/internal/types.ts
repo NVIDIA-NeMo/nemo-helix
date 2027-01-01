@@ -1,109 +1,137 @@
-// SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import type { Column } from '@tanstack/react-table';
-import type { JSX } from 'react';
+import type { Cell, RowData } from '@tanstack/react-table';
+
+import type { DataViewColumnFilterDef } from './components/FilterMenu/types';
+import type { PREBUILT_COLUMN_IDS, PREBUILT_COLUMNS } from './hooks/useMakeColumns';
+import type { useDataViewState } from './state/useDataViewState';
+import type { DataViewFilterFns } from './utils';
+
+/**
+ * Re-export types from react-table to avoid consumers needing to import from react-table directly
+ * under the `TanstackTable` namespace.
+ */
+export type * as TanstackTable from '@tanstack/react-table';
+
+export type { FilterItem, FilterValue } from './components/FilterMenu/types';
 
 /**
  * Use this type to indicate that a value is a placeholder and should be replaced with a proper type.
  * Not meant to just replace `any` - we should use `any` in appropriate places instead of TSFixMe.
  */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any -- intentional escape hatch
+
+// oxlint-disable-next-line typescript/no-explicit-any -- TODO(lint-migration)
 export type TSFixMe = any;
 
 /**
  * Use this type to indicate that a value is intentionally `any` and should not be changed.
  */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any -- intentional escape hatch
+
+// oxlint-disable-next-line typescript/no-explicit-any -- TODO(lint-migration)
 export type IntentionalAny = any;
 
-/** The status a request might be in that should be reflected in the UI. */
+/**
+ * The status a request might be in that should be reflected in the UI
+ */
 export type QueryStatus = 'loading' | 'error' | 'success';
 
 /**
- * When managing the state for a multi-select type filter we need to track multiple values - we do
- * so with a Record where the key is the value of the filter item and the value is a boolean
- * indicating whether the filter item is selected (always true in this case).
+ * Use these types to ensure you are using the correct prebuilt columns and column ids.
  */
-export type MultiState = Record<FilterItem['value'], true>;
+export type PrebuiltColumns = typeof PREBUILT_COLUMNS;
+export type PrebuiltColumnIds = typeof PREBUILT_COLUMN_IDS;
 
-/**
- * When managing the state for a filter it can be a string (the value of a text filter or
- * single-select), or a MultiState for multi-select filters. If a value hasn't been applied it can
- * be `undefined`.
- */
-export type FilterValue = string | MultiState | undefined;
+export type DataViewState = ReturnType<typeof useDataViewState>;
 
-/**
- * When defining single or multi select filters provide your options in this format. If a label is
- * not provided, the `value` will be used as the label.
- */
-export interface FilterItem {
-  /** Whether the filter item is disabled. @defaultValue false */
-  disabled?: boolean;
-  /** The label to display for the filter item. If not provided, the id will be used. */
-  label?: string;
-  /** The value to use when filtering. */
-  value: string;
-}
-
-export type DataViewColumnFilterDef<TData> = {
-  /** The label for the applied filter, will default to the Header if not provided. */
-  label?: string;
-  /** Whether the filter is loading. If true the filter will be put into a loading state. */
-  loading?: boolean;
-} & (
-  | {
-      /** Renders a text filter. */
-      type: 'text';
-      /** Placeholder for the text filter. @defaultValue "Filter" */
-      placeholder?: string;
-    }
-  | {
-      /** Renders a boolean filter. */
-      type: 'boolean';
-    }
-  | {
-      /**
-       * `single-select` renders radio buttons; `multi-select` renders checkboxes.
-       */
-      type: 'single-select' | 'multi-select';
-      /**
-       * The options to display. If not provided, the table will auto-generate options from the
-       * first 500 unique values from currently filtered data.
-       */
-      options?: FilterItem[];
-      /** Customize options based on the column. */
-      optionsBuilder?: (column: Column<TData>) => FilterItem[];
-    }
-  | {
-      /** Provide a fully custom filter component. */
-      type: 'custom';
-      /** Labels for the applied-filter chip; `renderFilter` renders its own controls. */
-      options?: FilterItem[];
-      renderFilter: (props: {
-        column: Column<TData>;
-        setValue: (value: FilterValue) => void;
-        value: FilterValue;
-      }) => JSX.Element;
-    }
-);
-
-/**
- * Describes how data is managed.
- *
- * - `auto` - DataView manages sorting, filtering, and pagination.
- * - `manual` - DataView does not manage sorting, filtering, or pagination.
- * - `sort-filter-only` - DataView manages sorting and filtering, but not pagination.
- */
 export type WithDataViewDataMode =
   | {
+      /**
+       * Describes how your data is managed.
+       *
+       * If you have all the data client side, you probably want:
+       * - `auto` - The DataView will manage sorting, filtering, and pagination.
+       * - `sort-filter-only` - The DataView will manage sorting and filtering, but not pagination.
+       *
+       * If you are fetching data from an API, you probably want:
+       * - `manual` - The DataView will not manage sorting, filtering, or pagination.
+       */
       dataMode?: 'auto';
+      /**
+       * The total amount of data. Required for `manual` and `sort-filter-only` mode. In `auto` mode
+       * this is not required and if provided will be ignored.
+       */
       totalCount?: never;
     }
   | {
+      /**
+       * Describes how your data is managed.
+       *
+       * If you have all the data client side, you probably want:
+       * - `auto` - The DataView will manage sorting, filtering, and pagination.
+       * - `sort-filter-only` - The DataView will manage sorting and filtering, but not pagination.
+       *
+       * If you are fetching data from an API, you probably want:
+       * - `manual` - The DataView will not manage sorting, filtering, or pagination.
+       */
       dataMode: 'manual' | 'sort-filter-only';
+      /**
+       * The total amount of data. Required for `manual` and `sort-filter-only` mode. In `auto` mode
+       * this is not required and if provided will be ignored.
+       */
       totalCount: number | undefined;
     };
 
+/**
+ * The mode in which the DataView is operating to manage data.
+ * `auto` - The DataView will manage sorting, filtering, and pagination.
+ * `manual` - The DataView will not manage sorting, filtering, or pagination.
+ * `sort-filter-only` - The DataView will manage sorting and filtering, but not pagination.
+ */
 export type DataMode = NonNullable<WithDataViewDataMode['dataMode']>;
+
+/**
+ * Extends the ColumnMeta interface from react-table to include the filter definition
+ * https://tanstack.com/table/latest/docs/api/core/column-def#meta
+ */
+declare module '@tanstack/react-table' {
+  interface ColumnMeta<TData extends RowData, TValue> {
+    /**
+     * For internal use. Indicates if the column is a prebuilt column.
+     */
+    _isPrebuiltColumn?: boolean;
+    /**
+     * For internal use. Indicates if the initial column definition provides a size. We need this because
+     * Tanstack Table will set a default size of 150px if no size is provided. If a size is not provided
+     * we want to auto size the column - not use the default 150px size.
+     */
+    _isSizeInitialized?: boolean;
+    /**
+     * This controls the column cell alignment for both the header and the cell.
+     *
+     * To control the header separately, use `headerAlignment`.
+     */
+    alignment?: 'left' | 'center' | 'right';
+    /**
+     * This controls the header cell alignment.
+     * @defaultValue "left"
+     */
+    headerAlignment?: 'left' | 'center' | 'right';
+    /**
+     * The filter definition for the column. If provided column filtering will be enabled for the column.
+     */
+    filter?: DataViewColumnFilterDef<TData>;
+    /**
+     * By default table cells will render an OS tooltip of its children. Use this to disable the tooltips,
+     * or customize the tooltip that gets generated.
+     * @deprecated Replace with `title`
+     */
+    tooltip?: false | ((cell: Cell<TData, TValue>) => string | undefined);
+    /**
+     * By default table cells will render an OS tooltip of its children. Use this to disable the tooltips,
+     * or customize the tooltip that gets generated.
+     */
+    title?: false | ((cell: Cell<TData, TValue>) => string | undefined);
+  }
+  interface FilterFns extends DataViewFilterFns {}
+}
