@@ -6,6 +6,7 @@ import { NumberRangeFilterControl } from '@nemo/common/src/components/StudioData
 import type { DataViewColumn } from '@nemo/common/src/components/StudioDataView/components/FilterPanel/types';
 import { StudioAppliedFilters } from '@nemo/common/src/components/StudioDataView/components/StudioAppliedFilters';
 import { StudioDataView } from '@nemo/common/src/components/StudioDataView/components/StudioDataView';
+import { StudioDataViewRoot } from '@nemo/common/src/components/StudioDataView/components/StudioDataViewRoot';
 import {
   formatNumberRange,
   numberRangeFilter,
@@ -228,7 +229,7 @@ interface RangeRow {
 }
 
 /**
- * Renders StudioAppliedFilters inside a headless DataView.Root seeded with
+ * Renders StudioAppliedFilters inside a headless StudioDataViewRoot seeded with
  * pre-applied numeric range filters, so you can see how each committed
  * `{ $gte, $lte }` value is formatted into a chip via `formatNumberRange`:
  * both bounds ("30 – 480"), lower-only ("≥ 10"), and upper-only ("≤ 90").
@@ -245,26 +246,29 @@ export const AppliedFilters: StoryObj = {
       ],
     });
 
-    const makeColumns: ComponentProps<typeof DataView.Root<RangeRow>>['makeColumns'] = useCallback(
-      ({ accessor }) => [
-        accessor('durationMinutes', {
-          header: 'Duration',
-          meta: { filter: numberRangeFilter('Duration (minutes)', { min: 0, max: 600, step: 15 }) },
-        }),
-        accessor('costUsd', {
-          header: 'Cost',
-          meta: { filter: numberRangeFilter('Cost (USD)', { min: 0, max: 50, step: 1 }) },
-        }),
-        accessor('accuracyPct', {
-          header: 'Accuracy',
-          meta: { filter: numberRangeFilter('Accuracy (%)', { min: 0, max: 100, step: 1 }) },
-        }),
-      ],
-      []
-    );
+    const makeColumns: ComponentProps<typeof StudioDataViewRoot<RangeRow>>['makeColumns'] =
+      useCallback(
+        ({ accessor }) => [
+          accessor('durationMinutes', {
+            header: 'Duration',
+            meta: {
+              filter: numberRangeFilter('Duration (minutes)', { min: 0, max: 600, step: 15 }),
+            },
+          }),
+          accessor('costUsd', {
+            header: 'Cost',
+            meta: { filter: numberRangeFilter('Cost (USD)', { min: 0, max: 50, step: 1 }) },
+          }),
+          accessor('accuracyPct', {
+            header: 'Accuracy',
+            meta: { filter: numberRangeFilter('Accuracy (%)', { min: 0, max: 100, step: 1 }) },
+          }),
+        ],
+        []
+      );
 
     return (
-      <DataView.Root
+      <StudioDataViewRoot
         dataMode="manual"
         state={dataViewState}
         data={[]}
@@ -278,7 +282,7 @@ export const AppliedFilters: StoryObj = {
           </Text>
           <StudioAppliedFilters />
         </Stack>
-      </DataView.Root>
+      </StudioDataViewRoot>
     );
   },
 };

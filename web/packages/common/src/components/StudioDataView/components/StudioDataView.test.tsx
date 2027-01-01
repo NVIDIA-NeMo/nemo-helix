@@ -87,6 +87,10 @@ function renderCellContent(col: Record<string, unknown>, flatRow: FlatRow): Reac
 vi.mock('@nemo/common/src/components/DataView', () => ({
   CustomContent: () => null,
   useInnerDataViewContext: () => ({
+    state: {
+      searchBar: { state: '', set: vi.fn() },
+      pagination: { goToFirstPage: vi.fn() },
+    },
     table: { getAllLeafColumns: () => [], getSelectedRowModel: () => ({ flatRows: [] }) },
   }),
   Toolbar: ({

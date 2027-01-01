@@ -9,11 +9,12 @@ const DEBOUNCE_MS = 500;
 const DATA = Array.from({ length: 6 }, (_, index) => ({ id: `${index}`, name: `row ${index}` }));
 
 interface HarnessProps {
+  columnFiltering?: DataView.DataViewState['columnFiltering'];
   filterValue?: string;
   onState: (state: DataView.DataViewState) => void;
 }
 
-const Harness = ({ filterValue, onState }: HarnessProps) => {
+const Harness = ({ columnFiltering, filterValue, onState }: HarnessProps) => {
   const state = DataView.useDataViewState({
     columnFilters: filterValue ? [{ id: 'name', value: filterValue }] : [],
     pagination: { pageIndex: 1, pageSize: 2 },
@@ -26,7 +27,7 @@ const Harness = ({ filterValue, onState }: HarnessProps) => {
       makeColumns={({ accessor }) => [
         accessor('name', { header: 'Name', meta: { filter: { type: 'text' } } }),
       ]}
-      state={state}
+      state={columnFiltering ? { ...state, columnFiltering } : state}
       totalCount={DATA.length}
     >
       <ColumnFilterPanel />
@@ -96,5 +97,22 @@ describe('TextFilterControl', () => {
     const state = onState.mock.lastCall?.[0];
     expect(state?.columnFiltering.state).toEqual([{ id: 'name', value: 'row' }]);
     expect(state?.pagination.state.pageIndex).toBe(1);
+  });
+
+  it('clears the filter while the previous filter is still pending', () => {
+    let pending: DataView.TanstackTable.ColumnFiltersState = [];
+    const setFilters: DataView.DataViewState['columnFiltering']['set'] = (next) => {
+      pending = typeof next === 'function' ? next(pending) : next;
+    };
+    render(<Harness columnFiltering={{ state: [], set: setFilters }} onState={vi.fn()} />);
+    const input = screen.getByPlaceholderText('Filter');
+
+    fireEvent.change(input, { target: { value: 'row' } });
+    advance(DEBOUNCE_MS);
+    expect(pending).toEqual([{ id: 'name', value: 'row' }]);
+
+    fireEvent.change(input, { target: { value: '' } });
+    advance(DEBOUNCE_MS);
+    expect(pending).toEqual([]);
   });
 });

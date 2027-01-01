@@ -2,12 +2,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import * as DataView from '@nemo/common/src/components/DataView';
+import { StudioDataViewSearchBar } from '@nemo/common/src/components/StudioDataView/components/StudioDataViewSearchBar';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 
 const DEBOUNCE_MS = 200;
 const DATA = Array.from({ length: 6 }, (_, index) => ({ id: `${index}`, name: `row ${index}` }));
 
-const Harness = ({ onState }: { onState: (state: DataView.DataViewState) => void }) => {
+interface HarnessProps {
+  onState: (state: DataView.DataViewState) => void;
+  searchBar?: DataView.DataViewState['searchBar'];
+}
+
+const Harness = ({ onState, searchBar }: HarnessProps) => {
   const state = DataView.useDataViewState({
     pagination: { pageIndex: 1, pageSize: 2 },
     searchBar: 'row',
@@ -18,11 +24,11 @@ const Harness = ({ onState }: { onState: (state: DataView.DataViewState) => void
       data={DATA}
       dataMode="manual"
       makeColumns={({ accessor }) => [accessor('name', { header: 'Name' })]}
-      state={state}
+      state={searchBar ? { ...state, searchBar } : state}
       totalCount={DATA.length}
     >
       <DataView.Toolbar>
-        <DataView.SearchBar debounce={DEBOUNCE_MS} />
+        <StudioDataViewSearchBar debounce={DEBOUNCE_MS} />
       </DataView.Toolbar>
     </DataView.Root>
   );
@@ -34,7 +40,7 @@ const advance = (ms: number) => {
   });
 };
 
-describe('DataView.SearchBar', () => {
+describe('StudioDataViewSearchBar', () => {
   beforeEach(() => {
     vi.useFakeTimers();
   });
@@ -82,5 +88,18 @@ describe('DataView.SearchBar', () => {
     const state = onState.mock.lastCall?.[0];
     expect(state?.searchBar.state).toBe('row');
     expect(state?.pagination.state.pageIndex).toBe(1);
+  });
+
+  it('clears the search while the previous search is still pending', () => {
+    const setSearch = vi.fn<DataView.DataViewState['searchBar']['set']>();
+    render(<Harness onState={vi.fn()} searchBar={{ state: '', set: setSearch }} />);
+    const input = screen.getByPlaceholderText('Search table');
+
+    fireEvent.change(input, { target: { value: 'row 1' } });
+    advance(DEBOUNCE_MS);
+    fireEvent.change(input, { target: { value: '' } });
+    advance(DEBOUNCE_MS);
+
+    expect(setSearch.mock.calls).toEqual([['row 1'], ['']]);
   });
 });

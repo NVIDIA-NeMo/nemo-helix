@@ -2,4 +2,3 @@
 // SPDX-License-Identifier: Apache-2.0
 
 export * from '@nemo/common/src/components/DataView/internal';
-export { SearchBar } from '@nemo/common/src/components/DataView/components/SearchBar';

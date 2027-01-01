@@ -5,21 +5,28 @@ import {
   SearchBar as KuiSearchBar,
   useInnerDataViewContext,
   type DataViewSearchBarProps,
-} from '@nemo/common/src/components/DataView/internal';
-import { useCallback, type JSX } from 'react';
+} from '@nemo/common/src/components/DataView';
+import { useCallback, useEffect, useRef, type JSX } from 'react';
 
-export function SearchBar(props: DataViewSearchBarProps): JSX.Element {
+export function StudioDataViewSearchBar(props: DataViewSearchBarProps): JSX.Element {
   const { state } = useInnerDataViewContext();
   const { state: search, set: setSearch } = state.searchBar;
   const { goToFirstPage } = state.pagination;
+  const lastSent = useRef(search);
+
+  useEffect(() => {
+    lastSent.current = search;
+  }, [search]);
+
   const handleChange = useCallback(
     (value: string) => {
-      if (value !== search) {
+      if (value !== lastSent.current) {
+        lastSent.current = value;
         setSearch(value);
         goToFirstPage();
       }
     },
-    [search, setSearch, goToFirstPage]
+    [setSearch, goToFirstPage]
   );
   return <KuiSearchBar onValueChange={handleChange} {...props} />;
 }

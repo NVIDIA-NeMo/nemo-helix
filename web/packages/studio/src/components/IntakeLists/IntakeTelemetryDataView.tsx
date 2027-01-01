@@ -7,6 +7,8 @@ import { FilterPanel } from '@nemo/common/src/components/StudioDataView/componen
 import { FilterPanelToggle } from '@nemo/common/src/components/StudioDataView/components/FilterPanelToggle';
 import '@nemo/common/src/components/StudioDataView/styles.css';
 import { StudioAppliedFilters } from '@nemo/common/src/components/StudioDataView/components/StudioAppliedFilters';
+import { StudioDataViewRoot } from '@nemo/common/src/components/StudioDataView/components/StudioDataViewRoot';
+import { StudioDataViewSearchBar } from '@nemo/common/src/components/StudioDataView/components/StudioDataViewSearchBar';
 import {
   type RowClickHandler,
   type RowHrefGetter,
@@ -106,7 +108,7 @@ const IntakeTelemetryToolbar = <DataType,>({
           }
         >
           {searchField && (
-            <DataView.SearchBar
+            <StudioDataViewSearchBar
               placeholder={searchBarProps?.placeholder ?? 'Search...'}
               {...searchBarProps}
             />
@@ -216,7 +218,7 @@ export const IntakeTelemetryDataView = <DataType,>({
   }, [makeColumns, maxTwoLines, wrapColumns]);
 
   return (
-    <DataView.Root
+    <StudioDataViewRoot
       dataMode="manual"
       state={dataViewState}
       data={data}
@@ -302,6 +304,6 @@ export const IntakeTelemetryDataView = <DataType,>({
           </FilterPanel>
         </Flex>
       </Stack>
-    </DataView.Root>
+    </StudioDataViewRoot>
   );
 };
