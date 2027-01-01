@@ -10,6 +10,8 @@ like PostgreSQL or MinIO when using in-memory configs.
 
 from __future__ import annotations
 
+import copy
+import json
 import logging
 import os
 import shutil
@@ -20,9 +22,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import httpx
-from docker.errors import APIError
+import yaml
+from docker.errors import APIError, DockerException, NotFound
 from nemo_helix_plugin.client.client import NemoClient
 from nhx.common.docker.gpu_detection import detect_gpu_device_ids
+from requests.exceptions import RequestException
 from testcontainers.core.container import DockerContainer
 from testcontainers.core.network import Network
 
@@ -56,6 +60,7 @@ DEFAULT_E2E_CLICKHOUSE_IMAGE = (
 # to handle Docker-in-Docker (DinD) environments in CI where the Docker daemon
 # may be slower to respond.
 DOCKER_CLIENT_TIMEOUT_SECONDS = 180
+E2E_DOCKER_JOB_PARENT_LABEL = "nhx.nvidia.com/e2e-job-parent"
 
 
 def _api_container_name() -> str:
@@ -103,6 +108,81 @@ def _create_test_network(network: Network) -> None:
         network.create()
 
 
+def _job_resource_overrides(config_path: Path, owner: str) -> dict[str, str]:
+    """Scope disposable job resources using ordinary Jobs configuration, not runtime test hooks."""
+    jobs = (yaml.safe_load(config_path.read_text()) or {}).get("jobs", {})
+    defaults = jobs.get("executor_defaults", {})
+    docker_defaults = defaults.get("docker", {})
+    labels = {E2E_DOCKER_JOB_PARENT_LABEL: owner}
+
+    def scoped(config: dict) -> dict:
+        config = copy.deepcopy(config)
+        config["resource_labels"] = {
+            **docker_defaults.get("resource_labels", {}),
+            **config.get("resource_labels", {}),
+            **labels,
+        }
+        storage = {**docker_defaults.get("storage", {}), **config.get("storage", {})}
+        # An explicitly selected volume is external, even if its name equals the
+        # production default. Only the harness's implicit scratch is disposable.
+        if "volume_name" not in storage:
+            storage["volume_name"] = f"{owner}-jobs"
+            storage["volume_labels"] = {**storage.get("volume_labels", {}), **labels}
+        config["storage"] = storage
+        return config
+
+    executors = [
+        {**entry, "config": scoped(entry.get("config", {}))} if entry["backend"] == "docker" else entry
+        for entry in jobs.get("executors", [])
+    ]
+    return {
+        "NHX_JOBS_EXECUTOR_DEFAULTS": json.dumps({**defaults, "docker": scoped(docker_defaults)}),
+        "NHX_JOBS_EXECUTORS": json.dumps(executors),
+    }
+
+
+def _reap_job_resources(owner: str | None = None) -> None:
+    """Reclaim disposable Jobs resources after their test API has exited or disappeared."""
+    label = E2E_DOCKER_JOB_PARENT_LABEL
+    filters = {"label": f"{label}={owner}" if owner else label}
+    try:
+        client = docker_from_env()
+        try:
+
+            def orphaned(parent: str | None) -> bool:
+                if not parent or not parent.startswith(f"{NHX_API_CONTAINER_NAME_PREFIX}-"):
+                    return False
+                try:
+                    return client.containers.get(parent).status in {"exited", "dead"}
+                except NotFound:
+                    return True
+                except (DockerException, RequestException) as exc:
+                    logger.warning("Could not check parent %s; leaving its resources alone: %s", parent, exc)
+                    return False
+
+            # Containers first: Docker refuses to remove a volume still mounted by a container.
+            for container in client.containers.list(all=True, filters=filters):
+                if orphaned(container.labels.get(label)):
+                    try:
+                        container.remove(force=True, v=True)
+                    except NotFound:
+                        pass  # Another harness reaped it first.
+                    except (DockerException, RequestException) as exc:
+                        logger.warning("Could not remove job container %s: %s", container.id, exc)
+            for volume in client.volumes.list(filters=filters):
+                if orphaned((volume.attrs.get("Labels") or {}).get(label)):
+                    try:
+                        volume.remove()
+                    except NotFound:
+                        pass
+                    except (DockerException, RequestException) as exc:
+                        logger.warning("Could not remove job volume %s: %s", volume.name, exc)
+        finally:
+            client.close()
+    except (DockerException, RequestException) as exc:
+        logger.warning("Could not reap Docker E2E job resources; a later start will retry: %s", exc)
+
+
 class Docker(E2EBackend):
     """Docker-based test backend using testcontainers.
 
@@ -133,6 +213,7 @@ class Docker(E2EBackend):
         self.network: Network | None = None
         self._host_port: int | None = None
         self._data_dir: Path | None = None
+        self._job_owner: str | None = None
 
     def _is_gpu_config(self) -> bool:
         """Return True if this run requested GPU (e.g. pytest --feature gpu)."""
@@ -142,6 +223,7 @@ class Docker(E2EBackend):
         """Start the NeMo Helix API container with the specified configuration."""
         # Clean up any lingering state from a previous failed start attempt
         self._cleanup_existing_resources()
+        _reap_job_resources()  # Also recover jobs left by an interrupted pytest session.
 
         logger.info(f"Starting NeMo Helix API container: {self.image}")
         logger.info(f"Using config: {self.config_path}")
@@ -170,7 +252,10 @@ class Docker(E2EBackend):
             self.container.with_name(api_name)
             # Platforms on the same daemon have independent job databases but identical
             # in-container data paths. Give each reconciler its own Docker label scope.
+            self._job_owner = api_name
             self.container.with_env("NHX_JOBS_DOCKER_OWNER_ID", api_name)
+            for key, value in _job_resource_overrides(self.config_path, api_name).items():
+                self.container.with_env(key, value)
             self.container.with_network(self.network)
             self.container.with_network_aliases(NHX_API_NETWORK_ALIAS)
             self.container.with_exposed_ports(CONTAINER_PORT)
@@ -539,6 +624,10 @@ class Docker(E2EBackend):
                 except Exception as force_error:
                     logger.warning(f"Error force removing container: {force_error}")
             self.container = None
+
+        if self._job_owner:
+            _reap_job_resources(self._job_owner)
+            self._job_owner = None
 
         if self.clickhouse_container:
             container_id = None

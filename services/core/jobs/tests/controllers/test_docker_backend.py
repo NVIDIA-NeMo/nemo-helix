@@ -237,6 +237,28 @@ def docker_job(mock_nemo_client, docker_client_mock, mock_platform_config) -> It
         yield docker_job
 
 
+def test_resource_labels_do_not_change_storage_or_override_builtin_labels(docker_client_mock, mock_nemo_client):
+    labels = {"deployment": "preview-123", "role": "operator"}
+    config = DockerJobExecutionProfileConfig(resource_labels=labels)
+    backend = CPUDockerJobBackend(mock_nemo_client, config, profile_name="gpu")
+    assert backend._execution_profile_config.storage.volume_name == "nemo-jobs-storage"
+    backend._create_container_once({"image": "test", "labels": {"role": "job"}}, image_source="local")
+    docker_client_mock.containers.create.assert_called_with(image="test", labels={**labels, "role": "job"})
+    backend._create_job_volume("task-config-123")
+    docker_client_mock.volumes.create.assert_called_with("task-config-123", labels=labels)
+    backend._create_job_volume("shared", persistent=True)
+    docker_client_mock.volumes.create.assert_called_with("shared")
+
+
+def test_persistent_volume_labels_are_explicit_and_independent(docker_client_mock, mock_nemo_client):
+    config = DockerJobExecutionProfileConfig(storage=DockerJobStorageConfig(volume_labels={"owner": "preview"}))
+    backend = CPUDockerJobBackend(mock_nemo_client, config, profile_name="default")
+    backend._create_job_volume("scratch", persistent=True)
+    docker_client_mock.volumes.create.assert_called_with("scratch", labels={"owner": "preview"})
+    backend._create_job_volume("task-config-123")
+    docker_client_mock.volumes.create.assert_called_with("task-config-123")
+
+
 @pytest.fixture
 def test_job_step():
     """Create a test job step for testing."""

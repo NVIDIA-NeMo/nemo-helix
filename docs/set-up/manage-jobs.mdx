@@ -272,6 +272,13 @@ jobs:
         kubernetes.io/arch: amd64
 ```
 
+Docker profiles can set `resource_labels` to attach operator-defined labels to job and helper
+containers and task-private volumes. Built-in container labels take precedence. Separately,
+`storage.volume_labels` applies only when the backend creates a persistent storage volume;
+it does not relabel an existing volume or change `storage.volume_name`. Both maps default to
+empty. These labels are metadata for external resource management, not a request for the
+Jobs controller to delete resources when an external owner exits.
+
 ## Execution Backends
 
 Execution backends launch and manage job tasks. Docker, Kubernetes, and Volcano run tasks in containers; the subprocess backend runs a command directly on the control plane host.

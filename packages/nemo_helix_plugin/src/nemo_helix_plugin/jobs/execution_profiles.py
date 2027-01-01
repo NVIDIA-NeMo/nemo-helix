@@ -166,6 +166,10 @@ class DockerJobStorageConfig(BaseModel):
     volume_permissions_image: str = Field(
         default=DEFAULT_VOLUME_PERMISSIONS_IMAGE, description="Docker image used to set permissions on the volume"
     )
+    volume_labels: dict[str, str] = Field(
+        default_factory=dict,
+        description="Labels for newly created persistent storage volumes; existing volumes are unchanged.",
+    )
     additional_volume_mounts: list[DockerVolumeMount] = Field(
         default_factory=list,
         description="List of additional Docker volume mounts for the job",
@@ -178,6 +182,11 @@ class DockerJobNetworkConfig(BaseModel):
 
 class DockerJobExecutionProfileConfig(JobExecutionProfileConfig):
     """Configuration for Docker Job execution profile."""
+
+    resource_labels: dict[str, str] = Field(
+        default_factory=dict,
+        description="Additional labels on created job/helper containers and task-private volumes. Built-in container labels take precedence.",
+    )
 
     max_active_jobs: int = Field(
         default=8,
