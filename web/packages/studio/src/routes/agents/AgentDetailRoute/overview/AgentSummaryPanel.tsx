@@ -8,6 +8,7 @@ import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import type { Agent } from '@nemo/sdk/generated/agents/schema/Agent';
 import { Anchor, Stack } from '@nvidia/foundations-react-core';
 import { DetailPanel } from '@studio/components/DetailPanel';
+import { AgentFilesetRow } from '@studio/routes/agents/AgentDetailRoute/overview/AgentFilesetRow';
 import { useAgentModelRoutes } from '@studio/routes/agents/AgentDetailRoute/overview/useAgentModelRoutes';
 import type { FC } from 'react';
 
@@ -54,6 +55,7 @@ export const AgentSummaryPanel: FC<AgentSummaryPanelProps> = ({ workspace, agent
             ) : null
           }
         />
+        <AgentFilesetRow workspace={workspace} agent={agent} />
         <KVPair
           label="Agent ID"
           value={agent?.id}
